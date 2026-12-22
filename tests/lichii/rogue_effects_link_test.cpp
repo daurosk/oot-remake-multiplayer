@@ -86,6 +86,14 @@ TEST_CASE("rogue link: arming, levels and what the upgrades make of the numbers"
     l.Disarm();
     CHECK_FALSE(l.On());
     CHECK(l.mods().might_pct == 100);
+    // cool-abilities P3: blazing_stride replaces haste and keeps its level 5 timers on every effect
+    l.Arm("haste", 5);
+    const std::uint32_t haste = l.mods().haste_permille;
+    l.Disarm("haste");
+    CHECK(l.mods().haste_permille == 1000);
+    REQUIRE(l.Arm("blazing_stride", 1) == rl::Loadout::Armed::ok);
+    CHECK(l.mods().haste_permille == haste);
+    CHECK(l.mods().MakePermille() == 650);
 }
 
 TEST_CASE("rogue link: Nayru's Ward is up its time every cooldown (Haste), ends on time even while held") {

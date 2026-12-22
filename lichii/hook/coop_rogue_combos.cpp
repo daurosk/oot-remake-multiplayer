@@ -40,6 +40,9 @@ Row PartRow(const Row& row, const Part& p) {
     r.set_off = p.set_off;
     r.lift_dm = p.lift_dm;
     r.stagger_ms = p.stagger_ms;
+    if (row.block == CoopRogueArsenal::Block::area) {
+        r.count.fill(p.count);  // (P3: an area row's own count is the enemies its condition takes, a part's its bombs)
+    }
     return r;
 }
 
@@ -124,7 +127,7 @@ std::vector<Area> Areas(const Row& row, int level, std::uint32_t of_pct) {
         out.push_back(Area{c.cond, c.radius_dm, most});
     };
     const auto parts = Parts(row.id);
-    if (parts.empty()) {
+    if (parts.empty() || row.block == CoopRogueArsenal::Block::area) {  // (P3: an area row's condition is its own)
         add(CoopRogueArsenal::Carrier(row, level, of_pct),
             CoopRogueArsenal::AreaMost(row, level, CoopRogueArsenal::At(row, row.count, level), of_pct));
         return out;

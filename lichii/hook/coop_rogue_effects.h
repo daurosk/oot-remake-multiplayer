@@ -117,6 +117,8 @@ public:
     const Row* row() const { return armed_.empty() ? nullptr : armed_.front().row; }
     int level() const { return armed_.empty() ? 1 : armed_.front().level; }
     int Level(std::string_view id) const;  // 0: not armed
+    // An armed row has a percent of its own on a frozen / stunned enemy (Row::frozen_pct, Row::stunned_pct).
+    bool Wants(std::uint32_t Row::*pct) const;
     // P2: an armed row's cooldown at its level with Haste x Bloom (0: not armed); boomerang_orbit's touch gap.
     std::uint32_t Cooldown(std::string_view id) const;
     std::size_t Size() const { return armed_.size(); }
@@ -226,26 +228,30 @@ struct Judged {
     std::int32_t sum = 0;    // what the game takes
     std::uint64_t fire = 0;  // enemy_hit / self_dropped: the fire whose actor hit
     bool shattered = false;  // enemy_hit on a frozen enemy at the row's frozen_pct (P2c shatter)
+    bool stunned = false;    // enemy_hit on a stunned enemy at pct x the row's stunned_pct (P3 thunderclap)
 };
 
 class Attribution {
 public:
     // `frozen_pct` (P2c shatter, Row::frozen_pct): its hit on a frozen enemy at that percent instead (0: pct always).
-    void Made(std::uint64_t actor, std::uint64_t fire, std::uint32_t pct, std::uint32_t frozen_pct = 0);
+    // `stunned_pct` (P3 thunderclap, Row::stunned_pct): its hit on a stunned enemy at pct x that percent (0: pct).
+    void Made(std::uint64_t actor, std::uint64_t fire, std::uint32_t pct, std::uint32_t frozen_pct = 0,
+              std::uint32_t stunned_pct = 0);
     void Gone(std::uint64_t actor);
     void Clear() { made_.clear(); }
     bool Holds(std::uint64_t actor) const { return made_.count(actor) != 0; }
     std::size_t Size() const { return made_.size(); }
     // The Life step's sum on `life` whose record names `attacker` (0: none or unreadable). `frozen`: `life`'s enemy is
-    // frozen now (CoopRogueCombos::FrozenSlot).
+    // frozen now (CoopRogueCombos::Frozen), `stunned`: stunned now (CoopRogueCombos::Stunned).
     Judged Judge(std::uint64_t life, std::uint64_t attacker, std::int32_t sum, std::uint64_t our_link_life,
-                 bool pvp, bool frozen = false) const;
+                 bool pvp, bool frozen = false, bool stunned = false) const;
 
 private:
     struct Entry {
         std::uint64_t fire = 0;
         std::uint32_t pct = 100;
         std::uint32_t frozen_pct = 0;
+        std::uint32_t stunned_pct = 0;
     };
     std::map<std::uint64_t, Entry> made_;
 };

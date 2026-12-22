@@ -99,7 +99,7 @@ Mods Loadout::mods() const {
             m.might_pct = ra::At(r, r.pct, o.level);
         } else if (r.id == "fortitude") {
             m.fortitude_pct = ra::At(r, r.amount, o.level);
-        } else if (r.id == "haste") {
+        } else if (r.id == "haste" || r.id == "blazing_stride") {  // (the combo keeps the timers of the haste it replaced)
             m.haste_permille = ra::At(r, r.amount, o.level);
         } else if (r.id == "bloom") {
             m.bloom_extra = ra::At(r, r.count, o.level);

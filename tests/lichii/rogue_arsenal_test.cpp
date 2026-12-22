@@ -17,7 +17,9 @@ namespace ra = CoopRogueArsenal;
 namespace {
 // design-trial-cool-abilities-0152 P2: the new rows, appended after the item rows (no id above moves).
 constexpr std::string_view kCoolP2[]{"storm_call",  "frost_nova",      "fire_trail",    "spin_tempest",
-                                     "farores_step", "boomerang_orbit", "fairy_guardian"};
+                                     "farores_step", "boomerang_orbit", "fairy_guardian",
+                                     // P3's combos
+                                     "avalanche", "thunderclap", "blazing_stride"};
 bool IsCoolP2(std::string_view id) {
     for (const std::string_view c : kCoolP2) {
         if (c == id) return true;
@@ -654,6 +656,8 @@ TEST_CASE("rogue arsenal P2 (cool abilities): the new rows, 5 levels each, live 
     CHECK(fairy.lift_dm == 12);
     CHECK(fairy.amount == ra::Levels{1, 1, 2, 2, 3});
     CHECK(ra::LinkSideToo(fairy));
+    CHECK(ra::LinkSideToo(*ra::Find("blazing_stride")));   // (P3: haste's timers)
+    CHECK_FALSE(ra::LinkSideToo(*ra::Find("avalanche")));
     // farores_step: its ward after a dodge
     CHECK(ra::Find("farores_step")->ward_ms == ra::Levels{1000, 1000, 1250, 1250, 1500});
 }

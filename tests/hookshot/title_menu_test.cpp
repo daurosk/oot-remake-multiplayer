@@ -300,6 +300,22 @@ TEST_CASE("title menu: Host and Join in plain words, nothing about ports or pass
     CHECK(PlainStatus(j)[0] == "That code is not right.");
     j.problem = HOS_COOP_PROBLEM_NONE;
     CHECK(PlainStatus(j)[0] == "Your friend could not be reached.");
+    // fix-refusal-text-in-game-0152: what the relay, Steam or the password check said is on the page, not only logged.
+    j.message = "too many wrong ones: wait 10 minutes";
+    CHECK(PlainStatus(j).size() == 3);   // (no problem of its own: the plain lines)
+    for (const int problem : {HOS_COOP_PROBLEM_RELAY_JOIN, HOS_COOP_PROBLEM_STEAM}) {
+        j.problem = problem;
+        CHECK(PlainStatus(j) == std::vector<std::string>{"Your friend could not be reached.",
+                                                         "Too many wrong ones: wait 10 minutes."});
+    }
+    j.message = "type the join password the host sent you (every session has one)";
+    for (const int problem : {HOS_COOP_PROBLEM_NO_PASSWORD, HOS_COOP_PROBLEM_BAD_PASSWORD}) {
+        j.problem = problem;
+        CHECK(PlainStatus(j) ==
+              std::vector<std::string>{"Type the join password the host sent you (every session has one)."});
+    }
+    j.message.clear();
+    j.problem = HOS_COOP_PROBLEM_NONE;
     j.state = HOS_COOP_WAIT_HOST;
     j.answer = "QWERT-YUPAS";
     s = PlainStatus(j);

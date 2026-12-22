@@ -357,6 +357,7 @@ std::vector<std::string> StatusLines(const HosCoopStatus& st, const CoopLobby::S
     v.in_session = seen.connected;
     v.refused = seen.refused;
     v.banned = seen.banned;
+    v.message = st.message;
     v.host = g_doing == "hosting";
     v.state = st.state;
     v.problem = st.problem;
@@ -926,7 +927,8 @@ void Follow(const HosCoopStatus& st) {
                      CoopTitleMenu::ShortReason(seen.refused));
             Leave();
             g_menu.SetNote({"Turned away: " + CoopTitleMenu::ShortReason(seen.refused),
-                            seen.banned ? "You cannot join that game again." : "Check the room and the join password, then Join again."});
+                            !seen.refused_next.empty() ? seen.refused_next
+                                                       : std::string("Check the room and the join password, then Join again.")});
             // (the pause page's Session view says it only for a join made there: one made on the title said it on the
             // title's Join page, and the page opened later in the game on that old line)
             if (!g_native || !CoopTitle::Up()) SayOnPage(why.c_str());
@@ -1228,7 +1230,7 @@ bool Join(const std::string& text_in, bool keeps_game, const std::string& asker)
         if (r.error == nat::CodeError::kOk) {
             code.invite = CoopTitleMenu::JoinInvite{nat::show(r.invite.host), r.invite.password};
         } else {
-            code.error = nat::explain(r.error);
+            code.error = nat::explain_invite(r.error);
         }
     }
     const auto target = CoopTitleMenu::ReadJoin(text, code);

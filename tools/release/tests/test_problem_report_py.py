@@ -277,6 +277,7 @@ class Masking(unittest.TestCase):
                 ("[hos host] coop: multiplayer tab: the pause menu's Multiplayer page says: Turned away: wrong protocol version", True),
                 ("[hos host] coop: multiplayer tab: the join was turned away (wrong protocol version): co-op stopped, the Join rows again", True),
                 ("[gst guest] warning: coop: server refused: wrong protocol version: this game and the server are different releases; run Update.bat in every kit, the host's too", True),
+                ("[gst guest] warning: coop: server refused: wrong protocol version: this game and the server are different releases; the player with the older one: close the game, start Squadala again and say yes to the update", True),
                 ("[hos host] coop: save: our game's gate refused the autosave ask (step 3, its cooldown after a save, +0x15c = 39.5): asked again every 250 ms for 6 s", True),
                 ("[hos host] warning: coop: save: our game did not save within 6 s: sending our last save on disk at once", False),]:
             self.assertEqual(pr.is_problem(line), not routine, line)
@@ -1167,6 +1168,8 @@ class Kit(unittest.TestCase):
     def test_filter22_joiners_password_and_upnp_remove(self):
         lines = [
             "[gst guest] warning: coop: server refused: wrong join password: ask the host for it, then start Join.bat again and type it",
+            "[gst guest] warning: coop: server refused: wrong join password: ask the host for it, type it in the Password row and press Join again",
+            "[hos host] coop: multiplayer tab: the pause menu's Multiplayer page says: Turned away: wrong join password Ask the host for it, type it in the Password row, then Join again.",
             "[gst guest] warning: coop: server refused: this host asks for its join password on its own network too: type the password the host sent you, then join again",
             "[hos host] coop: multiplayer tab: the join was turned away (wrong join password): co-op stopped, the Join rows again",
             "[hos host] coop: multiplayer tab: the pause menu's Multiplayer page says: Turned away: wrong join password: ask the host for it",

@@ -312,6 +312,7 @@ struct HostView {
     // (WELCOME came), as the Lobby tab counts it; refused is why the session turned it away ("" it did not).
     bool in_session = true;
     std::string refused;
+    std::string message;    // a failed join's own words (HosCoopStatus::message), for a problem with no plain text here
     bool banned = false;    // refused by the host's ban: joining again cannot work
     bool local_seat = false;   // a guest that is player 2-9 of a local co-op session on this PC (CoopLocalStart::LocalSeat)
 };

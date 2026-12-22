@@ -103,6 +103,7 @@ TEST_CASE("lan: every past protocol's release is named, and a game of another ve
     CHECK(CoopVersionNames::Value(22, 21) == "Newer version");
     CHECK(CoopVersionNames::Value(3, 21) == "Older version");
     CHECK(CoopVersionNames::Why(22, 21).find("Update yours") != std::string::npos);
+    CHECK(CoopVersionNames::Why(22, 21).find(".bat") == std::string::npos);   // (a list row: no launcher file)
     CHECK(CoopVersionNames::Why(16, 21).find("0.11.12") != std::string::npos);
     CHECK(CoopVersionNames::Cell(20, 21) == " (runs 0.13.7)");
 }

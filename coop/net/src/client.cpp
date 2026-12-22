@@ -213,16 +213,81 @@ std::string_view refuse_reason_text(proto::RefuseReason reason) {
   return "unknown reason";
 }
 
-std::string_view refuse_text(const Event& event) {
+namespace {
+
+// The refusals whose next step depends on how the player joined; the others say the same to all.
+bool other_release(proto::RefuseReason reason) {
+  return reason == proto::RefuseReason::wrong_protocol_version || reason == proto::RefuseReason::wrong_coop_version;
+}
+
+// The reason's words before its next step ("wrong join password").
+std::string head_of(std::string_view text) { return std::string(text.substr(0, text.find(':'))); }
+
+}  // namespace
+
+std::string refuse_text(const Event& event, bool on_linux) {
+  const bool launcher_bat = !event.from_menu && !on_linux;   // (Join.bat and Update.bat are the Windows kit's)
+  if (other_release(event.refuse_reason) && !launcher_bat) {
+    const bool protocol = event.refuse_reason == proto::RefuseReason::wrong_protocol_version;
+    return head_of(refuse_reason_text(event.refuse_reason)) + ": this game and the " +
+           (protocol ? "server" : "host's") + " are different releases; the player with the older one: " +
+           std::string(how_to_update(on_linux));
+  }
   if (event.same_network_key && event.refuse_reason == proto::RefuseReason::bad_password) {
     return "this host asks for its join password on its own network too: type the "
            "password the host sent you, then join again";
   }
   if (event.reconnecting && event.refuse_reason == proto::RefuseReason::bad_password) {
-    return "the host restarted its server (it has a new join password now): ask the host "
-           "for the new invite, then start Join.bat again with it";
+    return std::string("the host restarted its server (it has a new join password now): ask the host "
+                       "for the new invite, then ") +
+           (launcher_bat ? "start Join.bat again with it" : "join with it in the Multiplayer tab");
   }
-  return refuse_reason_text(event.refuse_reason);
+  if (event.refuse_reason == proto::RefuseReason::bad_password && !launcher_bat) {
+    return head_of(refuse_reason_text(event.refuse_reason)) +
+           (event.from_menu ? ": ask the host for it, type it in the Password row and press Join again"
+                            : ": ask the host for it, then join again in the Multiplayer tab");
+  }
+  return std::string(refuse_reason_text(event.refuse_reason));
+}
+
+std::string refuse_next_step(const Event& event, bool on_linux) {
+  const bool bad_password = event.refuse_reason == proto::RefuseReason::bad_password;
+  if (!event.from_menu) {
+    if (other_release(event.refuse_reason)) {
+      return on_linux ? "In the older kit, start start-squadala.sh from a terminal and say yes to the update."
+                      : "Run Update.bat in the older kit.";
+    }
+    if (bad_password && !on_linux && !event.same_network_key) {
+      return event.reconnecting ? "Start Join.bat again with the new invite."
+                                : "Start Join.bat again and type the right one.";
+    }
+    return {};
+  }
+  switch (event.refuse_reason) {
+    case proto::RefuseReason::wrong_protocol_version:
+    case proto::RefuseReason::wrong_coop_version:
+      return "The player with the older one: " + std::string(how_to_update(on_linux)) + ".";
+    case proto::RefuseReason::wrong_game_build: return "Both games need the same version of the game.";
+    case proto::RefuseReason::server_full: return "Join again when someone leaves.";
+    case proto::RefuseReason::name_taken:
+      return "Pick another name in Multiplayer, Settings, You, then Join again.";
+    case proto::RefuseReason::bad_name: return "Type a name in Multiplayer, Settings, You, then Join again.";
+    case proto::RefuseReason::bad_password:
+      if (event.same_network_key) return "Type the password the host sent you in the Password row, then Join again.";
+      if (event.reconnecting) return "Ask the host for the new invite, then Join with it.";
+      return "Ask the host for it, type it in the Password row, then Join again.";
+    case proto::RefuseReason::kicked: return "You can Join again.";
+    case proto::RefuseReason::banned: return "You cannot join that game again.";
+    case proto::RefuseReason::not_let_in: return "Ask the host, or try again later.";
+    case proto::RefuseReason::wrong_world: return "Only games on the host's seed can join.";
+    case proto::RefuseReason::mods_differ:
+      return "Your game switches its mods to match at the title. Then Join again.";
+    case proto::RefuseReason::world_not_ready: return "Join again in a moment.";
+    case proto::RefuseReason::no_player_key: return "Start the game again so it makes one, then Join again.";
+    case proto::RefuseReason::not_encrypted: return "Ask the host to update, then Join again.";
+    case proto::RefuseReason::host_ended: break;   // (no refusal: said on its own)
+  }
+  return {};
 }
 
 Client::Client(ClientConfig config)
@@ -1427,7 +1492,10 @@ Traffic Client::traffic() {
   return out;
 }
 
-void Client::push(Event event) { events_.push_back(std::move(event)); }
+void Client::push(Event event) {
+  if (event.kind == EventKind::refused) event.from_menu = config_.from_menu;
+  events_.push_back(std::move(event));
+}
 
 bool Client::is_other_player(std::uint8_t number) const {
   const Player* known = find_player(number);

@@ -133,37 +133,37 @@ TEST_CASE("boss rally: the final volley waits for every player, one goes down in
     r.Life(kBoss, 26, 100);
     CHECK_FALSE(r.Hold(kBoss, 2, 1000));
     CHECK(r.Returned(kBoss, 2, 1000));
-    CHECK(r.StillToReturn(kBoss, three) == three);
+    CHECK(r.StillToReturn(kBoss, three, 1000) == three);
     // A quarter: the final volley. Only its own returns count; our Link last.
     r.Life(kBoss, 25, 100);
-    CHECK(r.StillToReturn(kBoss, three) == Players{2, 3});
+    CHECK(r.StillToReturn(kBoss, three, 1100) == Players{2, 3});
     CHECK(r.Hold(kBoss, 2, 1100));
     CHECK(r.Returned(kBoss, 2, 1100));
-    CHECK(r.StillToReturn(kBoss, three) == Players{3});
+    CHECK(r.StillToReturn(kBoss, three, 1110) == Players{3});
     CHECK(r.Hold(kBoss, 2, 1110));  // (he sends another one back: still held)
     // Our Link hits P3's ball: held too.
     CHECK(r.Hold(kBoss, 0, 1110));
     // P3 goes down (or leaves): only our Link is left, so his return reaches the boss.
     r.Fit(kBoss, Players{0, 2});
-    CHECK(r.StillToReturn(kBoss, Players{0, 2}) == Players{0});
+    CHECK(r.StillToReturn(kBoss, Players{0, 2}, 1120) == Players{0});
     CHECK_FALSE(r.Hold(kBoss, 0, 1120));
     // P3 up again: counts again. A miss keeps the count.
     r.Fit(kBoss, three);
     CHECK(r.Hold(kBoss, 0, 1130));
     CHECK_FALSE(r.See(kBoss, 1130 + CoopBossRally::kLockKeepMs).locked);
-    CHECK(r.StillToReturn(kBoss, three) == Players{3});
+    CHECK(r.StillToReturn(kBoss, three, 2700) == Players{3});
     CHECK(r.Returned(kBoss, 0, 2700));
     CHECK_FALSE(r.Hold(kBoss, 3, 2710));  // the last one
     CHECK(r.Returned(kBoss, 3, 2710));
     CHECK_FALSE(r.Hold(kBoss, 2, 2720));  // all have: every return reaches him, any player is picked
-    CHECK(r.StillToReturn(kBoss, three) == three);
+    CHECK(r.StillToReturn(kBoss, three, 2720) == three);
     // He goes down and lives: the next volley is a final one again, counted anew.
     r.Down(kBoss);
     CHECK(r.Hold(kBoss, 3, 2730));
     // Alone: nothing is held.
     r.Fit(kBoss, Players{0});
     CHECK_FALSE(r.Hold(kBoss, 0, 2740));
-    CHECK(r.StillToReturn(kBoss, Players{0}) == Players{0});
+    CHECK(r.StillToReturn(kBoss, Players{0}, 2740) == Players{0});
 }
 
 TEST_CASE("boss rally: a hand-over in the final volley keeps who has returned a ball") {
@@ -178,15 +178,15 @@ TEST_CASE("boss rally: a hand-over in the final volley keeps who has returned a 
     REQUIRE(mask);
     CHECK(*mask == 0b101);
     Rally next;  // P3's game: its own Link is 0 there
-    next.Handed(kBoss, *mask, 3);
+    next.Handed(kBoss, *mask, 3, 8900);
     next.See(kBoss, 9000);
     next.Life(kBoss, 20, 100);
     next.Fit(kBoss, Players{0, 1, 2});
-    CHECK(next.StillToReturn(kBoss, Players{0, 1, 2}) == Players{2});
+    CHECK(next.StillToReturn(kBoss, Players{0, 1, 2}, 9000) == Players{2});
     CHECK(next.Hold(kBoss, 0, 9000));
     CHECK_FALSE(next.Hold(kBoss, 2, 9000));
     CHECK(next.DoneMask(kBoss, 3) == mask);
-    next.Handed(kBoss, 0, 3);  // (the owner's count is empty again)
+    next.Handed(kBoss, 0, 3, 9100);  // (the owner's count is empty again)
     CHECK_FALSE(next.DoneMask(kBoss, 3));
 }
 
@@ -244,6 +244,10 @@ TEST_CASE("boss rally: in the final volley a close player who has returned a bal
     pick = last.Choose(1, {}, at, mood);
     REQUIRE(pick);
     CHECK(pick->player == 3);
+    // The same when P2 already had the pick: it does not stay with them (the close player keeps it only while waited for).
+    pick = ordinary.Choose(1, {}, at, mood);
+    REQUIRE(pick);
+    CHECK(pick->player == 3);
     // Stunned (no ball): the nearest, as before.
     mood.stunned = true;
     pick = last.Choose(1, {}, at, mood);
@@ -262,10 +266,51 @@ TEST_CASE("boss rally: a held return the game did not end is not counted") {
     CHECK_FALSE(r.Hold(kBoss, 0, 1010));
     r.NotHeld(kBoss, 2);
     CHECK(r.Hold(kBoss, 0, 1020));  // P2 is missing again: our Link's return does not bring him down
-    CHECK(r.StillToReturn(kBoss, two) == Players{2});
+    CHECK(r.StillToReturn(kBoss, two, 1020) == Players{2});
     // An earlier ball of P2's that did end still counts.
     CHECK(r.Returned(kBoss, 2, 1100));
     CHECK(r.Returned(kBoss, 2, 1200));
     r.NotHeld(kBoss, 2);
     CHECK_FALSE(r.Hold(kBoss, 0, 1210));
+}
+
+TEST_CASE("boss rally: the final volley does not wait forever for a player who is up and never returns a ball") {
+    using Players = std::vector<std::uint8_t>;
+    using CoopBossRally::kWaitForOthersMs;
+    const Players three{0, 2, 3};
+    Rally r;
+    r.See(kBoss, 1000);
+    r.Fit(kBoss, three);
+    r.Life(kBoss, 20, 100);
+    CHECK(r.Hold(kBoss, 2, 1000));
+    r.Returned(kBoss, 2, 1000);
+    // Our Link's, late: a new one counted, so P3 gets the whole wait again.
+    const std::uint64_t second = 1000 + kWaitForOthersMs;
+    r.See(kBoss, second);
+    CHECK(r.Hold(kBoss, 0, second));
+    r.Returned(kBoss, 0, second);
+    // P2 again: held, and no new wait.
+    r.See(kBoss, second + 9000);
+    CHECK(r.Hold(kBoss, 2, second + 9000));
+    r.Returned(kBoss, 2, second + 9000);
+    CHECK(r.StillToReturn(kBoss, three, second + kWaitForOthersMs) == Players{3});
+    // P3 stands idle: the next return reaches him, and any player is aimed at again.
+    const std::uint64_t over = second + kWaitForOthersMs + 1;
+    r.See(kBoss, over);
+    CHECK_FALSE(r.Hold(kBoss, 2, over));
+    CHECK(r.StillToReturn(kBoss, three, over) == three);
+    // He goes down and lives: a new final volley, with its own wait.
+    r.Down(kBoss);
+    CHECK(r.Hold(kBoss, 2, over));
+
+    // A copy hears the same count on every sample: the wait runs from the first time, and a new player renews it.
+    Rally next;
+    next.Handed(kBoss, 0b010, 1, 1000);
+    next.Handed(kBoss, 0b010, 1, 30'000);
+    next.See(kBoss, over);
+    next.Fit(kBoss, three);
+    next.Life(kBoss, 20, 100);
+    CHECK_FALSE(next.Hold(kBoss, 2, over));
+    next.Handed(kBoss, 0b011, 1, over);
+    CHECK(next.Hold(kBoss, 2, over));
 }

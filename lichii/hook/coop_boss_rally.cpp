@@ -43,6 +43,10 @@ bool Rally::Done(const State& s, std::uint8_t player) {
     return std::find(s.done.begin(), s.done.end(), player) != s.done.end();
 }
 
+bool Rally::Waits(const State& s, std::uint64_t now_ms) {
+    return s.final_volley && (s.done.empty() || now_ms <= s.counted_ms + kWaitForOthersMs);
+}
+
 void Rally::Balls(std::span<const std::string_view> makers, std::uint64_t now_ms) {
     std::lock_guard lock(mutex_);
     for (auto& entry : bosses_) {  // (only bosses Steer has seen: ours)
@@ -63,6 +67,9 @@ bool Rally::Returned(std::string_view boss, std::uint8_t player, std::uint64_t n
         s.ball_ms = now_ms;  // (the ball flies on: the lock holds through the parry)
         s.returner = player;
         if (s.final_volley) {
+            if (!Done(s, player)) {
+                s.counted_ms = now_ms;  // (the same player again does not renew the wait)
+            }
             s.done.push_back(player);
         }
         any = true;
@@ -150,11 +157,12 @@ void Rally::Down(std::string_view boss) {
     }
 }
 
-std::vector<std::uint8_t> Rally::StillToReturn(std::string_view boss, std::span<const std::uint8_t> fit) const {
+std::vector<std::uint8_t> Rally::StillToReturn(std::string_view boss, std::span<const std::uint8_t> fit,
+                                               std::uint64_t now_ms) const {
     std::vector<std::uint8_t> all(fit.begin(), fit.end());
     std::lock_guard lock(mutex_);
     const auto it = bosses_.find(boss);
-    if (it == bosses_.end() || !it->second.final_volley) {
+    if (it == bosses_.end() || !Waits(it->second, now_ms)) {
         return all;
     }
     std::vector<std::uint8_t> left;
@@ -181,7 +189,7 @@ bool Rally::Hold(std::string_view boss, std::uint8_t from, std::uint64_t now_ms)
     return std::any_of(bosses_.begin(), bosses_.end(), [&](const auto& entry) {
         const State& s = entry.second;
         return std::string_view(entry.first).starts_with(boss) && now_ms - s.steered_ms <= kSteeredKeepMs &&
-               s.final_volley && std::any_of(s.fit.begin(), s.fit.end(), [&s, from](std::uint8_t player) {
+               Waits(s, now_ms) && std::any_of(s.fit.begin(), s.fit.end(), [&s, from](std::uint8_t player) {
                    return player != from && !Done(s, player);
                });
     });
@@ -202,7 +210,7 @@ std::optional<std::uint16_t> Rally::DoneMask(std::string_view boss, std::uint8_t
     return mask == 0 ? std::nullopt : std::optional(mask);
 }
 
-void Rally::Handed(std::string_view boss, std::uint16_t mask, std::uint8_t self) {
+void Rally::Handed(std::string_view boss, std::uint16_t mask, std::uint8_t self, std::uint64_t now_ms) {
     std::lock_guard lock(mutex_);
     auto it = bosses_.find(boss);
     if (it == bosses_.end()) {
@@ -211,11 +219,17 @@ void Rally::Handed(std::string_view boss, std::uint16_t mask, std::uint8_t self)
         }
         it = bosses_.emplace(std::string(boss), State{}).first;
     }
-    it->second.done.clear();
+    std::vector<std::uint8_t> done;
+    bool added = false;
     for (std::uint8_t player = 1; player <= 16; ++player) {
         if ((mask >> (player - 1)) & 1) {
-            it->second.done.push_back(player == self ? std::uint8_t{0} : player);
+            done.push_back(player == self ? std::uint8_t{0} : player);
+            added = added || !Done(it->second, done.back());
         }
+    }
+    it->second.done = std::move(done);
+    if (added) {
+        it->second.counted_ms = now_ms;  // (said again on every sample: the wait goes on from the last new one)
     }
 }
 

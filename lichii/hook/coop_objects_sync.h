@@ -2155,7 +2155,7 @@ public:
     std::vector<std::pair<std::uint64_t, coop::protocol::BossPartOrders>> BossPartOrdersIn() const;
     // Rows 222, 286: the owner's Shooter calls for our copies (by address), as BossOrdersIn.
     std::vector<std::pair<std::uint64_t, coop::protocol::BossShooterCalls>> BossShooterIn() const;
-    // The final rally volley (component 43): for our copies (by address), who has sent a ball back by the owner's newest
+    // The final rally volley (component 44): for our copies (by address), who has sent a ball back by the owner's newest
     // sample (0: nobody), kept for a hand-over to us.
     std::vector<std::pair<std::uint64_t, std::uint16_t>> RallyDoneIn() const;
     // The bodies that came with a copy's owner's calls, its newest few (nullptr: none).
@@ -2325,8 +2325,8 @@ private:
         // design-enemy-status-looks P1: a copy wearing a condition this game started (SetStatusWorn): its life drops
         // with no new hit record of ours are the condition's own ticks, not hits (StatusTicks).
         bool status_worn = false;
-        std::optional<std::uint16_t> rally_done;     // component 43: ours, as last read
-        std::optional<std::uint16_t> rally_done_in;  // component 43: a copy's, the owner's newest (none yet: nullopt)
+        std::optional<std::uint16_t> rally_done;     // component 44: ours, as last read
+        std::optional<std::uint16_t> rally_done_in;  // component 44: a copy's, the owner's newest (none yet: nullopt)
         std::optional<coop::protocol::BossShooterCalls> shooter_in;  // rows 222, 286: a copy's, the owner's latest
         std::optional<coop::protocol::KeyedValues> brain;       // row 149: ours, as last read
         // Row 149: the last owner's blackboard move state, from its samples or the hand-over state. Kept across

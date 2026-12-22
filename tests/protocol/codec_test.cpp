@@ -5462,8 +5462,8 @@ TEST_CASE("object samples carry the owner's boss guard, component 38 (design-bos
   CHECK_FALSE(std::get<ObjectSample>(back).state.guard);
 }
 
-TEST_CASE("object samples carry who has returned a ball in a boss's final volley, component 43") {
-  CHECK(static_cast<int>(ObjectComponent::rally_done) == 43);
+TEST_CASE("object samples carry who has returned a ball in a boss's final volley, component 44") {
+  CHECK(static_cast<int>(ObjectComponent::rally_done) == 44);
   ObjectSample s{0, test::kPlacedId, 3, {}};
   s.state.time = {100, 1};
   const Bytes plain = must_encode(s);

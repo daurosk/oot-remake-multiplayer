@@ -1510,8 +1510,8 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
             }
             return fit;
         };
-        const auto rally_fit = [&up_and_here, &r] {
-            return CoopBossRally::TheRally().StillToReturn(r.actor, up_and_here());
+        const auto rally_fit = [&up_and_here, &r, now_ms] {
+            return CoopBossRally::TheRally().StillToReturn(r.actor, up_and_here(), now_ms);
         };
         // Our Link down is no candidate of a rally boss while another player fits, however near it lies (the other
         // players' downed Links never are: UnfightablePlayers).

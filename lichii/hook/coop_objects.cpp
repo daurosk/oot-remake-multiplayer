@@ -4364,7 +4364,7 @@ public:
                 // The final volley's count of a boss another game owns: kept, so a hand-over to us goes on with it.
                 for (const auto& [address, done] : sync_.RallyDoneIn()) {
                     if (const auto boss = name_of(address); CoopBossRally::HasRally(boss)) {
-                        rally.Handed(boss, done, CoopBossAim::TheBoard().Self());
+                        rally.Handed(boss, done, CoopBossAim::TheBoard().Self(), SteadyNowMs());
                     }
                 }
                 for (const Sync::RallyIn& in : sync_.TakeRallyIn()) {

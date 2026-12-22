@@ -166,11 +166,13 @@ except the split shots below.
     sees it). A ball for everyone at once needs a look at whether his Shooter and AI take several.
   - **Who is waited for:** the players in the room who are up. Down, gone or disconnected: not waited for from that
     frame; up again, they count again. A miss keeps the count, his down state clears it, a new owner goes on with it
-    (component 43 `rally_done`). Alone: nothing is held.
+    (component 44 `rally_done`). Alone: nothing is held.
   - **Heroes vs Villains:** a Villain is never waited for and never a ball's target, also when the Villain's game owns
     him. When no Hero is up there, his own AI picks.
   - **If the game refuses to end a held ball:** it is asked again for up to 2 s; still refused, that return is not
     counted, so the player is waited for again.
+  - **Never forever:** 45 s after the last new player sent one back (`kWaitForOthersMs`), nobody is waited for any more
+    (a player who stands idle, far off or never hits a ball): the next return reaches him.
   - Not proven in game: what his AI does after a ball that ends before it reaches him.
 
 ### Volvagia (Fire Temple, adult)

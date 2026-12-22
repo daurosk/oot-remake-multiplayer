@@ -2794,7 +2794,7 @@ proto::ObjectState Sync::StateOf(Object& o, std::uint64_t now_us) {
         state.look = o.look;  // row 344: its model's stun look (an older build skips it)
     }
     if (o.rally_done) {
-        state.rally_done = o.rally_done;  // the final rally volley (component 43)
+        state.rally_done = o.rally_done;  // the final rally volley (component 44)
     }
     if (o.no_hit) {
         // design-boss-owner-model-0144 P2: closed and open both (a copy opens with its owner; an older build skips it)

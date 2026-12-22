@@ -2707,11 +2707,18 @@ private:
     std::set<std::uint64_t> being_made_;  // SetBeingMade
     // fix-brain-root-null-c9a58-0152: a placed enemy whose owner's game has another kind of enemy at its id (a
     // randomizer seed or a mod on one side only): id -> the owner's kind (component 43). Ours of another kind is off the
-    // walk (not shared: our own game's, its own AI), until an owner with our kind sends or the scene ends.
-    std::map<coop::protocol::ObjectId, std::uint32_t> other_kind_;
+    // walk (not shared: our own game's, its own AI), until an owner with our kind sends, that owner is quiet for
+    // kEncounterStaleUs (it left: the games with our kind, all off its presence, share it among them again) or the
+    // scene ends. Dead there: kept off (listed again, the server would say ours dead too).
+    struct OtherKind {
+        std::uint32_t kind = 0;
+        std::uint64_t heard_us = 0;  // its last sample (an owner sends one each kStillEveryUs at least)
+        bool dead = false;
+    };
+    std::map<coop::protocol::ObjectId, OtherKind> other_kind_;
     bool OtherKindHere(const Seen& s) const;
     // The owner's state says another kind than our `o`: no longer shared (true; `o` is gone from objects_).
-    bool LeaveOtherKind(const Object& o, const coop::protocol::ObjectState& state);
+    bool LeaveOtherKind(const Object& o, const coop::protocol::ObjectState& state, std::uint64_t now_us);
     std::map<coop::protocol::ObjectId, std::uint64_t> lost_ours_;  // K4: boss id -> the walk_ our ownership ended in
     // Eggs we owned that left the walk alive, waiting kHatchWindowUs for the
     // hatchling that came out of them.

@@ -5843,6 +5843,46 @@ TEST_CASE("objects: c9a58-0152: a copy whose owner's game has another enemy at i
     CHECK(copy.IdOf(0x200) == std::optional<proto::ObjectId>(id));
 }
 
+TEST_CASE("objects: c9a58-0152: the owner with another enemy left: ours is listed again, but not after its death there") {
+    const std::string skull = "Enemy_SkullKid";
+    for (const bool died : {false, true}) {
+        CAPTURE(died);
+        Sync copy;
+        const auto walk = [&](std::uint64_t at) {
+            return Tick(copy, at * kMs, {Enemy(0x200, 0x11, 10, 0.0f, skull)}, 2);
+        };
+        walk(0);
+        const proto::ObjectId id = *copy.IdOf(0x200);
+        Own(copy, id, 1);
+        for (std::uint64_t at = 1000; at <= 9000; at += 1000) {  // (a still one's samples: one a second)
+            proto::ObjectSample s = EnemySample(id, at * kMs, "SpikeDisappear", 1.0f);
+            s.state.actor = proto::ActorKind("Enemy_Spike");
+            copy.Receive(s);
+            walk(at + 10);
+            walk(at + 500);
+            CHECK_FALSE(copy.IdOf(0x200));  // while it sends: off, however long
+        }
+        if (died) {
+            proto::ObjectRemove dead;
+            dead.id = id;
+            dead.player_number = 1;
+            dead.reason = proto::RemoveReason::dead;
+            copy.Receive(dead);
+        }
+        walk(9600);
+        walk(13900);
+        CHECK_FALSE(copy.IdOf(0x200));
+        bool listed = false;
+        for (std::uint64_t at = 14100; at <= 17000; at += 100) {
+            for (const auto& p : All<proto::ObjectPresent>(walk(at))) {
+                listed = listed || !p.objects.empty();
+            }
+        }
+        CHECK(listed == !died);
+        CHECK(copy.IdOf(0x200).has_value() == !died);
+    }
+}
+
 TEST_CASE("objects: c9a58-0152: the same kind, or an owner that says none, is shared, and our samples say the kind") {
     const std::string skull = "Enemy_SkullKid";
     Sync copy;

@@ -62,12 +62,24 @@ bool Rally::Returned(std::string_view boss, std::uint8_t player, std::uint64_t n
         }
         s.ball_ms = now_ms;  // (the ball flies on: the lock holds through the parry)
         s.returner = player;
-        if (s.final_volley && !Done(s, player)) {
+        if (s.final_volley) {
             s.done.push_back(player);
         }
         any = true;
     }
     return any;
+}
+
+void Rally::NotHeld(std::string_view boss, std::uint8_t player) {
+    std::lock_guard lock(mutex_);
+    const auto it = bosses_.find(boss);
+    if (it == bosses_.end()) {
+        return;
+    }
+    std::vector<std::uint8_t>& done = it->second.done;
+    if (const auto one = std::find(done.begin(), done.end(), player); one != done.end()) {
+        done.erase(one);  // (one ball's: another of theirs that was ended still counts)
+    }
 }
 
 Rally::Frame Rally::See(std::string_view boss, std::uint64_t now_ms) {

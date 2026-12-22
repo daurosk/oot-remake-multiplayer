@@ -68,6 +68,9 @@ public:
     // False: no boss of ours by that name is steered now (no next pick will come).
     bool Returned(std::string_view boss, std::uint8_t player, std::uint64_t now_ms);
 
+    // A held return by `player` was not ended (the game refused its sleep: Table::TakeUnheld): it does not count.
+    void NotHeld(std::string_view boss, std::uint8_t player);
+
     struct Frame {
         bool locked = false;                    // a ball of the boss flies: slot 0 is not steered
         bool fresh = false;                     // the first locked frame of this ball
@@ -114,7 +117,7 @@ private:
         std::uint64_t leg_ms = 0;
         bool final_volley = false;
         std::vector<std::uint8_t> fit;   // Steer's fit players, all of them
-        std::vector<std::uint8_t> done;  // who returned a ball in the final volley
+        std::vector<std::uint8_t> done;  // who returned a ball in the final volley, once for each ball
     };
     static bool Locked(const State& s, std::uint64_t now_ms);
     static bool Done(const State& s, std::uint8_t player);

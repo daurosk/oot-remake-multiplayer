@@ -211,6 +211,9 @@ public:
 
     // design-boss-rally-0151 P-A: a rally ball (IsRallyBall) sent back by a player's Link.
     static constexpr std::uint64_t kReturnGuardMs = 300;  // the owner: one return per record in this long
+    // The owner: a held return whose sleep the game refused is asked again this often, this long at most.
+    static constexpr std::uint64_t kHeldAgainMs = 30;
+    static constexpr std::uint64_t kHeldKeepMs = 2000;
     static constexpr float kNearM = 2.0f;   // the owner: a player not the ball's target counts only this near it (PA-6)
     static constexpr float kEndM = 1.5f;    // a copy: a reflected ball ends this near its boss (PA-5)
     static constexpr std::uint64_t kReflectedKeepMs = 5000;  // a copy: a reflected ball not ended is let go
@@ -240,6 +243,13 @@ public:
         coop::protocol::RallyReturn rally;
     };
     std::vector<Return> TakeReturns();
+    // The owner: held returns the game never let us end (kHeldKeepMs): the ball flies on, so the shoot may be returned
+    // again, and the final volley must not count this one (CoopBossRally::Rally::NotHeld). `from`: 0 our own Link.
+    struct Unheld {
+        std::uint64_t actor = 0;
+        std::uint8_t from = 0;
+    };
+    std::vector<Unheld> TakeUnheld();
 
     // The caller (coop_callers.h contract).
     std::optional<CoopPuppet::Call> Step(CoopPuppet::Guest& guest, bool after_call, std::uint64_t result,
@@ -259,6 +269,7 @@ private:
         bool end = false;            // a copy: our sleep of a reflected ball that reached its boss (local)
                                      // the owner: our sleep of a held return
         std::uint64_t wait_until = 0;  // R2: the owner's reflect waits for Picked until then (0: goes now)
+        std::uint8_t from = 0;         // a held return: whose (0: our own Link's)
     };
     struct Reflected {
         std::int32_t local = -1;     // our record
@@ -268,6 +279,7 @@ private:
     struct Returned {
         std::uint32_t seq = 0;       // the owner's shoot seq of the ball
         std::uint64_t at_ms = 0;
+        bool slept = false;          // the owner: its own AI has put the ball to sleep since
     };
     struct Kept {
         Template block;
@@ -318,6 +330,8 @@ private:
     // boss-3p G3 (mutex_ held): a copy's orphans each Step (taken by the owner's prepare, or put back unclaimed).
     void TakeOrphans(Entry& e, std::uint64_t now_ms);
     void PutBackOrphan(Entry& e, const Orphan& o);
+    // A held return's ball is still the one that was sent back: not slept, not shot or prepared anew (mutex_ held).
+    static bool HeldFlies(const Entry& e, const Todo& t);
     void DropGame();               // (mutex_ held)
     const Body* BodyOf(const Entry& e, const Shot& shot) const;  // (mutex_ held)
     // Where a prepare's name lies: main's own "" or our name area (written once). 0: the area is full (mutex_ held).
@@ -333,6 +347,7 @@ private:
     Counts counts_{};
     std::vector<std::string> notes_;
     std::vector<Return> returns_;  // a copy's returns for the owners
+    std::vector<Unheld> unheld_;
     std::uint64_t main_base_ = 0;
     std::uint64_t block_ = 0;
     bool allocating_ = false;

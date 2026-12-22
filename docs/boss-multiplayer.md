@@ -167,6 +167,10 @@ except the split shots below.
   - **Who is waited for:** the players in the room who are up. Down, gone or disconnected: not waited for from that
     frame; up again, they count again. A miss keeps the count, his down state clears it, a new owner goes on with it
     (component 43 `rally_done`). Alone: nothing is held.
+  - **Heroes vs Villains:** a Villain is never waited for and never a ball's target, also when the Villain's game owns
+    him. When no Hero is up there, his own AI picks.
+  - **If the game refuses to end a held ball:** it is asked again for up to 2 s; still refused, that return is not
+    counted, so the player is waited for again.
   - Not proven in game: what his AI does after a ball that ends before it reaches him.
 
 ### Volvagia (Fire Temple, adult)

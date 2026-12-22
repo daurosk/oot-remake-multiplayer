@@ -333,7 +333,12 @@ std::optional<Pick> Policy::Choose(std::uint64_t boss, const proto::Vec3& boss_a
         return pick(nearest->player, nearest_m, changed, w, close);
     };
     // fix-boss-target-t1b-0151: a close player beats the attack hold, the hitter and the hysteresis.
-    if (nearest != nullptr && nearest_m <= kCloseM && (kept == nullptr || kept_m > kCloseM)) return take_nearest(why, true);
+    // Not in the final volley for a player it does not wait for (Mood::not_close): its ball goes at `volley`.
+    const bool not_close = volley != nullptr && nearest != nullptr && nearest->player < 32 &&
+                           (mood.not_close >> nearest->player & 1u) != 0;
+    if (nearest != nullptr && !not_close && nearest_m <= kCloseM && (kept == nullptr || kept_m > kCloseM)) {
+        return take_nearest(why, true);
+    }
     if (hold && kept != nullptr) return pick(kept->player, kept_m, false, why);  // C1: within an attack
     if (volley != nullptr) {
         const bool changed = now == current_.end() || now->second != volley->player;
@@ -383,6 +388,12 @@ void FilterOurLink(std::span<Candidate> candidates) {
 void FilterGrab(std::span<Candidate> candidates, std::uint32_t runners) {
     for (Candidate& c : candidates) {
         if (c.player != 0 && (c.player >= 32 || (runners >> c.player & 1u) == 0)) c.ok = false;
+    }
+}
+
+void FilterVillains(std::span<Candidate> candidates, std::uint32_t villains) {
+    for (Candidate& c : candidates) {
+        if (c.player < 32 && (villains >> c.player & 1u) != 0) c.ok = false;
     }
 }
 

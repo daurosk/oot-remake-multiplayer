@@ -4320,6 +4320,10 @@ public:
                         if (b.name == name) shooter.Picked(b.actor);
                     }
                 }
+                // A held return the game did not let us end: its ball flies on, so it does not count.
+                for (const CoopBossShooter::Table::Unheld& u : shooter.TakeUnheld()) {
+                    if (const auto boss = name_of(u.actor); !boss.empty()) rally.NotHeld(boss, u.from);
+                }
                 // The final volley's count of a boss another game owns: kept, so a hand-over to us goes on with it.
                 for (const auto& [address, done] : sync_.RallyDoneIn()) {
                     if (const auto boss = name_of(address); CoopBossRally::HasRally(boss)) {

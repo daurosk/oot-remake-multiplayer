@@ -638,6 +638,13 @@ void Table::OnDone(const Seen& seen, std::uint64_t x0, std::uint64_t now_ms) {
     while (e.mine_at.size() > e.mine.recent.size()) {
         e.mine_at.pop_front();
     }
+    if (seen.kind == Kind::sleep) {
+        for (auto& [record, back] : e.returned) {
+            if (record.first == seen.key && (index < 0 || record.second == index)) {
+                back.slept = true;
+            }
+        }
+    }
     if (seen.kind == Kind::shoot) {
         e.shoot_seq[{seen.key, index}] = e.mine.seq;  // design-boss-rally-0151 P-A: a return names it
     }
@@ -833,6 +840,8 @@ Table::Verdict Table::ApplyReturn(std::uint64_t actor, const coop::protocol::Ral
     if (hold) {
         t.shot.kind = Kind::sleep;  // the final volley: it never reaches the boss
         t.end = true;
+        t.from = from;
+        t.since_ms = now_ms;
         ++counts_.returns_held;
     } else {
         t.wait_until = now_ms + kPickWaitMs;  // R2: the next pick first (Picked)
@@ -890,6 +899,7 @@ bool Table::OurReturn(CoopPuppet::Guest& guest, std::uint64_t ball, float link_d
                 t.shot.index = found->index;
                 t.local = found->index;
                 t.end = true;
+                t.since_ms = now_ms;
                 const bool front_in_flight = pending_ == Pending::call && pending_actor_ == actor && !e.queue.empty();
                 e.queue.insert(front_in_flight ? e.queue.begin() + 1 : e.queue.begin(), t);
                 ++counts_.returns_applied;
@@ -945,6 +955,19 @@ std::vector<Table::Return> Table::TakeReturns() {
     return std::exchange(returns_, {});
 }
 
+bool Table::HeldFlies(const Entry& e, const Todo& t) {
+    const RecordKey record{t.shot.key, t.shot.asked};
+    const auto done = e.returned.find(record);
+    const auto seq = SeqOf(e.shoot_seq, record);
+    return done != e.returned.end() && !done->second.slept && seq && *seq == done->second.seq &&
+           !e.own_open.contains(record);
+}
+
+std::vector<Table::Unheld> Table::TakeUnheld() {
+    std::lock_guard lock(mutex_);
+    return std::exchange(unheld_, {});
+}
+
 std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after_call, std::uint64_t result,
                                             std::uint64_t main_base, std::uint64_t now_ms) {
     std::lock_guard lock(mutex_);
@@ -991,9 +1014,20 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                             e.mine_at.pop_front();
                         }
                     }
-                    if (counts_.returns_held <= 4 || !took) {
+                    if (took ? counts_.returns_held <= 4 : t.wait_until == 0 || now_ms - t.since_ms >= kHeldKeepMs) {
                         Note(e.member.name + ": shots: a held return of key " + Hex(t.shot.key) + " (record " +
                              std::to_string(t.local) + ") " + (took ? "ended before the boss" : "not ended: the game refused"));
+                    }
+                    if (!took && HeldFlies(e, t)) {
+                        if (now_ms - t.since_ms < kHeldKeepMs) {
+                            Todo again = t;
+                            again.wait_until = now_ms + kHeldAgainMs;
+                            e.queue.push_back(again);
+                        } else {
+                            // The ball flies on: neither this table nor the final volley counts its return.
+                            e.returned.erase(owner_record);
+                            unheld_.push_back({pending_actor_, t.from});
+                        }
                     }
                 } else if (t.end) {
                     // design-boss-rally-0151 P-A (PA-5): the reflected ball reached its boss here: ended.
@@ -1163,6 +1197,15 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
         }
         Todo& t = e.queue.front();
         const Kind kind = t.shot.kind;
+        if (t.end && e.member.role == Role::owner) {
+            if (!HeldFlies(e, t)) {
+                e.queue.pop_front();  // slept, or its record is another ball by now: nothing left to end
+                continue;
+            }
+            if (now_ms < t.wait_until) {
+                continue;  // asked again after a refusal
+            }
+        }
         CoopPuppet::Call c;
         c.x[0] = shooter;
         if (t.put_back || t.end) {
@@ -1308,6 +1351,7 @@ void Table::Reset() {
     counts_ = {};
     notes_.clear();
     returns_.clear();
+    unheld_.clear();
 }
 
 Counts Table::GetCounts() const {

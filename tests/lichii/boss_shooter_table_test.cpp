@@ -1543,6 +1543,47 @@ TEST_CASE("boss rally: a held return ends the ball on the owner and every copy, 
     }
 }
 
+TEST_CASE("boss rally: a held return the game refuses to end is asked again, then given back") {
+    for (const bool ours : {false, true}) {
+        CAPTURE(ours);
+        Table t;
+        t.SetOn(true);
+        FakeGuest g;
+        OwnerShot(t, g);
+        MapRecord(g, kLightBall, 2, kBall);
+        const auto send_back = [&](std::uint64_t now_ms) {
+            return ours ? t.OurReturn(g, kBall, 0.0f, now_ms, true)
+                        : t.ApplyReturn(kBoss, {kLightBall, 2, 2, 1.0f}, 3, 3, now_ms, true) == Table::Verdict::applied;
+        };
+        REQUIRE(send_back(2000));
+        REQUIRE(t.Step(g, false, 0, kMain, 2001));
+        CHECK_FALSE(t.Step(g, true, 0, kMain, 2001));  // refused: not again in the same frame
+        CHECK_FALSE(send_back(2010));                  // (still counted once)
+        const auto again = t.Step(g, false, 0, kMain, 2001 + Table::kHeldAgainMs);
+        REQUIRE(again);
+        CHECK(again->function == kMain + addr::kSleep);
+        CHECK(again->x[2] == 2);
+        // Refused to the end: the ball flies on, so the count is given back and it may be returned again.
+        const std::uint64_t late = 2000 + Table::kHeldKeepMs;
+        CHECK(t.TakeUnheld().empty());
+        CHECK_FALSE(t.Step(g, true, 0, kMain, late));
+        const auto unheld = t.TakeUnheld();
+        REQUIRE(unheld.size() == 1);
+        CHECK(unheld[0].actor == kBoss);
+        CHECK(unheld[0].from == (ours ? 0 : 3));
+        CHECK_FALSE(t.Step(g, false, 0, kMain, late + 100));
+        // Returned again, refused, then his own AI ends the ball: over, the return stays counted, no later ball slept.
+        REQUIRE(send_back(late + 200));
+        REQUIRE(t.Step(g, false, 0, kMain, late + 200));
+        CHECK_FALSE(t.Step(g, true, 0, kMain, late + 200));
+        Seen seen;
+        REQUIRE_FALSE(t.OnCall(ReaderOf(g), Kind::sleep, kShooter, kLightBall, 2, false, &seen).skip);
+        t.OnDone(seen, 1, late + 210);
+        CHECK_FALSE(t.Step(g, false, 0, kMain, late + 300));
+        CHECK(t.TakeUnheld().empty());
+    }
+}
+
 TEST_CASE("boss rally P-A: a copy says its Link's return with the owner's record and seq, once") {
     Table t;
     t.SetOn(true);

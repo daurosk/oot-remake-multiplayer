@@ -855,8 +855,8 @@ compared with every other game's, under these rules (code: `compare_world` in `d
 - **Older logs.** A checkpoint with no `world` (written before this) is compared on its flags only, with the same
   output as before.
 
-Not proven in a game: the 0.2 m, 40 m and 60 frame numbers are guesses from the design, and no run has compared a real
-world yet.
+Not proven in a game: the 0.2 m, 40 m and 60 frame numbers are guesses from the design. `compare` and `desync_check`
+have been called in two-game runs, but no run has shown that these numbers report real differences and only those.
 
 ## Lag on purpose
 

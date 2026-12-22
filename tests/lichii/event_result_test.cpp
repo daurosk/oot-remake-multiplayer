@@ -493,9 +493,12 @@ TEST_CASE("event result: an output the asker writes back to 0 is not set, its fl
     s.Visit(kDeku);
     REQUIRE(s.Want(kLadder, kDeku));
     std::uint64_t now = 1000;
-    for (int f = 0; f < 300; ++f) cave.Frame(s, now += 16);  // past kTryMs
+    for (int f = 0; f < 1500; ++f) cave.Frame(s, now += 16);  // past kSetTries tries of kTryMs, kRetryGapMs apart
     CHECK_FALSE(s.Applied().contains(kLadder));
-    CHECK(Noted(s.TakeNotes(), "an output did not stay 1"));
+    const auto notes = s.TakeNotes();
+    CHECK(Noted(notes, "try 1 of 3 ended, again in 5 s"));
+    CHECK(Noted(notes, "(an output did not stay 1; output "));
+    CHECK(Noted(notes, "its flags stay held until we leave the dungeon or load"));
     // Not tried again this visit; a new visit tries again.
     const int before = cave.executes;
     s.Want(kLadder, kDeku);
@@ -515,10 +518,72 @@ TEST_CASE("event result: no asker here: nothing set, the flags stay held") {
     s.Visit(kDeku);
     REQUIRE(s.Want(kLadder, kDeku));
     std::uint64_t now = 1000;
-    for (int f = 0; f < 300; ++f) cave.Frame(s, now += 16);
+    for (int f = 0; f < 1500; ++f) cave.Frame(s, now += 16);
     CHECK_FALSE(s.Applied().contains(kLadder));
     CHECK(cave.executes == 0);
-    CHECK(Noted(s.TakeNotes(), "our asker not found"));
+    CHECK(Noted(s.TakeNotes(), "(our asker not found; output 0: 0 set-bools, read 0 after a set on 0 frames): its flags"));
+}
+
+TEST_CASE("fix-owner-deku-blocks-resync-0152: a set that missed is tried again: our asker that loads later is set") {
+    // The Deku basement block's event: our Link came near before its room was in; one miss held its flags and the
+    // block (a follow keeper) for the whole visit.
+    Cave cave;
+    cave.asker.Build(cave.g);
+    cave.present = false;
+    CoopEventResult::Setter s(cave.Finder());
+    s.Visit(kDeku);
+    REQUIRE(s.Want(kLadder, kDeku));
+    std::uint64_t now = 1000;
+    for (int f = 0; f < 250; ++f) cave.Frame(s, now += 16);  // past kTryMs: the first try ends
+    CHECK(Noted(s.TakeNotes(), "(our asker not found; output 0: 0 set-bools, read 0 after a set on 0 frames): try 1 of 3"));
+    cave.present = true;  // the room loads
+    for (int f = 0; f < 200; ++f) cave.Frame(s, now += 16);  // the gap waits: nothing set yet
+    CHECK(cave.executes == 0);
+    for (int f = 0; f < 300; ++f) cave.Frame(s, now += 16);  // the second try
+    CHECK(s.Applied().contains(kLadder));
+    const auto notes = s.TakeNotes();
+    CHECK(Noted(notes, "try 2 of 3"));
+    CHECK_FALSE(Noted(notes, "its flags stay held"));
+}
+
+TEST_CASE("fix-owner-deku-blocks-resync-0152: the title ends the visit, also back in the same scene") {
+    Cave cave;
+    cave.asker.Build(cave.g);
+    cave.sticks = false;
+    CoopEventResult::Setter s(cave.Finder());
+    s.Visit(kDeku);
+    REQUIRE(s.Want(kLadder, kDeku));
+    std::uint64_t now = 1000;
+    for (int f = 0; f < 1500; ++f) cave.Frame(s, now += 16);  // every try ends unset
+    REQUIRE_FALSE(s.Applied().contains(kLadder));
+    const int before = cave.executes;
+    s.Want(kLadder, kDeku);
+    cave.Frame(s, now += 16);
+    CHECK(cave.executes == before);  // not again this visit
+    s.Leave();  // the title; the save loads back into the Deku Tree
+    CHECK(Noted(s.TakeNotes(), "the visit in InsideTheDekuTree ends"));
+    s.Visit(kDeku);
+    CHECK(s.Want(kLadder, kDeku));
+    cave.Frame(s, now += 16);
+    CHECK(cave.executes == before + 1);
+}
+
+TEST_CASE("fix-owner-deku-blocks-resync-0152: a set under way when the title comes counts nowhere") {
+    Cave cave;
+    cave.asker.Build(cave.g);
+    cave.present = false;
+    CoopEventResult::Setter s(cave.Finder());
+    s.Visit(kDeku);
+    REQUIRE(s.Want(kLadder, kDeku));
+    std::uint64_t now = 1000;
+    cave.Frame(s, now += 16);  // begun, our asker not loaded yet
+    s.Leave();
+    cave.Frame(s, now += 16);  // it ends now
+    s.Visit(kDeku);
+    cave.present = true;
+    CHECK(s.Want(kLadder, kDeku));  // not ended in the new visit: wanted again
+    for (int f = 0; f < 20; ++f) cave.Frame(s, now += 16);
+    CHECK(s.Applied().contains(kLadder));
 }
 
 TEST_CASE("event result: our asker gone after our set (its graph took the result) counts as set") {

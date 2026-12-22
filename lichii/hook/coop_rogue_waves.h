@@ -8,7 +8,7 @@
 // - Plan(seed, w, p): the make list of wave w, a splitmix64 stream of (seed ^ w x golden): pick uniformly among the
 //   kinds whose first wave is <= w and whose cost fits what is left, until nothing fits. The list's order is the make
 //   order (made_index counts into it).
-// - LifePct / DamagePct of an enemy made in wave w, XpOf a kill.
+// - LifePct / DamagePct of an enemy made in wave w, XpOf a kill (cost x tier x LifePct, elite x 3).
 // P0 only uses the kinds (the dev command "/rogue make <N> <kind>"); P1's director uses the rest.
 #pragma once
 
@@ -105,7 +105,8 @@ struct BossRules {
     unsigned second_wave = 20;     // B2: a second boss from this boss wave on ...
     unsigned second_players = 3;   // ... with at least this many players (3-4)
     std::size_t most = 2;          // B2: never more boss entries in a wave (the server's trial_boss live cap)
-    unsigned xp = 3;               // B1: a boss kill: cost x 3
+    // build-trial-xp-strength-0152: a boss kill gives cost x 10 x LifePct(wave) / 100 (XpOf; was cost x 3).
+    unsigned xp = 10;
 };
 inline constexpr BossRules kBossRules{};
 inline constexpr unsigned kBossEvery = kBossRules.every;
@@ -127,8 +128,10 @@ struct WaveRules {
     unsigned life_most_pct = 500;        // protocol kMaxHpPct
     unsigned damage_step_pct = 5;        // DamagePct: +5 a wave
     unsigned damage_most_pct = 400;      // protocol kMaxDamagePct
-    unsigned elite_xp = 5;               // XpOf an elite: cost x 5
-    unsigned champion_xp = 3;            // a champion: cost x 3
+    // build-trial-xp-strength-0152 (owner 12-20: "harder enemies should give more xp than weaker ones"): XpOf a kill =
+    // cost x tier_xp[tier] x LifePct(wave) / 100 (rounded, at least 1) x elite_xp for an elite (bosses: BossRules::xp).
+    std::array<unsigned, 4> tier_xp{1, 2, 4, 6};  // small, medium, heavy, champion
+    unsigned elite_xp = 3;               // an elite: x 3 (was cost x 5 flat)
 };
 inline constexpr WaveRules kWaveRules{};
 
@@ -143,7 +146,7 @@ unsigned Budget(unsigned wave, unsigned players);
 
 struct Make {
     std::uint8_t kind = 0;  // index into kKinds (or a boss index, RowAt)
-    bool elite = false;     // P2 (coop_rogue_elite.h): life x 3, damage x 1.5, cost x 3 of the budget, xp cost x 5
+    bool elite = false;     // P2 (coop_rogue_elite.h): life x 3, damage x 1.5, cost x 3 of the budget, xp x 3 (XpOf)
 };
 // design-rogue-bosses B1: the host's run (trial_run flags kFlagBosses) and its arena; every game plans with the same.
 struct PlanOptions {
@@ -167,6 +170,8 @@ std::uint64_t SplitMix64(std::uint64_t& state);
 
 unsigned LifePct(unsigned wave);
 unsigned DamagePct(unsigned wave);
-unsigned XpOf(const KindRow& kind, bool elite);
+// A kill's XP: the kind's cost x its tier's times x the life of its wave (an enemy made in wave w has LifePct(w)), x 3
+// an elite. The same rule for every seat (the director's Kill counts every death, host and guests alike).
+unsigned XpOf(const KindRow& kind, bool elite, unsigned wave);
 
 }  // namespace CoopRogueWaves

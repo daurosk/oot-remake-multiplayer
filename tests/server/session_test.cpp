@@ -15066,6 +15066,7 @@ TEST_CASE("idle seats: a full public game gives the longest idle new player's se
     CHECK(h.session.player_count() == 4);                          // idle, but nobody asks for the seat
     CHECK_FALSE(new_player(h, 11, 11));                            // 3 goes (2 is idle too, for less long)
     CHECK(all_to<Refused>(h, 3).front() == Refused{RefuseReason::kicked});
+    CHECK(said(h, 3, "you were taken out: idle for 11 minutes, and the game is full"));
     CHECK(all_to<Refused>(h, 2).empty());
     CHECK(said(h, 2, "N3 was taken out: idle for 11 minutes, and the game is full"));
     CHECK(h.session.player_count() == 4);
@@ -15216,6 +15217,11 @@ TEST_CASE("mods gate (public games, design-mods-match-host-0144): a player whose
   const auto r = refused_of(h.to(2));
   REQUIRE(r);
   CHECK(r->reason == RefuseReason::mods_differ);
+  // (told which mods and what to do, in the chat, before the REFUSED)
+  CHECK(said(h, 2, "your mods differ from the host's, so this public game took you out:"));
+  CHECK(said(h, 2, "grief 1: the host does not have it on: switch it off"));
+  CHECK_FALSE(said(h, 2, "chests"));
+  CHECK(server_lines(h, 3).empty());
   CHECK(std::find(h.dropped.begin(), h.dropped.end(), ConnectionId{2}) != h.dropped.end());
   CHECK_FALSE(refused_of(h.to(3)));   // the same mods stay
   CHECK_FALSE(refused_of(h.to(1)));   // the host is never checked

@@ -507,7 +507,7 @@ TEST_CASE("steam ways: Steam first: room 20 ms, Steam 60 ms: on Steam at once, 2
   }
 }
 
-// fix-owner-online-kick-rejoin-loop-0152 (v0.15.1: "kicked and joining over and over"): a drop while on Steam rejoins
+// fix-owner-online-kick-rejoin-loop-0152: a drop while on Steam rejoins
 // over the room first, and the Steam way offered again is not moved onto (v0.15.1 rejoined over Steam, the way that
 // dropped it, with no room left to fall back to).
 TEST_CASE("steam ways: Steam first: a drop while on Steam rejoins over the room and stays off Steam") {

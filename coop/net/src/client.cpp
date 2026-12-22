@@ -206,8 +206,8 @@ std::string_view refuse_reason_text(proto::RefuseReason reason) {
       return "the host plays another randomizer seed than this game (or none, or this game plays one the host "
              "does not): only games on the host's seed join";
     case proto::RefuseReason::mods_differ:
-      return "your mods differ from the host's (a public game): your game switches them to match at the title, "
-             "then join again";
+      return "your mods differ from the host's, and a public game needs the same ones: the chat names them. Your game "
+             "switches what it can at the title (the Mods tab shows the rest); then join again";
     case proto::RefuseReason::world_not_ready:
       return "the host's game is still checking its randomizer seed: join again in a moment";
     case proto::RefuseReason::no_player_key:
@@ -1009,11 +1009,17 @@ void Client::on_connected_message(proto::Message message, std::uint8_t channel) 
     return;
   }
 
-  // The Lobby (protocol 11): the host took us out. The server closes the
-  // connection next; we stop here and do not join again by ourselves.
-  if (const auto* refused = std::get_if<proto::Refused>(&message);
-      refused && (refused->reason == proto::RefuseReason::kicked ||
-                  refused->reason == proto::RefuseReason::banned)) {
+  // The server took us out: kicked or banned (the Lobby, protocol 11), or a public game's mods gate (mods_differ).
+  // It closes the connection next; we stop here and do not join again by ourselves, whatever the reason: a server
+  // sends REFUSED only right before it closes. fix-owner-online-kick-rejoin-loop-0152: only kicked and banned counted
+  // here, so a player closed for its mods saw a lost connection, rejoined, was let in and closed again 20 s later,
+  // over and over, and was never told why.
+  if (const auto* refused = std::get_if<proto::Refused>(&message)) {
+    if (config_.log) {
+      config_.log("coop: net: the server took this game out of the session (REFUSED " +
+                  std::to_string(static_cast<unsigned>(refused->reason)) + ": " +
+                  std::string(refuse_reason_text(refused->reason)) + "): no rejoin by itself");
+    }
     if (peer_ != nullptr) {
       enet_peer_disconnect_now(peer_, 0);
       peer_ = nullptr;
@@ -1025,13 +1031,13 @@ void Client::on_connected_message(proto::Message message, std::uint8_t channel) 
     Event event;
     event.kind = EventKind::refused;
     event.refuse_reason = refused->reason;
+    event.taken_out = true;
     event.same_network_key = used_same_network_key_;
     push(std::move(event));
     return;
   }
 
   if (std::holds_alternative<proto::Welcome>(message) ||
-      std::holds_alternative<proto::Refused>(message) ||
       std::holds_alternative<proto::JoinChallenge>(message)) {
     ++rejected_;  // the handshake is over
     return;

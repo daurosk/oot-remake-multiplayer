@@ -355,6 +355,9 @@ struct Event {
   // refused: during an automatic reconnect (this client was welcomed before),
   // not on the join the player started.
   bool reconnecting = false;
+  // refused: the server took this game out of a session it was in (REFUSED after WELCOME: kicked, banned, its mods
+  // differ in a public game), not a join turned away.
+  bool taken_out = false;
   // refused: this client answered with the same-network key
   // (protocol::kSameNetworkPassword: a host on this network, no password
   // typed), so a wrong password means that host asks for its password on its
@@ -726,11 +729,11 @@ class Client {
   std::uint32_t first_host_ = 0;
   std::uint16_t first_port_ = 0;
   bool steam_attempt_ = false;
-  // fix-owner-online-kick-rejoin-loop-0152 (v0.15.1 online "kicked and joining over and over"): a welcomed connection
-  // of this session ended while it was on its Steam way. From then on every rejoin goes over the first way first, and
-  // a Steam way the server offers is not moved onto again: v0.15.1 rejoined over the Steam way the drop happened on,
-  // and a connection made over it had that way as its "first", with no room to fall back to, so a Steam way that
-  // carried a join but not the game dropped it again and again (left/joined in every game).
+  // fix-owner-online-kick-rejoin-loop-0152: a welcomed connection of this session ended while it was on its Steam way.
+  // From then on every rejoin goes over the first way first, and a Steam way the server offers is not moved onto again:
+  // v0.15.1 rejoined over the Steam way the drop happened on, and a connection made over it had that way as its
+  // "first", with no room to fall back to, so a Steam way that carries a join but not the game could drop it again and
+  // again. (A possible loop, from the code: the one in the players' logs is REFUSED mods_differ, on_connected_message.)
   bool steam_way_failed_ = false;
   void on_steam_path(const protocol::SteamPath& path);
   void service_path_pair(std::uint64_t now);

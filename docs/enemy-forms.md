@@ -343,6 +343,12 @@ instead, so off sand the form could not move. The Peahat has attack bodies (head
 where every kind so far has EnemyAttack. It could join with a pack rule that takes that layer, for the form, its Foe and
 its Villain, once it is known what it does in the air when the stick is let go.
 
+No Flare Dancer (design-forms-missing-kinds-0152 phase 6, read from the game's files and code, not seen in a game). It is
+two actors: a small core and the fire body it rides. The core alone can run and jump but has nothing that hurts. The fire
+body has all the attacks, and it runs in a circle round the place where the core got on: the game reads the place the core
+asks for only once, to choose a first radius. The stick could not steer it. The Flare Dancer stays the one enemy of the
+Trial, bosses aside, that a player cannot turn into.
+
 ### The jump button and the status effects (owner 12-09, fix-owner8-form-attacks)
 
 Owner: "All jumps/ jump attacks should be mapped to the jump button. jump takes priority if a form has both. just set

@@ -869,10 +869,12 @@ class CheckFormTest(unittest.TestCase):
                     enemy_forms.check_form(pack, enemy, actor, gai, build.flatten_actor_param, build.ref_to_member)
         # design-forms-missing-kinds-0152 phase 5: why neither the Leevers nor the Peahat are rows. The Leevers hurt by an
         # entity attack, but their Run asks for sand; the Peahat hurts by bodies on layer AttackAll, by no entity attack.
+        common = read(os.path.join(romfs, *enemy_forms.FORM_SENSOR_HIT_PACK.split("/")))
+
         def hit_and_layers(enemy):
             pack = read(os.path.join(romfs, "Pack", "Actor", enemy + ".pack.zs"))
             comps = dict(build.flatten_actor_param(pack, enemy))
-            merged = lambda ref: enemy_forms._merged(build.ref_to_member(ref), build.ref_to_member, pack)
+            merged = lambda ref: enemy_forms._merged(build.ref_to_member(ref), build.ref_to_member, pack, common)
             sensors = merged(merged(comps["PhysicsRef"])["ControllerSetPath"])["RigidBodySensorNamePathAry"]
             layers = {e["Name"]: merged(e["FilePath"]).get("LayerSensor") for e in sensors}
             return pack, merged(comps["SensorHitRef"]).get("IsUseAlwaysEntityAt"), layers
@@ -891,6 +893,24 @@ class CheckFormTest(unittest.TestCase):
             with self.assertRaisesRegex(enemy_forms.FormError, "no EnemyAttack sensor"):
                 enemy_forms.check_form(pack, "Enemy_Peahat", "CoopForm_Peahat", gai, build.flatten_actor_param,
                                        build.ref_to_member)
+        # design-forms-missing-kinds-0152 phase 6: why the Flare Dancer is no row. Its core has nothing that hurts; its fire
+        # body does, but has no action root and runs round a centre by its own AI.
+        flare = "Enemy_MiddleBoss_FlareDancer"
+        pack, entity_at, layers = hit_and_layers(flare)
+        self.assertIsNot(entity_at, True)
+        self.assertFalse({"EnemyAttack", "AttackAll"} & set(layers.values()))
+        with mock.patch.dict(enemy_forms.MOVES,
+                             {"CoopForm_MiddleBoss_FlareDancer": (("Run", 4, False), ("Jump", 13, False))}):
+            with self.assertRaisesRegex(enemy_forms.FormError, "no EnemyAttack sensor"):
+                enemy_forms.check_form(pack, flare, "CoopForm_MiddleBoss_FlareDancer", gai, build.flatten_actor_param,
+                                       build.ref_to_member)
+        fire, entity_at, layers = hit_and_layers(flare + "_FireBody")
+        self.assertIs(entity_at, True)
+        self.assertIn("EnemyAttack", layers.values())
+        self.assertNotIn("BSARef", dict(build.flatten_actor_param(fire, flare + "_FireBody")))
+        self.assertIn(b"MoveCenterPos", fire["AI/" + flare + "_FireBody.root.ainb"])
+        self.assertTrue(any(b"QueryFlareDancerFireBodyCalcCircleMoveDir" in data for member, data in fire.items()
+                            if member.endswith(".ainb")))
         guay = enemy_forms.MOVES["CoopForm_Guay"] + (("Disappear", 96, False),)
         with mock.patch.dict(enemy_forms.MOVES, {"CoopForm_Guay": guay}):
             with self.assertRaisesRegex(enemy_forms.FormError, "move ends the actor: Disappear"):

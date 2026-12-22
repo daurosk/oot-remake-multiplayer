@@ -1924,6 +1924,9 @@ TEST_CASE("boss-die-0116: the stall check judges only fight moves: never a death
     CHECK(StallJudged("Cry", 24));
     // The sleep a boss waits in for its intro: never a held move (Gohma re-chosen twice before anyone came in).
     CHECK_FALSE(StallJudged("Sleep", 21));
+    // fix-crash-barinade-tentacle-unbind-0152: Barinade's look, held in her attack with nobody hitting her: no stall
+    CHECK_FALSE(StallJudged("Body_All_Material_Anime", 15, true));
+    CHECK_FALSE(StallJudged("Body_All_Material_Anime", 15));
 }
 
 TEST_CASE("boss-die-0116: every boss and part held in its death or a cut never chooses again, a live stuck move does") {

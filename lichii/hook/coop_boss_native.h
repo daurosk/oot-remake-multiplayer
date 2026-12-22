@@ -359,6 +359,7 @@ bool PlainDeath(std::optional<std::int32_t> life, bool owner_dead);
 // fix-boss-stall-waits-0143: `own_attack` is Boss::own_attack, the Attack or Interrupt attribute of its current action
 // verbs in this frame (addr::IsAttack: a reaction running now stays judged as before), not the carried sequence (Boss::attacking stays on after a reaction until its next attack: a Bongo Bongo
 // hand stunned in 'DamageLp', verb 13, or his body in 'Attack', verb 40, read as attacking for the whole wait).
+// fix-crash-barinade-tentacle-unbind-0152: nor Barinade's 'Body_All_Material_Anime', her look and no move.
 bool StallJudged(std::string_view animation, std::optional<std::int32_t> life,
                  std::optional<bool> own_attack = std::nullopt);
 // design-boss-owner-model-0144 P1c idle watch (Table::StillWatch, out of a take-over's window): it judges a fight move

@@ -1722,6 +1722,17 @@ class Kit(unittest.TestCase):
         self.assertIsNone(pr.crashed_run(c, "longshot_log.txt", [log]))   # (another run's log by its name, or a quoted id: no)
         self.assertIsNone(pr.crashed_run("", "longshot_log.txt", [log]))
 
+    def test_crashed_run_of_a_huge_log(self):
+        # review-fix-devlost-no-log-context-0152: only a huge run's first and last lines are kept; a log that is gone is passed over
+        log = self.log("longshot_log.txt", "a1" * 16, [f"[hos host] line {i}" for i in range(300)])
+        for k, v in (("RUN_HEAD", 10), ("RUN_TAIL", 100)):
+            self.addCleanup(setattr, pr, k, getattr(pr, k))
+            setattr(pr, k, v)
+        got = [l for l in pr.crashed_run("a1" * 16, "", [str(log) + ".gone", log])]
+        self.assertEqual(len(got), 110)
+        self.assertIn("a1" * 16, got[0])
+        self.assertIn("line 299", [l for l in got if l][-1])
+
     def test_devlost_record_without_its_log(self):
         # fix-devlost-no-log-context-0152: no log of the run: the record says so, the kernel's lines and the cards still go
         pr.set_choice(self.kit, True)

@@ -1162,37 +1162,36 @@ def kernel_gpu_lines(path, reader=None):
 _RUN_ID_LINE = re.compile(r"^\s*(?:\[[^\]]*\]\s*)*run_id:\s*([0-9a-f]{16,})\s*$")
 
 
+RUN_HEAD, RUN_TAIL = 5000, 100000   # (of a huge run only its first and last lines are kept)
+
+
 def crashed_run(run_id, logname, logs):
     """The crashed run's lines, from the log that holds its 'run_id:' line, up to the next run's; None when no log does. A
     record without a run_id: the log it names, only when that log has no id either (never another run's lines)."""
     for log in logs:
-        got, ids, first = [], 0, True
+        if not run_id and (not logname or Path(log).name != logname):
+            continue
+        head, tail = [], collections.deque(maxlen=RUN_TAIL)
+        ids, found, on = 0, False, True   # (the lines above the log's first id are that run's)
         try:
             with open(log, encoding="utf-8", errors="replace") as f:
-                on = not run_id and bool(logname) and Path(log).name == logname
-                if not run_id and not on:
-                    continue
-                before = []   # (the lines above the file's first id are that run's)
                 for l in f:
                     l = l.rstrip("\r\n")
                     m = _RUN_ID_LINE.match(l) if "run_id:" in l else None
                     if m:
                         ids += 1
-                        if not run_id or (on and m.group(1) != run_id):
+                        if not run_id or (found and m.group(1) != run_id):
                             break
-                        if m.group(1) == run_id and not on:
-                            on = True
-                            got = before if first else []
-                        first = False
-                        before = []
+                        on = found = m.group(1) == run_id
+                        if not on:
+                            head.clear()
+                            tail.clear()
                     if on:
-                        got.append(l)
-                    elif first:
-                        before.append(l)
+                        (head if len(head) < RUN_HEAD else tail).append(l)
         except OSError:
             continue
-        if on and (run_id or not ids):
-            return got
+        if found or (not run_id and not ids):
+            return head + list(tail)
     return None
 
 
@@ -1667,6 +1666,7 @@ def add_report(kit, version="", logs=None, game_dirs=None, user="", pc="", wait=
                 files["problem-report.txt"] += block
         except Exception:
             pass
+        cards = None
         for n, c in enumerate(crashes, 1):
             name = re.sub(r"-\d+-\d+(?=\.txt$)", "", c.name)
             text = name + "\r\n" + crash_text(c, mask, user, pc, names)
@@ -1684,7 +1684,7 @@ def add_report(kit, version="", logs=None, game_dirs=None, user="", pc="", wait=
             if devlost_record(c) is not None:   # (tooling-devlost-context-0141: what the game was doing, and which GPU and driver)
                 if not tail:
                     text += f"The crashed run's log was not found (looked in {len(run_logs)} log file(s)): no log lines.\r\n"
-                cards = cards_read()
+                cards = cards_read() if cards is None else cards   # (once a zip)
                 for title, group in ((f"This PC's graphics cards: {len(cards)}", cards), (f"The log's last {len(tail)} line(s) up to the 'device lost' line:", tail), (f"The log's GPU / driver lines: {len(gpu)}", gpu)):
                     if not tail and title.startswith("The log's "):
                         continue

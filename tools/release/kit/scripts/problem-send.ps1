@@ -301,7 +301,7 @@ $script:StuckCoopSkip = 'native tags: no markers|memory: screen heap|memory: pro
 function Get-ProblemStuckLines([string[]]$Logs) {
     foreach ($log in @($Logs | Sort-Object { (Get-Item -LiteralPath $_ -ErrorAction SilentlyContinue).LastWriteTime } -Descending)) {
         $lines = @()
-        try { $lines = @(Get-Content -LiteralPath $log -ErrorAction Stop) } catch { continue }
+        try { $lines = @(Get-Content -LiteralPath $log -Encoding UTF8 -ErrorAction Stop) } catch { continue }   # (UTF-8: a name with an accent is masked)
         $stuck = -1
         for ($i = $lines.Count - 1; $i -ge 0; $i--) { if ($lines[$i] -match 'coop: stuck load: a scene load') { $stuck = $i; break } }
         if ($stuck -lt 0) { continue }
@@ -390,26 +390,36 @@ function Get-ProblemRecordWhen([string]$Record) {
 # menu's Restart now, a mod change) goes on in the same squadala-run.log, so the run's id can be thousands of lines in; only
 # that run's lines are returned, up to the next run's id. A record without a run_id: the log it names, only when that log
 # has no id either (the name longshot_log.txt goes to the next run at every start: never another run's lines).
+# Read a line at a time as UTF-8 (as Get-ProblemLogNames reads the names masked in these lines), and of a huge run only its
+# first $ProblemRunHead and last $ProblemRunTail lines are kept.
 $script:ProblemRunIdLine = '^\s*(?:\[[^\]]*\]\s*)*run_id:\s*([0-9a-f]{16,})\s*$'
+$script:ProblemRunHead = 5000
+$script:ProblemRunTail = 100000
 function Get-ProblemCrashedRun([string]$RunId, [string]$LogName, [string[]]$Logs) {
     foreach ($log in @($Logs | Where-Object { $_ })) {
+        if (-not $RunId -and (-not $LogName -or (Split-Path -Leaf $log) -ne $LogName)) { continue }
+        $head = New-Object 'System.Collections.Generic.List[string]'
+        $tail = New-Object 'System.Collections.Generic.Queue[string]'
+        $headMax = $script:ProblemRunHead; $tailMax = $script:ProblemRunTail
+        $ids = 0; $found = $false; $on = $true   # (the lines above the log's first id are that run's)
         try {
-            $ids = @(Select-String -LiteralPath $log -Pattern $script:ProblemRunIdLine -ErrorAction Stop |
-                ForEach-Object { [pscustomobject]@{ Id = $_.Matches[0].Groups[1].Value; At = $_.LineNumber - 1 } })
-            if (-not $RunId) {
-                if ($LogName -and -not $ids.Count -and (Split-Path -Leaf $log) -eq $LogName) { return @{ Log = $log; Lines = @(Get-Content -LiteralPath $log -ErrorAction Stop) } }
-                continue
-            }
-            $from = -1; $next = -1
-            for ($i = 0; $i -lt $ids.Count; $i++) {
-                if ($ids[$i].Id -eq $RunId) { if ($from -lt 0) { $from = if ($i) { $ids[$i].At } else { 0 } } }
-                elseif ($from -ge 0) { $next = $ids[$i].At; break }
-            }
-            if ($from -lt 0) { continue }
-            $lines = @(Get-Content -LiteralPath $log -ErrorAction Stop)
-            $to = if ($next -ge 0) { $next } else { $lines.Count }
-            return @{ Log = $log; Lines = @($lines | Select-Object -Skip $from -First ($to - $from)) }
+            $reader = New-Object System.IO.StreamReader((Open-ProblemLog $log), (New-Object System.Text.UTF8Encoding $false), $true)
+            try {
+                while ($null -ne ($line = $reader.ReadLine())) {
+                    if ($line.Contains('run_id:') -and $line -match $script:ProblemRunIdLine) {
+                        $ids++
+                        if (-not $RunId) { break }
+                        if ($Matches[1] -eq $RunId) { $found = $true; $on = $true }
+                        elseif ($found) { break }
+                        else { $on = $false; $head.Clear(); $tail.Clear() }
+                    }
+                    if (-not $on) { continue }
+                    if ($head.Count -lt $headMax) { $head.Add($line) }
+                    else { $tail.Enqueue($line); if ($tail.Count -gt $tailMax) { [void]$tail.Dequeue() } }
+                }
+            } finally { $reader.Dispose() }
         } catch { continue }
+        if ($found -or (-not $RunId -and -not $ids)) { $head.AddRange($tail); return @{ Log = $log; Lines = $head.ToArray() } }
     }
     $null
 }
@@ -655,6 +665,7 @@ function New-ProblemSendZip([string]$ReportZip, [System.IO.FileInfo[]]$Crashes, 
             }
         } catch { }
         $n = 0
+        $cards = $null
         foreach ($c in @($Crashes)) {
             $n++
             $text = "$($c.Name -replace '-\d+-\d+(?=\.txt$)', '')`r`n" + (Get-ProblemCrashText $c.FullName $mask $UserName $PcName $Names)
@@ -677,7 +688,7 @@ function New-ProblemSendZip([string]$ReportZip, [System.IO.FileInfo[]]$Crashes, 
             $dl = Get-ProblemDevLostLines $c.FullName $RunLogs   # (tooling-devlost-context-0141)
             if ($dl.DevLost) {
                 if (-not @($dl.Tail).Count) { $text += "The crashed run's log was not found (looked in $(@($RunLogs).Count) log file(s)): no log lines.`r`n" }
-                $cards = @(Get-ProblemCards)
+                if ($null -eq $cards) { $cards = @(Get-ProblemCards) }   # (asked once a zip: a slow answer is waited for once)
                 foreach ($grp in @(@("This PC's graphics cards: $($cards.Count)", $cards), @("The log's last $(@($dl.Tail).Count) line(s) up to the 'device lost' line:", $dl.Tail), @("The log's GPU / driver lines: $(@($dl.Gpu).Count)", $dl.Gpu),
                                    @("Windows display events (4101, nvlddmkm) in the $($script:DevLostEventMinutes) minutes before it: $(@($dl.Events).Count)", $dl.Events))) {
                     if (-not @($dl.Tail).Count -and $grp[0] -like "The log's *") { continue }

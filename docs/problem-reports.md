@@ -239,7 +239,7 @@ masked as the rest with its hex and PCI addresses as `<addr>`, under `The kernel
 read (a user outside the systemd-journal group), `kernel log: not readable (journalctl/dmesg)`. The run's log is the one
 with the record's own `run_id:` line, looked for in every log there is (0.15.2: also a game still running, Longshot 4's
 own rotated logs, and a game started again in the same log, of which only that run's lines go); another run's lines are
-never sent in its place. When no log has it, the record says `The crashed run's log was not found (looked in n log
+never sent in its place (of a huge run only its first 5000 and last 100000 lines are looked at). When no log has it, the record says `The crashed run's log was not found (looked in n log
 file(s))` and the display events or kernel lines still go. Each such record also holds this PC's graphics cards (0.15.2,
 at most 4: name and driver version only). Longshot's own
 device-lost report is written whole (0.15.0, patch v4 0080: the log quiet stops at its first line) and names the present

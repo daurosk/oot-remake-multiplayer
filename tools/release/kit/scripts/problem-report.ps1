@@ -267,7 +267,8 @@ function Get-ProblemLogNames([string[]]$Logs, [System.Collections.Generic.HashSe
             $stream = Open-ProblemLog $log
             try {
                 $reader = New-Object System.IO.StreamReader($stream, (New-Object System.Text.UTF8Encoding $false), $true)
-                try { while ($null -ne ($line = $reader.ReadLine())) { Add-ProblemNames $line $Names } }
+                # (Add-ProblemNames' own test here first: a call for every line of a big log took minutes)
+                try { while ($null -ne ($line = $reader.ReadLine())) { if ($line.Contains('player ') -or $line.Contains("name '") -or $line.Contains('join_lan: joining ')) { Add-ProblemNames $line $Names } } }
                 finally { $reader.Dispose() }
             } finally { $stream.Dispose() }
         } catch { }

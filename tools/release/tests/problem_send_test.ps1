@@ -499,7 +499,22 @@ Check ($nZip -and (Test-ProblemSendZip $nZip 'Testuser' 'TESTPC-01') -eq '') 'no
     $few = @(Get-ProblemLogs $kit -Running $true); $all = @(Get-ProblemLogs $kit -All -Running $true)
     Check ($few -notcontains $shLog -and $few -notcontains $other -and $all -contains $shLog -and $all -contains $other) 'no log: a crashed run is looked for in the running game''s and the game folder''s logs too'
 }
-Remove-Item -LiteralPath $shLog, $other
+# review-fix-devlost-no-log-context-0152: a name with an accent, joined long before the tail, is masked in it (the log is UTF-8)
+$zoe = 'Zo' + [char]0xE9 + 'Link'
+$rz = 'e5' * 16
+$zLog = New-Log 'squadala-run.log' $rz (@("[hos Main] coop: player 2 joined: $zoe") + @(1..80 | ForEach-Object { "[hos Main] line $_" }) + @("[hos Main] coop: waiting for $zoe now", '[hos host] error: VK_ERROR_DEVICE_LOST'))
+[System.IO.File]::WriteAllText((Join-Path $pend 'crash-20261212T122000Z.txt'), "when: 2026-12-12T12:20:00Z`r`nreason: device lost`r`nrun_id: $rz`r`nlog: longshot_log.txt`r`n")
+$zZip = Add-ProblemSendReport $kit 'kit: x' @($zLog) @($game) 'Testuser' 'TESTPC-01'
+$zf = if ($zZip) { Read-ZipText $zZip } else { @{} }
+$z1 = "$(@($zf.Keys | Where-Object { $_ -like 'crash-record-*' } | ForEach-Object { $zf[$_] }) -join "`n")"
+Check ($z1 -match 'coop: waiting for <name> now' -and $z1 -notmatch 'Link now') 'no log: a player name with an accent is masked in the run''s lines'
+$long = New-Log 'longshot_log.7.txt' $rz (@('[hos host] vulkan: GPU: Long Card') + @(1..300 | ForEach-Object { "[hos Main] line $_" }) + @('[hos host] error: VK_ERROR_DEVICE_LOST'))
+$h0, $t0max = $script:ProblemRunHead, $script:ProblemRunTail
+$script:ProblemRunHead = 10; $script:ProblemRunTail = 100
+$lr = Get-ProblemCrashedRun $rz '' @((Join-Path $game 'gone.txt'), $long)
+$script:ProblemRunHead, $script:ProblemRunTail = $h0, $t0max
+Check (@($lr.Lines).Count -eq 110 -and $lr.Lines[1] -match 'Long Card' -and $lr.Lines[-1] -match 'DEVICE_LOST') 'no log: of a huge run only its first and last lines are kept, a log that is gone is passed over'
+Remove-Item -LiteralPath $shLog, $other, $long -ErrorAction SilentlyContinue
 
 # tooling-devlost-send-0141: an unclean-*.txt record with 'log_tail_device_lost: yes' is sent like a crash record (once); any other is not
 [System.IO.File]::WriteAllText((Join-Path $pend 'unclean-20261122T120000Z.txt'), "reason: ended without a clean exit`r`nrun_id: 66666666666666666666666666666666`r`nlog_tail_device_lost: yes`r`n")

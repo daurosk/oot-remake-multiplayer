@@ -2334,5 +2334,13 @@ class CutsceneTheirsLine(unittest.TestCase):
         self.assertTrue(pr.is_problem(said + ", which player 2 started here earlier: theirs, not sent"))
 
 
+class SteamLobbyRefusedLine(unittest.TestCase):
+    def test_refused_lobby_is_context_other_steam_failures_count(self):
+        why = "Steam did not let this game into that lobby (a wrong code, the host left, or not friends)"
+        for said in ("[hos host] coop: host: Steam: ", "[hos sead::MainThread] coop: multiplayer tab: Steam: "):
+            self.assertEqual(pr.line_kind(said + why), "context")
+            self.assertEqual(pr.line_kind(said + "Steam could not make a lobby"), "problem")
+
+
 if __name__ == "__main__":
     unittest.main()

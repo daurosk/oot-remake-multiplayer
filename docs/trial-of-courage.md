@@ -47,6 +47,9 @@ in a game from start to end. A report with your log helps (Report a problem).
   picks of the party's newest 5 levels.
 - When the host's game closes and the session names a new host, that player's game carries the run on: same wave,
   same clock.
+- When the host is gone and nobody carries the run on (after 10 seconds without the host), or your own connection is
+  lost, the run ends with its result. 20 seconds later, or at once with **Back**, you are back in your story file.
+- **Start hosting** cannot be picked during a run.
 - Records count the most players the run had: a run of 4 that ends with 1 is a 4-player record.
 - Split-screen seats count as players in the arena with their PC.
 - Solo: nothing here changes a solo run.

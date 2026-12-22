@@ -17,6 +17,7 @@
 #include "coop/protocol/difficulty.hpp"
 #include "coop_i18n.h"
 #include "coop_list_pages.h"
+#include "coop_rogue_run.h"
 #include "coop_steam_link.h"
 
 namespace CoopPauseMenu {
@@ -808,6 +809,12 @@ void Menu::TrialLines(std::vector<Line>& out) const {
         out.push_back({res, Act::kTrialInfo, {}});
         if (t.record) out.push_back({Note("A new record!"), Act::kTrialInfo, {}});
     }
+    // design-trial-midrun-players-0152 P3: the run's owner is gone: our own result, then home; with or without a session
+    if (session_.trial.state == 5 && !t.orphan.empty()) {
+        out.push_back({Note(t.orphan), Act::kNone, {}});
+        out.push_back({Action("Back", ""), Act::kTrialLeave, "Back to the story file you were playing, as it was saved."});
+        return;
+    }
     // rca-trial-stale-run-rejoin-0144: whoever is in a run has a row home. A guest that owns its run (back in the
     // session after a lost server or link, another player hosting) keeps End run (Back at the result), never Again or
     // Start run; the guest's page is for the host's run only.
@@ -1330,8 +1337,10 @@ std::vector<Menu::Line> Menu::Lines() const {
             YourGameLines(out, true);
         } else {
             const GameKind kind = NextKind();
-            out.push_back({Action("Start hosting", "Start", session_.by_launcher || guest), Act::kStartHost,
-                           kind == kKindPublic ? "Starts a public game on this PC: it shows in Public games, and anyone can join without a password."
+            // (design-trial-midrun-players-0152 P3: not in a run, solo or a session's result: the run's saves are its own)
+            out.push_back({Action("Start hosting", "Start", session_.by_launcher || guest || TrialOn()), Act::kStartHost,
+                           TrialOn() ? CoopRogue::kNotInRunLine
+                           : kind == kKindPublic ? "Starts a public game on this PC: it shows in Public games, and anyone can join without a password."
                            : kind == kKindSteam ? "Starts a game on this PC that only your Steam friends see and join."
                                                 : "Starts a game on this PC and makes a code for your friends."});
             out.push_back({Choice("Who can join", kind == kKindSteam    ? "Steam friends only"
@@ -2080,8 +2089,9 @@ void Menu::TitleHostLines(std::vector<Line>& out, bool host, bool guest) const {
                        "Get Heroes vs Villains ready: sides, rules, then Start once everyone is in."});
         // fix-host-page-trial-row-0144: the other game mode beside it (owner 12-20); Back comes here (trial_from_)
         if (session_.trial.shown) out.push_back(TrialRow());
-        out.push_back({Action("Start hosting", "", guest), Act::kStartHost,
+        out.push_back({Action("Start hosting", "", guest || TrialOn()), Act::kStartHost,
                        guest ? "You are in a friend's game: leave it first (Join a game)."
+                       : TrialOn() ? CoopRogue::kNotInRunLine
                              : "Starts your game on this PC. They play on your save."});
         return;
     }
@@ -3009,6 +3019,7 @@ void Menu::Decide(Act act) {
         Go(Page::kHost, !InSession() && !session_.by_launcher ? Act::kStartHost : Act::kNone);
         break;
     case Act::kStartHost:
+        if (TrialOn()) break;   // (design-trial-midrun-players-0152 P3: the row says why)
         if (NextKind() == kKindPublic && options_.relay_room.empty()) {   // (as kGameKind: a ready name)
             options_.relay_room = CoopTitleMenu::Options::RandomRoomName(static_cast<std::uint64_t>(
                 std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -3182,7 +3193,7 @@ void Menu::Decide(Act act) {
         }
         break;
     case Act::kTrialLeave:   // (design-trial-guest-page-0145 P2: a guest, a run on and not on its way back already)
-        if (Guest() && TrialOn() && session_.trial.state != 6 && !session_.trial.trip_busy) {
+        if ((Guest() || !session_.trial.orphan.empty()) && TrialOn() && session_.trial.state != 6 && !session_.trial.trip_busy) {
             request_ = Request{Request::Kind::kTrialLeave, {}};
         }
         break;

@@ -69,6 +69,9 @@ struct MenuTrial {
     int host_wave = 0;
     bool trip_busy = false;
     bool never_in = false;   // design-trial-midrun-players-0152 P2: ... and we were never in it (Join run, not Rejoin run)
+    // design-trial-midrun-players-0152 P3: at the result, the run's owner gone: why ("" otherwise). Nobody chooses Again
+    // or Back: our game goes home by itself, Back at once (also with no session any more).
+    std::string orphan;
 };
 MenuTrial MenuState();
 // coop-options.ini's trial_arena (the menu's Options, read each time the tab shows): the arena the next Start uses.

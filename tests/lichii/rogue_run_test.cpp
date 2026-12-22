@@ -603,6 +603,58 @@ TEST_CASE("rca-guest-home-10s-0144: a guest on its way home has no host to lose,
     CHECK_FALSE(g.HostLost(1000 + 3 * CoopRogue::kNoHostMs));
 }
 
+TEST_CASE("design-trial-midrun-players-0152 P3: a mirror whose owner is gone shows its result, then goes home") {
+    using RS = CoopRogue::RunState;
+    CoopRogue::RunInfo host;
+    host.run_id = 5;
+    host.wave = 6;
+    host.elapsed_ms = 100000;
+    for (const auto st : {RS::countdown, RS::waves, RS::over, RS::result}) {
+        host.state = st;
+        CoopRogue::Run g;
+        g.Mirror(host, 1000, 501000);   // (the run's clock and the wall apart)
+        CHECK_FALSE(g.Orphaned());
+        REQUIRE(g.Orphan(2000, 511000));
+        CHECK(g.Orphaned());
+        CHECK(g.State() == RS::result);
+        CHECK(g.Now(9000).run_id == 5);
+        CHECK(g.Now(9000).wave == 6);
+        CHECK(g.Now(9000).elapsed_ms == (st == RS::waves ? 101000u : 100000u));   // (the clock stops)
+        // nothing of the session moves it, nothing goes out
+        CHECK_FALSE(g.Orphan(3000, 512000));
+        CHECK_FALSE(g.HostLost(900000));
+        CHECK_FALSE(g.HostCancelled(true));
+        CHECK_FALSE(g.TakeOver(3000));
+        CHECK_FALSE(g.SendDue(900000));
+        CHECK_FALSE(g.OrphanDone(511000 + CoopRogue::kOrphanResultMs - 1));
+        CHECK(g.OrphanDone(511000 + CoopRogue::kOrphanResultMs));
+        g.Drop(20000);
+        CHECK(g.State() == RS::leaving);
+        CHECK_FALSE(g.Orphaned());
+        CHECK_FALSE(g.OrphanDone(900000));
+        CHECK_FALSE(g.SendDue(900000));
+        CHECK(g.Home());
+        CHECK(g.Idle());
+    }
+    // nothing to show yet, or home already: Drop's way
+    for (const auto st : {RS::gather, RS::leaving}) {
+        host.state = st;
+        CoopRogue::Run g;
+        g.Mirror(host, 1000);
+        CHECK_FALSE(g.Orphan(2000, 2000));
+        CHECK(g.State() == st);
+    }
+    // a new host's game that carries the run on is no orphan
+    host.state = RS::waves;
+    CoopRogue::Run g;
+    g.Mirror(host, 1000);
+    REQUIRE(g.TakeOver(2000));
+    CHECK_FALSE(g.Orphan(3000, 3000));
+    CHECK(g.State() == RS::waves);
+    CoopRogue::Run idle;
+    CHECK_FALSE(idle.Orphan(1, 1));
+}
+
 // design-trial-guest-page-0145 P2: one gate for End run (owner) and Leave run (guest), every (owner, state, step).
 TEST_CASE("rogue run: LeaveGate for End run and Leave run, every owner, state and trip step") {
     using RS = CoopRogue::RunState;

@@ -275,6 +275,7 @@ struct Session {
         int host_wave = 0;
         bool trip_busy = false;
         bool never_in = false;   // design-trial-midrun-players-0152 P2: that run was on when we came (Join run)
+        std::string orphan;      // ... P3, at the result: the run's owner is gone, the line that says so ("": it is not)
         bool operator==(const Trial&) const = default;
     };
     Trial trial;

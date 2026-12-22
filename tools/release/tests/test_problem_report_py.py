@@ -1500,6 +1500,46 @@ class Kit(unittest.TestCase):
         self.assertFalse(pr.is_problem("[hos host] coop: bosses: Enemy_DungeonBoss_Dodongo: aim slot 1: owner (9.2, 73.4, -77.6), ours before (0.0, 0.0, 0.0): ours: no place: not written (it aims as its own)"))
         self.assertTrue(pr.is_problem("[hos host] coop: bosses: Enemy_DungeonBoss_Dodongo: aim slot 1: owner (9.2, 73.4, -77.6), ours before (0.0, 0.0, 0.0): ours: write failed: not written (it aims as its own)"))
 
+    def test_filter43_routine_lines_0152(self):
+        for line in (
+            "[hos host] coop: hv preflight: Saria no ready fail",
+            "[hos host] coop: copy ctx: named 0x1a2b3c (Enemy_X, P2) wrote set(w3) hash 0x1234abcd at main+0x7ae3c4 (seen, not refused)",
+            "[hos host] coop: puppet: P2 CoopPuppet_Adult_Red: carried: its player's AS variables (row 307) are not written while carried, as its bones are not (its AS shows its player's command alone, as a Link copy's)",
+            "[hos host] coop: boss aim guess: Barinade's beam aims at her own Target slot 0 (refused: none seen)",
+            "[hos host] coop: objects: look guess: Enemy_X torch expected off: no line refused it",
+            "[hos host] coop: enemy form: form root guess: a root-only move no AI asks plays when asked; overturned by it refused",
+            "[hos host] coop: navi: our Npc_Navi is not on the actor list, sending NAVI_SAMPLE (not sent)",
+            "[hos host] coop: drops: asked for the drops of Spot04 (not sent)",
+            "[hos host] coop: objects: rolled Enemy_Keese shared as made 7 (not sent)",
+            "[hos host] coop: ocarina heard: our game started 'Note_A' on user 0x12 (cmd 'Wait'): note, not sent (our command is not playing the Ocarina)",
+            "[hos host] coop: objects: boss copy anim Enemy_X 0x12: plays 3 (owner replays 0), frame sets 1, gave up 0, own asks refused 0; sample spacing avg 50 max 60 ms",
+            "[hos host] coop: boss aim: Enemy_X not steered (N4 failed: no target): one owner, it goes at the owner's Link",
+        ):
+            self.assertFalse(pr.is_problem(line), line)
+        for line in (
+            "[hos host] coop: copy ctx: named 0x1a2b3c (Enemy_X, P2) wrote set(w3) hash 0x1234abcd at main+0x7ae3c4 (refused)",
+            "[hos host] coop: objects: boss copy anim Enemy_X 0x12: plays 3 (owner replays 0), frame sets 1, gave up 2, own asks refused 0; sample spacing avg 50 max 60 ms",
+            "[hos host] coop: objects: boss copy anim Enemy_X 0x12: plays 3 (owner replays 0), frame sets 1, gave up 0, own asks refused 10; sample spacing avg 50 max 60 ms",
+            "[hos host] coop: objects: share remove 0x1a reason 2 (not sent)",
+            "[hos host] coop: drops: sent take P1#0x2 reason 1 (not sent)",
+            "[hos host] coop: ocarina heard: our game started 'Song' on user 0x12 (cmd 'Wait'): id 4 not sent (limiter)",
+            "[hos host] coop: net: Steam way lost: back on LAN",
+        ):
+            self.assertTrue(pr.is_problem(line), line)
+        for line in (
+            "[hos host] coop: net: ways: straight 40 ms, Steam 90 ms (3 of 20 lost): using straight",
+            "[hos host] coop: net: ways: back on the straight way",
+        ):
+            self.assertEqual(pr.line_kind(line), "way", line)
+
+    def test_quiet_mod_label_refused_0152(self):
+        self.assertFalse(pr.is_problem("[hos host] coop: mod save-profiles: label_set refused: a slot is 0 to 7 (said once)"))
+        for line in (
+            "[hos host] coop: mod save-profiles: data_set refused: too big (said once)",
+            "[hos host] coop: labels: label_set refused: a slot is 0 to 7",
+        ):
+            self.assertTrue(pr.is_problem(line), line)
+
     def test_older_sessions_not_read_filter10(self):
         old = self.log("longshot_log.8.txt", "8" * 32, ["[hos host] coop: net: CRASH: exception 0xc0000005 at longshot.exe+0xf9f3dae"])
         new = self.log("longshot_log.9.txt", "9" * 32, ["[hos host] coop: flags: could not apply a flag of this kit"])
@@ -2094,6 +2134,15 @@ class FaultMap(unittest.TestCase):
         pr.kernel_lines_read = lambda t0, t1: None
         tail, gpu = pr.devlost_lines(rec, [str(log)])
         self.assertIn("vk: fault map: on (", "\n".join(gpu))
+
+
+class CctWriterLine(unittest.TestCase):
+    def test_gate_on_is_routine(self):
+        said = "[hos host] coop: bosses: a boss copy's CCT move state "
+        self.assertFalse(pr.is_problem(said + "has one writer, its owner (wrap 63, patch 0102 / patches-v4 0093): its own asks refused"))
+        # (the routine rule is for the gate being on only: the two gate-off variants are not its business)
+        self.assertIsNone(pr.PROBLEM_ROUTINE.search(said + "wrapped, off by LICHII_COOP_CCT_GATE: its own asks run"))
+        self.assertIsNone(pr.PROBLEM_ROUTINE.search(said + "not wrapped in this hookshot.exe: its own asks run (put back each frame)"))
 
 
 if __name__ == "__main__":

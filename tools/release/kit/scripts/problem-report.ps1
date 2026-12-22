@@ -360,7 +360,7 @@ function Read-ProblemRun([string]$Path, [hashtable]$Mask, [string]$UserName = $e
                     elseif ($seenKinds.Count -lt 40 -and -not $lines.Contains($t)) { $seenKinds[$kind] = $t; $lines[$t] = 1; $kinds[$t] = 'context' }
                     continue
                 }
-                if ($line.Contains(': direct way: ') -and $script:ProblemWayRx.IsMatch($line)) {
+                if (($line.Contains(': direct way: ') -or $line.Contains('coop: net: ways: ')) -and $script:ProblemWayRx.IsMatch($line)) {
                     $t = $line.Trim()
                     $kinds[$t] = 'way'
                     if ($lines.Contains($t)) { $lines[$t]++ } elseif ($lines.Count -lt 20000) { $lines[$t] = 1 }

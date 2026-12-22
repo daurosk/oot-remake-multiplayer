@@ -1,6 +1,7 @@
 // Tests for the rule that moves a copy's body (lichii/hook/coop_puppet_body.h, native puppets phase 1).
 #include <doctest/doctest.h>
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 
@@ -356,37 +357,128 @@ TEST_CASE("platform carry: the lift the copy stood on THEN decides, and a gone l
     CHECK_FALSE(s.Carried({0.0f, 10.0f, 0.0f}, 100, 1150).has_value());
 }
 
-TEST_CASE("platform carry: Carried tells how far the lift went up over the delay") {
-    CoopPlatformCarry::Store s;
-    s.Feed({{0xc0, {0.0f, 1.0f, 0.0f}}}, 1000);
-    s.Feed({{0xc0, {0.0f, 1.2f, 0.0f}}}, 1100);
-    float rise = -9.0f;
-    REQUIRE(s.Carried({0.0f, 1.1f, 0.0f}, 100, 1100, &rise).has_value());
-    CHECK(rise == doctest::Approx(0.2f));
-    // Not on it: rise is left as it was.
-    rise = -9.0f;
-    CHECK_FALSE(s.Carried({5.0f, 1.1f, 0.0f}, 100, 1100, &rise).has_value());
-    CHECK(rise == -9.0f);
+namespace {
+using CoopPlatformCarry::MotorLift;
+using CoopPlatformCarry::Out;
+using CoopPlatformCarry::Solids;
+using CoopPlatformCarry::SolidOf;
+constexpr float kPi = 3.14159265f;
+const char* const kPillar = "Obj_DodongoCave_MoveFloor_A_01";
+const char* const kFloat = "Obj_WaterTemple_FloatFloor_HookShot_A_02";
+
+MotorLift Motor(const char* name, float y, float yaw = 0.0f) { return {0xd0, SolidOf(name), {10.5f, y, -23.0f}, yaw}; }
+Capsule Child(float dx, float y, float dz) { return CoopPuppetBody::LinkBody({10.5f + dx, y, -23.0f + dz}, false); }
+}  // namespace
+
+TEST_CASE("motor lift: the table is the motor lifts' own shapes, closed outlines") {
+    REQUIRE(SolidOf(kPillar) != nullptr);
+    CHECK(SolidOf(kPillar)->travel == doctest::Approx(3.6f));
+    CHECK(SolidOf("Obj_InsideJabu_Jabu_ElevatorLift_A_01") == nullptr);  // moved by place: no motor to hold back
+    CHECK(SolidOf("Obj_ForestTemple_Elevator_A_01") == nullptr);
+    for (const auto& s : CoopPlatformCarry::kSolids) {
+        CAPTURE(s.name);
+        CHECK(s.bottom < s.top);
+        REQUIRE(s.points >= 3);
+        REQUIRE(s.points <= s.outline.size());
+        std::array<float, 2> way{};
+        CHECK(CoopPlatformCarry::OutsideBy(s, 0.0f, 0.0f, way) < -1.0f);
+        CHECK(CoopPlatformCarry::OutsideBy(s, 9.0f, 0.0f, way) > 5.0f);
+        CHECK(way[0] > 0.9f);
+    }
 }
 
-TEST_CASE("platform carry: on our rising lift the copy's body keeps the height our floor pushed it to (0152)") {
-    using CoopPlatformCarry::FloorHolds;
-    // Our lift rises; we wrote the body at y 1.0 (their place, their lift 0.3 m lower); the floor pushed it to 1.3.
-    CHECK(FloorHolds(true, 0.05f, 1.3f, 1.0f, 1.0f, false));
-    // Resting where we held it (pushed ~0) while the lift goes on: still held.
-    CHECK(FloorHolds(true, 0.05f, 1.3f, 1.3f, 1.0f, true));
-    // The same rest, never held before: not a floor's push.
-    CHECK_FALSE(FloorHolds(true, 0.05f, 1.3f, 1.3f, 1.0f, false));
-    // Lift going down: let go (the body follows their place down).
-    CHECK_FALSE(FloorHolds(true, -0.05f, 1.3f, 1.0f, 1.0f, true));
-    // Not on our lift (off its footprint, or no lift): never.
-    CHECK_FALSE(FloorHolds(false, 0.05f, 1.3f, 1.0f, 1.0f, true));
-    // Their own jump: their place over the game's height: theirs.
-    CHECK_FALSE(FloorHolds(true, 0.05f, 1.3f, 1.0f, 1.5f, true));
-    // Over their place by more than kFloorHoldM: no lift's floor.
-    CHECK_FALSE(FloorHolds(true, 0.05f, 1.0f + CoopPlatformCarry::kFloorHoldM + 0.1f, 1.0f, 1.0f, true));
-    // Falling away from the held height (the game moved it down): let go.
-    CHECK_FALSE(FloorHolds(true, 0.0f, 1.2f, 1.3f, 1.0f, true));
+TEST_CASE("motor lift: their lift falls 0 to 3.6 m under ours, the body stays on ours all the way (0152)") {
+    Solids s;
+    std::uint64_t t = 1000;
+    for (float gap = 0.0f; gap <= 3.6f; gap += 0.02f, t += 33) {
+        CAPTURE(gap);
+        s.Feed({Motor(kPillar, 96.5f + gap, kPi)}, t);  // ours rises 0.6 m/s, theirs stands still
+        const auto out = s.KeepOut(Child(0.4f, 96.48f, 0.3f), t);
+        const float top = 96.5f + gap - 0.02f;
+        CHECK(out.place[1] >= top - CoopPlatformCarry::kSinkM);  // never inside
+        CHECK(out.place[1] <= top + CoopPlatformCarry::kMaxLeadM);
+        CHECK(out.place[0] == doctest::Approx(10.9f));
+    }
+}
+
+TEST_CASE("motor lift: ours waits at the top while theirs still rises, then both stand: their own place again (0152)") {
+    Solids s;
+    s.Feed({Motor(kPillar, 100.1f)}, 1000);
+    s.Feed({Motor(kPillar, 100.1f)}, 1066);
+    for (float theirs = 97.0f; theirs < 100.0f; theirs += 0.1f) {
+        const auto out = s.KeepOut(Child(0.0f, theirs, 0.0f), 1066);
+        CHECK(out.how == Out::top);
+        CHECK(out.place[1] == doctest::Approx(100.08f));
+    }
+    // Standing on it, or jumping over it: nothing is changed.
+    CHECK(s.KeepOut(Child(0.0f, 100.06f, 0.0f), 1066).how == Out::no);
+    CHECK(s.KeepOut(Child(0.0f, 101.5f, 0.0f), 1066).how == Out::no);
+}
+
+TEST_CASE("motor lift: a hop onto their low lift while ours is 1 to 3 m higher (0152)") {
+    for (const float higher : {1.0f, 2.0f, 3.0f}) {
+        CAPTURE(higher);
+        Solids s;
+        s.Feed({Motor(kPillar, 96.5f + higher)}, 1000);
+        // Beside it: their place. At its wall: beside, only just. Over the edge: on top of ours.
+        CHECK(s.KeepOut(Child(3.3f, 96.9f, 0.0f), 1000).how == Out::no);
+        const auto wall = s.KeepOut(Child(2.9f, 96.9f, 0.0f), 1000);
+        CHECK(wall.how == Out::aside);
+        CHECK(wall.place[0] == doctest::Approx(10.5f + 2.87f + CoopPuppetBody::kChildRadius).epsilon(0.002));
+        CHECK(wall.place[1] == 96.9f);
+        CHECK(s.KeepOut(Child(2.5f, 96.6f, 0.0f), 1000).how == Out::top);  // past CoopLiftRide's 1.8 m footprint
+    }
+}
+
+TEST_CASE("motor lift: the outline turns with the lift") {
+    Solids s;
+    s.Feed({Motor(kFloat, 50.0f, kPi)}, 1000);  // it reaches 2.27 m to its -z, 1.54 m to its +z: turned round here
+    CHECK(s.KeepOut(Child(0.0f, 49.5f, 2.0f), 1000).how == Out::top);
+    CHECK(s.KeepOut(Child(0.0f, 49.5f, -2.0f), 1000).how == Out::no);
+    const auto out = s.KeepOut(Child(0.0f, 49.5f, 2.35f), 1000);
+    CHECK(out.how == Out::aside);
+    CHECK(out.place[2] > -23.0f + 2.45f);
+}
+
+TEST_CASE("motor lift: a player under a thin lift keeps their place, and one it came down on goes beside it") {
+    Solids s;
+    s.Feed({Motor(kFloat, 50.0f)}, 1000);  // 1.16 m thick: its underside is at 48.87
+    CHECK(s.KeepOut(Child(0.0f, 47.0f, 0.0f), 1000).how == Out::no);
+    CHECK(s.KeepOut(Child(0.0f, 48.87f - CoopPuppetBody::kChildHeight, 0.0f), 1000).how == Out::no);
+    const auto low = s.KeepOut(Child(0.0f, 48.2f, 0.0f), 1000);
+    CHECK(low.how == Out::aside);
+    CHECK(s.KeepOut({low.place, CoopPuppetBody::kChildRadius, CoopPuppetBody::kChildHeight}, 1000).how == Out::no);
+    // The Shadow Temple's pillar comes down from above and is 43 m tall: nobody is ever put on top of it.
+    Solids shadow;
+    shadow.Feed({Motor("Obj_ShadowTemple_MoveFloor_A_03", 50.0f)}, 1000);
+    CHECK(shadow.KeepOut(Child(0.5f, 51.0f, 0.0f), 1000).how == Out::aside);
+}
+
+TEST_CASE("motor lift: a gone lift, a cleared store and solo change nothing") {
+    Solids s;
+    CHECK(s.KeepOut(Child(0.0f, 96.0f, 0.0f), 1000).how == Out::no);
+    s.Feed({Motor(kPillar, 98.0f)}, 1000);
+    CHECK(s.KeepOut(Child(0.0f, 96.5f, 0.0f), 1000).how == Out::top);
+    CHECK(s.KeepOut(Child(0.0f, 96.5f, 0.0f), 1001 + CoopPlatformCarry::kGoneMs).how == Out::no);
+    s.Clear();
+    CHECK(s.KeepOut(Child(0.0f, 96.5f, 0.0f), 1000).how == Out::no);
+}
+
+TEST_CASE("motor lift: a stop mid-way is said once, a wait at either end never") {
+    Solids s;
+    std::size_t lines = 0;
+    std::uint64_t t = 1000;
+    const auto run = [&](float y, int frames) {
+        for (int i = 0; i < frames; ++i, t += 66) lines += s.Feed({Motor(kPillar, y)}, t).size();
+    };
+    for (float y = 96.5f; y <= 100.1f; y += 0.04f) run(y, 1);
+    run(100.1f, 100);  // the wait at the top
+    CHECK(lines == 0);
+    for (float y = 100.1f; y >= 98.3f; y -= 0.04f) run(y, 1);
+    run(98.3f, 100);
+    CHECK(lines == 1);
+    run(98.2f, 1);
+    CHECK(lines == 2);  // moves again
 }
 
 TEST_CASE("platform carry: the footprint is CoopLiftRide's rider footprint") {

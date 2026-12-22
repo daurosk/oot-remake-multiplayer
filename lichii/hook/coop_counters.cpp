@@ -343,7 +343,6 @@ void CounterSync::Tick(const std::string& scene, std::uint8_t self, std::uint64_
     };
     std::vector<Tick> ticks;
     std::set<std::uint64_t> sent_keys;
-    bool fresh = false;  // a start that goes into the message: sent at once, at most every kMinSendGapUs
     const auto add = [&](std::uint64_t key, std::uint64_t ref, std::uint64_t cycle, std::uint32_t starts) {
         if (ref == 0 || ref > server_us || cycle == 0 || cycle > 0xffffffffull || server_us - ref > 0xffffffffull ||
             !sent_keys.insert(key).second) {
@@ -368,14 +367,18 @@ void CounterSync::Tick(const std::string& scene, std::uint8_t self, std::uint64_
                 in = add(WaitKey(n.key, static_cast<int>(w)), n.wait_start[w], n.wait_period[w], n.starts) || in;
             }
         }
-        fresh = fresh || (started && in);
+        // A start that goes into the message: sent at once, at most every kMinSendGapUs, and owed until it is sent
+        // (fix-owner-dodongo-entry-pillar-0152: dropped, it waited for the next kSendEveryUs; Dodongo's pillar starts
+        // its far wait 9.0 s after its home wait, right behind a regular send, so that start was 3 s late each loop).
+        start_owed_ = start_owed_ || (started && in);
     }
     const bool due = last_send_us_ == 0 || server_us >= last_send_us_ + kSendEveryUs;
-    const bool soon = fresh && (last_send_us_ == 0 || server_us >= last_send_us_ + kMinSendGapUs);
+    const bool soon = start_owed_ && (last_send_us_ == 0 || server_us >= last_send_us_ + kMinSendGapUs);
     if (!due && !soon) {
         return;
     }
     last_send_us_ = server_us;
+    start_owed_ = false;
     if (!ticks.empty() && !self_away) {
         present_since_.try_emplace(self, server_us);  // row 164: we are here since our first send
     }
@@ -478,9 +481,23 @@ bool CounterSync::AlignPause(Node& n, const Seen& s, std::uint8_t leader, std::u
                    probe_only, out);
         return true;
     }
-    // Not come yet: we began first, or the leader is more than a pause ahead (its next start of this wait is
-    // most of a period away). Held from running out until it comes: only when the leader gave this wait's period,
-    // and only until its next start is due (review M1: a flat 60 s held every follower's lift at each wait when
+    // fix-owner-dodongo-entry-pillar-0152: the leader's pause of this wait is over and its last start is the nearer
+    // one: we are late, not early. Ours ends now, so each pause makes up its own length. Held for the leader's next
+    // start (before) a lift a second late stood still for most of a loop at its far wait (0.75 s long on Dodongo's
+    // rising pillar), at every loop: a rider makes a slider late each time.
+    if (th != nullptr && th->start_us != 0 && th->period_us != 0 &&
+        th->start_us < n.start_us && n.start_us - th->start_us <= th->period_us / 2) {
+        n.aligned_start_us = n.start_us;
+        const float late = static_cast<float>(static_cast<double>(n.start_us - th->start_us) / 1e6);
+        if (s.remaining <= kCutFrames) {
+            return false;  // it runs out by itself
+        }
+        WritePause(n, s, kCutFrames, late, leader, n.wait == 0 ? " (late: this home wait is cut)" : " (late: this far wait is cut)",
+                   probe_only, out);
+        return true;
+    }
+    // Not come yet: we began first (its next start of this wait is the nearer one). Held from running out until it
+    // comes: only when the leader gave this wait's period, and only until its next start is due (review M1: a flat 60 s held every follower's lift at each wait when
     // the leader stopped, or never sent this wait), never past kMaxHoldUs.
     std::uint64_t due_us = 0;
     if (th != nullptr && th->start_us != 0 && th->period_us != 0) {
@@ -488,6 +505,14 @@ bool CounterSync::AlignPause(Node& n, const Seen& s, std::uint8_t leader, std::u
     }
     if (due_us == 0 || server_us > due_us || server_us > n.start_us + kMaxHoldUs) {
         n.aligned_start_us = n.start_us;  // not held / given up: it runs out as the game has it
+        if (n.held_start_us == n.start_us) {
+            char text[200];
+            std::snprintf(text, sizeof text, "%016llx %s: pause counter %016llx let go after %.1f s: player %u's start never came",
+                          static_cast<unsigned long long>(n.owner_hash), n.owner_name.c_str(),
+                          static_cast<unsigned long long>(n.key), static_cast<double>(server_us - n.start_us) / 1e6,
+                          static_cast<unsigned>(leader));
+            out.notes.emplace_back(text);
+        }
         return false;
     }
     if (n.held_start_us != n.start_us) {
@@ -541,6 +566,7 @@ void CounterSync::Reset() {
     nodes_.clear();
     theirs_.clear();
     last_send_us_ = 0;
+    start_owed_ = false;
     counter_owners_.clear();
     away_.clear();
     present_since_.clear();

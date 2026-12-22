@@ -1213,6 +1213,20 @@ nothing; race mode carries nothing (its lifts are not in step). The log says `P<
 <m> m (show delay <ms> ms)` and `... off our lift` on each change. `LICHII_COOP_PUPPET_CARRY=0` turns it off.
 Host test: `tests/lichii/puppet_body_test.cpp` ("platform carry: ..."). Not proven in a game yet.
 
+**Never inside a motor lift** (fix-owner-dodongo-entry-pillar-0152: Dodongo's Cavern's rising pillar stopped with both
+players on it). Five lifts are physics sliders driven by a motor (an `UpDownLift` parameter and a Dynamic body):
+Dodongo's `MoveFloor_A_01` / `_A_02` (MoveForce 1 and 1.25), the Shadow Temple's `MoveFloor_A_03` / `_A_04` and the
+Water Temple's `FloatFloor_HookShot_A_02` (MoveForce 100). They are in step pause by pause, not height by height, so
+the other player's place on their lift can be up to the lift's whole travel (Dodongo: 3.6 m) under the floor of ours,
+and the copy's body, moved by a teleport, was put inside our lift every frame, against its motor. Now
+`CoopPlatformCarry::Solids::KeepOut` moves a body place that is inside the lift's solid on top of it (when the top is at
+most the lift's travel over the place), else out sideways; a player really under a lift keeps the place. The solid is
+the lift's own collision shape: `coop_lift_solids.inc`, written by `tools/puppet_pack/lift_solids.py` from the game's
+files. The picture stays on their place. Lifts of any other motion type are moved by place, no body holds them, and
+they are not in the table. Log: `P<n> lift body: their place is inside our <lift>: body kept on top|beside it, <m> m off
+it`, `... lift body: out of our lift, on their place again`, and `motor lift: <lift>: stopped mid-way (...)` when one stands
+still 3 s away from both ends of its way (its motor or a stopped game, never a wait), `... moves again`.
+
 ## The phase 1 switch (built)
 
 `tools/puppet_pack/build.py --puppet-body` (off by default). Every puppet (colours, skins and quiet copies

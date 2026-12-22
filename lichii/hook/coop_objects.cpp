@@ -4877,8 +4877,12 @@ public:
                 carry.push_back({l.address, {l.position[0], l.position[1], l.position[2]}});
             }
             CoopPlatformCarry::TheStore().Feed(carry, SteadyNowMs());
+            for (const auto& line : CoopPlatformCarry::TheSolids().Feed(motor_lifts_, SteadyNowMs())) {
+                LOG_INFO(Core, "coop: motor lift: {}", line);
+            }
         } else if (puppet_carry_on_) {
             CoopPlatformCarry::TheStore().Clear();
+            CoopPlatformCarry::TheSolids().Clear();
         }
         if (lift_ride_on_ && world_answers_puppets) {
             auto& rider = CoopLiftRide::TheRider();
@@ -5318,6 +5322,7 @@ public:
     std::map<std::string, std::vector<std::uint64_t>> slot_learned_;   // "maker/holder" -> the holder block's path
     std::set<std::string> slot_said_;                                  // kinds said once: no slot found
     std::vector<CoopLiftRide::Lift> ride_lifts_;  // jabu-lifts (#65): this walk's lifts
+    std::vector<CoopPlatformCarry::MotorLift> motor_lifts_;  // this walk's motor lifts (coop_platform_carry.h Solids)
     bool lift_ride_on_ = true;                    // LICHII_COOP_LIFT_RIDE=0 turns it off
     bool puppet_carry_on_ = true;                 // N5: LICHII_COOP_PUPPET_CARRY=0 turns it off
     std::vector<CoopLiftRide::Lift> stand_switches_;  // ai-switches: this walk's step switches
@@ -6977,6 +6982,7 @@ private:
     bool Collect(Reader& r, std::vector<Seen>& out) {
         gimmicks_.clear();  // dungeon gimmicks for the probe
         ride_lifts_.clear();  // jabu-lifts (#65)
+        motor_lifts_.clear();  // fix-owner-dodongo-entry-pillar-0152
         stand_switches_.clear();  // ai-switches
         share_switches_.clear();  // room-objects
         share_askers_.clear();    // issue 194: the room's event askers, for a load-guarded switch line
@@ -7486,6 +7492,18 @@ private:
                     l.position[i] = r.Get<float>(a + kActorPosition + 4 * i).value_or(0.0f);
                 }
                 ride_lifts_.push_back(std::move(l));
+            }
+            if (const auto* solid = puppet_carry_on_ ? CoopPlatformCarry::SolidOf(known.first) : nullptr) {
+                CoopPlatformCarry::MotorLift l;  // fix-owner-dodongo-entry-pillar-0152: no copy's body inside it
+                l.address = a;
+                l.solid = solid;
+                for (std::size_t i = 0; i < 3; ++i) {
+                    l.at[i] = r.Get<float>(a + kActorPosition + 4 * i).value_or(0.0f);
+                }
+                // Rows of 3, turned about the up axis only: row 0 is (cos, 0, sin).
+                l.yaw = std::atan2(r.Get<float>(a + kActorRotation + 4 * 2).value_or(0.0f),
+                                   r.Get<float>(a + kActorRotation + 4 * 8).value_or(1.0f));
+                motor_lifts_.push_back(l);
             }
             if (switch_stand_on_ && CoopLiftRide::IsStandSwitch(known.first)) {  // ai-switches
                 CoopLiftRide::Lift l;

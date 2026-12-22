@@ -8720,10 +8720,9 @@ void Director::DrawAt(Slot& slot, Guest& guest, const Target& target, std::uint6
     }
     // N5 (coop_platform_carry.h): standing on one of our lifts, the place is carried by what that lift moved
     // over their show delay (the place is that late; our lift is where theirs is now).
-    float lift_rise = 0.0f;  // fix-owner-dodongo-entry-pillar-0152: how far our lift under it went up (body below)
     if (!held) {
         const auto carried =
-            CoopPlatformCarry::TheStore().Carried(place, CoopShowDelay::Us(slot.number) / 1000, now_ms, &lift_rise);
+            CoopPlatformCarry::TheStore().Carried(place, CoopShowDelay::Us(slot.number) / 1000, now_ms);
         if (carried.has_value() != slot.lift_carried) {
             slot.lift_carried = carried.has_value();
             if (carried) {
@@ -8815,26 +8814,23 @@ void Director::DrawAt(Slot& slot, Guest& guest, const Target& target, std::uint6
         }
         CoopPuppetBody::Input in;
         in.body = read;
-        // fix-owner-dodongo-entry-pillar-0152 (coop_platform_carry.h FloorHolds): on our lift, the body keeps the
-        // height our lift's floor pushed it to, never teleported back into the floor (a physics lift stalled on it).
-        Vec3 body_at = drawn;
-        const bool floor_holds = read && slot.body_last &&
-                                 CoopPlatformCarry::FloorHolds(slot.lift_carried && !held, lift_rise, (*read)[1],
-                                                               (*slot.body_last)[1], drawn[1], slot.lift_floor_held);
-        if (floor_holds) {
-            body_at[1] = (*read)[1];
-        }
-        if (floor_holds != slot.lift_floor_held) {
-            slot.lift_floor_held = floor_holds;
-            char buf[160];
-            if (floor_holds) {
-                std::snprintf(buf, sizeof(buf),
-                              " lift floor: our lift's floor holds its body %.3f m over their place (lift %+.3f m)",
-                              (*read)[1] - drawn[1], lift_rise);
+        // fix-owner-dodongo-entry-pillar-0152 (coop_platform_carry.h Solids): never inside our motor lift.
+        const bool adult = CoopPuppetBody::AdultName(slot.actor_name);
+        const auto kept_out = CoopPlatformCarry::TheSolids().KeepOut(CoopPuppetBody::LinkBody(drawn, adult), now_ms);
+        const Vec3 body_at = kept_out.place;
+        if (kept_out.how != slot.lift_kept_out && now_ms >= slot.lift_kept_out_ms + 1000) {
+            slot.lift_kept_out = kept_out.how;
+            slot.lift_kept_out_ms = now_ms;
+            if (kept_out.how == CoopPlatformCarry::Out::no) {
+                Say(who + " lift body: out of our lift, on their place again");
             } else {
-                std::snprintf(buf, sizeof(buf), " lift floor: let go (lift %+.3f m)", lift_rise);
+                char buf[200];
+                std::snprintf(buf, sizeof(buf), " lift body: their place is inside our %.*s: body kept %s, %.2f m off it",
+                              static_cast<int>(kept_out.lift.size()), kept_out.lift.data(),
+                              kept_out.how == CoopPlatformCarry::Out::top ? "on top" : "beside it",
+                              CoopPuppetBody::Length(CoopPuppetBody::Sub(body_at, drawn)));
+                Say(who + buf);
             }
-            Say(who + buf);
         }
         // Never inside the Link this game simulates: the place gives way to him before the rule sees it
         // (the setter is a teleport, and a body teleported into his would trap or throw him).
@@ -8844,9 +8840,15 @@ void Director::DrawAt(Slot& slot, Guest& guest, const Target& target, std::uint6
             float moved = 0.0f;
             // Row 384/399: the copy of the player carrying our Link (ShowLifts: from the lift's yes to his own
             // landing, held or thrown) is never his floor: its body steps aside (CoopPuppetBody::FloorOk).
+            const auto body = CoopPuppetBody::LinkBody(body_at, adult);
             in.place = CoopPuppetBody::Yield(
-                CoopPuppetBody::LinkBody(body_at, CoopPuppetBody::AdultName(slot.actor_name)), *ours, &moved,
+                body, *ours, &moved,
                 CoopPuppetBody::FloorOk(g_our_carrier.load(std::memory_order_relaxed), PlayerOf(slot.number)));
+            if (in.place[1] < body_at[1] &&
+                CoopPlatformCarry::TheSolids().KeepOut(CoopPuppetBody::LinkBody(in.place, adult), now_ms).how !=
+                    CoopPlatformCarry::Out::no) {
+                in.place = CoopPuppetBody::Yield(body, *ours, &moved, false);  // down is our lift: sideways instead
+            }
             if (moved > 0.0f) {
                 ++slot.body_yield;
                 gave_way = true;

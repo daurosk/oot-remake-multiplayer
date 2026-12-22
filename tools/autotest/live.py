@@ -242,6 +242,8 @@ def runner_argv(a, games, port, pipe, d):
     for x in TAGS:
         if x in games:
             argv += ["--game-%s" % x.lower(), games[x]]
+    if list(games) == ["B"]:
+        argv += ["--only", "B"]   # (hookshot.py run takes game B alone only when told so)
     if a.server:
         argv += ["--server", a.server]
     if getattr(a, "host_in_game", False):
@@ -449,6 +451,8 @@ def new_lines(d, s, x, match=None):
     no match is lost). The caller keeps this cursor apart from the plain one: the lines a match left out are still there
     for a plain look."""
     path = s["games"][x]["log"]
+    if not path:
+        return []   # (live.py attach without a log)
     if match:
         return _new_matching(path, s, x, match)
     try:
@@ -569,6 +573,28 @@ def do(a):
         out["error"] = err
     save(d, s)
     return out
+
+
+def attach(a):
+    """session.json for games live.py did not start, so the session tools reach them. It starts, stops and watches
+    nothing: no watchdog, no server, no relaunch."""
+    d = os.path.abspath(a.session)
+    if os.path.exists(session_file(d)):
+        raise SystemExit("%s already holds a session: give a new folder" % d)
+    games = {}
+    for x in TAGS:
+        k = x.lower()
+        pipe = getattr(a, "pipe_" + k)
+        if not pipe:
+            continue
+        files = {n: getattr(a, "%s_%s" % (n, k)) for n in ("commands", "log")}
+        games[x] = dict({n: os.path.abspath(f) if f else None for n, f in files.items()}, pipe=pipe,
+                        playtest_port=getattr(a, "port_" + k))
+    if not games:
+        raise SystemExit("give --pipe-a and/or --pipe-b (the game's HOS_CONTROL name)")
+    os.makedirs(d, exist_ok=True)
+    write_json(session_file(d), {"games": games, "offsets": {}, "started": time.time(), "attached": True})
+    return {"attached": games}
 
 
 def take_shot(s, x, path):
@@ -1684,6 +1710,13 @@ def main(argv=None):
                                help="the state_id of an earlier look: only what changed since it (default: all)")
         elif name == "checkpoint":
             q.add_argument("tag")
+    at = sub.add_parser("attach", help="a session folder for games started another way, so the session tools reach them")
+    at.add_argument("--session", required=True)
+    for x in ("a", "b"):
+        at.add_argument("--pipe-" + x, help="game %s's HOS_CONTROL name" % x.upper())
+        at.add_argument("--port-" + x, type=int, help="its LICHII_COOP_PLAYTEST_PORT")
+        at.add_argument("--log-" + x, help="its log file (lines, wait log)")
+        at.add_argument("--commands-" + x, help="its LICHII_COOP_TEST_COMMANDS file (act, both)")
     rp = sub.add_parser("replay", help="run the calls of a call log again (docs/playtest.md, \"Kit helpers\")")
     rp.add_argument("files", nargs="*", metavar="FILE", help="call logs (default: calls.jsonl of --session)")
     rp.add_argument("--session", help="the session the games are in (needed for oot-playtest and live calls)")
@@ -1707,7 +1740,7 @@ def main(argv=None):
     try:
         out = {"start": start, "do": do, "state": state, "shot": shot, "checkpoint": checkpoint, "stop": stop,
                "watchdog": watchdog, "quit": quit_one, "server": server_cmd, "client": client_cmd,
-               "relaunch": relaunch, "join": join, "actors": actors}[a.cmd](a)
+               "relaunch": relaunch, "join": join, "actors": actors, "attach": attach}[a.cmd](a)
     except (Exception, SystemExit) as e:
         log_call(a, False, "%s: %s" % (e.__class__.__name__, e), began)
         raise

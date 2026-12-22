@@ -612,6 +612,35 @@ Standard library only; tested without a game by `tools/autotest/tests/test_kit_t
 
   With no FILE it reads `calls.jsonl` of `--session`; several files are merged by time. It runs the calls in order, each as the server that made it (a player server: that game's bridge, on `--lane`'s ports; `oot-playtest` and `live`: the session's tools, so those need `--session`). Calls that only looked (`get_state`, `get_world`, `log`, `screenshot`, ...) and calls that failed the first time are left out unless you ask; it stops at the first call that fails now unless `--keep-going`; `--dry-run` lists what it would run. The calls are the same, the game is not: a replay starts from the state the first run started from (a save, the same warp), and a `step_until` or a walk may land on other frames. It is not logged again. Exit code 1 when a call failed; the progress goes to stderr, the result (`ran`, `skipped`, `failed`) to stdout.
 
+### Two games in one call (`tools/autotest/kit_session.py`)
+
+Tools of the session server (`mcp_playtest.py --session DIR`), for the steps testers wrote by hand in every run. They work
+on both games at once. Tested without a game by `tools/autotest/tests/test_live_session.py`; not yet run in one.
+
+- **`brief`**: one line for each game: map, position, life, age, event or loading, prompt, new co-op log lines.
+- **`both`**: script lines in both games at the same time (`script`, or `a` and `b`), then the brief and the new log
+  lines. The lines are `act`'s, so a button or the stick is held for a time with `hold ZL+B 30` or `stick 0 1 60`.
+- **`mark`** and **`lines`**: remember where both logs are, then read only what came after, with `match` and `drop`.
+- **`wait`**: until a log line or a state (`event == false and loading == false`) holds in A, B, both or either.
+  `hold_s` makes it last, `fail` ends the wait at once. On a time-out it says what each game last showed. Use it instead of a sleep.
+- **`arrive`**: both players to a fight in one call: `preset`, `life`, `place`, `script`, then wait for `boss` and hit it down
+  to `boss_life`. It names the step that failed and stops there. The test hits are a set-up, never the proof of a kill.
+- **`shots`**: both games' screenshots at the same moment, and one enlarged picture of a piece of both (`crop`: `hearts`,
+  `bottom_right`, ... or `[x, y, width, height]` at 1280x720).
+- **`compare`**: the actors of both games read at the same moment and matched: distance, life, and those only one game has.
+- **`longshot`**: one request of Longshot's own control bridge for what no other tool does: `sequence`, `option_get`,
+  `option_set`, `age`, `saves`, `record`, `play`, `mem_read_many`, `wait`. It has no memory writes.
+- **`watch`**: what one game sends as it happens for some seconds: map, state, log and flag changes, in order.
+
+Errors of the tools say what to do next where the kit knows it.
+
+**Games that `live.py` did not start.** `live.py attach --session DIR --pipe-a NAME --pipe-b NAME --port-a N --port-b N
+--log-a FILE --log-b FILE --commands-a FILE --commands-b FILE` writes a `session.json` for them, so these tools work there
+too. It starts nothing, and there is no watchdog, server or relaunch for such a session. A folder that already has a session is refused.
+
+**One call per process.** `mcp_playtest.py --keep-setup` remembers the last `setup` of its `--log-dir`, for a shell script
+that starts the server once for each call.
+
 ### Kit doctor (`tools/autotest/kit_doctor.py`)
 
 Run it before a run (and when a run does not start): one line per check, `OK`, `WARN` or `FAIL`, the name and what is wrong. Exit code 1 when a line says `FAIL`. It starts nothing and changes nothing.

@@ -576,7 +576,7 @@ class CheckFormTest(unittest.TestCase):
         for _, actor in enemy_forms.FORMS[20:24]:
             self.assertEqual(enemy_forms.MOVES[actor], (("Walk", 1, False), ("BasicAttack", 112, False)))
         self.assertEqual(enemy_forms.COMMON_MOVES, (("Wait", 40, False),))  # (every row's rest, unchanged)
-        self.assertEqual(len(enemy_forms.KINDS), 49)  # (+ phase 2's five floaters, phase 3's three ground kinds, phase 4's four)
+        self.assertEqual(len(enemy_forms.KINDS), 50)  # (+ phase 2's five floaters, phase 3's three ground kinds, phase 4's four)
 
     def test_the_floaters_ask_their_own_moves(self):
         # design-form-kinds-families-0143 phase 2 (appendix B): the five floaters, after the flyers.
@@ -689,18 +689,65 @@ class CheckFormTest(unittest.TestCase):
         for brother in ("CoopForm_Poe_Sharp", "CoopForm_Poe_Flat"):
             self.assertEqual(enemy_forms.MOVES[brother], enemy_forms.MOVES["CoopForm_Poe"], brother)
             self.assertNotIn(brother, enemy_forms.FORM_SHOTS)
-        self.assertEqual(len(enemy_forms.KINDS), 49)
+        self.assertEqual(len(enemy_forms.KINDS), 50)
 
     def test_the_big_green_bubble_and_the_bari_ask_their_own_moves(self):
         # design-forms-missing-kinds-0152 phase 3, after Flat. The Skull Kid is no row (its one attack is a shot).
-        self.assertEqual([a for _, a in enemy_forms.FORMS[47:]], ["CoopForm_Bubble_Green_Big", "CoopForm_Bari"])
+        self.assertEqual([a for _, a in enemy_forms.FORMS[47:49]], ["CoopForm_Bubble_Green_Big", "CoopForm_Bari"])
         self.assertEqual({c for c, _, root_only in enemy_forms.MOVES["CoopForm_Bubble_Green_Big"] if root_only},
                          {"BasicAttack", "RushAttack", "JumpAttack"})
         self.assertFalse(any(root_only for _, _, root_only in enemy_forms.MOVES["CoopForm_Bari"]))
-        self.assertEqual(enemy_forms.FORM_DROP_HOLDER, ("CoopForm_Bari",))
+        self.assertEqual(enemy_forms.FORM_DROP_HOLDER, ("CoopForm_Bari", "CoopForm_DeadHand"))
         for actor in ("CoopForm_Bubble_Green_Big", "CoopForm_Bari"):
             self.assertIsNone(enemy_forms.form_shot_source(actor))
         self.assertNotIn("CoopForm_SkullKid", enemy_forms.MOVES)
+
+    def test_dead_hand_never_maps_its_appear(self):
+        # design-forms-missing-kinds-0152 phase 4, after the Bari: its Appear writes the save. The Mad Scrub is no row (its
+        # one attack is a shot).
+        self.assertEqual([a for _, a in enemy_forms.FORMS[49:]], ["CoopForm_DeadHand"])
+        self.assertEqual(enemy_forms.MOVES["CoopForm_DeadHand"],
+                         (("Walk", 1, True), ("BasicAttack", 112, False), ("Walk:Crouch", 1, True),
+                          ("StandUp", 85, False)))
+        self.assertIsNone(enemy_forms.form_shot_source("CoopForm_DeadHand"))
+        self.assertNotIn("CoopForm_Scrub_Mad", enemy_forms.MOVES)
+
+    def test_a_refused_node_only_an_unmapped_command_reaches_is_not_the_forms(self):
+        # design-forms-missing-kinds-0152 R-reach (Dead Hand's Appear): the hook never runs an ask on a form that is not
+        # ours, so a save write only an unmapped command reaches can not run. Mapped, or reached by a hit reaction, Land,
+        # another command of the form or another kept root, it is refused as before.
+        from unittest import mock
+        bad = "OneShotSetGameDataBool"
+        module = "AI/Fake.action.record.module.ainb"
+        nodes = ("ExecuteGenericDummyAction", "SelectorBool", "Fake.action.record.module")
+
+        def made(extra, links=None, **more):
+            m, gai = checked_members()
+            cmds = [(c, 0) for c in STALCHILD_MOVES] + [(c, 1) for c in extra]
+            m[AI] = fake_tree_ainb(cmds, nodes, links or {1: [2]})
+            m[module] = fake_tree_ainb([("Root", 0)], ("Sequential", bad), {0: [1]})
+            m.update(more.get("members", {}))
+            gai.update(more.get("shared", {}))
+            return m, gai
+
+        def refused(m, gai):
+            with self.assertRaisesRegex(enemy_forms.FormError, "record.module.ainb " + bad):
+                check(m, gai)
+
+        self.assertEqual(check(*made(["Hide"])), 2)  # (the action root and the module: both still kept files)
+        m, gai = made(["Hide"])
+        bsa, sched = byml.loads(m[BSA]), byml.loads(m[SCHED])
+        self.assertEqual(enemy_forms.refused_nodes(m, gai, bsa, sched, build.ref_to_member), [(module, bad)])
+        with mock.patch.dict(enemy_forms.MOVES, {"CoopForm_Stalchild": tuple(enemy_forms.MOVES["CoopForm_Stalchild"])
+                                                 + (("Hide", 92, True),)}):
+            refused(*made(["Hide"]))
+        for world in ("InterruptDie", "InterruptSmallHit:Back", "Land", "Fall", "None"):
+            with self.subTest(command=world):
+                refused(*made(["Hide", world]))
+        refused(*made(["Hide"], links={0: [2], 1: [2]}))  # (a move of the row runs the module too)
+        refused(*made([]))  # (a pack file no command reaches: nothing proves it never runs)
+        interrupt = {"AI/EnemyCommon.interruptseq.root.ainb": fake_ainb(nodes=("Fake.action.record.module",))}
+        refused(*made(["Hide"], shared=interrupt))
 
     def test_the_rest_is_root_only_only_for_rest_root_only_kinds(self):
         # design-form-kinds-families-0143 R1: Wait 40 stays every kind's rest; check_form takes it as root_only only
@@ -764,13 +811,39 @@ class CheckFormTest(unittest.TestCase):
         # Phase 3: nor has the Skull Kid (its one attack is its shot); the Bari's holder is what makes its Biris.
         poes = (("Walk", 1, True), ("BasicAttack", 112, True), ("Transform", 100, True))
         skull = (("Walk", 1, True), ("BasicAttack:once", 112, True), ("Jump", 13, False))
-        for enemy, row in (("Enemy_Poe_Big", poes), ("Enemy_Poe_Hyrule", poes), ("Enemy_SkullKid", skull)):
+        scrub = (("Run", 4, True), ("BasicAttack", 112, True), ("Hide", 92, False), ("GetUp", 90, False))
+        for enemy, row in (("Enemy_Poe_Big", poes), ("Enemy_Poe_Hyrule", poes), ("Enemy_SkullKid", skull),
+                           ("Enemy_Scrub_Mad", scrub)):  # (phase 4: the Mad Scrub's one attack is a shot too)
             actor = "CoopForm_" + enemy[len("Enemy_"):]
             pack = read(os.path.join(romfs, "Pack", "Actor", enemy + ".pack.zs"))
             with mock.patch.dict(enemy_forms.MOVES, {actor: row}), \
                     mock.patch.object(enemy_forms, "REST_ROOT_ONLY", (actor,)):
                 with self.assertRaisesRegex(enemy_forms.FormError, "no EnemyAttack sensor"):
                     enemy_forms.check_form(pack, enemy, actor, gai, build.flatten_actor_param, build.ref_to_member)
+        # Phase 4 (R-reach): the rows before Dead Hand hold no refused node at all, so the rule changes none of their answers;
+        # Dead Hand is refused with its Appear mapped, the Mad Scrub's Do too, and a hit reaction's write (the Deku Scrub's
+        # small hit) stays refused.
+        def refused(enemy, moves=None):
+            pack = packs.get(enemy) or read(os.path.join(romfs, "Pack", "Actor", enemy + ".pack.zs"))
+            bsa = byml.loads(pack[build.ref_to_member(dict(build.flatten_actor_param(pack, enemy))["BSARef"])])
+            sched = byml.loads(pack[build.ref_to_member(bsa["SchedulerParamPath"])])
+            return [t for _, t in enemy_forms.refused_nodes(pack, gai, bsa, sched, build.ref_to_member, moves)]
+
+        for enemy, _ in enemy_forms.FORMS[:49]:
+            self.assertEqual(refused(enemy), [], enemy)
+        hand = enemy_forms.MOVES["CoopForm_DeadHand"]
+        self.assertEqual(refused("Enemy_DeadHand"), ["OneShotSetGameDataBool"])
+        self.assertEqual(refused("Enemy_DeadHand", hand), [])
+        with mock.patch.dict(enemy_forms.MOVES, {"CoopForm_DeadHand": hand + (("Appear", 95, False),)}):
+            with self.assertRaisesRegex(enemy_forms.FormError, "appear.module.ainb OneShotSetGameDataBool"):
+                enemy_forms.check_form(packs["Enemy_DeadHand"], "Enemy_DeadHand", "CoopForm_DeadHand", gai,
+                                       build.flatten_actor_param, build.ref_to_member)
+        self.assertEqual(refused("Enemy_Scrub_Mad", scrub), [])
+        self.assertEqual(refused("Enemy_Scrub_Mad", scrub + (("Do", 0, True),)), ["OneShotSetNonStructGameDataBool"])
+        self.assertEqual(refused("Enemy_Scrub_Deku", scrub), ["OneShotSetNonStructGameDataBool"])
+        hands = build.ref_to_member(
+            dict(build.flatten_actor_param(packs["Enemy_DeadHand"], "Enemy_DeadHand"))["ActorHolderRef"])
+        self.assertIn(b"Enemy_DeadHand_Hand", packs["Enemy_DeadHand"][hands])
         split = build.ref_to_member(dict(build.flatten_actor_param(packs["Enemy_Bari"], "Enemy_Bari"))["ActorHolderRef"])
         self.assertIn(b"Enemy_Biri", packs["Enemy_Bari"][split])
         holder = build.ref_to_member(dict(build.flatten_actor_param(packs["Enemy_Poe"], "Enemy_Poe"))["ActorHolderRef"])

@@ -28,9 +28,6 @@ in a game from start to end. A report with your log helps (Report a problem).
 - Every 10th wave is a boss wave.
 - A player who falls can be revived by the others. When nobody in the arena is standing, the run is over.
 - **End run** (on the Trial of Courage page) gives up at any time.
-- A player who left a run (**Leave run**, or a lost connection) and picks **Rejoin run** comes back with a fresh kit and
-  their own picks, and picks only for the levels reached since (the newest 5 at most). Closing the game loses the kept
-  picks: they then get the picks of the party's newest 5 levels.
 
 ## Players coming and going
 
@@ -41,8 +38,9 @@ in a game from start to end. A report with your log helps (Report a problem).
   for the players still there, so it is smaller and the level bar fills faster.
 - A player who falls and is not revived watches a standing player (A shows the next one) and is back up beside one
   at the next wave's start, with 3 hearts. A boss wave lasts until its boss is down, at most 3 minutes.
-- A player who left can pick **Rejoin run** on the Trial of Courage page. They come back with a fresh kit and the
-  picks of the party's newest 5 levels.
+- A player who left (**Leave run**, or a lost connection) can pick **Rejoin run** on the Trial of Courage page. They
+  come back with a fresh kit and their own picks, and pick only for the levels reached since (the newest 5 at most).
+  Closing the game loses the kept picks: they then get the picks of the party's newest 5 levels.
 - When the host's game closes and the session names a new host, that player's game carries the run on: same wave,
   same clock.
 - Records count the most players the run had: a run of 4 that ends with 1 is a 4-player record.

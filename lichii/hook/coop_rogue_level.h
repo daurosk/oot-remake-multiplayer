@@ -225,6 +225,13 @@ struct Kept {
     Picks picks;
     int rerolls_left = 0;
     bool For(std::uint32_t run) const { return run_id != 0 && run_id == run; }
+    // Run `run` begins for me: true = a rejoin of the run kept (the keep stays: this trip can still be given up);
+    // another run drops it.
+    bool Began(std::uint32_t run) {
+        if (For(run)) return true;
+        *this = Kept{};
+        return false;
+    }
 };
 // The gifts my picks stand for, given again into a fresh kit: each grant row's levels from 1 up (a Heart Container
 // level is one more heart), in the order first taken; the ice_arrow row's Ice Arrows item. Arsenal rows are armed at

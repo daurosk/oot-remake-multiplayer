@@ -128,7 +128,9 @@ void Begin(Levels& L, const CoopRogueModule::RunView& run) {
     L.rearm = false;
     L.gifts.clear();
     Log("rogue: levels on (run " + std::to_string(run.info.run_id) + ")");
-    if (L.kept.For(run.info.run_id)) {   // (Rejoin run: a fresh kit, my own picks; only later levels are owed)
+    // (Rejoin run: a fresh kit, my own picks; only later levels are owed. The keep stays until I leave again or another
+    // run begins: a rejoin given up on its way to the arena, a save refused or the trip stopped, loses nothing)
+    if (L.kept.Began(run.info.run_id)) {
         L.picks = L.kept.picks;
         L.ledger = lv::Ledger{L.picks.answered};
         L.picker.KeepRerolls(L.kept.rerolls_left);
@@ -136,7 +138,6 @@ void Begin(Levels& L, const CoopRogueModule::RunView& run) {
         Log("rogue: rejoin: " + std::to_string(L.picks.rows.size()) + " picks kept, answered to level " +
             std::to_string(L.picks.answered));
     }
-    L.kept = lv::Kept{};
 }
 
 // We left the run (a guest's own way out): my picks kept for its Rejoin. Before Stop (it clears the picker's rerolls).
@@ -535,8 +536,10 @@ bool Step(nui::Game& game, std::uint64_t now_ms, std::string_view build, bool so
     }
     CoopRogueGrants::SetOn(playing);   // (P3: the present frame gives queued grants and reads my inventory)
     const bool down = nui::PlayUiDown();
+    const bool back = !L.rearm && L.gifts.empty();   // (before Restore: the last gift is in my inventory a step later)
     if (playing && !down) Restore(L);
-    if (playing && state == RS::waves && !L.rearm && L.gifts.empty()) Owe(L, run->info);   // (rolled with my own back)
+    // (rolled with my own picks back and my inventory read: a joiner's first cards know what the kit and the gifts hold)
+    if (playing && state == RS::waves && back && CoopRogueGrants::Snapshot().known) Owe(L, run->info);
 
     CoopHook::MapView v;
     const bool event = !down && CoopHook::CurrentMapView(v) && v.event;

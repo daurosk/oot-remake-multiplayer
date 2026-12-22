@@ -324,6 +324,13 @@ TEST_CASE("trial-midrun P4: a rejoin of the same run keeps my picks and owes onl
     kept.run_id = 77;
     CHECK(kept.For(77));
     CHECK_FALSE(kept.For(78));   // (another run)
+    kept.picks.rows = {{lv::kGrantHeart, 2}};
+    CHECK(kept.Began(77));
+    CHECK(kept.Began(77));   // (the first rejoin was given up on its way: the next one still has my picks)
+    CHECK(kept.picks.Level(lv::kGrantHeart) == 2);
+    CHECK_FALSE(kept.Began(78));
+    CHECK_FALSE(kept.For(77));   // (another run began: dropped)
+    CHECK(kept.picks.rows.empty());
     lv::Ledger same{6};
     CHECK(same.Due(6).empty());   // (rejoined at the level answered: nothing owed)
     CHECK(same.Dropped() == 0);

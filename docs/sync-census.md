@@ -12,7 +12,7 @@ The phases of design-sync-holes-sweep-0152 close most of them; each fix deletes 
 
 - Families: 566 (222 carried, 122 per player, 89 scenery, 71 derived, 62 undecided)
 - Plugs read by room graphs: 382 (250 carried, 71 derived, 42 per player, 19 undecided)
-- Saved flags read or set by room graphs: 1621 (858 named by a shared list, 77 per player, 686 undecided)
+- Saved flags read or set by room graphs: 1621 (850 named by a shared list, 86 per player, 685 undecided)
 
 Carriers: world = CoopWorld (coop_world.cpp IsWorldObject), take = the objects sync's taken rule
 (coop_objects_sync.cpp RemovedWhenTaken), platforms = CoopPlatforms::IsDriver, lift ride = kRiderNames,
@@ -1327,11 +1327,19 @@ Flags a hook or host list names are only counted above.
 | `InsideGanonCastle_NaviHint_17_01` | Bool | InsideGanonCastle | InsideGanonCastle | undecided |  |
 | `InsideGanonCastle_NaviHint_17_End` | Bool | InsideGanonCastle | InsideGanonCastle | undecided |  |
 | `InsideJabuJabuBelly_NaviHint_Room00_Nearshutter` | Bool |  | InsideJabuJabuBelly | undecided |  |
+| `InsideJabuJabuBelly_Room07_StepSwitch_Clear_OnlyRuto` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | Where Ruto stands in each game (its own copy of her). |
+| `InsideJabuJabuBelly_Room07_StepSwitch_Ruto` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | Where Ruto stands in each game (its own copy of her). |
 | `InsideJabuJabuBelly_Room09_TBoxNearRuto` | Bool |  | InsideJabuJabuBelly | undecided |  |
 | `InsideJabuJabuBelly_Room12_TBoxNearRuto` | Bool |  | InsideJabuJabuBelly | undecided |  |
 | `InsideJabuJabuBelly_Room14_IsNearGimmick` | Bool |  | InsideJabuJabuBelly | undecided |  |
 | `InsideJabuJabuBelly_Room14_PlayerIsUnder` | Bool |  | InsideJabuJabuBelly | undecided |  |
 | `InsideJabuJabuBelly_Room18_IsInHiddenArea` | Bool |  | InsideJabuJabuBelly | undecided |  |
+| `InsideJabuJabuBelly_RutoReaction_04` | Bool |  | InsideJabuJabuBelly | per player | Where Ruto stands in each game (its own copy of her). |
+| `InsideJabuJabuBelly_RutoReaction_12` | Bool |  | InsideJabuJabuBelly | per player | Where Ruto stands in each game (its own copy of her). |
+| `InsideJabuJabuBelly_RutoReaction_15` | Bool |  | InsideJabuJabuBelly | per player | Where Ruto stands in each game (its own copy of her). |
+| `InsideJabuJabuBelly_RutoReaction_17` | Bool |  | InsideJabuJabuBelly | per player | Where Ruto stands in each game (its own copy of her). |
+| `InsideJabuJabuBelly_RutoReaction_25` | Bool |  | InsideJabuJabuBelly | per player | Where Ruto stands in each game (its own copy of her). |
+| `InsideJabuJabuBelly_Ruto_IsChangeMassScale` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | Where your own Link stands by Ruto. |
 | `InsideJabuJabuBelly_TentacleBlue_Camera` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | undecided |  |
 | `InsideJabuJabuBelly_TentacleRed_Camera` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | undecided |  |
 | `InsideTheDekuTree_BossArea_ChangeENVForBoss` | Bool | InsideTheDekuTree |  | per player | left out of the shared flags on purpose (coop_dungeon.cpp kNotShared) |
@@ -1344,6 +1352,7 @@ Flags a hook or host list names are only counted above.
 | `InsideTheRoom_Npc_Hylia_014_Adult` | Bool |  | GerudoFortress | undecided |  |
 | `InsideTheRoom_Npc_Hylia_015_Adult` | Bool |  | GerudoFortress | undecided |  |
 | `InsideTheRoom_Npc_Hylia_016_Adult` | Bool |  | GerudoFortress | undecided |  |
+| `Insidejabujabu_Room7_01_Cleared` | Bool | InsideJabuJabuBelly | InsideJabuJabuBelly | per player | Mirrors the first switch in each game; the press itself crosses by the switch share. |
 | `Insidejabujabu_Room7_NearTheSwitch` | Bool |  | InsideJabuJabuBelly | undecided |  |
 | `Insidejabujabu_Room7_NearTheSwitch_Gate` | Bool |  | InsideJabuJabuBelly | undecided |  |
 | `Insidejabujabu_Room7_NearTheSwitch_Tentacle` | Bool |  | InsideJabuJabuBelly | undecided |  |
@@ -1460,7 +1469,6 @@ Flags a hook or host list names are only counted above.
 | `LakeHylia_OverlapSharkAppearArea` | Bool | HyruleField | HyruleField | undecided |  |
 | `LakeHylia_secretHole_appearTreasureBox` | Bool | HyruleField | HyruleField | undecided |  |
 | `Left_NoAttentionArea_ReDead` | Bool | BottomOfTheWell | BottomOfTheWell | undecided |  |
-| `LiftUp_Ruto` | Bool | InsideJabuJabuBelly |  | undecided |  |
 | `LiftUp_SuperCucco1` | Bool | HyruleField | HyruleField | undecided |  |
 | `LiftUp_SuperCucco2` | Bool | HyruleField | HyruleField | undecided |  |
 | `LiftUp_SuperCucco3` | Bool | HyruleField | HyruleField | undecided |  |

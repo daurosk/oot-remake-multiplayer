@@ -50,7 +50,7 @@ std::span<const Flag> LiveFlags();
 // that game's): the game lowers it for the length of its own event when Link leaves without her
 // (Gimmick_InsideJabujabu_GetoutRuto) and when she gets the stone. A shared 0 would be left for the whole party by a
 // player who quit in that event.
-inline constexpr std::uint32_t kLiftUpRuto = 0xe69f1eb9u;
+inline constexpr Flag kLiftUpRuto{0xe69f1eb9u, false, "LiftUp_Ruto"};
 
 // A saved Bool with no name in GameDataList: the game makes it for one
 // placement (OperateGameDataAllocAutogenGameData in the room's logic graph) and

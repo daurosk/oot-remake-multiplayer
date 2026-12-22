@@ -300,11 +300,19 @@ TEST_CASE("switch share: a plug that also raises our event asker is held only on
         // The guard flag came (our asker is gone or its trigger is false): the hold runs the room objects only.
         b.Receive(on, t);
         auto holds = b.Tick(l.scene, seen(false, true), true, 2, t += 100, out, notes);
-        REQUIRE(holds.size() == 1);
+        const bool pair = !found[0]->clears.empty();
+        REQUIRE(holds.size() == (pair ? 2u : 1u));
         CHECK(holds[0] == Hold{0x2000, PlugKey(l.plug)});
+        if (pair) CHECK(holds[1] == Hold{0x2000, PlugKey(found[0]->clears), 0});
         CHECK(Has(notes, "ours held on"));
-        // Our plug now 1 from that hold is not sent back as a press of ours.
+        // Our plug now 1 from that hold is not sent back as a press of ours; its opposite is still kept off.
         holds = b.Tick(l.scene, seen(true, true), true, 2, t += 100, out, notes);
+        CHECK(holds.size() == (pair ? 1u : 0u));
+        CHECK(out.empty());
+        // The presser's off: neither plug is set any more, the switch's AI writes its own.
+        on.on = false;
+        b.Receive(on, t);
+        CHECK(b.Tick(l.scene, seen(true, true), true, 2, t += 100, out, notes).empty());
         CHECK(out.empty());
     }
 }

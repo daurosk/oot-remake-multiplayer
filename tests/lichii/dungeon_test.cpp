@@ -976,11 +976,11 @@ TEST_CASE("dungeon: Jabu-Jabu's held Room 7 switch and where Ruto stands are eac
 
 TEST_CASE("dungeon: Ruto can be lifted in every game once one player talked to her") {
     namespace proto = coop::protocol;
-    CHECK(host::flag_hash("LiftUp_Ruto") == CoopDungeon::kLiftUpRuto);
-    for (const auto& f : CoopDungeon::Flags()) CHECK(f.hash != CoopDungeon::kLiftUpRuto);  // the pickup rule, not both ways
+    CHECK(host::flag_hash("LiftUp_Ruto") == CoopDungeon::kLiftUpRuto.hash);
+    for (const auto& f : CoopDungeon::Flags()) CHECK(f.hash != CoopDungeon::kLiftUpRuto.hash);  // the pickup rule, not both ways
     std::optional<host::SharedFlags> list;
     CoopDungeon::Merge(list, true);
-    const auto lift = host::FlagKey(CoopDungeon::kLiftUpRuto, 0);
+    const auto lift = host::FlagKey(CoopDungeon::kLiftUpRuto.hash, 0);
     Game a;
     Game b;
     a.set(lift, 0);

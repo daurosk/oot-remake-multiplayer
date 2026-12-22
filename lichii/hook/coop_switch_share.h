@@ -76,10 +76,12 @@ struct Seen {
     std::optional<bool> asker_here;
 };
 
-// A plug to set this frame (another player's switch is on, ours is not).
+// A plug to set this frame (another player's switch is on, ours is not). `value` 0: a line's opposite plug
+// (SwitchPlug::clears), kept off while the hold is on.
 struct Hold {
     std::uint64_t address = 0;
     std::uint32_t key = 0;
+    std::uint8_t value = 1;
     bool operator==(const Hold&) const = default;
 };
 

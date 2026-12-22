@@ -237,6 +237,10 @@ TEST_CASE("room objects: a switch plug that also raises an event asker is held o
     }
     CHECK(guarded == 8);
     CHECK(SwitchPlugs().size() == 17);
+    // One room graph reads both plugs of a held switch (Jabu-Jabu room 7: OnState sets the gate's flag, OffState lowers it).
+    for (const SwitchPlug& s : SwitchPlugs()) {
+        CHECK(s.clears == (s.asks == "InsideJabuJabuBellyRoom07StepSwitch" ? "OffState" : ""));
+    }
     CHECK(GuardFlags(SwitchPlug{"S", "N", {0.0f, 0.0f, 0.0f}, "OnState", "", ""}).empty());
     const auto two = GuardFlags(SwitchPlug{"S", "N", {0.0f, 0.0f, 0.0f}, "OnState", "A+B", ""});
     REQUIRE(two.size() == 2);

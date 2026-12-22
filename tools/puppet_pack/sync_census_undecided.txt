@@ -438,7 +438,6 @@ flag LakeHylia_IsOnHouseOutside
 flag LakeHylia_OverlapSharkAppearArea
 flag LakeHylia_secretHole_appearTreasureBox
 flag Left_NoAttentionArea_ReDead
-flag LiftUp_Ruto
 flag LiftUp_SuperCucco1
 flag LiftUp_SuperCucco2
 flag LiftUp_SuperCucco3

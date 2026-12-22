@@ -1047,7 +1047,7 @@ public:
             for (const auto& f : CoopDungeon::LiveFlags()) {
                 session_->share_one_way(coop::protocol::FlagKey(f.hash, std::uint16_t{0}));
             }
-            session_->share_pickup_named(coop::protocol::FlagKey(CoopDungeon::kLiftUpRuto, std::uint16_t{0}));
+            session_->share_pickup_named(coop::protocol::FlagKey(CoopDungeon::kLiftUpRuto.hash, std::uint16_t{0}));
         }
         if (item_pickups_ && CoopChests::On()) {  // one way: an opened chest never closes again
             for (const auto& k : CoopChests::Keys()) {

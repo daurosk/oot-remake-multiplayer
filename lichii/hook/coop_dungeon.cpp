@@ -84,9 +84,9 @@ constexpr std::array<std::string_view, 6> kNotShared{
 //   Insidejabujabu_Room7_01_Cleared (Room_07_Prefab_ea32): not a "cleared" record but the first switch's held state.
 //     It is set true while the switch's OnState holds, false by its OffState, and the gate's lock is its inverse.
 // Shared, a game that loaded the room with its own switch up, or its Ruto not there yet, wrote the 0 back over the game
-// where Ruto sat on the switch, and that gate shut with her still on it. Each game's own switch is pressed by its own
-// Ruto copy or another player's puppet (coop_lift_ride.h), as Room 17's stone switch. That the gate was opened once
-// stays shared: Insidejabujabu_Gimmick_Room7Event.
+// where Ruto sat on the switch, and that gate shut with her still on it. Now the press itself crosses:
+// the switch share (coop_room_objects.cpp kSwitchPlugs) holds the other games' switch, and so their flag. That the gate
+// was opened once stays shared: Insidejabujabu_Gimmick_Room7Event.
 // The Water Temple's Dark Link rooms (room survey, 2026-11-21): the event WaterTemple_DarkLink_DoorMovement sets
 // WaterTemple_Room23_DeleteBackRoom / _DeleteFrontRoom / _ResetDeletedRoom, WaterTemple_SwitchDarkLinkDome and
 // WaterTemple_Room22_CreateDome true then false while ONE player passes the room 22/23 doors, and the room graph

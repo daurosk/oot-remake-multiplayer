@@ -97,6 +97,9 @@ struct SwitchPlug {
     std::string_view plug;
     std::string_view guard = {};  // "" no asker; else the flags that must all be on in our game before a hold
     std::string_view asks = {};   // the events the plug's askers ask ('+'-joined; "" no asker)
+    // The switch's opposite plug, kept 0 while the hold is on ("" none): for a room graph that reads both (OnState sets
+    // a flag, OffState takes it back), or our own switch, still up, would answer the hold with its OffState.
+    std::string_view clears = {};
 };
 std::span<const SwitchPlug> SwitchPlugs();
 inline constexpr std::string_view kLoadGuard = "load:";

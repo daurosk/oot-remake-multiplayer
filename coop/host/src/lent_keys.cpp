@@ -167,11 +167,22 @@ bool LentKeyStore::write(const protocol::FlagEntry& entry) {
   return ok;
 }
 
-bool LentKeyStore::write_load_back(const protocol::FlagEntry& entry) { return inner_.write_load_back(entry); }
+// The host's save load, or our own load's put-back: the group's value as it is, with no lent key on top. The lent keys of
+// that count are gone with the old value: forgotten here, not only by the caller after its frame. The watcher reads the
+// count again in the same frame, and a lent key still taken off showed the group's count one too low: that went out as a
+// key spent (fix-rehost-small-keys-0152).
+bool LentKeyStore::write_load_back(const protocol::FlagEntry& entry) {
+  if (!inner_.write_load_back(entry)) return false;
+  std::lock_guard lock(lent_.mutex_);
+  lent_.counts_.erase(key_of(entry));
+  return true;
+}
 
 bool LentKeyStore::write_exact(const protocol::FlagEntry& entry) {
-  // The host's save load: its values as they are. The caller forgets the lent keys.
-  return inner_.write_exact(entry);
+  if (!inner_.write_exact(entry)) return false;
+  std::lock_guard lock(lent_.mutex_);
+  lent_.counts_.erase(key_of(entry));
+  return true;
 }
 
 }  // namespace coop::host

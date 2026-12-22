@@ -1554,6 +1554,14 @@ public:
                     return coop::host::GameFlags(*memory).get_key64(k).value_or(false);
                 };
                 event_result_.Visit(hold_scene_, played);
+                // p14: a swap the room makes only at its load, by a shared flag (the Shadow Temple's falling floor).
+                event_result_.Flags(
+                    [&memory](std::string_view n) {
+                        return coop::host::GameFlags(*memory).get_bool(coop::protocol::flag_hash(n)).value_or(false);
+                    },
+                    reading && reading->scene ? std::optional<std::array<float, 3>>(std::array<float, 3>{
+                                                    reading->position[0], reading->position[1], reading->position[2]})
+                                              : std::nullopt);
                 // Row 336: a lock-only event (class live in 0.12.0) whose set is given up lands as it did there.
                 // B1 (Dark Link's room): another game's room lock waits at the door until our Link is inside.
                 std::optional<CoopEventResult::FightHere> fight;

@@ -39,6 +39,12 @@
 //   kSwapAfterMs), we write 1 into the byte our performer's Logic_Delete input points at: the game deletes the
 //   performer and makes its end actor itself, live, as its load would (the room's own graph, no replay, no spawn).
 //   Refused when that address is not a node's (no address, a change-marked plug, or in the game's static image).
+// - flag swaps (census-families-rest p14): the same write for a swap keyed by a shared flag, not an event: a gate with
+//   UpdateOnce reads the flag at the room's load only, and the object that set it moved by its own AI in the game of the
+//   player who set it. One in the romfs: the Shadow Temple's falling floor (room 26, node 25 = AND once(FloorFalled):
+//   the upper floor's Logic_Delete and the lower one's Logic_Create). Before, the partner kept the upper floor until a
+//   reload. With our flag on and our upper floor still at its placement, its gate's byte is set 1, once a visit; not
+//   while our Link is over it (it falls under him by its own AI).
 // - result guards: a shared flag that deletes a class-asker asker (Logic_Delete, read live). The other player's game
 //   sets it during or at the end of its event; landing first, it would delete our asker before our result is set (the
 //   Deku ladder never fell). It waits in its scene until our result is set this visit or our game played the event.
@@ -92,6 +98,20 @@ inline constexpr float kPerformerAtM = 1.5f;
 inline constexpr std::size_t kPlayNameCell = 0x40;
 // Play requests per performer at most (the AS did not show in its slot 0 after the first).
 inline constexpr int kMaxPlayCalls = 2;
+
+// One object its room swaps for another only at its load, by a shared flag (p14).
+struct FlagSwap {
+    std::string_view flag;
+    std::string_view scene;
+    std::string_view actor;      // the one the flag deletes
+    std::array<float, 3> at;     // its placement
+    std::array<float, 2> half;   // its half size in the world (x, z) with a step of margin: our Link over it waits
+};
+std::span<const FlagSwap> FlagSwaps();
+// Whether `link` stands on, or is in the air just over, the object of `s` at its placement.
+bool OverSwap(const FlagSwap& s, const std::array<float, 3>& link);
+// How often an object of a landed flag is looked for (its room may not be loaded yet, or it is gone already).
+inline constexpr std::uint64_t kSwapLookMs = 1000;
 
 struct Guard {
     std::string_view flag;
@@ -350,6 +370,9 @@ public:
     // The hook thread, once a frame: a new scene is a new visit (nothing set yet); a wanted event of another scene, or
     // one `played(event)` says our game has played, is dropped.
     void Visit(const std::string& scene, const std::function<bool(const std::string&)>& played = nullptr);
+    // The hook thread, once a frame after Visit: the flag swaps (FlagSwaps) of this visit's scene whose flag is `on` in
+    // our game are wanted, each once a visit. `link`: our Link's place (none: not known, every flag swap waits).
+    void Flags(const std::function<bool(std::string_view)>& on, const std::optional<std::array<float, 3>>& link);
     // fix-owner-deku-blocks-resync-0152: our game is on the title or loads a save: the visit ends (the room loads again,
     // nothing of ours is set in it); the next Visit starts a new one, also in the same scene.
     void Leave();
@@ -396,6 +419,8 @@ private:
         std::uint64_t actor = 0;
         std::uint64_t since_ms = 0;    // its AS showed (or our plays gave up)
         std::uint64_t written_ms = 0;  // our 1 went in (0: not yet)
+        const FlagSwap* line = nullptr;  // p14: a flag swap (event = the flag; actor 0 until our object is found)
+        std::uint64_t look_ms = 0;       // p14: not looked for before
     };
     std::optional<CoopPuppet::Call> PlayStep(CoopPuppet::Guest& guest, Try& t, std::uint64_t main,
                                              std::uint64_t now_ms);
@@ -408,6 +433,8 @@ private:
     std::mutex mutex_;
     std::deque<Try> wanted_;  // front: the one being set
     std::vector<Swap> swaps_;  // row 335: this visit's performers waiting for their swap
+    std::set<std::string_view> flag_swaps_;       // p14: this visit's flags whose swap was wanted
+    std::optional<std::array<float, 3>> link_;    // p14: our Link's place (Flags)
     std::vector<std::string> notes_;
     std::string scene_;
     std::set<std::string> applied_;  // this visit

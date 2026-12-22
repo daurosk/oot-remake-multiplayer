@@ -288,6 +288,16 @@ constexpr Play kPlays[] = {
     {"Dm_InsideGanonCastle_0035", "InsideGanonCastle", "Obj_LiftRock_C_01", {-15.2f, 103.9f, -48.3f}, "ToLift_0035"},
 };
 
+// The flag swaps (p14), read by hand from the romfs: every object input behind a gate that keeps its first reading
+// (UpdateOnce, or a FixInputTrue gate that is true until the flag comes) was listed; in all others the object's own
+// break or push, its event's result or a flag read live already shows it to everyone.
+// Shadow Temple, ShadowTemple_Level_Room_B1F_B_Prefab_e203: #25 = AND(FloorFalled, UpdateOnce 1); #25.True -> the upper
+// floor's Logic_Delete (#16) and the lower one's Logic_Create (#17). Its shape is 4.98 x 5.8 m, turned 90 degrees.
+constexpr FlagSwap kFlagSwaps[] = {
+    {"ShadowTemple_Level_Room_26_FloorFalled", "ShadowTemple", "Obj_ShadowTemple_FallingFloor_A_01",
+     {-39.958f, 90.420f, -10.130f}, {3.3f, 2.9f}},
+};
+
 constexpr Guard kGuards[] = {
     {"DodongoCavern_CandleStick", "DodongoCavern", "DodongoCavern_Gimmick_CandleStickShutter"},
     {"FireTemple_Room03_EventHasPlayed", "FireTemple", "FocusOnGimmick_FireTemple_FlareDancer02"},
@@ -762,6 +772,13 @@ std::span<const Result> Results() { return kResults; }
 
 std::span<const Play> Plays() { return kPlays; }
 
+std::span<const FlagSwap> FlagSwaps() { return kFlagSwaps; }
+
+bool OverSwap(const FlagSwap& s, const std::array<float, 3>& link) {
+    return std::abs(link[0] - s.at[0]) <= s.half[0] && std::abs(link[2] - s.at[2]) <= s.half[1] &&
+           link[1] >= s.at[1] - 1.0f && link[1] <= s.at[1] + 4.0f;
+}
+
 const char* SwapByteNot(const CoopLogicProbe::Plug& plug, std::uint64_t main) {
     if (!CoopLogicSet::CanSetInput(plug)) return "its Logic_Delete has no value address, or the game marks its changes";
     const std::uint64_t at = plug.value_word & ~std::uint64_t{3};
@@ -1140,6 +1157,7 @@ void Setter::Leave() {
     applied_.clear();
     ended_.clear();
     swaps_.clear();
+    flag_swaps_.clear();
     held_since_.clear();
     given_up_.clear();
     // The front may be mid-set on the calc thread: it ends there (Frame), counted nowhere; the rest go now.
@@ -1157,6 +1175,7 @@ void Setter::Visit(const std::string& scene, const std::function<bool(const std:
         applied_.clear();
         ended_.clear();
         swaps_.clear();  // the room loads again: its graph makes the end state itself
+        flag_swaps_.clear();
         held_since_.clear();
         given_up_.clear();
         clear_held_first_.clear();
@@ -1175,6 +1194,16 @@ void Setter::Visit(const std::string& scene, const std::function<bool(const std:
     if (!wanted_.empty() && (wanted_.front().scene != scene_ ||
                              (!wanted_.front().repulse && played && played(wanted_.front().event)))) {
         wanted_.front().until_ms = 1;  // Frame ends it as timed out ("not set here")
+    }
+}
+
+void Setter::Flags(const std::function<bool(std::string_view)>& on, const std::optional<std::array<float, 3>>& link) {
+    std::lock_guard lock(mutex_);
+    link_ = link;
+    for (const auto& s : kFlagSwaps) {
+        if (s.scene != scene_ || flag_swaps_.contains(s.flag) || !on(s.flag)) continue;
+        flag_swaps_.insert(s.flag);
+        swaps_.push_back(Swap{std::string(s.flag), s.actor, s.at, {}, 0, 0, 0, &s, 0});
     }
 }
 
@@ -1442,7 +1471,7 @@ std::optional<CoopPuppet::Call> Setter::PlayStep(CoopPuppet::Guest& guest, Try& 
     const auto next = [&](const std::string& why, std::uint64_t swap_actor = 0) {
         const Play& p = *plays[t.play];
         notes_.push_back("result: " + t.event + ": our " + std::string(p.actor) + " " + why);
-        if (swap_actor != 0) swaps_.push_back(Swap{t.event, p.actor, p.at, p.as, swap_actor, now_ms, 0});
+        if (swap_actor != 0) swaps_.push_back(Swap{t.event, p.actor, p.at, p.as, swap_actor, now_ms, 0, nullptr, 0});
         ++t.play;
         t.play_calls = 0;
         t.play_ones = 0;
@@ -1507,7 +1536,20 @@ void Setter::SwapStep(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_
             it = swaps_.erase(it);
         };
         const std::string_view names[] = {w.actor_name};
+        if (w.line != nullptr && w.actor == 0 && now_ms < w.look_ms) {
+            ++it;
+            continue;
+        }
         const auto here = find_(guest, main, names, w.at, kPerformerAtM);
+        if (w.line != nullptr && w.actor == 0) {  // p14: our object may not be loaded, or have fallen here too
+            w.look_ms = now_ms + kSwapLookMs;
+            if (here.empty()) {
+                ++it;
+                continue;
+            }
+            w.actor = here.front();
+            w.since_ms = now_ms;
+        }
         if (std::find(here.begin(), here.end(), w.actor) == here.end()) {
             drop(w.written_ms != 0 ? "is gone after our swap: its room graph made its end actor"
                                    : "is gone before our swap (its room took it)");
@@ -1521,8 +1563,13 @@ void Setter::SwapStep(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_
             }
             continue;
         }
-        if (now_ms < w.since_ms + kSwapAfterMs && SlotZeroName(guest, w.actor) == w.as) {
+        if (w.line == nullptr && now_ms < w.since_ms + kSwapAfterMs && SlotZeroName(guest, w.actor) == w.as) {
             ++it;  // its AS still plays
+            continue;
+        }
+        if (w.line != nullptr && (!link_ || OverSwap(*w.line, *link_))) {
+            w.since_ms = now_ms;  // p14: our Link is on it: it falls under him by its own AI, or he steps off
+            ++it;
             continue;
         }
         const auto plug = CoopLogicSet::InputPlug(guest, w.actor, key);

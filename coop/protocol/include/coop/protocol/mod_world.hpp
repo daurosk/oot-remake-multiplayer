@@ -94,6 +94,11 @@ std::string rando_settings_name(const std::vector<ModSetting>& values);
 inline constexpr std::size_t kMaxWorldTagBytes = 48;  // (= relay_wire.hpp kMaxRoomTagBytes)
 std::string world_tag(const ModList& host, const std::vector<ModSetting>* values);
 
+// What the player of `mine` does about each difference from the host's list (mod_diffs), a line each, at most `max`
+// (then "and N more"): "grief 1: the host does not have it: switch it off". Hashes made another way are no line.
+// The public game's server says them to a player it closes for its mods (fix-owner-online-kick-rejoin-loop-0152).
+std::vector<std::string> mod_fix_lines(const ModList& host, const ModList& mine, std::size_t max);
+
 // Match the host (design-mods-match-host-0144): what a guest's game switches so its needed-alike mods are the host's.
 // `installed`: every mod of this game that every player needs alike ("coop" not "own", not co-op's own packs), on or
 // off, by its MOD_LIST id and version. A randomizer seed and the randomizer's control mod are the seed gate's

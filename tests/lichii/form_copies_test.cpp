@@ -1315,6 +1315,10 @@ TEST_CASE("form copies: fix-form-copy-tag-marker-0143, one line on each change o
     CHECK(from.Note(3, true));  // each player their own
     from.Forget(3);
     CHECK_FALSE(from.Note(3, false));
+    // fix-hv-issue-400-0152: from a copy the line names the tag spot (a Villain spirit's fairy at its real place).
+    const auto spot = from.Note(4, true, CoopFormCopies::Place{-0.35f, 101.0f, -8.82f}, 1.6f);
+    REQUIRE(spot);
+    CHECK(*spot == "form copy: player 4 shown place from copy, tag spot (-0.35, 101.00, -8.82) head 1.60 m");
 }
 
 TEST_CASE("form copies: hv-link-never-shown: a Villain's Link copy is hidden by side, copy or not") {

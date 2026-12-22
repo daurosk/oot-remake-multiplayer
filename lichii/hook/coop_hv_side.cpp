@@ -115,6 +115,14 @@ bool AimAt(bool pvp_on, const proto::HvSettings& s, proto::HvSide mine, proto::H
     return s.on ? mine != other : pvp_on;
 }
 
+bool AimAtBody(bool pvp_on, const proto::HvSettings& s, proto::HvSide mine, proto::HvSide other, bool up) {
+    return up && AimAt(pvp_on, s, mine, other);
+}
+
+bool FormLockOffered(std::uint32_t pvp_copies, std::uint8_t n, std::uint8_t self, bool here) {
+    return n != self && n < 32 && (pvp_copies & (1u << n)) != 0 && here;
+}
+
 bool PvpFor(bool pvp_on, const proto::HvSettings& s, proto::HvSide mine, proto::HvSide other) {
     return pvp_on || PvpWith(s, mine, other);
 }

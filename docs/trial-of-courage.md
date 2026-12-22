@@ -32,6 +32,23 @@ in a game from start to end. A report with your log helps (Report a problem).
   their own picks, and picks only for the levels reached since (the newest 5 at most). Closing the game loses the kept
   picks: they then get the picks of the party's newest 5 levels.
 
+## Players coming and going
+
+- The arena counts its players at the start of each wave. That count sizes the wave (how many enemies, how many
+  bosses) and the experience the next level needs. A level already under way keeps the need it began with.
+- A player who picks **Leave run**, or whose game or connection drops, is out of the run at once: nobody waits for
+  them and they do not count as standing. Their enemies of this wave are handed over as usual; the next wave is planned
+  for the players still there, so it is smaller and the level bar fills faster.
+- A player who falls and is not revived watches a standing player (A shows the next one) and is back up beside one
+  at the next wave's start, with 3 hearts. A boss wave lasts until its boss is down, at most 3 minutes.
+- A player who left can pick **Rejoin run** on the Trial of Courage page. They come back with a fresh kit and the
+  picks of the party's newest 5 levels.
+- When the host's game closes and the session names a new host, that player's game carries the run on: same wave,
+  same clock.
+- Records count the most players the run had: a run of 4 that ends with 1 is a 4-player record.
+- Split-screen seats count as players in the arena with their PC.
+- Solo: nothing here changes a solo run.
+
 ## The end
 
 - The result shows the wave, the time and the kills, and says when it is a new record. **Again** starts another run

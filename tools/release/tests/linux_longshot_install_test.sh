@@ -367,7 +367,7 @@ os.makedirs(os.path.join(mod, "coop_look"), exist_ok=True)
 open(os.path.join(mod, "coop_look", "gear.bin"), "w").write("g")
 os.makedirs(os.path.join(mod, "coop_self"), exist_ok=True)   # (your own green copy: fix-pack-stale-why-0144)
 open(os.path.join(mod, "coop_self", "green.Angin_Tile_S_Alb.bntx.zs"), "w").write("s")
-open(os.path.join(mod, "coop_puppet.json"), "w").write('{"body": "%s", "tunics": {"green": []}, "look_files": {"gear": "coop_look/gear.bin"}}' % os.environ.get("FAKE_PACK_BODY", ""))
+open(os.path.join(mod, "coop_puppet.json"), "w").write('{"body": "%s", "tunics": {"green": []}, "look_files": {"gear": "coop_look/gear.bin"}, "hud_icons": 0}' % os.environ.get("FAKE_PACK_BODY", ""))
 PY
 export PACK_RUNS="$tmp/pack-runs.txt"; : >"$PACK_RUNS"
 pk=$sq/profile/mods/coop-puppet
@@ -427,6 +427,14 @@ check 'pack: whole again: up to date' bash -c '[[ $1 == *"puppet pack: up to dat
 rm -f "$pk/coop_self/green.Angin_Tile_S_Alb.bntx.zs"; : >"$PACK_RUNS"
 out=$(FAKE_PACK_BODY=v5 inst)
 check 'pack: no own green copy: made again' bash -c '[[ $1 == *"coop_self/green.Angin_Tile_S_Alb.bntx.zs is missing"* && -s $2 && -f $3/coop_self/green.Angin_Tile_S_Alb.bntx.zs ]]' _ "$out" "$PACK_RUNS" "$pk"
+# design-trial-hud-icons-0152 phase 2: a manifest without "hud_icons" (an older tool: names-only Trial HUD) is made again,
+# same stamp; one with "hud_icons": 0 (no icons made) is up to date, never made on every start
+printf '{"tunics": {"green": []}, "look_files": {"gear": "coop_look/gear.bin"}}' >"$pk/coop_puppet.json"; : >"$PACK_RUNS"
+out=$(FAKE_PACK_BODY=v6 inst)
+check 'pack: no "hud_icons" key: made again' bash -c '[[ $1 == *"Trial HUD icons"*"is missing"* && -s $2 && $(cat "$3/coop_puppet.json") == *v6*\"hud_icons\"* ]]' _ "$out" "$PACK_RUNS" "$pk"
+: >"$PACK_RUNS"
+out=$(inst)
+check 'pack: "hud_icons": 0: up to date' bash -c '[[ $1 == *"puppet pack: up to date"* && ! -s $2 ]]' _ "$out" "$PACK_RUNS"
 unset OOT_COOP_PACK_PY
 else
     echo "skip pack: (no python3 on this box)"

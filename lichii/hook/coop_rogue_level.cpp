@@ -15,7 +15,12 @@ std::uint32_t BaseFor(int level) {
 
 std::uint32_t NeedFor(int level, int party) {
     const std::uint32_t p = static_cast<std::uint32_t>(std::clamp(party, 1, kMaxParty));
-    return BaseFor(level) * (10 + 6 * (p - 1)) / 10 * kXpNeedTimes;
+    return BaseFor(level) * (10 + 6 * (p - 1)) / 10 * NeedTenthsFor(level) / 10;
+}
+
+std::uint32_t NeedTenthsFor(int level) {
+    const std::size_t i = static_cast<std::size_t>(std::clamp(level, 1, static_cast<int>(kXpNeedTenths.size())) - 1);
+    return kXpNeedTenths[i];
 }
 
 int AddXp(Progress& p, std::uint32_t xp, int party_now) {

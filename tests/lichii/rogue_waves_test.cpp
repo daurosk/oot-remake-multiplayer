@@ -106,11 +106,54 @@ TEST_CASE("rogue waves: experience and kind names") {
     CHECK(rw::FindKind("enemy_moblin") == moblin);
     CHECK(rw::FindKind("Moblin_Club") == nullptr);  // not in v1 (appendix A)
     CHECK(rw::FindKind("") == nullptr);
-    CHECK(rw::XpOf(*moblin, false) == 3);
-    CHECK(rw::XpOf(*moblin, true) == 15);
+    CHECK(rw::XpOf(*moblin, false, 1) == 6);    // cost 3 x medium 2 x 100 %
+    CHECK(rw::XpOf(*moblin, true, 1) == 18);    // an elite: x 3
     const auto* knuckle = rw::FindKind("IronKnuckle_Black");
     REQUIRE(knuckle != nullptr);
-    CHECK(rw::XpOf(*knuckle, false) == 30);
+    CHECK(rw::XpOf(*knuckle, false, 1) == 60);  // cost 10 x champion 6
+}
+
+TEST_CASE("build-trial-xp-strength-0152: a kill's XP follows the enemy's strength (tier, wave, elite)") {
+    const auto xp = [](std::string_view kind, unsigned wave, bool elite = false) {
+        const auto* row = rw::FindKind(kind);
+        REQUIRE(row != nullptr);
+        return rw::XpOf(*row, elite, wave);
+    };
+    // The owner's log kinds (12-20: BabyDodongo 1, Tektite_Red 1, Tektite_Blue 2, TorchSlug 2, Wolfos 3 at every wave).
+    CHECK(xp("BabyDodongo", 1) == 1);
+    CHECK(xp("BabyDodongo", 20) == 3);     // 1 x 290 %
+    CHECK(xp("Tektite_Blue", 1) == 2);
+    CHECK(xp("TorchSlug", 1) == 4);        // 2 x medium 2
+    CHECK(xp("Wolfos", 1) == 6);
+    CHECK(xp("Wolfos", 10) == 11);         // 6 x 190 % = 11.4
+    CHECK(xp("Stalfos", 1) == 20);         // 5 x heavy 4: twenty Baby Dodongos
+    CHECK(xp("Stalfos", 20) == 58);
+    CHECK(xp("Dinolfos", 10) == 38);
+    CHECK(xp("Stalfos", 99) == 100);       // LifePct stops at 500 %
+    // Each tier above the one below at the same wave (the cheapest heavy over the dearest medium, ...).
+    for (unsigned w : {1u, 5u, 10u, 20u, 30u}) {
+        std::array<unsigned, 4> lo{~0u, ~0u, ~0u, ~0u}, hi{};
+        for (const auto& k : rw::kKinds) {
+            if (!rw::InPlan(k)) continue;
+            const auto t = static_cast<std::size_t>(k.tier);
+            REQUIRE(t < 4);
+            lo[t] = std::min(lo[t], rw::XpOf(k, false, w));
+            hi[t] = std::max(hi[t], rw::XpOf(k, false, w));
+        }
+        for (std::size_t t = 1; t < 4; ++t) CHECK(lo[t] > hi[t - 1]);
+    }
+    // A later wave never gives less, wave 20 more than wave 1; an elite more than a plain one; never 0.
+    for (const auto& k : rw::kKinds) {
+        CHECK(rw::XpOf(k, false, 20) > rw::XpOf(k, false, 1));
+        for (unsigned w = 1; w <= 60; ++w) {
+            CHECK(rw::XpOf(k, false, w) >= 1);
+            CHECK(rw::XpOf(k, true, w) > rw::XpOf(k, false, w));
+            if (w > 1) CHECK(rw::XpOf(k, false, w) >= rw::XpOf(k, false, w - 1));
+        }
+    }
+    for (const auto& b : rw::kBossKinds) {
+        CHECK(rw::XpOf(b.kind, false, 20) > rw::XpOf(b.kind, false, 10));
+    }
 }
 
 TEST_CASE("design-rogue-bosses B1: a boss opens every 10th wave with bosses on, none off, never before its first wave") {
@@ -146,7 +189,7 @@ TEST_CASE("design-rogue-bosses B1: a boss opens every 10th wave with bosses on, 
     CHECK(rw::Plan(99, 20, 3, on).size() == rw::Plan(99, 20, 3, on).size());
 }
 
-TEST_CASE("design-rogue-bosses B1: never over budget, a pair is one cost, a boss kill is cost x 3") {
+TEST_CASE("design-rogue-bosses B1: never over budget, a pair is one cost, a boss kill is cost x 10 x its wave's life") {
     const rw::PlanOptions on{true, 3};
     for (std::uint64_t seed = 1; seed < 40; ++seed) {
         for (unsigned w : {10u, 20u, 30u, 40u}) {
@@ -160,7 +203,7 @@ TEST_CASE("design-rogue-bosses B1: never over budget, a pair is one cost, a boss
             CHECK(spent <= rw::Budget(w, 1));
         }
     }
-    CHECK(rw::XpOf(rw::kBossKinds[1].kind, false) == 36);
+    CHECK(rw::XpOf(rw::kBossKinds[1].kind, false, 20) == 348);   // 12 x boss 10 x 290 % (build-trial-xp-strength-0152)
     CHECK(rw::IndexOf("Enemy_MiddleBoss_FlareDancer") == std::optional<std::uint8_t>(rw::kBossIndex0 + 1));
     CHECK(rw::IndexOf("Enemy_Moblin") == std::optional<std::uint8_t>(5));
     CHECK_FALSE(rw::IndexOf("Enemy_MiddleBoss_DarkLink"));

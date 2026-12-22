@@ -16,14 +16,14 @@ using namespace CoopRoomObjects;
 
 TEST_CASE("room objects: the generated table is whole and the issues' objects are in it") {
     const auto all = Placements();
-    CHECK(all.size() == 133);
+    CHECK(all.size() == 150);
     std::size_t driven = 0;
     std::set<std::string> scenes;
     for (const Placement& p : all) {
         driven += p.why.empty() ? 0 : 1;
         scenes.emplace(p.scene);
     }
-    CHECK(driven == 24);
+    CHECK(driven == 26);
     CHECK(scenes.contains("InsideTheDekuTree"));
     CHECK(scenes.contains("InsideJabuJabuBelly"));
     CHECK(scenes.contains("ForestTemple"));
@@ -230,13 +230,33 @@ TEST_CASE("room objects: a switch plug that also raises an event asker is held o
         CHECK(SwitchPlugsOf(w.scene, w.name, w.at).empty());
         CHECK(shared.contains(std::string(w.guard)));
     }
-    // Every guarded line is one of the seven above; the timed switches keep no guard.
-    std::size_t guarded = 0;
+    // Every guarded switch line is one of the seven above; the timed switches keep no guard. The fire plugs (sync-holes
+    // p1) have the guard "own" exactly when they raise an asker, and never a flag guard.
+    // The light plug (p2: the Spirit Temple's big mirror) raises no asker and has no guard.
+    std::size_t guarded = 0, switches = 0, fire = 0, light = 0;
     for (const SwitchPlug& s : SwitchPlugs()) {
+        if (FireLine(s)) {
+            ++fire;
+            CAPTURE(s.scene);
+            CAPTURE(s.place[0]);
+            CHECK(OwnGuarded(s) == !s.asks.empty());
+            CHECK(GuardFlags(s).empty());
+            continue;
+        }
+        CHECK_FALSE(OwnGuarded(s));
+        if (s.plug == "LightHit") {
+            ++light;
+            CHECK(s.guard.empty());
+            CHECK(s.asks.empty());
+            continue;
+        }
+        ++switches;
         if (!s.guard.empty()) ++guarded;
     }
     CHECK(guarded == 8);
-    CHECK(SwitchPlugs().size() == 17);
+    CHECK(switches == 17);
+    CHECK(fire == 55);
+    CHECK(light == 1);
     // One room graph reads both plugs of a held switch (Jabu-Jabu room 7: OnState sets the gate's flag, OffState lowers it).
     for (const SwitchPlug& s : SwitchPlugs()) {
         CHECK(s.clears == (s.asks == "InsideJabuJabuBellyRoom07StepSwitch" ? "OffState" : ""));
@@ -257,4 +277,26 @@ TEST_CASE("room objects: a switch plug that also raises an event asker is held o
         for (const GuardFlag& g : GuardFlags(s)) loads += g.at_load ? 1 : 0;
     }
     CHECK(loads == 1);
+}
+
+TEST_CASE("room objects: design-sync-holes-sweep-0152 phase 4: guillotines and fans are placed free, spike walls are the player's") {
+    // The five Shadow Temple guillotines: no wired input, so their waits are lined up like the free lifts.
+    const Placement* g = Nearest("ShadowTemple", "Obj_ShadowTemple_Guillotine_A_01", {94.4f, 65.4f, 72.7f});
+    REQUIRE(g != nullptr);
+    CHECK(g->why.empty());
+    CHECK_FALSE(PlayerDriven(g->why));
+    const Placement* fan = Nearest("ShadowTemple", "Obj_Fan_A_01", {104.7f, 53.3f, -0.7f});
+    REQUIRE(fan != nullptr);
+    CHECK(fan->why.empty());
+    // The spike walls close in when the player walks into their area (isActive from an area of the player's layer).
+    const Placement* wall = Nearest("ShadowTemple", "Obj_ShadowTemple_SpikeBoard_A_01", {-186.7f, 41.3f, -66.8f});
+    REQUIRE(wall != nullptr);
+    CHECK(wall->why.find("PlayerSensor") != std::string_view::npos);
+    CHECK(PlayerDriven(wall->why));
+    CHECK(PlayerDriven("PlayerSensor"));
+    int guillotines = 0;
+    for (const Placement& p : Placements()) {
+        guillotines += p.name == "Obj_ShadowTemple_Guillotine_A_01" ? 1 : 0;
+    }
+    CHECK(guillotines == 5);
 }

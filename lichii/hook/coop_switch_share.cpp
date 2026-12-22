@@ -58,8 +58,38 @@ std::vector<Hold> Sharer::Tick(const std::string& scene, const std::vector<Seen>
         scene_ = scene;
         repulses_.clear();
     }
+    flames_.clear();
     std::vector<Hold> holds;
     ++tick_;
+    // sync-holes p1 (kOwnGuard): the events one of our own player's torches burns for now. A torch's own state is read
+    // only while we neither hold it nor just let it go (kEchoMs); while we do, it keeps what it was, so a torch both
+    // players lit stays ours and our other holds do not flap.
+    std::set<std::string_view> own_events;
+    for (const Seen& v : seen) {
+        if (v.line == nullptr || v.line->scene != scene || !CoopRoomObjects::OwnGuarded(*v.line)) continue;
+        State& s = states_[v.line];
+        // Another actor (the room loaded again) or the first sight after a walk without it: a torch our player lit on
+        // the last visit is gone. Without this a torch still held at the reload kept it, and our asker asked again.
+        if (!s.load_on || v.address != s.load_address) s.own = false;
+        if (!s.held && now_ms >= s.echo_until_ms) s.own = v.on == std::optional<bool>(true) && !s.lit_for_other;
+        if (!s.own) continue;
+        std::string_view asks = v.line->asks;
+        while (!asks.empty()) {
+            const std::size_t plus = asks.find('+');
+            own_events.insert(asks.substr(0, plus));
+            asks = plus == std::string_view::npos ? std::string_view() : asks.substr(plus + 1);
+        }
+    }
+    const auto own_armed = [&own_events](const CoopRoomObjects::SwitchPlug& line) {
+        if (!CoopRoomObjects::OwnGuarded(line)) return true;
+        std::string_view asks = line.asks;
+        while (!asks.empty()) {
+            const std::size_t plus = asks.find('+');
+            if (own_events.contains(asks.substr(0, plus))) return true;
+            asks = plus == std::string_view::npos ? std::string_view() : asks.substr(plus + 1);
+        }
+        return false;
+    };
     for (const Seen& v : seen) {
         if (v.line == nullptr || v.line->scene != scene) continue;
         State& s = states_[v.line];
@@ -78,6 +108,7 @@ std::vector<Hold> Sharer::Tick(const std::string& scene, const std::vector<Seen>
             }
         }
         s.seen_tick = tick_;
+        if (!s.held && v.on == std::optional<bool>(false)) s.lit_for_other = false;  // sync-holes p6: it is out
         // Issue 194: a load guard off at the load still opens once our asker, seen this visit, is gone (deleted by its
         // own event's flow after our own press): it can no longer fire, so a hold is the result only (no replay). The
         // guard flag must be on now too (the room reads it with the plate: AND(flag, OnState)).
@@ -88,15 +119,21 @@ std::vector<Hold> Sharer::Tick(const std::string& scene, const std::vector<Seen>
             notes.push_back("switch share: " + Describe(*v.line) +
                             ": our asker is gone (its event ran here): another player's presses are held from now on");
         }
-        const bool armed = v.armed && (*s.load_on || asker_gone);
+        const bool armed = v.armed && (*s.load_on || asker_gone) && own_armed(*v.line);
         const bool remote_on = RemoteOn(s, now_ms, away);
         // g3-objects: a plug that also raises our event asker is held only once that asker cannot fire (armed);
         // until then another player's press is not ours to hold, and our own plug is still our own.
         const bool remote = remote_on && armed;
         if (remote_on && !armed && !s.told_waiting) {
             s.told_waiting = true;
-            notes.push_back("switch share: " + Describe(*v.line) + ": another player's is on: waiting for " +
-                            std::string(v.line->guard) + " here (holding it would raise our asker's trigger: a replay; the result is our asker's)");
+            if (CoopRoomObjects::OwnGuarded(*v.line)) {
+                notes.push_back("switch share: " + Describe(*v.line) + ": another player's is on: not held, no torch of "
+                                "ours for " + std::string(v.line->asks) + " burns (holding it would make our asker ask "
+                                "it: a replay; the result comes by the event's own path)");
+            } else {
+                notes.push_back("switch share: " + Describe(*v.line) + ": another player's is on: waiting for " +
+                                std::string(v.line->guard) + " here (holding it would raise our asker's trigger: a replay; the result is our asker's)");
+            }
         }
         if (armed || !remote_on) s.told_waiting = false;  // review-a38-3: a press that ends unarmed logs the next wait
         if (remote_on && !s.remote_was_on) {
@@ -115,6 +152,13 @@ std::vector<Hold> Sharer::Tick(const std::string& scene, const std::vector<Seen>
                           static_cast<unsigned long long>(now_ms),
                           armed ? "held" : repulse ? "our asker's re-pulse" : "waiting");
             notes.emplace_back(text);
+            const char* const kind = CoopRoomObjects::FireLine(*v.line)    ? "torch"
+                                     : CoopRoomObjects::LightLine(*v.line) ? "light"
+                                                                           : nullptr;
+            if (kind != nullptr) {
+                std::snprintf(text, sizeof text, "sync: %s from P%u: ", kind, static_cast<unsigned>(by));
+                notes.push_back(text + Describe(*v.line) + (armed ? " (held)" : " (not held)"));
+            }
             if (repulse && sets_plugs_) {
                 // fix-194-asker-repulse: our asker survived the result path (it was set by our asker's outputs, not
                 // by its own event's flow), so the plate is never held this visit; the press reaches our room through
@@ -142,7 +186,14 @@ std::vector<Hold> Sharer::Tick(const std::string& scene, const std::vector<Seen>
         }
         if (remote) {
             if (!s.held) s.held_since_ms = now_ms;
+            // sync-holes p6: a torch out when the hold began, or since (our player's own fire ended under it), burns
+            // for the other player from now on.
+            if (CoopRoomObjects::FireLine(*v.line) && (s.held ? v.on == std::optional<bool>(false)
+                                                              : v.on != std::optional<bool>(true))) {
+                s.lit_for_other = true;
+            }
             s.held = true;
+            if (CoopRoomObjects::FireLine(*v.line)) flames_.push_back({v.address, v.line});
             if (v.on != std::optional<bool>(true)) holds.push_back(Hold{v.address, PlugKey(v.line->plug)});
             if (!v.line->clears.empty()) holds.push_back(Hold{v.address, PlugKey(v.line->clears), 0});
             if (!s.told_held) {
@@ -179,7 +230,7 @@ std::vector<Hold> Sharer::Tick(const std::string& scene, const std::vector<Seen>
             }
             continue;  // what our plug says now is our hold, not a press of ours
         }
-        if (now_ms < s.echo_until_ms || !v.on) continue;
+        if (now_ms < s.echo_until_ms || !v.on || s.lit_for_other) continue;
         const auto message = [&](bool on) {
             coop::protocol::SwitchState m;
             m.scene = scene;
@@ -224,6 +275,13 @@ std::vector<Repulse> Sharer::TakeRepulses() {
     return out;
 }
 
+std::vector<CoopTorchFlame::Torch> Sharer::TakeFlames() {
+    std::lock_guard lock(mutex_);
+    std::vector<CoopTorchFlame::Torch> out;
+    out.swap(flames_);
+    return out;
+}
+
 void Sharer::SetsPlugs(bool on) {
     std::lock_guard lock(mutex_);
     sets_plugs_ = on;
@@ -235,6 +293,7 @@ void Sharer::Clear() {
     states_.clear();
     scene_.clear();
     repulses_.clear();
+    flames_.clear();
 }
 
 void Setter::Want(const std::vector<Hold>& holds, std::uint64_t main, std::uint64_t now_ms) {

@@ -929,6 +929,9 @@ struct Stats {
   std::uint64_t placed_announce_refused = 0;
   std::uint64_t dead_reset = 0;           // a respawn found the killed object still kept (a slower game's dying copy)
   std::uint64_t stale_scenes = 0;
+  // design-sync-smoothness-0152 P2: an order-free PLAYER_SAMPLE or OBJECT_SAMPLE older than its stream's newest (late):
+  // a player's relayed but not taken as where it is; an object's not taken nor relayed.
+  std::uint64_t late_samples = 0;
   // fix-scene-relay-order-0143: a DUNGEON_EVENT, SWITCH_STATE, PLATFORM_CLOCK or PLATFORM_COUNTER naming a scene its
   // sender had left when it came (late), so dropped; and one sent again to a player who came into its scene within
   // scene_relay_late_us of it.
@@ -1272,6 +1275,8 @@ class Session {
     std::string scene;
     // The scene each of its two streams said last (see stale_scene).
     std::string sample_scene;
+    // design-sync-smoothness-0152 P2: its newest PLAYER_SAMPLE taken (protocol::late_stamp).
+    protocol::SampleTime newest_sample;
     std::string present_scene;
     // fix-scene-relay-order-0143: the newest scene it has named in any message (a sample, OBJECT_PRESENT, a scene
     // relay), as they came, and the one before it. A scene relay naming the newest is its own even before the first
@@ -1477,6 +1482,9 @@ class Session {
     std::uint64_t hit_at = 0;
     std::uint64_t hero_hit_at = 0;  // a Hero's DAMAGE on it while a Villain is in it; 0: none
     std::uint64_t owner_hit_at = 0;  // the owner's own hit (its samples' life fell); 0: none
+    // design-sync-smoothness-0152 P2: the newest OBJECT_SAMPLE taken, its epoch and stamp (protocol::late_stamp).
+    std::uint16_t sample_epoch = 0;
+    std::uint64_t sample_us = 0;
     std::uint64_t orphan_since = 0;  // a made enemy its owner stopped listing
     std::uint64_t first_at = 0;      // when it was first listed or spawned (part_fresh_us)
     // Row 149 (boss_stall_us): the owner's move in its samples (animation,

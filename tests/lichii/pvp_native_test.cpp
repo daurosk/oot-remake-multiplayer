@@ -2677,3 +2677,16 @@ TEST_CASE("pvp native fix-pvp-copy-drop-line-0144: a dropped copy hit is counted
     CHECK(note.Due(60'000));
     CHECK(note.Dropped() == 6);
 }
+
+TEST_CASE("pvp native: a late object sample (order-free) does not set the shot's path back") {
+    MadePaths paths;
+    const proto::ObjectId arrow{proto::ObjectKind::made, 1, 11};
+    constexpr std::uint64_t t0 = 50'000'000;
+    paths.Spawn(arrow, Vec3{10, 1, 0}, t0);
+    paths.Sample(arrow, Vec3{7, 1, 0}, Vec3{-30, 0, 0}, t0 + 100'000, 9'100'000);
+    // Sent 50 ms before the one above, here after it (design-sync-smoothness-0152 P2): not its newest place.
+    paths.Sample(arrow, Vec3{9, 1, 0}, Vec3{-30, 0, 0}, t0 + 120'000, 9'050'000);
+    const auto gap = paths.Gap(arrow, 1, Vec3{5.5f, 1, 0}, t0 + 150'000);  // carried on from (7, 1, 0)
+    REQUIRE(gap);
+    CHECK(*gap < 0.3f);
+}

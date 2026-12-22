@@ -78,6 +78,23 @@ TEST_CASE("dungeon: an enemy room's clear sets our asker's result, then its flag
     }
 }
 
+TEST_CASE("dungeon: a freed Goron and a Poe sister let out are shared, Amy's block puzzle state is not (flag census 0.15.2)") {
+    std::set<std::string> names;
+    for (const auto& f : CoopDungeon::Flags()) names.insert(std::string(f.name));
+    for (const char* n : {"001", "002", "003", "004", "005", "007", "008", "009", "010"}) {
+        const std::string goron = std::string("Npc_Goron_") + n;
+        CHECK_MESSAGE(names.contains(goron + "_ShutterisOpen"), goron);
+        CHECK_MESSAGE(names.contains(goron + "_Delete"), goron);
+        CHECK_MESSAGE(names.contains(goron + "_Adult_FireTemple_Delete"), goron);
+    }
+    for (const char* n : {"Second_Daughter_Appears", "Second_Daughter_Generate", "Third_Daughter_Appears",
+                          "Third_Daughter_Generate", "Eldest_Daughter_Generate"}) {
+        CHECK_MESSAGE(names.contains(n), n);
+    }
+    // Set and cleared again by the room (its solve, ForestTemple_AmyPuzzleBoxCleard, is shared).
+    CHECK_FALSE(names.contains("Fourth_daughter_Generate"));
+}
+
 TEST_CASE("dungeon: every room event whose asker drives a shutter's lock is class asker (row 336)") {
     // tools/puppet_pack/eye_switches.py LOCK_INPUTS: the enemy rooms of Fire, Forest, Ganon, Gerudo and Shadow too.
     for (const std::string_view event :

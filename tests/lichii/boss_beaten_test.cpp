@@ -125,6 +125,22 @@ TEST_CASE("boss beaten: Ganondorf and Ganon move Defeat_Ganon, each game's own q
     CHECK(HasBool(ganon, "HavePlayedEvent.Dm_FinalBattle_BossOut", true));
 }
 
+TEST_CASE("boss beaten: GiveNow gives a boss's whole set at once and nothing twice") {
+    const BeatenSet& dorf = Ganondorf();
+    Flags f = Alive(dorf);
+    const auto w = CoopBossBeaten::GiveNow(8, std::ref(f));
+    CHECK(w.size() == dorf.bools.size() + 1);
+    CHECK(std::count_if(w.begin(), w.end(), [&](const Write& x) {
+              return x.is_enum && x.hash == dorf.quest && x.value == dorf.step;
+          }) == 1);
+    CHECK(CoopBossBeaten::GiveNow(10, std::ref(f)).empty());  // no such boss
+    for (const Write& x : w) f.v[x.hash] = x.value;
+    CHECK(CoopBossBeaten::GiveNow(8, std::ref(f)).empty());
+    // A save already past him (Ganon beaten) is never stepped back.
+    f.v[dorf.quest] = Ganon().step;
+    CHECK(CoopBossBeaten::GiveNow(8, std::ref(f)).empty());
+}
+
 TEST_CASE("boss beaten: Ganondorf and Ganon are given outside the end sequence's scenes, the furthest step once") {
     const BeatenSet& dorf = Ganondorf();
     const BeatenSet& ganon = Ganon();

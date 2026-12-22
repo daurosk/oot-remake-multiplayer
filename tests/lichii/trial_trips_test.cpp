@@ -386,12 +386,12 @@ struct Peer {
         d.value = std::move(value);
         REQUIRE(client->send(proto::Message{d}));
     }
-    void SendRun(RS state, std::uint32_t id) {
+    void SendRun(RS state, std::uint32_t id, std::uint16_t wave = 1) {
         CoopRogue::RunInfo r;
         r.state = state;
         r.run_id = id;
         r.seed = 5;
-        r.wave = state == RS::waves ? 1 : 0;
+        r.wave = state == RS::waves ? wave : 0;
         r.state_left_ms = 5000;
         SetValue("trial_run", CoopRogue::PackRun(r));
     }
@@ -475,6 +475,7 @@ struct World {
             g_busy = false, g_base = Base{}, g_problem_at = 0, g_done_run_id = 0, g_me_set = false, g_poll_at = 0;
             g_view_on = false, g_view.reset(), g_local_frames = 0, g_local_since = 0;
             g_other_host = false, g_other_host_at = 0, g_run_host = 0;
+            g_waiting = false, g_arrived_wave = 0, g_ours_run_id = 0, g_late_run_id = 0, g_late_said = 0, g_late_wave = 0;
         }
         CoopRogue::SetRunOn(false, false);
         CoopRogue::SetFlagsLocal(false);
@@ -1311,6 +1312,175 @@ TEST_CASE("trial trips: a slow guest still on its way home does not lose the hos
     CHECK(World::Now() == Step::back_to_title);
     REQUIRE(w.Until([&] { return World::InArena() && CoopRogueModule::g_run.Now(0).run_id == 8; }));
     CHECK(save::is_trial_dir(g.mounted));
+}
+
+namespace {
+// We join a host whose run 7 is on (in the state and wave last sent) and play its story.
+void JoinLate(World& w, Peer& host) {
+    host.save_mark = 300;
+    w.game.GoTitle();
+    w.Join();
+    REQUIRE(w.Until([&] { return save::is_coop_dir(w.game.mounted); }));
+    w.game.Load();
+    w.Frames(40);
+}
+std::size_t Banners(const Game& g, std::string_view part) {
+    std::size_t n = 0;
+    for (const auto& l : g.notices) n += l.find(part) != std::string::npos ? 1 : 0;
+    return n;
+}
+CoopRogue::MeInfo SentMe() {
+    const auto b = CoopModData::Get(CoopModData::MyNumber(), CoopModData::kCoopModId, "trial_me");
+    REQUIRE(b);
+    const auto m = CoopRogue::UnpackMe(*b);
+    REQUIRE(m);
+    return *m;
+}
+}  // namespace
+
+TEST_CASE("design-trial-midrun-players-0152 P2: a run on when we came: a banner, our story goes on until Join run") {
+    World w("coop_trial_trips_late");
+    Here here(w);
+    Game& g = w.game;
+    w.StartServer();
+    Peer& host = w.AddPeer("host");
+    host.SendRun(RS::waves, 7, 4);
+    JoinLate(w, host);
+    CHECK(World::Run() == RS::idle);
+    CHECK(World::Now() == Step::idle);
+    CHECK(g.title_asks == 0);
+    CHECK(SentMe().out_run == CoopRogue::OutTag(7));   // (nobody waits for us)
+    CHECK(SentMe().phase == CoopRogue::Phase::idle);
+    CHECK(Banners(g, "host's Trial of Courage run is on (wave 4). Join it:") == 1);
+    auto t = CoopRogueModule::MenuState();
+    CHECK(t.never_in);
+    CHECK(t.host_state == static_cast<int>(RS::waves));
+    // the banner again at its next two waves, then no more
+    for (const std::uint16_t wave : {5, 6, 7}) {
+        host.SendRun(RS::waves, 7, wave);
+        w.Frames(40);
+    }
+    CHECK(Banners(g, "run is on (wave") == 3);
+    CHECK(Banners(g, "(wave 7)") == 0);
+    CHECK(World::Run() == RS::idle);
+
+    SUBCASE("Join run: shielded and not in yet until the next wave starts") {
+        CoopRogueModule::MenuRejoin();
+        REQUIRE(w.Until([&] {
+            host.SendRun(RS::waves, 7, 7);   // (the host's value each second, as it sends it)
+            w.Frames(10);
+            return CoopRogueModule::g_waiting;
+        }, 400));
+        CHECK(World::Now() == Step::idle);
+        CHECK(save::is_trial_dir(g.mounted));
+        CHECK(g.Said("you join at the next wave."));
+        w.Frames(40);
+        CHECK_FALSE(CoopRogueModule::g_in_arena);
+        CHECK(CoopRogue::TripSafe());
+        CHECK(SentMe().phase == CoopRogue::Phase::travelling);
+        CHECK(SentMe().out_run == 0);
+        CHECK(CoopRogueDirector::Current().in_arena);   // (the arena's edge holds us in it all the same)
+        SUBCASE("the wave starts") {
+            host.SendRun(RS::waves, 7, 8);
+            w.Frames(40);
+            CHECK(World::InArena());
+            CHECK_FALSE(CoopRogue::TripSafe());
+            CHECK(SentMe().phase == CoopRogue::Phase::in_arena);
+            CHECK(Logged("in the arena from wave 8 (came in wave 7)"));
+            // left now: "Rejoin run", not "Join run"
+            CoopRogueModule::MenuLeave();
+            REQUIRE(w.Until([&] { return w.Home(); }));
+            t = CoopRogueModule::MenuState();
+            CHECK(t.host_state == static_cast<int>(RS::waves));
+            CHECK_FALSE(t.never_in);
+        }
+        SUBCASE("the run ends first: its result with the others, then Again takes us as everyone") {
+            host.SendRun(RS::result, 7);
+            w.Frames(20);
+            CHECK(World::Run() == RS::result);
+            CHECK_FALSE(CoopRogueModule::g_in_arena);
+            host.SendRun(RS::gather, 8);
+            REQUIRE(w.Until([&] { return World::InArena() && CoopRogueModule::g_run.Now(0).run_id == 8; }));
+        }
+        SUBCASE("we leave while waiting") {
+            CoopRogueModule::MenuLeave();
+            REQUIRE(w.Until([&] { return w.Home(); }));
+            CHECK_FALSE(CoopRogueModule::g_waiting);
+            CHECK(g.mounted == save::coop_dir_of(g.own));
+        }
+        SUBCASE("the host goes and we host the run: in at once") {
+            w.AddPeer("third").SendMe();
+            w.peers.front()->client.reset();
+            w.peers.erase(w.peers.begin());
+            REQUIRE(w.Until([&] { return w.WeHost() && CoopRogueModule::g_run.Owner(); }, 20000));
+            w.Frames(2);
+            CHECK(World::InArena());
+        }
+    }
+    SUBCASE("not joined: the host's next run takes us from its gather, unasked") {
+        host.SendRun(RS::gather, 8);
+        REQUIRE(w.Until([&] { return World::InArena(); }));
+        CHECK_FALSE(CoopRogue::TripSafe());
+        CHECK(CoopRogueModule::g_run.Now(0).run_id == 8);
+    }
+}
+
+TEST_CASE("design-trial-midrun-players-0152 P2: a guest there for the gather is never asked, also when it was still on its way home") {
+    World w("coop_trial_trips_late_home");
+    Here here(w);
+    Game& g = w.game;
+    w.StartServer();
+    Peer& host = w.AddPeer("host");
+    JoinLate(w, host);
+    host.SendRun(RS::gather, 7);
+    REQUIRE(w.Until([&] { return World::InArena(); }));
+    host.SendRun(RS::leaving, 7);
+    REQUIRE(w.Until([&] { return World::Now() == Step::back_to_title; }));
+    host.SendRun(RS::gather, 8);
+    for (int i = 0; i < 40; ++i) {
+        g.to_title = 4;
+        w.Frame();
+    }
+    CHECK(World::Now() == Step::back_to_title);
+    host.SendRun(RS::waves, 8, 1);   // (the run began without us)
+    REQUIRE(w.Until([&] {
+        host.SendRun(RS::waves, 8, 1);
+        w.Frames(10);
+        return CoopRogueModule::g_waiting;
+    }, 400));
+    CHECK(CoopRogueModule::g_run.Now(0).run_id == 8);
+    CHECK(Banners(g, "run is on") == 0);
+}
+
+TEST_CASE("design-trial-midrun-players-0152 P2: the players in the run hear a late joiner come in once, never that he left") {
+    World w("coop_trial_trips_late_seen");
+    Here here(w);
+    Game& g = w.game;
+    w.StartServer();
+    w.Join();
+    REQUIRE(w.WeHost());
+    w.Frames(5);
+    CoopRogueModule::MenuStart();
+    REQUIRE(w.Until([&] { return World::Run() == RS::waves; }));
+    Peer& late = w.AddPeer("late");
+    const std::uint32_t id = CoopRogueModule::g_run.Now(0).run_id;
+    CoopRogue::MeInfo me;
+    me.out_run = CoopRogue::OutTag(id);
+    late.SetValue("trial_me", CoopRogue::PackMe(me));   // (a run on when he came)
+    w.Frames(60);
+    CHECK_FALSE(g.Said("late left the run."));
+    CHECK(CoopRogueModule::PartyNow().in_arena == 1);
+    me = CoopRogue::MeInfo{CoopRogue::Phase::travelling};
+    late.SetValue("trial_me", CoopRogue::PackMe(me));
+    w.Frames(60);
+    CHECK_FALSE(g.Said("late joined the run."));
+    CHECK(CoopRogueModule::PartyNow().in_arena == 1);
+    me.phase = CoopRogue::Phase::in_arena;
+    late.SetValue("trial_me", CoopRogue::PackMe(me));
+    w.Frames(60);
+    CHECK(Banners(g, "late joined the run.") == 1);
+    CHECK(Logged("coop: trial: P" + std::to_string(late.client->player_number()) + " joined the run at wave "));
+    CHECK(CoopRogueModule::PartyNow().in_arena == 2);
 }
 
 TEST_CASE("trial trips: a slow guest on its way home is not dropped as a disconnect when the host is home first") {

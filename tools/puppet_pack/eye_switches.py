@@ -811,7 +811,12 @@ def trigger_guards(askers, keep, shared, keys, one_way, plugs, world=None):
                 continue
             near = [(p, guard) for at, p, guard in plugs.get((scene, name), [])
                     if p == plug and sum((a - b) ** 2 for a, b in zip(at, place)) < 1.5 ** 2]
-            if near and all(guard for _, guard in near):
+            if near and all(guard == "own" for _, guard in near):
+                # sync-holes p1 (coop_room_objects.h kOwnGuard): the hold can complete our trigger, but only when our
+                # own player lit part of it: our own play of the event, no replay.
+                proofs.add((event, scene, f"{name}.{plug}: held by the switch share only while our own player's torch "
+                                          "of this event burns (our player took part: our own play)"))
+            elif near and all(guard for _, guard in near):
                 # g3-objects' guarded line: the share holds the plug only once the guard flags are all on in our
                 # game, and those disarm our asker, so the shared plug cannot make it ask the event.
                 proofs.add((event, scene, f"{name}.{plug}: held by the switch share only behind its guard "
@@ -849,10 +854,10 @@ def one_way_flags(path):
 
 
 def switch_plugs(path):
-    """{(scene, switch name): [(place, plug, guard)]} of lichii/hook/coop_room_objects.cpp kSwitchPlugs. The line
-    forms: {scene, name, {x, y, z}, plug}, g3-objects' {scene, name, {x, y, z}, plug, guard} and the same with the
-    asker's event and the opposite plug after the guard, which are not returned (guard "" = none;
-    flags joined by '+', "load:<flag>" allowed)."""
+    """{(scene, switch name): [(place, plug, guard)]} of lichii/hook/coop_room_objects.cpp kSwitchPlugs. All line
+    forms: {scene, name, {x, y, z}, plug}, g3-objects' {scene, name, {x, y, z}, plug, guard} (guard "" = none;
+    flags joined by '+', "load:<flag>" allowed; "own" a fire plug), the one with the askers' events after
+    it and the one with the opposite plug after those."""
     out = {}
     if path and os.path.exists(path):
         with open(path, encoding="utf-8") as f:

@@ -198,6 +198,9 @@ bool LocalEvent();
 // Trial of Courage (rca-trial-no-enemies-0144): whether Share(no session) still has a run's enemies to look after (the
 // run's end clears its list and marks), or the dev switch asks for its walk. Two atomic loads; any thread.
 bool RogueBusy();
+// Solo play (no session), the present thread, every frame: a randomizer's Gold Skulltula items end after their get event
+// (coop_gs_item.h). `event_running`: an event runs in our game now.
+void GsItemsSolo(Core::System& system, bool event_running);
 
 // Network thread, from the session's on_event: takes the object messages.
 void OnEvent(const coop::net::Event& event);

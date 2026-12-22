@@ -8,6 +8,7 @@ family *SwitchShutter* Opens in each game from the shared flags, keys and switch
 family *_Door Opens in each game from the shared flags and keys it reads (derived per game).
 family Door_* Opens in each game from the shared flags and keys it reads (derived per game).
 family *DoorChainLock A lock's state is its saved flag and the shared small keys (derived per game).
+family SpiritTemple_GoddessStatueFace Goes in each game from the shared flag SpiritTemple_Room08_Unlocked_04 (derived per game); holding its light would replay the event.
 
 # design-sync-holes-sweep-0152 section 4.5 verdicts (KEEP per player).
 family Fairy_HidingHole_FairyFountain A fairy heals the player who catches it; a fountain refills each time you enter.
@@ -97,7 +98,317 @@ flag KakarikoVillage_Windmill_PlayerInFrontDoor Your own Link at the windmill's 
 flag WaterTemple_FocusOnGimmick Each game sets it from the shared switch once its own camera has looked.
 flag *_NaviHelp_* Navi's hint is each player's own (on after that player's own first look).
 flag HavePlayedNaviBalloonMessage* Navi's message is each player's own.
-flag SubEvent_GetScarecrow_ScarecrowMarker_Appear Your own song calls your own scarecrow.
+
+# Overworld flags (audit census-flags-overworld, 0.15.2). A flag the game sets and clears again is a state, not a result.
+flag Action_Obj_LakeHrl_StoneTablet_A_01 Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Cow_Near_Hole Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Cow_Near_LonLonRanch Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag DeathMountainCrater_BubbleRedSwitching Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag DesertColossus_PlayerPosCheck Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag DontShowLocation Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag FireArrow_HasPass1stTarget Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag GerudoFortress_CloseShutter_* Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag GerudoFortress_GetOnTable_Room02 Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag GerudoFortress_GetOnTable_Room06 Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag GerudoFortress_IsInPrison Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag GerudoFortress_LinkIsInTheRoom Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag GerudoFortress_NPCGerudo018_LookPrison Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag GerudoFortress_NpcGerudo004_GettingInTheWay Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag GerudoValley_IsNearTreasureBox Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag GerudoValley_Npc_Gerudo_002_Angry Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag GerudoValley_Npc_Gerudo_002_PlayerComeBridge Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag GerudoValley_Npc_Hylia_012_Adult_GerudoNear Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Get_StoneOfWater_EnteredFlowerRuto Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag GoronCity_Shop_In Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag GoronCity_StopGoron006 Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag GoronCity_SwitchShutter_* Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag GraveYard_Hylia_030_PosCheck Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag GraveYard_Hylia_Dampe_001_WorkPlace_Arrival Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag HountedWasteland_IsInSecondChallenge Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag HyruleCastle_ImperialSoldier_EnableRetaliation_TargetPlayer Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag HyruleCastle_InsideCourtyard Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag HyruleCastle_NearImpa_01 Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag HyruleCastle_NearZelda_01 Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag HyruleCastle_StopWeirdEggHatchTimer Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag HyruleField_GetOcarinaOfTime_Area Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag KakarikoVillage_Ichiro_ArrivedGasaGosoPosition_AfterGetStones Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag KakarikoVillage_Ichiro_PlayerOntheWorkPlace Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag KakarikoVillage_Jiro_* Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag KakarikoVillage_NPCNearWell Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag KakarikoVillage_Npc_Hylia_005_Adult_ArrivedHome Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag KakarikoVillage_Npc_Hylia_007_Adult_GroupTalk_2 Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag KakarikoVillage_Npc_Hylia_013_Child_ArrivedGasaGosoPosition Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag KakarikoVillage_SaburoArrived_GasaGosoPosition Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag KakarikoVillage_Saburo_* Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag KakarikoVillage_Shiro_* Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag KingZora_Child_DeactivateInterestToPlayer Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag KokiriForest_Npc_Kokiri_011_* Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag KokiriForest_Npc_Kokiri_Fado_Child_AttentionFlag Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag KokiriForest_PlayerAtLinkHouse Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag LakeHylia_OverlapSharkAppearArea Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag LonLonRanch_IsNearBed Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Market_GossipMemberAssembled_01 Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Market_Npc_Hylia_052_Child_AND_Richard_ArrivedHome Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Market_Npc_Hylia_052_Child_IsArriving Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Market_Npc_Hylia_052_Child_IsInHome Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Market_Npc_Hylia_052_Child_RunningRichard Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Market_Npc_Hylia_065_Child_IsCuccoInFountain Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Market_Npc_Hylia_Soldier_029_Child_BreakPot Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Market_StreetShop_IgnoreAttentionArea Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag NPC_* Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Npc_Goron_006_Child_NearWallPlayer Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Npc_Goron_Biggoron_* Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Npc_Hylia_001_IsOnTheRoof Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Npc_Hylia_033_Child_InHome Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Npc_Hylia_035_Child_Inside Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Npc_Hylia_036_Child_Inside Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Npc_Hylia_042_Child_TurnSchedule Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Npc_Hylia_043_Child_nullAttention Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Npc_Hylia_049_Adult_RailPoint3_Arrived Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Npc_Hylia_059_Child_InHome Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Npc_Hylia_Malon_Child_NotAttentionEria Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Npc_Hylia_Soldier_003_nullAttention Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Npc_Hylia_Zelda_Adult_ExecuteInterruptSpecialAction03 Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Npc_Hylia_Zelda_Adult_ExecuteInterruptSpecialAction04 Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Npc_Hylia_Zelda_Child_Positioning_01 Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Npc_Hylia_Zelda_Child_Positioning_02 Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Npc_KingZora_* Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Npc_Kokiri_008_Child_AttentionFlag Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Npc_Kokiri_011_FocusEvent_NearLeftWall Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Npc_Kokiri_Mido_IgnoreAttentionArea Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Npc_Kokiri_Saria_Child_InHome_ChangeSchedule Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Npc_Kokiri_Saria_Child_ScheduleChange Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Npc_Kokiri_Saria_Child_WarpStandby Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Npc_Talon_Act_RestingPlace_Near Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Npc_Zora_001_Child_Near Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Npc_Zora_004_MoveToJabujabuMural Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Npc_Zora_004_MoveToKingRoom Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Npc_Zora_004_isFrontOfJabujabuMural Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Npc_Zora_004_isInKingRoom Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Npc_Zora_008_ExistFish Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Npc_Zora_KingZora_IrregularTalk Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag SkullKid_OnCenter Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag SubEvent_RunnningRace_BancChangeGoAreaIn Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag ZoraDomain_ActivateRutoReaction Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag ZoraDomain_fallingWater Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag ZoraRutoChild_ProhibitSaveSpawnInfo Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag market_Npc_Hylia_Soldier_007_Child_BreakPot Where this player's own Link (or an NPC in this game) stands right now; an area sets and clears it.
+flag Animal_Cow_HaveTalked This player's own talk or first meeting; the quest step is shared.
+flag GerudoValley_Npc_Hylia_012_Adult_GarudoIntroduce This player's own talk or first meeting; the quest step is shared.
+flag HaveEncountered_Token This player's own talk or first meeting; the quest step is shared.
+flag HaveTalked.Npc_Zora_004 This player's own talk or first meeting; the quest step is shared.
+flag HaveTalked_* This player's own talk or first meeting; the quest step is shared.
+flag KokiriForest_Npc_Kokiri_005_Child_IsMowingTalked This player's own talk or first meeting; the quest step is shared.
+flag KokiriForest_Npc_Kokiri_005_Child_Talk_01 This player's own talk or first meeting; the quest step is shared.
+flag Npc_Goron_DaruniaJr_SageOfFireClearTalked This player's own talk or first meeting; the quest step is shared.
+flag SageOfFire_Step02_DaruniaJr_FirstTalked This player's own talk or first meeting; the quest step is shared.
+flag SageOfFire_Step02_TalkedSchedule This player's own talk or first meeting; the quest step is shared.
+flag Area_* A hint, a lesson or Navi's help for this player alone.
+flag HavePlayedEvent.NaviHint_Trial A hint, a lesson or Navi's help for this player alone.
+flag HavePlayedEvent.NaviTips_Gauntlet_01 A hint, a lesson or Navi's help for this player alone.
+flag KakarikoVillage_Child_NaviGuideSkulltulaHouse A hint, a lesson or Navi's help for this player alone.
+flag KakarikoVillage_Child_NaviGuide_TokenGold_Over10 A hint, a lesson or Navi's help for this player alone.
+flag KokiriForest_Kokiri_011_NaviAttentionFirstZL A hint, a lesson or Navi's help for this player alone.
+flag KokiriForest_Kokiri_011_NaviAttentionNow A hint, a lesson or Navi's help for this player alone.
+flag KokiriForest_NaviHint_HaveBeenToTheCave A hint, a lesson or Navi's help for this player alone.
+flag KokiriForest_Npc_Kokiri_006_Child_TutorialDangerArea_* A hint, a lesson or Navi's help for this player alone.
+flag KokiriForest_Success_RollAttack_Tree A hint, a lesson or Navi's help for this player alone.
+flag GoronCity_Shop_WallCrack_Broke_Left A hint, a lesson or Navi's help for this player alone.
+flag KokiriForest_Tutorial_AttackGuide A hint, a lesson or Navi's help for this player alone.
+flag KokiriForest_Tutorial_BasicGuide A hint, a lesson or Navi's help for this player alone.
+flag LostWood_SkullkidArea_NaviChat_Check A hint, a lesson or Navi's help for this player alone.
+flag Market_Item_* A hint, a lesson or Navi's help for this player alone.
+flag NaviChat_BottomOfTheWater_With_HeavyBoot A hint, a lesson or Navi's help for this player alone.
+flag NaviChat_IsArrived_LakeHylia_Adult A hint, a lesson or Navi's help for this player alone.
+flag Barrinade_doorFlag A moment of this game's own boss fight or its music; the boss beaten is shared.
+flag BgmLocalProperty_BGM_EscapeFromGanonTower A moment of this game's own boss fight or its music; the boss beaten is shared.
+flag Enemy_DungeonBossGanon_IsZeldaMagicChargeFinish A moment of this game's own boss fight or its music; the boss beaten is shared.
+flag Enemy_MiddleBoss_IronKnuckle_Nabooru_BossAppear A moment of this game's own boss fight or its music; the boss beaten is shared.
+flag Get_StoneOfWater_BigOctoAppear A moment of this game's own boss fight or its music; the boss beaten is shared.
+flag Gohma_IsLightingForBattle A moment of this game's own boss fight or its music; the boss beaten is shared.
+flag SageOfSpirit_BossIn A moment of this game's own boss fight or its music; the boss beaten is shared.
+flag SageOfSpirit_DungeonBoss_KotakeKoume_Off A moment of this game's own boss fight or its music; the boss beaten is shared.
+flag BlowingOcarinaForBonooru What this player's own song calls up while it lasts; the game clears it again.
+flag Forbid_MelodyGet_Epona What this player's own song calls up while it lasts; the game clears it again.
+flag GossipStone_* What this player's own song calls up while it lasts; the game clears it again.
+flag GraveYard_BrothersSoul_Appears What this player's own song calls up while it lasts; the game clears it again.
+flag GraveYard_BrothersSoul_Appears_Flat What this player's own song calls up while it lasts; the game clears it again.
+flag Impa_InterestZeldaLullaby_NoCheckFlag What this player's own song calls up while it lasts; the game clears it again.
+flag KakarikoVillage_Npc_Hylia_009_Adult_PlayedStormSong_1stFloor What this player's own song calls up while it lasts; the game clears it again.
+flag KakarikoVillage_Npc_Hylia_009_Adult_PlayedStormSong_2ndFloor What this player's own song calls up while it lasts; the game clears it again.
+flag Npc_Kokiri_Mido_Adult_OcarinaReactionStop What this player's own song calls up while it lasts; the game clears it again.
+flag Npc_Kokiri_Saria_Child_OcarinaReactionStop What this player's own song calls up while it lasts; the game clears it again.
+flag Npc_SkullKidSession_IgnoreOcarinaReaction What this player's own song calls up while it lasts; the game clears it again.
+flag SubEvent_GetScarecrow_* What this player's own song calls up while it lasts; the game clears it again.
+flag DefeatedEnemyNum.Enemy_ShellBlade This player's own screen, counter or gear.
+flag EnemyInfo_SelectBattle This player's own screen, counter or gear.
+flag IsSettingMapPlayerIconAnchor This player's own screen, counter or gear.
+flag PlayerStatus.IsActiveGlassTruth This player's own screen, counter or gear.
+flag UI_DungeonMapPlayerAreaNo This player's own screen, counter or gear.
+flag UI_FieldMapPlayerAreaNo This player's own screen, counter or gear.
+flag Found_* Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared.
+flag GerudoFortress_AppearGerudoThief_* Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared.
+flag GerudoFortress_IgnoreCarpenter_* Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared.
+flag GerudoFortress_IsAfterStopEvent_* Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared.
+flag GerudoFortress_Npc_* Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared.
+flag HavePlayedEvent.GerudoFortress_Npc_Hylia_016_Adult_PlayersMoveAway_Near Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared.
+flag InsideTheRoom_* Each game's own guard fight and calls for help at a carpenter's cell; the beaten guard, the key and the rescue are shared.
+flag Fourth_daughter_Generate Set on and off by this game's own block puzzle; the solved puzzle and Amy's defeat are shared.
+flag GerudoFortress_GoToPrison Only the player the guards caught is in the cell.
+flag GerudoValley_Npc_Gerudo_003_NowTerror An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag GerudoValley_Npc_Gerudo_003_Terror An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag GoronCity_Goron006_ArrivalStatus An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag HyruleCastle_MalonArea An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag HyruleCastle_Zelda_CanbeStopped_Impa_Reset An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag KakarikoVillage_CarpentersArrived_MeetingPosition An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag KakarikoVillage_IchiroArrived_* An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag KakarikoVillage_JiroArrived_* An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag KakarikoVillage_Npc_Hylia_005_Adult_ArrivedCocco An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag KakarikoVillage_Npc_Hylia_007_Adult_ArrivedAction2 An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag KakarikoVillage_Npc_Hylia_007_Adult_ArrivedAction4 An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag KakarikoVillage_Npc_Hylia_007_Adult_ArrivedAction9 An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag KakarikoVillage_Npc_Hylia_010_* An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag KakarikoVillage_Npc_Hylia_012_Child_AriivedHome An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag KakarikoVillage_Npc_Hylia_051_* An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag KakarikoVillage_Npc_Hylia_052_Adult_RunningRichard An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag KakarikoVillage_Npc_Hylia_052_Child_DisableInterestDog An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag KakarikoVillage_SaburoArrived_Action4 An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag KakarikoVillage_SaburoArrived_MeetingPosition An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag KakarikoVillage_ShiroArrived_* An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag KokiriForest_LinkHouseGoDown An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag KokiriForest_Npc_Kokiri_004_Adult_SuprisedFlag An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag KokiriForest_Npc_Kokiri_005_Adult_SuprisedFlag An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag KokiriForest_Npc_Kokiri_006_Adult_SuprisedFlag An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag KokiriForest_Npc_Kokiri_006_Child_ActionTypeB_OperatedBackStep An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag KokiriForest_Npc_Kokiri_006_Child_ActionTypeD_AttentionHit An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag KokiriForest_Npc_Kokiri_006_Child_ActionTypeD_NotAttetion An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag KokiriForest_Npc_Kokiri_006_Child_ActionTypeZero_AttentionMove An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag KokiriForest_Npc_Kokiri_006_Child_ActionTypeZero_NotAttention An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag KokiriForest_Npc_Kokiri_006_Child_AttentionAction An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag KokiriForest_Npc_Kokiri_006_Child_OnceBalloonGetSwordPlayer An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag KokiriForest_Npc_Kokiri_006_Child_TurnToPlayerGotSword An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag KokiriForest_Npc_Kokiri_010_Adult_SuprisedFlag An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag KokiriForest_Npc_Kokiri_013_Adult_SuprisedFlag An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag LakeHylia_IsOnHouseOutside An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag Market_MemberAssembled An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag Market_Npc_Hylia_005_Child_ArrivedAction1 An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag Market_Npc_Hylia_052_Child_BringDog An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag Market_Npc_Hylia_052_Child_BringRichard An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag Market_Npc_Hylia_052_Child_DisableInterestDog An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag Market_Npc_Hylia_052_Child_RichardGoHome An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag Market_Npc_Hylia_065_Child_IsCuccoAngry An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag Market_Npc_Hylia_065_Child_IsCuccoLifted An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag Market_Npc_Hylia_066_Child_ArrivedAction1 An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag Market_OneOfMemberAssembled An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag Npc_Gerudo_004_TerrorReceived An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag Npc_Goron_011_Shop_Adult_StopSurprise An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag Npc_Hylia_013_Child_Act_RestingPlace_Near An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag Npc_Hylia_015_Child_Act_RestingPlace_Near An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag Npc_Hylia_035_Child_CustomerArrived An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag Npc_Hylia_035_Child_CustomerArrivedNum An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag Npc_Hylia_036_Child_Act_RestingPlace_Near An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag Npc_Hylia_036_Child_Act_RestingPlace_Near_02 An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag Npc_Hylia_036_Child_CustomerArrived An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag Npc_Hylia_036_Child_CustomerArrivedNum An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag Npc_Hylia_037_DontStopInterestSpot An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag Npc_Hylia_052_DogRun_Now An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag Npc_Hylia_Zelda_Adult_EndlessRailPointWaitAS An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag Npc_Hylia_Zelda_Adult_ExecuteInterruptSpecialAction01 An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag Npc_Hylia_Zelda_Adult_ExecuteInterruptSpecialAction07 An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag Npc_Hylia_Zelda_Adult_ReachedCastleGate An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag Npc_Ingo_Act_Farmear_Now An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag Npc_Kaepora_DeathMountainTrail_TurnCheck1st An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag Npc_Kokiri_005_Child_NpcFairy_AvoidPlayer An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag Npc_Talon_Act_Farmear_Now An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag Npc_Zora_001_Child_Near01 An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag Npc_Zora_004_isInEntrance An NPC's own walk, schedule or reaction in this game; nothing another player needs follows it.
+flag GetSwordBigGoron_* The timing of this player's own trade talk; the trade item and its quest step are shared.
+flag Get_Epona_AfterWonGambleRaceAndBeforeTalonBacked One player's own round of the race, tour or game; its prize is shared where the game gives it once.
+flag GraveYard_DiggingHoleTour_* One player's own round of the race, tour or game; its prize is shared where the game gives it once.
+flag LiftUp_SuperCucco1 One player's own round of the race, tour or game; its prize is shared where the game gives it once.
+flag LiftUp_SuperCucco2 One player's own round of the race, tour or game; its prize is shared where the game gives it once.
+flag LiftUp_SuperCucco3 One player's own round of the race, tour or game; its prize is shared where the game gives it once.
+flag LonLonRanch_GambleRaceGoaledIngo One player's own round of the race, tour or game; its prize is shared where the game gives it once.
+flag LonLonRanch_GambleRaceGoaledPlayer One player's own round of the race, tour or game; its prize is shared where the game gives it once.
+flag LonLonRanch_GambleRaceLoseOtherThanEpona One player's own round of the race, tour or game; its prize is shared where the game gives it once.
+flag LonLonRanch_GambleRaceProgressIngo One player's own round of the race, tour or game; its prize is shared where the game gives it once.
+flag LonLonRanch_GambleRaceProgressPlayer One player's own round of the race, tour or game; its prize is shared where the game gives it once.
+flag LonLonRanch_GambleRace_NearChair One player's own round of the race, tour or game; its prize is shared where the game gives it once.
+flag LonLonRanch_GambleRace_RideSideFence One player's own round of the race, tour or game; its prize is shared where the game gives it once.
+flag LonLonRanch_PlayingGambleRace One player's own round of the race, tour or game; its prize is shared where the game gives it once.
+flag LostWood_HitTargetOfDekuScrub_InvalidHit One player's own round of the race, tour or game; its prize is shared where the game gives it once.
+flag LostWood_HitTargetOfDekuScrub_IsReverseHit One player's own round of the race, tour or game; its prize is shared where the game gives it once.
+flag LostWood_ScrubForestStage_NaviChat_SameMask One player's own round of the race, tour or game; its prize is shared where the game gives it once.
+flag Lostwood_HitTargetOfDekuScrub_IsEdgeHit One player's own round of the race, tour or game; its prize is shared where the game gives it once.
+flag Market_Minigame_HitHitTarget_CloseDoor One player's own round of the race, tour or game; its prize is shared where the game gives it once.
+flag Npc_Hylia_049_Child_* One player's own round of the race, tour or game; its prize is shared where the game gives it once.
+flag SubEvent_FindRichard_RichardRivival One player's own round of the race, tour or game; its prize is shared where the game gives it once.
+flag SubEvent_FindRichard_Trespassing One player's own round of the race, tour or game; its prize is shared where the game gives it once.
+flag SubEvent_RunningRace_* One player's own round of the race, tour or game; its prize is shared where the game gives it once.
+flag UnderTheGrave_DampeRace_HeartGetClearTime One player's own round of the race, tour or game; its prize is shared where the game gives it once.
+flag UnderTheGrave_DampeRace_TreasureAppear One player's own round of the race, tour or game; its prize is shared where the game gives it once.
+flag UnderTheGrave_DampeRace_TreasureBox_Close One player's own round of the race, tour or game; its prize is shared where the game gives it once.
+flag Get_StoneOfWater_Animal_Fish_Blue A moment of a story scene in this game; the quest step and the scene's lasting result are shared.
+flag Get_StoneOfWater_MeetImpa A moment of a story scene in this game; the quest step and the scene's lasting result are shared.
+flag Get_StoneOfWater_TalkWithImpa_AiScheduleControl A moment of a story scene in this game; the quest step and the scene's lasting result are shared.
+flag HavePlayedEvent.Get_StoneOfWater_MeetRuto A moment of a story scene in this game; the quest step and the scene's lasting result are shared.
+flag HavePlayedEvent.Get_StoneOfWater_RutoGetStone A moment of a story scene in this game; the quest step and the scene's lasting result are shared.
+flag HavePlayedEvent.HyruleCastle_Goto_HyruleCastle_MeetZelda A moment of a story scene in this game; the quest step and the scene's lasting result are shared.
+flag HavePlayedEvent.Npc_GuidePoe_Adult_Appearance A moment of a story scene in this game; the quest step and the scene's lasting result are shared.
+flag HaveReadHrlField_Note12_3 A moment of a story scene in this game; the quest step and the scene's lasting result are shared.
+flag LiftUp_Ruto A moment of a story scene in this game; the quest step and the scene's lasting result are shared.
+flag Lostwood_Npc_SkullKid_Child_03 A moment of a story scene in this game; the quest step and the scene's lasting result are shared.
+flag Meet_Ruto_First A moment of a story scene in this game; the quest step and the scene's lasting result are shared.
+flag Npc_Kokiri_Saria_Child_WarpDone A moment of a story scene in this game; the quest step and the scene's lasting result are shared.
+flag Npc_Zora_011_IsRedIcejustafter A moment of a story scene in this game; the quest step and the scene's lasting result are shared.
+flag Npc_Zora_KingZora_PlayerCameraIn A moment of a story scene in this game; the quest step and the scene's lasting result are shared.
+flag Npc_Zora_Ruto_Adult_FastTouch A moment of a story scene in this game; the quest step and the scene's lasting result are shared.
+flag SageOfSpirit_ApproarchedBridge A moment of a story scene in this game; the quest step and the scene's lasting result are shared.
+flag SageOfWater_KingZora_RedIce A moment of a story scene in this game; the quest step and the scene's lasting result are shared.
+flag SageOfWater_KingZora_RedIce_02 A moment of a story scene in this game; the quest step and the scene's lasting result are shared.
+flag GoronCity_BombHitsGoron006 How things stand on this player's visit; the game sets it back again.
+flag GoronCity_DekuStickBehindGoron How things stand on this player's visit; the game sets it back again.
+flag GoronCity_DekuStickPot_Broke How things stand on this player's visit; the game sets it back again.
+flag GoronCity_DekuStickPot_BrokeOutOfArea How things stand on this player's visit; the game sets it back again.
+flag GoronCity_DekuStickStolenEvent_Done How things stand on this player's visit; the game sets it back again.
+flag GoronCity_DekuStick_LinkNotSeen How things stand on this player's visit; the game sets it back again.
+flag GoronCity_DekuStick_WasThereInScene How things stand on this player's visit; the game sets it back again.
+flag GoronCity_secretHole_AppearTreasureBox_OutOfService How things stand on this player's visit; the game sets it back again.
+flag HyruleCastle_IsBombExist How things stand on this player's visit; the game sets it back again.
+flag KakarikoVillage_GatheringTokenGold_DoorClosed How things stand on this player's visit; the game sets it back again.
+flag Kakariko_Sighboard_Break_01 How things stand on this player's visit; the game sets it back again.
+flag KokiriForest_Npc_Kokiri_008_Child_LiftRock_AllBroken How things stand on this player's visit; the game sets it back again.
+flag Left_NoAttentionArea_ReDead How things stand on this player's visit; the game sets it back again.
+flag Market_Npc_Hylia_Soldier_029_Child_BreakAllPot How things stand on this player's visit; the game sets it back again.
+flag Npc_Hylia_Fishman_* How things stand on this player's visit; the game sets it back again.
+flag Npc_Zora_008_CaptureFish How things stand on this player's visit; the game sets it back again.
+flag market_Npc_Hylia_Soldier_007_Child_BreakAllPot How things stand on this player's visit; the game sets it back again.
+flag GraveYard_Hylia_Dampe_002_Tombstone_Save_SE Only silences the gravestone's sound on this player's screen; the moved stone is shared.
+flag HavePlayedEvent.Entry_LonLonRanch The way this player came in, or a place this player has been to.
+flag HavePlayedEvent.Get_StoneOfFire_EscapeDungeon The way this player came in, or a place this player has been to.
+flag HountedWasteland_IsRespawnAtGuidePoeRuins The way this player came in, or a place this player has been to.
+flag HyruleField_Cave_IsEntered_00 The way this player came in, or a place this player has been to.
+flag HyruleField_Cave_IsEntered_01 The way this player came in, or a place this player has been to.
+flag IsArrived_LonLonRanch_AfterMalonAppear The way this player came in, or a place this player has been to.
+flag IsVisitLocation.GerudoValley The way this player came in, or a place this player has been to.
+flag KokiriForest_Adult_Arrived The way this player came in, or a place this player has been to.
+flag MountainTrail_ArriveFromDodongoCavern The way this player came in, or a place this player has been to.
+flag MountainTrail_ArriveFromGoronCity The way this player came in, or a place this player has been to.
+flag MountainTrail_ArriveFromKakarikoVillage The way this player came in, or a place this player has been to.
+flag MountainTrail_ArriveFromMountainCrater The way this player came in, or a place this player has been to.
+flag SageOfFire_FromCrater The way this player came in, or a place this player has been to.
+flag SageOfFire_FromDeathMt The way this player came in, or a place this player has been to.
+flag SageOfWater_EscapeFromWaterTemple The way this player came in, or a place this player has been to.
+flag Market_Child_* Time travel is each player's own, and so is the Door of Time (docs/flags.md).
+flag MountainTrail_AdultFallingRockDemoActivated The rocks fall for the player who walks under them; nothing stays changed.
+flag MountainTrail_AdultFallingRockDemoEnded The rocks fall for the player who walks under them; nothing stays changed.
+flag MountainTrail_Adult_DropFirstFallingRock The rocks fall for the player who walks under them; nothing stays changed.
+flag MountainTrail_ChildFallingRockDemoActivated The rocks fall for the player who walks under them; nothing stays changed.
+flag MountainTrail_Child_DropFirstFallingRock The rocks fall for the player who walks under them; nothing stays changed.
+flag MountainTrail_Child_PlayerIsInLargeRockDemo The rocks fall for the player who walks under them; nothing stays changed.
+flag MountainTrail_HasReachedPeak_Adult The rocks fall for the player who walks under them; nothing stays changed.
+flag MountainTrail_HasReachedPeak_Child The rocks fall for the player who walks under them; nothing stays changed.
+flag MountainTrail_isInsideFallingRockArea The rocks fall for the player who walks under them; nothing stays changed.
 flag DesertColossus_IsStormSongPlayed_02 Each game sets it from the shared oasis flag (DessertClossus_IsStormSongPlayed).
 flag Gimmick_RedIce_Melted Nothing in the game reads it; the melted ice itself is shared.
 

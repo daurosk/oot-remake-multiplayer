@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "coop/protocol/heroes_villains.hpp"
+#include "coop_aim_stick.h"
 
 namespace CoopTitleMenu {
 
@@ -54,7 +55,7 @@ std::string IniUnset(std::string_view text, std::string_view key);
 // module home. (Read beside the module home, player 2's pad 2 and keyboard off
 // were never seen: game 2 read every controller and the keyboard.)
 std::filesystem::path PlayerOptionsDir(const std::filesystem::path& game_dir, const std::filesystem::path& profile);
-// Whether `key` is one of them: the controller, the keyboard, the look.
+// Whether `key` is one of them: the controller, its aim stick mode, the keyboard, the look.
 bool PlayerKey(std::string_view key);
 // Whether `key` is one of this game's own view options, "own, else the kit's"
 // (design-local-coop-remember-0143 phase 3): the HUD look, the chat key, the
@@ -177,6 +178,9 @@ struct Options {
     bool map_players = true;       // LICHII_COOP_MAP (0: no other players on the minimap and the pause map)
     bool map_names = true;         // LICHII_COOP_MAP_NAMES (0: their icons without names)
     bool name_tags = true;         // LICHII_COOP_NAME_TAGS (0: no other player's name tag or edge arrow on this screen)
+    // LICHII_COOP_AIM_STICK (design-n64-aim-stick-0152, "Aim with the left stick"): each seat's mode, "on,off,inverted,off"
+    // in seat order; no line = every seat off (the default). Never sent: this player's own setting.
+    CoopAimStick::Modes aim_stick{};
     // LICHII_COOP_OTHERS_MODELS (design-custom-models-0145 phase 2, "Show others' custom models"; 0: every other player as
     // without a model, ours still worn and sent; from the next start). On by default: it shows only files this PC has.
     bool others_models = true;
@@ -312,6 +316,7 @@ struct HostView {
     // (WELCOME came), as the Lobby tab counts it; refused is why the session turned it away ("" it did not).
     bool in_session = true;
     std::string refused;
+    std::string message;    // a failed join's own words (HosCoopStatus::message), for a problem with no plain text here
     bool banned = false;    // refused by the host's ban: joining again cannot work
     bool local_seat = false;   // a guest that is player 2-9 of a local co-op session on this PC (CoopLocalStart::LocalSeat)
 };

@@ -1740,3 +1740,25 @@ so each cause guess is its own `coop: objects: share` log line (code in `coop_ob
 
 With guess D the fix is a weak-point hit of the right kind on the owner's side; with A, B or C the owner never gets
 or keeps the stun; with E the guest's hit is not tied to its Link; with F Gohma's copy is not placed from her owner.
+
+## Gohma's copy goes through the floor when she drops (gohma-drop-copy, issue 150)
+
+Seen in one two-game run: the host looked up at Gohma, her event began, and on the guest's screen she went through the
+floor for about a second (the guest's `boss copy guess F` line: 35.3 m off her owner's place, below the floor).
+
+**Cause.** Her event puts her elsewhere in one step: 17.6 m between two walks of the owner's game. The owner's walk
+works out a speed from the change of place, so the sample said several hundred m/s. The guest's copy runs on past the
+newest sample for up to 150 ms and then rests 75 ms' worth of that speed further, here twice the jump: below the floor.
+She then stood still at the place already sent, so nothing was worth a sample until the 1 s still sample came. The
+height and the distance worked out this way match the guest's log line; the speed itself is not in the log.
+
+**Change** (`coop_objects_sync.cpp`, the owner's side, no protocol change):
+
+- A step faster than 100 m/s between two walks (`kPlacedSpeedSq`) is the game putting the actor elsewhere: it is sent
+  with no speed, so a copy goes to the place and stays there. This holds for every shared enemy.
+- An enemy that stops (its last sent speed over 0.2 m/s, now not) sends one sample at once, not before 50 ms after its
+  last one. This also covers the same jump in a long frame, where the speed comes out under 100 m/s. This too holds for
+  every shared enemy.
+
+Test: "gohma-drop-copy" in `tests/lichii/objects_test.cpp`. **Not yet seen in a game.** The players' report that Gohma
+"hangs in the air" at the start may be another fault: this one puts her too low.

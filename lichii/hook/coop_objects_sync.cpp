@@ -52,6 +52,10 @@ bool Moved(const proto::Vec3& a, const proto::Vec3& b) {
     return false;
 }
 
+float SpeedSq(const proto::Vec3& v) {
+    return v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+}
+
 bool Turned(const std::optional<proto::Quat>& a, const std::optional<proto::Quat>& b) {
     if (a.has_value() != b.has_value()) {
         return true;
@@ -3585,6 +3589,11 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             for (std::size_t i = 0; i < 3; ++i) {
                 o.velocity[i] = (s.position[i] - o.position[i]) / dt;
             }
+            // gohma-drop-copy: the game put it elsewhere (Gohma at her event's start: 17.6 m in one walk). That is no
+            // speed: a copy ran on with it, 35 m past her place and through the floor.
+            if (SpeedSq(o.velocity) > kPlacedSpeedSq) {
+                o.velocity = {};
+            }
         } else {
             o.velocity = {};
         }
@@ -4949,7 +4958,11 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             bool ask_fresh = false;
             const auto ask = CoopBossAsk::On() ? CoopBossAsk::TheBook().OutFor(address, now_us, &ask_fresh)
                                                : std::nullopt;
-            const bool changed = aim_fresh || ask_fresh || life != o.sent_life || Moved(o.position, o.sent_position) ||
+            // gohma-drop-copy: an enemy that stopped is said at once. Its place is the one last sent, so only the 1 s still
+            // sample said it, and until then the copies rested where the last speed ran them on to.
+            const bool stopped = SpeedSq(o.sent_velocity) > kCopyMovingSq && SpeedSq(o.velocity) <= kCopyMovingSq;
+            const bool changed = stopped || aim_fresh || ask_fresh || life != o.sent_life ||
+                                 Moved(o.position, o.sent_position) ||
                                  Turned(rotation, o.sent_rotation) ||
                                  animation != o.sent_animation || slots != o.sent_slots ||
                                  (o.bsa && o.sent_bsa_seq != o.bsa->seq) ||  // native boss sync: a new boss verb at once
@@ -4979,6 +4992,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                 o.sent_once = true;
                 o.sent_life = life;
                 o.sent_position = o.position;
+                o.sent_velocity = o.velocity;
                 o.sent_rotation = rotation;
                 o.sent_animation = animation;
                 o.sent_slots = std::move(slots);

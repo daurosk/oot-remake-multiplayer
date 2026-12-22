@@ -6560,3 +6560,109 @@ TEST_CASE("count acks: a load that decides answers what it dropped with the save
   REQUIRE(!got.empty());
   CHECK(got.front() == std::pair<std::uint32_t, std::int32_t>{1, 2});
 }
+
+TEST_CASE("dungeon items: a key found between two loads in one window goes with the first save's game (H2)") {
+  // Its chest's Bool went with that game too: added to the second save, the key could be found twice.
+  KeyInLoad k(true);
+  k.t.host.note_save_load_start();
+  k.frames(3);
+  k.t.host.note_save_loaded(false, false);
+  k.guest_finds();
+  k.frames(5);
+  k.t.host.note_save_load_start();
+  k.frames(3);
+  k.t.keys(k.t.host_game, 1);
+  k.t.host.note_save_loaded(false, false);
+  k.frames(FlagWatcher::kSettleFrames + 10);
+  CHECK(k.t.keys(k.t.host_game) == 1);
+  CHECK(k.t.keys(k.t.guest_game) == 1);
+  CHECK(k.t.host.stats().counts_dropped == 1);
+}
+
+TEST_CASE("flag watcher: a token that came after the host's deciding save was in is no spend of the host's (H2)") {
+  TokenStore store = token_game();
+  FlagWatcher w(token_shared(), FlagRole::host);
+  guard(w);
+  w.set_native_loads(true);
+  w.frame(store);
+  w.note_save_load_start();
+  w.frame(store);
+  store.tokens(7);
+  w.note_save_loaded(false, false);
+  CHECK(w.receive(proto::FlagState{2, {token_delta(1)}}));
+  w.frame(store);
+  w.take_progress_lines();
+  for (int i = 0; i < FlagWatcher::kSettleFrames + 4; ++i) w.frame(store);
+  CHECK(store.tokens() == 8);
+  for (const std::string& line : w.take_progress_lines()) {
+    CAPTURE(line);
+    CHECK(line.find("9 -> 8") == std::string::npos);
+  }
+}
+
+TEST_CASE("flag watcher, host: a flag with no room before our deciding save was in goes with its key (H2)") {
+  TokenStore store = token_game();
+  FlagWatcher w(SharedFlags({kDoor, kTokens}), FlagRole::host);
+  const FlagKey chest = FlagKey::key64_flag(0x6161ull);
+  store.set(chest, 0);
+  w.share_pickup(chest);
+  w.set_native_loads(true);
+  for (int i = 0; i < FlagWatcher::kSettleFrames + 4; ++i) w.frame(store);
+  store.no_room = {kDoor, chest};
+  w.note_save_load_start();
+  w.frame(store);
+  bool goes = false;  // the flags and the token are gone after the load
+  bool late = false;
+  std::vector<proto::FlagEntry> reset;
+  const auto frames = [&](int n) {
+    for (int i = 0; i < n; ++i) {
+      for (const auto& m : decode(w.frame(store))) {
+        if (const auto* r = std::get_if<proto::FlagReset>(&m)) reset.insert(reset.end(), r->flags.begin(), r->flags.end());
+      }
+    }
+  };
+  const auto opens = [&] {
+    CHECK(w.receive(proto::FlagSet{2, {entry(kDoor, 1), entry(chest, 1)}}));
+    CHECK(w.receive(token_change(1, 1)));
+  };
+  SUBCASE("before it: gone, and everyone told") {
+    opens();
+    frames(2);
+    w.note_save_loaded(false, false);
+    goes = true;
+  }
+  SUBCASE("before it, the table asked for") {
+    opens();
+    frames(2);
+    w.request_snapshot();
+    w.note_save_loaded(false, false);
+    goes = true;
+  }
+  SUBCASE("before it, and set again after it: the later one stays") {
+    opens();
+    frames(2);
+    w.note_save_loaded(false, false);
+    frames(1);
+    CHECK(w.receive(proto::FlagSet{3, {entry(kDoor, 1), entry(chest, 1)}}));
+    late = true;
+  }
+  SUBCASE("a kept save: they are the group's") {
+    opens();
+    frames(2);
+    w.note_save_loaded(false, true);
+  }
+  SUBCASE("Try Again") {
+    opens();
+    frames(2);
+    w.note_save_loaded(true, std::nullopt);
+  }
+  frames(2);
+  store.no_room.clear();  // room again while the window is still open
+  frames(FlagWatcher::kSettleFrames + 10);
+  CHECK(store.get(kDoor) == (goes ? 0 : 1));
+  CHECK(store.get(chest) == (goes ? 0 : 1));
+  CHECK(store.tokens() == (goes || late ? 5 : 6));
+  CHECK(has(reset, entry(kDoor, 0)) == goes);
+  CHECK(has(reset, entry(chest, 0)) == goes);
+  CHECK(w.stats().writes_dropped == (goes ? 2 : 0));
+}

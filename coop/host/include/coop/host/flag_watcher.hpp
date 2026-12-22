@@ -139,6 +139,7 @@ struct FlagStats {
   // design-progress-loss-0152 phase 2: count changes that came while our game loaded, and those a save load dropped.
   std::uint64_t counts_waited = 0;
   std::uint64_t counts_dropped = 0;
+  std::uint64_t writes_dropped = 0;  // values that waited for our game before a save of ours that decides was in
   // Phase 3: count changes acked to their player (FLAG_DELTA_ACK); counts whose last value moved with a save load made
   // while not connected (H4).
   std::uint64_t counts_acked = 0;
@@ -993,6 +994,14 @@ class FlagWatcher {
   // save was in already (the native load sign). A load that decides drops unadded_ (made in the game it replaces; its
   // chest's Bool goes back too) and states those counts; after_save_ is added, as such a Bool is written and stays.
   Table after_save_;
+  // The same for other players' values our game had no room for (unwritten_) as the save came in: an opened chest
+  // written into the save would stay open with its key dropped. Held from the save's coming in to the window's end: a
+  // load that decides drops them and states the save's values; else they wait on as before.
+  std::map<FlagKey, std::pair<protocol::FlagEntry, bool>> before_save_;  // with whether the write is exact
+  std::set<FlagKey> dropped_writes_;
+  void hold_before_save();
+  void drop_before_save();
+  void give_before_save();
   Table dropped_counts_;  // end_window: the deltas a deciding load dropped, their counts still to be stated
   bool counts_wait() const {
     return loading_ || title_up_ || native_loading_ || native_loaded_ || (window_ && moved_) ||

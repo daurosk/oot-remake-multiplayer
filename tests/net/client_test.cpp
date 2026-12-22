@@ -2022,6 +2022,7 @@ TEST_CASE("client counts: a new host gets what no host acked, and the host's sav
   CountsClient t;
   REQUIRE(t.client.start());
   t.welcome(2, 1, CountsClient::kRoom, 4);
+  settle(t.client, t.server, t.events, 100);  // the room is in
   // Our game has the host's loads up to 4 from here: a change says so.
   t.client.send(proto::FlagLoad{CountsClient::kRoom, 4});
   CHECK(t.client.set_flag(count_change(7, 1)));

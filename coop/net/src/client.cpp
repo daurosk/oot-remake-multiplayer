@@ -1775,9 +1775,12 @@ void Client::send_counts(bool again) {
 
 void Client::on_room(std::uint32_t room) {
   if (room != count_room_) {
-    // Another session (or the server started again): its host's counts are as they are.
-    owed_.clear();
-    taken_.clear();
+    // Another session (or the server started again): its host's counts are as they are. With no room before this one,
+    // what is owed was made since we came in, just before the server named it.
+    if (count_room_ != 0) {
+      owed_.clear();
+      taken_.clear();
+    }
     count_room_ = room;
     made_load_ = 0;
   }

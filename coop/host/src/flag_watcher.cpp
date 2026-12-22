@@ -70,6 +70,15 @@ std::uint32_t as_bits(std::int64_t v) {
   return static_cast<std::uint32_t>(static_cast<std::int32_t>(v));
 }
 
+// Adds the count deltas of `from` to `into`, key by key; `from` is empty after it.
+void sum_into(std::map<FlagKey, FlagEntry>& into, std::map<FlagKey, FlagEntry>& from) {
+  for (const auto& [key, delta] : from) {
+    const auto [it, fresh] = into.try_emplace(key, delta);
+    if (!fresh) it->second.value = as_bits(as_int(it->second.value) + as_int(delta.value));
+  }
+  from.clear();
+}
+
 // FLAG_SET or FLAG_STATE messages for `table`, at most kMaxFlagEntries each.
 // A message the codec refuses (an entry this kind cannot carry, such as a
 // count delta in a FLAG_STATE) is sent again without the entries it refuses,
@@ -515,6 +524,14 @@ void FlagWatcher::set_role(FlagRole role) {
   role_ = role;
   if (role != FlagRole::host) table_reset_owed_ = false;  // row 669: only a host sends its save's table
   host_played_ = false;  // row 360: mid-session starts with play as this role
+  if (role != FlagRole::host) {
+    // Count changes no total of ours answered: their players' clients send them again to the new host (Client::on_host).
+    // Kept, they went out as ours too and counted twice.
+    unadded_.clear();
+    after_save_.clear();
+    dropped_counts_.clear();
+    reset_pickups_.clear();
+  }
   holding_ = false;
   snapshot_.clear();
   held_states_.clear();
@@ -603,6 +620,7 @@ void FlagWatcher::reset() {
   join_counts_ = role_ == FlagRole::player && !last_.empty();
   join_new_room_ = false;
   join_since_ = frames_;
+  room_unsure_ = role_ == FlagRole::host && room_ != 0;
 }
 
 void FlagWatcher::set_run(bool on) {
@@ -610,6 +628,18 @@ void FlagWatcher::set_run(bool on) {
   run_ = on;
   if (on) {
     fold_live();  // a run again before the record was given: what came live since home is newer than its old values
+    // design-progress-loss-0152 phase 2 (H3): what the group has and our game had not taken yet (a held or full flag, a
+    // load) is the story save's: kept with the record. frame() cleared it in the run, and a key was lost.
+    for (Table* waiting : {&unadded_, &after_save_, &dropped_counts_}) sum_into(away_.deltas, *waiting);
+    for (const auto& [key, entry] : std::exchange(unwritten_, {})) {
+      if (unwritten_exact_.contains(key) || away_.exact.contains(key)) {
+        away_.states.erase(key);
+        away_.exact[key] = entry;
+      } else {
+        away_.states[key] = entry;
+      }
+    }
+    unwritten_exact_.clear();
     return;
   }
   // Back from a run: the story save is in again. What was held for the run's time is dropped, and what the game
@@ -618,6 +648,7 @@ void FlagWatcher::set_run(bool on) {
   // finished: dropped, as a held one would be.
   Away away = std::move(away_);
   reset();
+  room_unsure_ = false;  // (no reconnect)
   away_ = std::move(away);
   if (away_.part_count != 0) ++stats_.bad_snapshots;
   away_.parts.clear();
@@ -826,12 +857,10 @@ std::vector<Outgoing> FlagWatcher::frame(FlagStore& game) {
       write(store, entry);
     }
   }
-  const auto deltas = std::move(unadded_);
-  unadded_.clear();
-  for (const auto& [key, entry] : deltas) {
-    const ProgressCause again(progress_.waited(key));
-    add(store, entry);
-  }
+  const bool counts_waited = counts_wait();
+  if (!counts_waited) add_waited(store, std::exchange(unadded_, {}));
+  // Another save came in after the one these were made in (two loads in one window): they went with that game.
+  if (native_loaded_) sum_into(unadded_, after_save_);
 
   Table answers;  // host: FLAG_STATE entries answering a FLAG_SET
   auto queue = std::move(queue_);
@@ -943,7 +972,15 @@ std::vector<Outgoing> FlagWatcher::frame(FlagStore& game) {
       owed_due_ = !owed_.empty();
     }
     note_window(Window::ending);
+    if (moved_ && role_ == FlagRole::host && !window_retry_ && !window_keep_) {
+      // H2: our save decides. What came before it goes with the game it replaced; what came after it is in the save's
+      // game, before its values go out.
+      sum_into(dropped_counts_, unadded_);
+      add_waited(store, std::exchange(after_save_, {}));
+    }
     end_window(store, resets);
+    // What add_waited() put in above is in last_ and in the FLAG_RESET now: no part of a guarded count's next change.
+    if (moved_) added_.clear();
     note_window(Window::no);
   }
   // Row 645: what holds this window's changes, for the hook's long-window line (window_held_for / window_held_by).
@@ -981,6 +1018,12 @@ std::vector<Outgoing> FlagWatcher::frame(FlagStore& game) {
     }
   }
   if (window_ && moved_) decide_keep(store);  // the save is in: before diff() puts anything back
+  if (counts_waited && !counts_wait()) {
+    // H2: the load is over and the group's counts are back in our game: what came meanwhile is added on top, before
+    // diff() states the totals.
+    sum_into(unadded_, after_save_);
+    add_waited(store, std::exchange(unadded_, {}));
+  }
   title_seen_ = title_up_;  // taken: what comes before the next frame() counts again
 
   Table changes;
@@ -1100,6 +1143,10 @@ void FlagWatcher::handle(FlagStore& store, Incoming& message, Table& answers) {
       unadded_.clear();
       std::erase_if(unwritten_, [&store](const auto& u) { return store.is_count(u.first); });
     }
+    if (std::exchange(room_unsure_, false) && load->room != room_) {
+      unadded_.clear();
+      after_save_.clear();
+    }
     room_ = load->room;
     // Phase 2: the server's join number; our game has those loads once the snapshot after it is in.
     if (role_ == FlagRole::player) {
@@ -1188,7 +1235,11 @@ void FlagWatcher::apply_state(FlagStore& store, const std::vector<FlagEntry>& fl
         const std::uint8_t sender = from_;
         take_origin(key);
         const ProgressCause because(ProgressCause::Why{DropCause::spend, 0, from_, "another player's game, in play"});
-        add(store, entry);
+        if (counts_wait()) {
+          wait_count(entry);
+        } else {
+          add(store, entry);
+        }
         from_ = sender;
       } else {
         ++stats_.ignored_messages;
@@ -1445,6 +1496,17 @@ void FlagWatcher::end_window(FlagStore& store, std::vector<Outgoing>& out) {
                 (role_ != FlagRole::host ? "" : window_retry_ ? " (Try Again: the group's stay)"
                                             : window_keep_    ? " (a save behind the group: the group's stay)"
                                                               : " (host: the save's go to everyone)"));
+  // H2: only a load of ours that decides has any (frame()).
+  const Table dropped = std::exchange(dropped_counts_, {});
+  if (!dropped.empty()) {
+    std::string text;
+    for (const auto& [key, delta] : dropped) {
+      const std::int64_t n = as_int(delta.value);
+      text += (text.empty() ? "" : ", ") + progress_name(key) + (n > 0 ? " +" : " ") + std::to_string(n);
+    }
+    stats_.counts_dropped += dropped.size();
+    progress_.say("counts: changes other players made before our save was in go with the old game: " + text);
+  }
   // Row 360: a kept load (window_keep_) changes nothing of the group: a table asked for meanwhile goes as
   // FLAG_SNAPSHOT from frame(), after the group's values are back in our game.
   if (role_ == FlagRole::host && !window_retry_ && !window_keep_ && snapshot_requested_) {
@@ -1503,6 +1565,7 @@ void FlagWatcher::end_window(FlagStore& store, std::vector<Outgoing>& out) {
       }
     } else if (role_ == FlagRole::host) {
       changed[key] = *now;  // the save's value goes to everyone
+      if (pickups_.contains(key) && it->second.value != 0 && now->value == 0) reset_pickups_.insert(key);
       if (is_progress(store, key, pickups_)) progress_.record(key, it->second, *now, store.is_count(key), kOwnLoad);
       last_[key] = *now;
       if (!store.is_count(key)) note_group(*now, nullptr);
@@ -1525,6 +1588,16 @@ void FlagWatcher::end_window(FlagStore& store, std::vector<Outgoing>& out) {
       put_back_later(store, key, FlagEntry(waits->second));  // the group's newer value waits already
     } else {
       put_back_later(store, key, FlagEntry(it->second));
+    }
+  }
+  // H2: a dropped change's player waits for an answer, and its game has the change: told the save's count, also one
+  // the load did not move.
+  for (const auto& [key, delta] : dropped) {
+    if (changed.contains(key)) continue;
+    if (std::optional<FlagEntry> now = store.read(key)) {
+      now->key = key;
+      last_[key] = *now;
+      changed[key] = *now;
     }
   }
   // The same for what was put back during the window (the diff's early write-back): the window has ended, so the
@@ -1631,7 +1704,21 @@ void FlagWatcher::send_table_reset(FlagStore& store, std::vector<Outgoing>& out,
     now->key = key;
     if (one_way_.contains(key)) continue;  // a room's own switch state: never reset for the group (as below)
     // A pickup at 0 is never sent (takes(): a join snapshot does not take it either).
-    if (pickups_.contains(key) && now->value == 0) continue;
+    // But one the group had taken goes back with the counts of this load (H5): left out, a game that plays on kept it
+    // taken while the key it gave went.
+    if (pickups_.contains(key)) {
+      const auto taken = [&key](const Table& table) {
+        const auto it = table.find(key);
+        return it != table.end() && it->second.value != 0;
+      };
+      if (now->value != 0) {
+        reset_pickups_.erase(key);
+      } else if (!again && (taken(last_) || taken(group_))) {  // (again, in play: a taken one may only wait for room)
+        reset_pickups_.insert(key);
+      } else if (!reset_pickups_.contains(key)) {
+        continue;
+      }
+    }
     if (const auto g = guards_.find(key); g != guards_.end() && g->second.held != 0 &&
         now->kind == protocol::FlagKind::int32) {
       now->value = as_bits(as_int(now->value) - g->second.held);  // as send_snapshot
@@ -1793,10 +1880,14 @@ void FlagWatcher::answer_set(FlagStore& store, const protocol::FlagSet& set, Tab
       entry.value = as_bits(unraced(entry));
       if (as_int(entry.value) == 0) continue;  // all of it raced
     }
-    note_for_others(store, entry);
     const ProgressCause because(is_delta(entry) ? ProgressCause::Why{DropCause::spend, 0, set.player_number,
                                                                      "another player's game, in play"}
                                                 : ProgressCause::now());
+    if (is_delta(entry) && counts_wait()) {
+      wait_count(entry);  // no answer now: the total goes out once it is added
+      continue;
+    }
+    note_for_others(store, entry);
     const std::optional<FlagEntry> had = is_delta(entry) ? store.read(key) : std::nullopt;
     const bool written = store.write(entry);
     if (written && had) say_gain(key, as_int(had->value), as_int(had->value) + as_int(entry.value), set.player_number);
@@ -1927,6 +2018,31 @@ void FlagWatcher::note_received(const FlagKey& key, const FlagEntry& before, con
   if (!recording_ || received_.size() >= kMaxReceived) return;
   if (before.kind == after.kind && before.value == after.value) return;
   received_.push_back(Received{key, before, after, from_, received_kind_});
+}
+
+void FlagWatcher::wait_count(const FlagEntry& delta) {
+  const FlagKey key = key_of(delta);
+  progress_.waits(key);  // its player and cause, for add_waited
+  const bool save_in = native_loads_ && (native_loaded_ || (window_ && moved_ && !native_loading_));
+  Table one{{key, delta}};
+  sum_into(save_in ? after_save_ : unadded_, one);
+  ++stats_.counts_waited;
+}
+
+void FlagWatcher::add_waited(FlagStore& store, Table deltas) {
+  for (const auto& [key, entry] : deltas) {
+    if (as_int(entry.value) == 0) {  // got and used meanwhile: nothing to add, the total still answers both
+      restate_.insert(key);
+      continue;
+    }
+    const ProgressCause::Why why = progress_.waited(key);
+    const ProgressCause again(why);
+    from_ = why.player;
+    received_kind_ = ReceivedKind::live;
+    recording_ = why.player != 0;
+    add(store, entry);
+    recording_ = false;
+  }
 }
 
 void FlagWatcher::add(FlagStore& store, const FlagEntry& delta) {

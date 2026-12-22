@@ -4957,6 +4957,7 @@ private:
         case R::check: why = K::check; break;
         case R::switched_off: why = K::switched_off; break;
         case R::over_budget: why = K::over_budget; break;
+        case R::clock: why = K::over_budget; break;  // (only streams; the same: the next one goes)
         case R::link: why = K::link; break;
         }
         return CoopEventKeep::NotSent(LinkOf(c), why, coop::net::to_string(c.state()),

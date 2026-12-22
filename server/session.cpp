@@ -1555,7 +1555,9 @@ void Session::dispatch_player_message(ConnectionId id, Connection& c, std::uint8
   // this player) is relayed as it came (presence places it by its stamp) but says nothing of where the player is now.
   const PlayerSample* newest_sample = nullptr;
   if (const auto* sample = std::get_if<PlayerSample>(&message)) {
-    if (late_stamp(sample->time, c.newest_sample)) {
+    // fix-late-stamp-title-0152: nor does one made before its game went to the title but come after that notice
+    // (another channel): it would put the player back in the scene it left, and the save load there be no entry.
+    if (late_stamp(sample->time, c.newest_sample) || late_stamp(sample->time.server_time_us, c.title_us)) {
       ++stats_.late_samples;
     } else {
       if (sample->time.server_time_us != 0) c.newest_sample = sample->time;
@@ -2905,6 +2907,7 @@ void Session::on_object_present(ConnectionId id, Connection& c, const ObjectPres
     // fix-owner-deku-blocks-resync-0152: its game is on the title: it left its scene (the game unloads it). Both
     // streams' last scene words are forgotten, so the first sample or listing of the scene its save loads into is an
     // entry (set_scene's replay of the world, the spawns and the relays), also when that is the scene it left.
+    c.title_us = stamp(now_us);  // a sample made before now says nothing of where it is (on PLAYER_SAMPLE)
     c.sample_scene.clear();
     c.present_scene.clear();
     set_scene(id, c, std::string(), now_us);

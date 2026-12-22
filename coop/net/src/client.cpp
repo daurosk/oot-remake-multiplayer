@@ -364,6 +364,15 @@ std::uint64_t Client::to_client_time(std::uint64_t server_time_us) const {
   return apply_offset(server_time_us, -offset);
 }
 
+// fix-late-stamp-title-0152: whether a stamp-only stream (protocol::stamp_only) may go out stamped stamp_us. One stamped
+// before our server time stepped back (another server's clock after a reconnect) and sent after it (a frame reads the
+// time once) would make the server and every game drop the later ones as late (late_stamp) until the time has passed it.
+bool Client::stamp_is_sure(std::uint64_t stamp_us) const {
+  const std::uint64_t now = now_us();
+  const std::uint64_t server_now = apply_offset(now, used_offset_us(now));
+  return stamp_us <= server_now || stamp_us - server_now <= SlewedTime::kMaxSlewUs;
+}
+
 bool Client::start() {
   if (state_ != State::idle) return false;
   if (enet_initialize() != 0) return false;
@@ -1364,7 +1373,7 @@ void Client::on_welcome(const proto::Welcome& welcome) {
   // until the PINGs give better ones.
   clock_.reset();
   used_offset_.reset();  // a new estimate: maybe another server's clock; its first offset is taken at once
-  if (auto sample = clock_sample(hello_sent_us_, welcome.server_time_us, now)) {
+  if (auto sample = welcome_sample(hello_sent_us_, welcome.server_time_us, now)) {
     clock_.add(*sample);
   }
   next_ping_us_ = now;  // the first PING goes out in this service()
@@ -1418,6 +1427,10 @@ bool Client::send_on(const proto::Message& message, std::uint8_t channel) {
   if (switched_off(proto::type_of(message))) {  // P2: its sync switch is off
     lanes_.off(lane);
     last_refusal_ = SendRefusal::switched_off;
+    return false;
+  }
+  if (const auto stamp = proto::stamp_only(message); stamp && !stamp_is_sure(*stamp)) {
+    last_refusal_ = SendRefusal::clock;  // unreliable: the stream's next sample replaces it
     return false;
   }
   if (sheddable(message) && !budget_.allow(shed_tier(lane), now_us())) {

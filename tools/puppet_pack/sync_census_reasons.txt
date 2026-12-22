@@ -55,8 +55,8 @@ flag BottomOfTheWell_Level_Room_01_InTheWaterSource This player's own spot in th
 flag BottomOfTheWell_Level_Room_09_NearRock This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
 flag DodongoCavern_Room05_NearTreasureBox This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
 flag DodongoCavern_Room10_PlayerOutOfRoom This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
-flag FireTemple_Room04_IsAtCorrectArea This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
-flag FireTemple_Room12_IsAtCorrectArea This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
+flag FireTemple_Room04_IsAtCorrectArea This player's own spot in the room (an area sensor on this game's Link sets it); the results it helps set (FireTemple_Room04_GimmickClear, FireTemple_ArrivePlayer_02) are shared themselves.
+flag FireTemple_Room12_IsAtCorrectArea This player's own spot in the room (an area sensor on this game's Link sets it); the result it helps set (FireTemple_Room12_GimmickClear) is shared itself.
 flag ForestTemple_IsInFallingCeilingRoom This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
 flag ForestTemple_IsLeftOfTimeBLock This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.
 flag ForestTemple_Room06_CameraInArea This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall.

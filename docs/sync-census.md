@@ -1084,10 +1084,10 @@ Flags a hook or host list names are only counted above.
 | `FireTemple_NaviHelp_Room0_02` | Bool | FireTemple | FireTemple | per player | Navi's hint is each player's own (on after that player's own first look). |
 | `FireTemple_NaviHelp_Room13_03` | Bool | FireTemple | FireTemple | per player | Navi's hint is each player's own (on after that player's own first look). |
 | `FireTemple_NaviHelp_Room24_00` | Bool | FireTemple | FireTemple | per player | Navi's hint is each player's own (on after that player's own first look). |
-| `FireTemple_Room04_IsAtCorrectArea` | Bool | FireTemple | FireTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `FireTemple_Room04_IsAtCorrectArea` | Bool | FireTemple | FireTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); the results it helps set (FireTemple_Room04_GimmickClear, FireTemple_ArrivePlayer_02) are shared themselves. |
 | `FireTemple_Room08_SwitchWasReset` | Bool |  | FireTemple | per player | One player's failed or timed-out try; nothing in the game reads it back into the room (issue 149). The solve is shared. |
 | `FireTemple_Room10_SwitchWasReset` | Bool |  | FireTemple | per player | One player's failed or timed-out try; nothing in the game reads it back into the room (issue 149). The solve is shared. |
-| `FireTemple_Room12_IsAtCorrectArea` | Bool | FireTemple | FireTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); it only picks this player's camera, talk or air wall. |
+| `FireTemple_Room12_IsAtCorrectArea` | Bool | FireTemple | FireTemple | per player | This player's own spot in the room (an area sensor on this game's Link sets it); the result it helps set (FireTemple_Room12_GimmickClear) is shared itself. |
 | `FireTemple_Room13_SwitchWasReset` | Bool |  | FireTemple | per player | One player's failed or timed-out try; nothing in the game reads it back into the room (issue 149). The solve is shared. |
 | `Forbid_MelodyGet_Epona` | Bool |  | HyruleField | undecided |  |
 | `ForestTemple_FirstMessage_02` | Bool |  | ForestTemple | per player | It only counts this player's own Navi help or dungeon map step; nothing in the room follows it. |

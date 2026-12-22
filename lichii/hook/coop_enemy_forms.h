@@ -589,7 +589,8 @@ struct Slot {
 // ours plays, with the slot record's result word (0 = running, 2 / 3 = finished, 4 = not run this update; none: unread)
 // and the count of the game's own reaction asks of the form.
 // - Any verb: 2 or 3 on kDoneFrames frames in a row (fix-torch-slug-glide-stuck-0144 F2).
-// - A hit (Small, Medium, Huge): also when it did not run (2, 3 or 4) for kIdleFrames frames in a row with no new ask.
+// - A hit (Small, Medium, Huge) or a Repelled (asked once by a guard, Pad::repel; its word was seen going 4 / 2,
+//   rca-torch-slug-glide-stuck-0144): also when it did not run (2, 3 or 4) for kIdleFrames frames in a row with no new ask.
 //   The game asks a hit again each frame while it plays, then stops; the finished word can go to 4 before kDoneFrames
 //   of it are seen, and the form then stood in the hit for good (fix-hv-stuck-form). A freeze, a stun or a knock-down
 //   keeps the first rule only: the game may hold those on purpose.

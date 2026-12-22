@@ -2443,6 +2443,20 @@ TEST_CASE("forms hit stuck: a hit nothing runs any more is over, and the form at
     ReactionEnd frozen;
     for (int i = 0; i < 100; ++i) frozen.Step(148, 4, 1);
     CHECK_FALSE(frozen.Done());
+    // A Repelled whose finished word never shows on two frames in a row (4 / 2 by turns) is over too; not while asked.
+    ReactionEnd repelled;
+    std::uint64_t repels = 0;
+    for (int i = 0; i < 100; ++i) repelled.Step(verb::kInterruptRepelled, i % 2 == 0 ? 4 : 2, ++repels);
+    CHECK_FALSE(repelled.Done());
+    for (std::uint64_t i = 0; i < ReactionEnd::kIdleFrames; ++i) {
+        CHECK_FALSE(repelled.Done());
+        repelled.Step(verb::kInterruptRepelled, i % 2 == 0 ? 4 : 2, repels);
+    }
+    CHECK(repelled.Done());
+    // A death is never cut by the count.
+    ReactionEnd dying;
+    for (int i = 0; i < 100; ++i) dying.Step(verb::kInterruptDie, 4, 1);
+    CHECK_FALSE(dying.Done());
 }
 
 // fix-torch-slug-glide-stuck-0144 F3: the victim's guard asks the Repelled once (Pad::repel), as Pad::hit asks the

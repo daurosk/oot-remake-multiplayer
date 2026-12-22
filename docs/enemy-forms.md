@@ -131,8 +131,8 @@ them on needs no new pack. Solo and in a session alike (nothing needs Host or Jo
   or the game's own "finished"), never before 12 game frames. If the animation does not say, the kind's own frame count
   ends it (48 to 108), four times that while its clip is still playing. A press made in the last 20 frames plays right
   after it. A hit reaction from a player's hit takes 30 frames. Nothing else is asked meanwhile. A hit reaction the
-  game asks itself is over when the game says it finished, or when nothing has run it for 10 frames; the form then
-  walks and attacks again. A freeze, a stun or a knock-down ends only when the game says so.
+  game asks itself, or a bounce off a guard, is over when the game says it finished, or when nothing has run it for
+  10 frames; the form then walks and attacks again. A freeze, a stun or a knock-down ends only when the game says so.
 - **Aim**: an attack or a jump goes at the lock-on target, else where the stick points, else where the form faces.
   While ZL is held in a form with nothing locked, a player in reach (PvP on) goes before the stick (newer than 0.14.3).
 

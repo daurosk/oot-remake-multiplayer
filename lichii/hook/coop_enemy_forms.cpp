@@ -344,7 +344,7 @@ void ReactionEnd::Step(std::int32_t verb, std::optional<std::uint32_t> word, std
 
 bool ReactionEnd::Done() const {
     const bool hit = verb_ == verb::kInterruptSmallHit || verb_ == verb::kInterruptMediumHit ||
-                     verb_ == verb::kInterruptHugeHit;
+                     verb_ == verb::kInterruptHugeHit || verb_ == verb::kInterruptRepelled;
     return done_run_ >= kDoneFrames || (hit && idle_run_ >= kIdleFrames);
 }
 

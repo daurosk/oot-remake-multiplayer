@@ -928,10 +928,9 @@ void Follow(const HosCoopStatus& st) {
                      CoopTitleMenu::ShortReason(seen.refused));
             Leave();
             g_menu.SetNote({"Turned away: " + CoopTitleMenu::ShortReason(seen.refused),
-                            seen.banned          ? "You cannot join that game again."
-                            : seen.mods_differ   ? "Match the host's mods (Mods tab), then Join again."
-                            : seen.other_version ? "Both games need the same version first: joining again does not help."
-                                                 : "Check the room and the join password, then Join again."});
+                            seen.banned ? "You cannot join that game again."
+                            : seen.mods_differ ? "Match the host's mods (Mods tab), then Join again."
+                                               : "Check the room and the join password, then Join again."});
             // (the pause page's Session view says it only for a join made there: one made on the title said it on the
             // title's Join page, and the page opened later in the game on that old line)
             if (!g_native || !CoopTitle::Up()) SayOnPage(why.c_str());

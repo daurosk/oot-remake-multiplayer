@@ -164,6 +164,14 @@
 // - Not a kind: the Mad Scrub. It has no attack body, only its shot ScrubDeku_DekuNut, shot as the Skull Kid's is
 //   (OneShotShooterShoot's LayerSensor input left at 8, EnemyAttack; the nut's own sensor is EnemyAttack too): the same
 //   reading, the same open point. If a form's shot is seen to hurt an enemy, both can join.
+// design-forms-missing-kinds-0152 phase 5 (the 1.1.1 romfs and main read 2026-12-22; nothing seen in a game): no row.
+// - Not a kind: Leever, Big Leever. Their touch does hurt (an entity attack: SensorHitParam IsUseAlwaysEntityAt), but their
+//   Run works on sand only: its module asks QueryPhysicsIsMaterialContactToSphere (main+0x2abb860: does the body touch
+//   ground that is not Sand), and then it plays Repel with no speed. Off sand a form would bounce in place, and they have
+//   no walk clip to use instead. Their Disappear ends the actor (OneShotActorSleepThis).
+// - Not a kind (open): Peahat. It has real attack bodies (Head, Kick, Tail), but on layer AttackAll, not EnemyAttack: a form
+//   needs a rule that takes those (enemy_forms.py attack_plan), and its Foe and Villain too. Not read: what a plain Wait 40
+//   does to it in the air (EnemyCommon.action.wait.module has no nodes). Its larvae are a shot: the Skull Kid's point.
 // Every kind is held in the fight brain verb LandBattle (860217336, kDrivenBrainVerb), whose AI names the node our
 // moves are asked with. Every ask node passes a TargetPos (the node's input of that name, same files): the moves get
 // a place ahead of the form (`places`), where the enemy's AI puts its foe.

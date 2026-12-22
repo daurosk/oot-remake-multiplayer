@@ -867,6 +867,30 @@ class CheckFormTest(unittest.TestCase):
                     mock.patch.object(enemy_forms, "REST_ROOT_ONLY", (actor,)):
                 with self.assertRaisesRegex(enemy_forms.FormError, "move ends the actor: Disappear"):
                     enemy_forms.check_form(pack, enemy, actor, gai, build.flatten_actor_param, build.ref_to_member)
+        # design-forms-missing-kinds-0152 phase 5: why neither the Leevers nor the Peahat are rows. The Leevers hurt by an
+        # entity attack, but their Run asks for sand; the Peahat hurts by bodies on layer AttackAll, by no entity attack.
+        def hit_and_layers(enemy):
+            pack = read(os.path.join(romfs, "Pack", "Actor", enemy + ".pack.zs"))
+            comps = dict(build.flatten_actor_param(pack, enemy))
+            merged = lambda ref: enemy_forms._merged(build.ref_to_member(ref), build.ref_to_member, pack)
+            sensors = merged(merged(comps["PhysicsRef"])["ControllerSetPath"])["RigidBodySensorNamePathAry"]
+            layers = {e["Name"]: merged(e["FilePath"]).get("LayerSensor") for e in sensors}
+            return pack, merged(comps["SensorHitRef"]).get("IsUseAlwaysEntityAt"), layers
+
+        for enemy in ("Enemy_Leever", "Enemy_Leever_Big"):
+            pack, entity_at, layers = hit_and_layers(enemy)
+            self.assertIs(entity_at, True, enemy)
+            self.assertFalse({"EnemyAttack", "AttackAll"} & set(layers.values()), enemy)
+            run = {**gai, **pack}["AI/Leever.action.Run.module.ainb"]
+            self.assertIn(b"QueryPhysicsIsMaterialContactToSphere", run)
+        pack, entity_at, layers = hit_and_layers("Enemy_Peahat")
+        self.assertIsNot(entity_at, True)
+        self.assertEqual({n for n, layer in layers.items() if layer == "AttackAll"}, {"Head", "Kick", "Tail"})
+        self.assertNotIn("EnemyAttack", layers.values())
+        with mock.patch.dict(enemy_forms.MOVES, {"CoopForm_Peahat": (("Run", 4, False),)}):
+            with self.assertRaisesRegex(enemy_forms.FormError, "no EnemyAttack sensor"):
+                enemy_forms.check_form(pack, "Enemy_Peahat", "CoopForm_Peahat", gai, build.flatten_actor_param,
+                                       build.ref_to_member)
         guay = enemy_forms.MOVES["CoopForm_Guay"] + (("Disappear", 96, False),)
         with mock.patch.dict(enemy_forms.MOVES, {"CoopForm_Guay": guay}):
             with self.assertRaisesRegex(enemy_forms.FormError, "move ends the actor: Disappear"):

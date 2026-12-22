@@ -143,8 +143,9 @@ KINDS = (
     # OneShotDeathRequestDeath (the divide into small hands: FORM_FATAL_NODES), so it has no hide pair. Gohma Larva:
     # Walk (asked), BasicAttack root_only (its leap). Armos: BattleRun root_only (its hop), BasicAttack root_only, L its
     # Rest (the statue, asked) left by its GetUp (asked). Leever and Big Leever are left out: check_form refuses them
-    # (no EnemyAttack body sensor, attack_plan: their ControllerSet has only the Tgt and Chemical sensors), and their
-    # Disappear ends the actor (FORM_FATAL_NODES).
+    # (no EnemyAttack body sensor, attack_plan: their touch hurts by an entity attack, SensorHitParam
+    # IsUseAlwaysEntityAt), their Run moves on sand only (design-forms-missing-kinds-0152 phase 5), and their Disappear
+    # ends the actor (FORM_FATAL_NODES).
     ("Enemy_Floormaster", "CoopForm_Floormaster",
      (("Walk", 1, False), ("Run", 4, False), ("RushAttack", 116, _R))),
     ("Enemy_Gohma_Larva", "CoopForm_Gohma_Larva", (("Walk", 1, False), ("BasicAttack", 112, _R))),
@@ -155,7 +156,7 @@ KINDS = (
     # asks it): it never walks (design Q3). Octorok: A hides (Hide 92) and, hidden, Wait rises it. Moblin with club: L
     # its Search. Green Bubble: Walk, ZR Dash:Patrol as the other Bubbles. Deku Baba: its bite is a body sensor, A Dive
     # 93. The Octorok's, the club's and the Green Bubble's attack is a shot: FORM_SHOTS (R3). Peahat is left out:
-    # check_form refuses it (no EnemyAttack body sensor, as the Leevers).
+    # check_form refuses it (its attack bodies are on layer AttackAll, not EnemyAttack; coop_enemy_forms_kinds.h).
     ("Enemy_Octorok", "CoopForm_Octorok",
      (("Turn", 22, _R), ("BasicAttack", 112, False), ("Hide", 92, False), ("Wait", 40, False))),
     ("Enemy_Moblin_Club", "CoopForm_Moblin_Club",

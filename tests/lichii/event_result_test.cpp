@@ -1263,13 +1263,16 @@ TEST_CASE("fix-lockroom-clear-0152: every enemy of a lock room dead here: the ro
     const std::string clear = "DodongoCavern_Gimmick_DefeatLizalfos02";
     constexpr std::uint64_t kA = 0x155ce1b2ba5028cf;  // its two Lizalfos (kTriggers)
     constexpr std::uint64_t kB = 0x23456e4b5b005315;
-    // which rooms are all dead: none alive now, and our walk showed one of them this visit
+    // which rooms are all dead: each enemy dead now, or gone after our walk showed it dead
     const std::vector<CoopEventResult::ClearFoeSeen> both_dead{{clear, kA, ClearFoe::dead}, {clear, kB, ClearFoe::dead}};
     CHECK(CoopEventResult::ClearsAllDead(both_dead, {}) == std::set<std::string>{clear});
     const std::vector<CoopEventResult::ClearFoeSeen> one_gone{{clear, kA, ClearFoe::dead}, {clear, kB, ClearFoe::absent}};
     CHECK(CoopEventResult::ClearsAllDead(one_gone, {kB}) == std::set<std::string>{clear});
     const std::vector<CoopEventResult::ClearFoeSeen> one_up{{clear, kA, ClearFoe::dead}, {clear, kB, ClearFoe::alive}};
     CHECK(CoopEventResult::ClearsAllDead(one_up, {kA, kB}).empty());
+    // one that left our walk alive (unloaded, or never made here) did not die here: the 30 s fallback's case
+    CHECK(CoopEventResult::ClearsAllDead(one_gone, {}).empty());
+    CHECK(CoopEventResult::ClearsAllDead(one_gone, {kA}).empty());
     const std::vector<CoopEventResult::ClearFoeSeen> elsewhere{{clear, kA, ClearFoe::absent}, {clear, kB, ClearFoe::absent}};
     CHECK(CoopEventResult::ClearsAllDead(elsewhere, {}).empty());  // another room: never seen here
     CoopEventResult::SetAllDead("DodongoCavern", {clear});
@@ -1308,6 +1311,9 @@ TEST_CASE("fix-lockroom-clear-0152: every enemy of a lock room dead here: the ro
     CHECK(t.Wanted().empty());
     CHECK(t.GivenUp(held, 4000 + CoopEventResult::kClearReplayMs, true, dead).empty());  // in an event
     CHECK(t.Wanted().empty());
+    // that event over: our room's own clear, which waited behind it, has the whole time again
     CHECK(t.GivenUp(held, 4001 + CoopEventResult::kClearReplayMs, false, dead).empty());
+    CHECK(t.Wanted().empty());
+    CHECK(t.GivenUp(held, 4000 + 2 * CoopEventResult::kClearReplayMs, false, dead).empty());
     CHECK(t.Wanted() == std::vector<std::string>{clear});
 }

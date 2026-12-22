@@ -278,13 +278,13 @@ std::vector<ClearFoeSeen> EnemyClearFoes(std::string_view scene,
 std::optional<std::string> ClearFoeLine(const ClearFoeSeen& now, std::optional<ClearFoe> before);
 
 // fix-lockroom-clear-0152 (3.5, dauro's rule: when every enemy in a lock room is dead, the room clear replays for
-// everyone). The enemy clears of `foes` (EnemyClearFoes) none of whose kill actors is alive in our walk now, and at
-// least one of which our walk showed this visit (`seen_here`: placement hashes seen alive or dead here), so our Link is
-// in that room (pure). The object sync publishes them each walk (SetAllDead); the hook passes them to Setter::GivenUp.
-std::set<std::string> ClearsAllDead(const std::vector<ClearFoeSeen>& foes, const std::set<std::uint64_t>& seen_here);
+// everyone). The enemy clears of `foes` (EnemyClearFoes) every kill actor of which died here: dead in our walk now, or
+// gone from it after it was dead there (`died_here`: placement hashes seen dead this visit, not alive again since). One
+// that left our walk alive (unloaded) did not die here (pure). The object sync publishes them each walk (SetAllDead); the hook passes them to Setter::GivenUp.
+std::set<std::string> ClearsAllDead(const std::vector<ClearFoeSeen>& foes, const std::set<std::uint64_t>& died_here);
 void SetAllDead(const std::string& scene, std::set<std::string> events);
 std::set<std::string> AllDead(const std::string& scene);
-// How long every enemy of a held enemy clear must stay dead in our walk, with no clear of our room's own, before our
+// How long every enemy of a held enemy clear must stay dead in our walk, with no clear of our room's own and our Link in no event, before our
 // asker's result is set (our own clear, when its kills landed, starts well within it: the death, then its camera).
 inline constexpr std::uint64_t kClearReplayMs = 5000;
 

@@ -962,16 +962,16 @@ std::optional<std::string> ClearFoeLine(const ClearFoeSeen& now, std::optional<C
     return std::nullopt;
 }
 
-std::set<std::string> ClearsAllDead(const std::vector<ClearFoeSeen>& foes, const std::set<std::uint64_t>& seen_here) {
-    std::map<std::string_view, std::pair<bool, bool>> of;  // event -> (one alive now, one seen here this visit)
+std::set<std::string> ClearsAllDead(const std::vector<ClearFoeSeen>& foes, const std::set<std::uint64_t>& died_here) {
+    std::map<std::string_view, bool> of;  // event -> every enemy of it died here
     for (const auto& f : foes) {
-        auto& [alive, seen] = of[f.event];
-        alive = alive || f.state == ClearFoe::alive;
-        seen = seen || f.state != ClearFoe::absent || seen_here.contains(f.hash);
+        const bool died = f.state == ClearFoe::dead || (f.state == ClearFoe::absent && died_here.contains(f.hash));
+        const auto [it, fresh] = of.try_emplace(f.event, died);
+        if (!fresh) it->second = it->second && died;
     }
     std::set<std::string> out;
-    for (const auto& [event, e] : of) {
-        if (!e.first && e.second) out.emplace(event);
+    for (const auto& [event, all] : of) {
+        if (all) out.emplace(event);
     }
     return out;
 }
@@ -1232,7 +1232,11 @@ std::set<std::string> Setter::GivenUp(const std::vector<std::string>& held, std:
     for (auto it = all_dead_since_.begin(); it != all_dead_since_.end();) {
         it = all_dead.contains(it->first) ? std::next(it) : all_dead_since_.erase(it);  // one came alive again
     }
-    for (const auto& event : all_dead) all_dead_since_.try_emplace(event, now_ms);
+    for (const auto& event : all_dead) {
+        const auto [since, fresh] = all_dead_since_.try_emplace(event, now_ms);
+        // While our Link is in an event our room's own clear waits behind it (or is that event): its time starts after.
+        if (!fresh && in_event) since->second = now_ms;
+    }
     for (const auto& event : ended_) {
         // fix-lockroom-clear-0152: a replayed clear whose set ended without landing: its flags land, as before.
         if (IsLockOnly(event) || (IsEnemyClear(event) && clear_replayed_.contains(event))) give_up(event, "not set here");

@@ -1,8 +1,7 @@
 # Play-test scenarios (agent tester, two or more games)
 
-The scenarios an agent tester runs through the play-test bridge, in order. How to start a run and the tools are in
-[docs/playtest.md](../docs/playtest.md), "Playing through the bridge"; the tester's rules are in
-[AGENTS.md](../AGENTS.md), "Play-testing the game". Tools are written as `p1.walk_to(...)`: the tool on that game's
+The scenarios an agent tester runs through the play-test bridge, in order. How to start a run, which tool does which
+step and the tester's rules are in [docs/playtest-agents.md](../docs/playtest-agents.md). Tools are written as `p1.walk_to(...)`: the tool on that game's
 server (`oot-p1`, `oot-p2`, ...).
 
 Every scenario:

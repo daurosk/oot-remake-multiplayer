@@ -413,33 +413,12 @@ or tests while it runs.
 
 ## Rules for a tester
 
-- With the play-test bridge on ([Bridge protocol](#bridge-protocol)) the games are held between calls: nothing
-  happens unless you act. Without it (the older `act` path) they run in real time between steps: put the moves that
-  must happen together in one `act`.
-- A `warp` asked while a talk is open waits for that event (a sign is likely the same, not tried): the game takes the
-  scene request only after the event ends, so the verb answers `timeout` (held, `event` still true) meanwhile, and no
-  press reaches the game during that call. End the talk first (press A or B until `state.event` is false), then warp.
-  Seen in a two-game run: a Market soldier's talk, a `warp` with `timeout` 40 and another with 60 both gave `timeout`;
-  after about ten rounds of A and B, sent between calls, the game took the request and Link arrived with an arrival
-  event (about 200 frames, a fresh Link sample every frame).
-- Set a test up with `place` and `setflag`; do not walk across Hyrule to reach it. `warp` in free play goes by Longshot's teleport (maps of its list, no entrance); with an entrance or a map outside the list, and no event running, it answers `not_in_event`: restart the session with a boot script that warps there. `warp` takes a real scene name (`Market_Child`, not `Market`); an unknown one is refused with an `unknown scene` line and nothing is written ([testing.md](testing.md)).
-- The pause menu's Key Items and Threads of Time tabs read `???` until the save has a key item and the owl's flag
-  (`UI_IsFinishChallengeMenuOpenEvent`): that is the game's own masked tab ([game-ui.md](game-ui.md), "The tab strip"),
-  not missing text. Set the flag, and `give` `PouchData.Item_PocketEgg.StockNum`, `Item_OddMushroom`, `Item_Stone_Forest`,
-  `Item_Ocarina_Fairy` and `Item_Medal_Forest` (all five, the same `PouchData.<item>.StockNum` form) first when a test needs the
-  tab names. Seen in a two-game run: with all five the Key Items tab is named, and the Zelda's Letter alone leaves it `???`
-  (so the Letter is not a Key Items item for the tab). Which of the five is enough was not tried one by one. In a session the flag is shared, so the other game
-  follows.
-- Take a `checkpoint` on both games after every action that should sync, then run `desync_check`.
-- Use `state` to look; `shot` only when the picture matters (a puppet in the wrong place, a door drawn open). A
-  checkpoint takes its own shots: anything visible is proven by them, never by flags or log lines alone.
-- A report says: the scenario, the steps, what was expected, what happened, and the first checkpoint that differs.
-- A test run reports; it does not change the mod. Fixing is a separate session, so a run cannot quietly hide what it
-  was meant to catch.
+They are in [playtest-agents.md](playtest-agents.md), the one page of instructions for a tester. This page is how the
+bridge and the tools work.
 
 ## Proven (2026-11-22)
 
-On the v3 layout (`longshot.exe` in the game folder). On Longshot 4 none of this is proven yet: see "Not there yet".
+On the v3 layout (`longshot.exe` in the game folder).
 
 Both test copies booted into the Forest Temple and left open (`live.py start`); `state` read both games (map, place,
 life, rupees, age); `do A "goto ..."` walked A to within 0.4 m of the point; `checkpoint` wrote 1204 shared flags
@@ -447,15 +426,17 @@ from each game; `setflag ForestTemple_Room18_Picture_Shot 1` in A alone was 1 in
 `desync_check` said every checkpoint agreed. The MCP server answered `initialize`, `tools/list` and real `state` and
 `desync_check` calls against the running games.
 
+On Longshot 4: `live.py start` boots both games, and these tools have been called in two-game test runs and answered:
+`look`, `brief`, `get_state`, `get_world`, `get_actor`, `setup`, `preset`, `flag`, `warp`, `place`, `press`, `walk_to`,
+`step`, `wait_until`, `both`, `act`, `mark`, `lines`, `wait`, `watch`, `compare`, `checkpoint`, `desync_check`,
+`screenshot`, `shots`, `check_logs`, `log`, `longshot`. An answer is not proof that every case of a tool works.
+
 ## Not there yet
 
-- **Longshot 4.** `live.py start` starts a Longshot 4 home ("Longshot 4 games" under "Setting up a run"); this is
-  unit-tested only. No tool call (`look`, `walk_to`, `press`, `checkpoint`) has run against a Longshot 4 game yet.
-- **Frame step in a game.** The play-test bridge holds the game in the module ([Bridge protocol](#bridge-protocol));
-  that is not proven in a game yet. `tools/autotest/bridge_proof.py` on a test lane checks it first.
-- **World list and the actor compare in a game.** `get_world`, `get_actor` and the actor compare of `desync_check` are
-  built and unit-tested. None has run in a game: the list needs a lane run (connected games, an enemy in the room), and
-  the compare's numbers (0.2 m, 40 m, 60 frames) and the helpers' limits are guesses until then.
+- **Tools with a known fault, or not used in a game.** The known faults are under the tables in
+  [playtest-agents.md](playtest-agents.md), "Which tool for which step". A tool not in the list above may not have run
+  in a game: check its first answer with a screenshot.
+- **The compare's numbers** (0.2 m, 40 m, 60 frames) and the helpers' limits are still guesses.
 - **More than two games** (the runner starts A and B).
 - **Lag on purpose.** The runner's `--test-delay-ms` and `--test-jitter-ms` give the server a delay; a live session
   can pass them through `start` once it takes them.
@@ -666,7 +647,7 @@ Run it before a run (and when a run does not start): one line per check, `OK`, `
 
 ### Check in game (first lane run of the strike by id, the helpers and the held list)
 
-Nothing here has run in a game. The first run checks:
+Not checked one by one in a game yet:
 
 - Hold the game (any `state`), wait 3 s, run `get_world`: the list is still there and `stale` is false. Then `kill`
   with an `id` and `name` from it: `ok` (the strike landed and the actor was then seen dead, `died` true) or `struck: ...
@@ -876,20 +857,6 @@ compared with every other game's, under these rules (code: `compare_world` in `d
 
 Not proven in a game: the 0.2 m, 40 m and 60 frame numbers are guesses from the design, and no run has compared a real
 world yet.
-
-### Rules for a tester on the bridge
-
-- The games are held between calls. Nothing happens unless you act. Hold **every** game: a game whose server
-  you have not called yet still runs (call `get_state` on each first).
-- Set a test up with `place`, `flag` and `give`; `warp` in free play goes by Longshot's teleport (a map of its list, no entrance, unproven); for an entrance or another map start the session with a boot script that warps. Do not walk across Hyrule.
-- Take a `checkpoint` with the same tag on **every** game after each action that should sync. Let the other game
-  run a few frames first (`step 30`): a flag reaches it over the network, and a held game receives nothing. Then
-  run `desync_check`.
-- Use `get_state` to look and `screenshot` only when the picture matters. Anything visible is proven by a picture,
-  never by flags alone.
-- A bug report has: the scenario, the steps (tool calls), what was expected, what happened, the first tag that
-  differs with each game's frame, and the shots.
-- Never edit the mod's source during a test run. Report; fixing is a separate session.
 
 ## Lag on purpose
 

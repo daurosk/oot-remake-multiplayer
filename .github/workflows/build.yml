@@ -410,6 +410,8 @@ jobs:
         run: python tools/autotest/tests/test_ocarina_notes.py -v
       - name: Live play-test kit tests (desync check, MCP server)
         run: python tools/autotest/tests/test_playtest.py -v
+      - name: Play-test tool page tests (every tool has a row in docs/playtest-agents.md)
+        run: python tools/autotest/tests/test_playtest_tool_page.py -v
       - name: Session server start checks + watchdog kill-on-close job
         run: python tools/autotest/tests/test_server_alive.py -v
       - name: Session folder writer lock + Longshot 4 builder ending tests

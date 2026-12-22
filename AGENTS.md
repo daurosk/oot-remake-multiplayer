@@ -157,28 +157,11 @@ Full details: [docs/testing.md](docs/testing.md) (CI tiers, automatic tests). In
 
 ## Play-testing the game (agent tester)
 
-This section is only for a session that was handed **running test games** with the play-test bridge on and an MCP
-server per game (`oot-p1`, `oot-p2`, ...; set up by the maintainer: [docs/playtest.md](docs/playtest.md), "Playing
-through the bridge"). Everything above still holds. A coding session never starts games itself. The order to do things
-in (start, drive, read, shoot, replay) and the shared scripts and data folders (`tools/playtest/`) are in
-[docs/playtest-agents.md](docs/playtest-agents.md).
+This section is only for a session that was handed **running test games** with the play-test bridge on and its tools
+(`oot-p1`, `oot-p2`, ...; set up by the maintainer). Read [docs/playtest-agents.md](docs/playtest-agents.md) before your
+first call and use those tools: it says how to start, which tool does which step, how to compare the games, what a
+report needs and what you may write down. The scenarios are in [tests/scenarios.md](tests/scenarios.md). Everything
+above still holds. A coding session never starts games itself.
 
-- You control each game through its own tools (`get_state`, `get_world`, `get_actor`, `walk_to`, `press`, `step`, `warp`,
-  `flag`, `give`, `kill`, `go_to_actor`, `attack`, `checkpoint`, `desync_check`, `check_logs`, `session_status`, `log`,
-  `screenshot`, and more: the list is in [docs/playtest.md](docs/playtest.md)). Every reply has the game's frame count.
-- **The games are paused between your calls.** Nothing happens unless you act; a call runs only the frames it asks
-  for. Call `get_state` on every game first: a game whose tools you never called still runs.
-- Use `warp` (and `flag`, `give`) to set a test up. `warp` goes by Longshot's teleport in free play (a map of its
-  list, no start position) and by the game's own request during an event (that one takes an entrance); for another
-  map or an entrance in free play, start the session with a boot script that warps. Do not walk across Hyrule to
-  reach it.
-- Call `checkpoint` with the same tag on **every** game after each action that should sync. Let the other games run
-  a few frames first (`step 30`): a held game receives nothing.
-- After each scenario run `desync_check` (or `python -I tools/autotest/desync_check.py <log dir> --clients`).
-- Anything visible (a door, a chest lid, a puppet) is proven by a `screenshot`, never by flags alone.
-- A bug report needs: the scenario, the steps (the tool calls), what was expected, what happened, the first tag where
-  the games differ with each game's frame, and the shots.
-- The scenarios are in [tests/scenarios.md](tests/scenarios.md). Run them in order and write the results to the
-  report file you were given.
 - **Never edit the mod's source during a test run.** Report; do not fix. Fixing is a separate session, so a test run
   cannot quietly hide what it was meant to catch.

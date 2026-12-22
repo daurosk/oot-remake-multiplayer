@@ -2432,15 +2432,16 @@ public:
                 if (!step.log.empty()) {
                     LOG_INFO(Core, "coop: {}", step.log);
                 }
-                if (step.ask) {
-                    // His death setting's own order: Defeat_Ganon to Step06, then the escape reserved.
+                // (teleport off: no set either, or our game would have neither its Ganondorf nor a way on)
+                if (step.ask && CoopTeleport::MapChange(std::string(CoopEndStage::kEscape),
+                                                        std::string(CoopEndStage::kEscapeStart))) {
+                    // The change is only held here and asked from a later step (CoopTeleport::Frame), so the set is in
+                    // first, his death setting's own order: Defeat_Ganon to Step06, then the escape reserved.
                     for (const CoopBossBeaten::Write& w :
                          CoopBossBeaten::GiveNow(CoopEndStage::kGanondorf, read_flag)) {
                         const bool ok = CoopBossBeaten::WriteTo(boss_io, w);
                         LOG_INFO(Core, "coop: end stage: {} {}", w.name, ok ? "written" : "could not be written");
                     }
-                    CoopTeleport::MapChange(std::string(CoopEndStage::kEscape),
-                                            std::string(CoopEndStage::kEscapeStart));
                 }
             }
         }

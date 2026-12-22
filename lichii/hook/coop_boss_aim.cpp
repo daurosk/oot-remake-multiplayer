@@ -279,6 +279,7 @@ std::string_view WhyName(Why why) {
     switch (why) {
         case Why::hitter: return "last hitter";
         case Why::stunned: return "stunned: nearest";
+        case Why::volley: return "random, for its ball";
         case Why::nearest: break;
     }
     return "nearest";
@@ -292,11 +293,18 @@ std::optional<Pick> Policy::Choose(std::uint64_t boss, const proto::Vec3& boss_a
     float kept_m = 0.0f;
     const Candidate* hitter = nullptr;
     float hitter_m = 0.0f;
+    const Candidate* volley = nullptr;
+    float volley_m = 0.0f;
     const auto now = current_.find(boss);
     for (const Candidate& c : candidates) {
         if (!c.ok) continue;
         const float m = Distance(c.at, boss_at);
-        if (!std::isfinite(m) || m > kAreaM) continue;
+        if (!std::isfinite(m)) continue;
+        if (!mood.stunned && mood.volley == c.player) {
+            volley = &c;
+            volley_m = m;
+        }
+        if (m > kAreaM) continue;
         if (nearest == nullptr || m < nearest_m) {
             nearest = &c;
             nearest_m = m;
@@ -310,7 +318,7 @@ std::optional<Pick> Policy::Choose(std::uint64_t boss, const proto::Vec3& boss_a
             hitter_m = m;
         }
     }
-    if (nearest == nullptr) {
+    if (nearest == nullptr && volley == nullptr) {
         current_.erase(boss);
         return std::nullopt;
     }
@@ -325,8 +333,13 @@ std::optional<Pick> Policy::Choose(std::uint64_t boss, const proto::Vec3& boss_a
         return pick(nearest->player, nearest_m, changed, w, close);
     };
     // fix-boss-target-t1b-0151: a close player beats the attack hold, the hitter and the hysteresis.
-    if (nearest_m <= kCloseM && (kept == nullptr || kept_m > kCloseM)) return take_nearest(why, true);
+    if (nearest != nullptr && nearest_m <= kCloseM && (kept == nullptr || kept_m > kCloseM)) return take_nearest(why, true);
     if (hold && kept != nullptr) return pick(kept->player, kept_m, false, why);  // C1: within an attack
+    if (volley != nullptr) {
+        const bool changed = now == current_.end() || now->second != volley->player;
+        current_[boss] = volley->player;
+        return pick(volley->player, volley_m, changed, Why::volley);
+    }
     if (!mood.stunned && hitter != nullptr) {
         const bool changed = now == current_.end() || now->second != hitter->player;
         current_[boss] = hitter->player;

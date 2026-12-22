@@ -7,28 +7,53 @@
 #include <string_view>
 #include <vector>
 
+#include "coop_boss_aim.h"
 #include "coop_boss_rally.h"
 
-using CoopBossRally::Fit;
+using CoopBossRally::FirstPick;
 using CoopBossRally::NextPick;
 using CoopBossRally::Rally;
 
 namespace {
 constexpr std::string_view kBoss = "Enemy_DungeonBoss_Ganondorf";
-Fit At(std::uint8_t player, float x) { return Fit{player, {x, 0.0f, 0.0f}}; }
 }  // namespace
 
-TEST_CASE("boss rally P-C: the next pick is the nearest other fit player within 20 m, else the returner") {
-    const coop::protocol::Vec3 boss{0.0f, 0.0f, 0.0f};
-    // Three players, P2 returns: the nearer of our Link (0, 12 m) and P3 (8 m); never P2 again.
-    const std::vector<Fit> three{At(0, 12.0f), At(2, 1.0f), At(3, 8.0f)};
-    CHECK(NextPick(boss, three, 2) == 3);
-    CHECK(NextPick(boss, three, 3) == 2);
-    // Nobody else within 20 m (P3 at 30 m, P4 past 40 m): the returner again.
-    CHECK(NextPick(boss, std::vector<Fit>{At(2, 5.0f), At(3, 30.0f), At(4, 50.0f)}, 2) == 2);
-    // Solo: our Link.
-    CHECK(NextPick(boss, std::vector<Fit>{At(0, 5.0f)}, 0) == 0);
-    CHECK(NextPick(boss, std::vector<Fit>{}, 0) == 0);
+TEST_CASE("boss rally P-C: the next pick is any fit player with the same chance, the returner too") {
+    // Our Link (0), P2 and P3, P2 returns: each number picks one of the three in turn.
+    const std::vector<std::uint8_t> three{0, 2, 3};
+    int picked[4]{};
+    for (std::uint32_t random = 0; random < 30; ++random) {
+        ++picked[NextPick(three, 2, random)];
+    }
+    CHECK(picked[0] == 10);
+    CHECK(picked[1] == 0);
+    CHECK(picked[2] == 10);
+    CHECK(picked[3] == 10);
+    // Solo: our Link. Nobody fits: the returner.
+    CHECK(NextPick(std::vector<std::uint8_t>{0}, 0, 7) == 0);
+    CHECK(NextPick(std::vector<std::uint8_t>{}, 2, 7) == 2);
+}
+
+TEST_CASE("boss rally P-C: a volley's first ball goes at a random player, kept until a ball or an attack ends") {
+    FirstPick p;
+    const std::vector<std::uint8_t> three{0, 2, 3};
+    CHECK(p.Of(1, three, false, 1) == 2);
+    CHECK(p.Of(1, three, true, 2) == 2);   // kept into and through its attack
+    CHECK(p.Of(1, three, false, 2) == 3);  // the attack ended: anew
+    CHECK(p.Of(1, three, false, 0) == 3);
+    p.Ball(1);
+    CHECK(p.Of(1, three, false, 0) == 0);  // a ball flew: anew
+    CHECK(p.Of(1, std::vector<std::uint8_t>{2, 3}, true, 1) == 3);  // our Link went down
+    CHECK_FALSE(p.Of(1, std::vector<std::uint8_t>{}, true, 1));
+    // The boss goes at that pick before its last hitter and the nearest, also past the area of the other rules.
+    CoopBossAim::Policy policy;
+    const std::vector<CoopBossAim::Candidate> at{{0, {5.0f, 0.0f, 0.0f}, true}, {2, {50.0f, 0.0f, 0.0f}, true}};
+    CoopBossAim::Mood mood;
+    mood.hitter = 0;
+    mood.volley = 2;
+    const auto pick = policy.Choose(1, {}, at, mood);
+    REQUIRE(pick);
+    CHECK(pick->player == 2);
 }
 
 TEST_CASE("boss rally P-C: a flying ball locks slot 0, a return waits for its next pick, then the reflect may go") {

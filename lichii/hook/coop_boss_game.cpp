@@ -49,6 +49,7 @@
 #include <cstring>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <string>
 #include <utility>
 #include <variant>
@@ -964,6 +965,17 @@ CoopBossAim::Refiller& TheRefiller() {
     return refiller;
 }
 
+// design-boss-rally-0151 P-C: whom a boss with a ball rally goes at between its balls (calc thread only).
+CoopBossRally::FirstPick& TheFirstPick() {
+    static CoopBossRally::FirstPick pick;
+    return pick;
+}
+// The random number of a rally pick.
+std::uint32_t RallyRandom() {
+    static std::mt19937 random{std::random_device{}()};
+    return random();
+}
+
 // design-boss-darklink-morpha-0144 C1: Morpha's pick changes only between attacks (calc thread only).
 CoopBossAim::AttackHold& TheAimHold() {
     static CoopBossAim::AttackHold hold;
@@ -1463,14 +1475,20 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
         // sends the ball at slot 0). A return by P_n: the next pick goes in slot 0 now, before the owner's reflect
         // call (the shooter table holds that call until Picked, at most kPickWaitMs).
         const std::uint64_t now_ms = now_us / 1000;
+        // Whom a rally ball may go at: every player in the room who is not down, our Link too, at any distance.
+        const auto rally_fit = [&candidates] {
+            const bool we_are_up = CoopDbno::OurState() == CoopDbno::State::up;
+            std::vector<std::uint8_t> fit;
+            for (const auto& c : candidates) {
+                if (c.ok && (c.player != 0 || we_are_up)) fit.push_back(c.player);
+            }
+            return fit;
+        };
         if (const auto rally = CoopBossRally::TheRally().See(r.actor, now_ms); rally.locked) {
             static std::uint32_t rally_said = 0;
+            TheFirstPick().Ball(r.key);
             if (rally.returner) {
-                std::vector<CoopBossRally::Fit> fit;
-                for (const auto& c : candidates) {
-                    if (c.ok) fit.push_back({c.player, c.at});
-                }
-                const std::uint8_t next = CoopBossRally::NextPick(*boss_at, fit, *rally.returner);
+                const std::uint8_t next = CoopBossRally::NextPick(rally_fit(), *rally.returner, RallyRandom());
                 const std::uint64_t want = next == 0 ? link : director.NativeDressedActor(next);
                 const auto l = slot_links.find(r.key);
                 if (!call && (main_base == 0 || want == 0 || l == slot_links.end() ||
@@ -1502,7 +1520,7 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
             continue;
         }
         const bool hold = TheAimHold().Held(r.key, now_us, attack_sign);
-        const auto mood = CoopBossAim::TheBoard().MoodOf(r.key, now_us);
+        auto mood = CoopBossAim::TheBoard().MoodOf(r.key, now_us);
         bool force = false;
         bool refill = false;  // G1
         static const bool keep = CoopCoreSwitches::BossSteerAll();  // phase 1b: the keeper rides boss_steer_all
@@ -1541,6 +1559,13 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
             refill = said.refill;
             TheAimKeeper().Filter(r.key, now_us, candidates);
             force = TheAimKeeper().TakeForce(r.key);
+        }
+        if (CoopBossRally::HasRally(r.actor)) {
+            const auto a = attacks.find(r.key);
+            const auto fit = rally_fit();
+            const auto first = TheFirstPick().Of(r.key, fit, a == attacks.end() ? std::nullopt : a->second,
+                                                 RallyRandom());
+            if (candidates.size() > 1) mood.volley = first;  // (alone: as before)
         }
         const auto pick = TheAimPolicy().Choose(r.key, *boss_at, candidates, mood, hold);
         CoopBossAim::TheBoard().Own(r.key, pick ? std::optional(pick->player) : std::nullopt);
@@ -1618,6 +1643,7 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
         if (!said.empty()) LOG_INFO(Core, "coop: boss aim: refill: {}", said);
     }
     TheAimPolicy().Keep(steered);
+    TheFirstPick().Keep(steered);
     TheAimKeeper().Keep(steered);
     TheAimHold().Keep(steered);
     CoopBossAim::TheBoard().KeepOwned(steered);
@@ -1887,6 +1913,7 @@ void ForgetFights(bool guest) {
         aim_copies.clear();
         TheAimWatch().Forget();  // design-boss-target-steer-0142 phase 0: no end lines for a forgotten fight
         TheAimPolicy().Forget();  // phase 1
+        TheFirstPick().Forget();
         TheAimKeeper().Forget();  // design-boss-owner-model-0144 phase 1b
         TheAimHold().Forget();    // design-boss-darklink-morpha-0144 C1
         TheAimGate().Forget();    // fix-boss-owner-fight-0151

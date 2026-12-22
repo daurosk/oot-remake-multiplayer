@@ -138,8 +138,9 @@ inline std::optional<Candidate> FromPlace(std::uint8_t player, bool unfightable,
 struct Mood {
     std::optional<std::uint8_t> hitter;  // who hit it within kHitterUs (0 = our Link)
     bool stunned = false;                // its own stun animation plays (IsStunFor): the nearest, not the hitter
+    std::optional<std::uint8_t> volley;  // a boss with a ball rally: its random pick (CoopBossRally::FirstPick)
 };
-enum class Why : std::uint8_t { nearest, hitter, stunned };
+enum class Why : std::uint8_t { nearest, hitter, stunned, volley };
 struct Pick {
     std::uint8_t player = 0;
     float metres = 0.0f;
@@ -153,8 +154,8 @@ std::string_view WhyName(Why why);
 class Policy {
 public:
     // Phase 2: stunned -> the nearest; else a hitter who may be chosen (ok, in the area) -> the hitter; else the
-    // nearest with hysteresis. Phantom Ganon and Ganondorf (kSteeredAllBosses, phase 1b) use this rule too; a
-    // ball-returner rule of their own is not built.
+    // nearest with hysteresis. Phantom Ganon and Ganondorf (kSteeredAllBosses, phase 1b): mood.volley comes before
+    // the hitter and the nearest, at any distance, so the first ball of a volley goes at a random player.
     // hold (design-boss-darklink-morpha-0144 C1, AttackHold): the pick of the frame before stays while it may still
     // be chosen (ok, in the area), whoever is nearer or hit last; it is chosen anew only between attacks.
     // fix-boss-target-t1b-0151: before all of these, the nearest within kCloseM takes the pick while the kept one is

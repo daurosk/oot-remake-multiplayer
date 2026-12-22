@@ -271,6 +271,10 @@ Check ($null -ne $rw2 -and $rw2.Count -eq 1) 'beside a problem the direct way li
 Check ($null -ne $rw2 -and $rw2.Text.Contains('Ways to the host (how room guests reached the host; not problems):')) 'beside a problem the direct way lines are their own section'
 $rwTail = if ($null -ne $rw2) { ($rw2.Text -split 'Ways to the host', 2)[1] } else { '' }
 Check (@('guest let through, after', 'no, another join password', 'result punched', 'silent 10 s, now through the relay' | Where-Object { $rwTail.Contains($_) }).Count -eq 4 -and -not $rwTail.Contains('could not answer')) 'all four direct way lines are in "Ways to the host", the problem is not'
+$netWays = @('[hos host] coop: net: ways: straight 40 ms, Steam 90 ms (3 of 20 lost): using straight', '[hos host] coop: net: ways: back on the straight way')
+Check ($null -eq (Get-Report13 'w3' $netWays)) 'filter-43: the net ways lines alone make no report'
+$rw4 = Get-Report13 'w4' ($netWays + @($near13))
+Check ($null -ne $rw4 -and $rw4.Count -eq 1 -and ($rw4.Text -split 'Ways to the host', 2)[1].Contains('3 of 20 lost')) 'filter-43: net ways lines are listed under Ways, not counted'
 Check ($null -ne $r4 -and $r4.Count -eq 2 -and $r4.Text -match 'timed out before it gave an actor') 'a pair line beside its abandon line is a problem'
 $r5 = Get-Report13 '5' @($pair13, $near13)
 Check ($null -ne $r5 -and $r5.Count -eq 1 -and $r5.Text -notmatch 'timed out before it gave an actor') 'a pair line beside another problem is dropped'

@@ -1091,6 +1091,34 @@ constexpr std::array kFlags = std::to_array<Flag>({
     // stay each game's own, as the boss rooms' shut-in flags (issue 148).
     {0x26c6448d, false, "Get_StoneOfWater_BigOctoDefeat"},
     {0xe9547a14, false, "Enemy_MiddleBoss_IronKnuckle_Nabooru_BossDefeat"},
+    // Flag census (0.15.2). A freed Goron: _Delete unlocks the cell's chest, _Adult_FireTemple_Delete takes the
+    // Goron and his air wall away. Only the freeing player's scene set them, so with the shutter shared the others
+    // had an open cell, a Goron still in it and a locked chest.
+    {0x963cce38, false, "Npc_Goron_001_Delete"},
+    {0x7defc137, false, "Npc_Goron_002_Delete"},
+    {0x453a0d7e, false, "Npc_Goron_003_Delete"},
+    {0x4631d402, false, "Npc_Goron_004_Delete"},
+    {0x5984f34c, false, "Npc_Goron_005_Delete"},
+    {0xa5207b77, false, "Npc_Goron_007_Delete"},
+    {0x7c6a945f, false, "Npc_Goron_008_Delete"},
+    {0x0fa4811b, false, "Npc_Goron_009_Delete"},
+    {0x20dc1f8a, false, "Npc_Goron_010_Delete"},
+    {0x364ca911, false, "Npc_Goron_001_Adult_FireTemple_Delete"},
+    {0x82f96c80, false, "Npc_Goron_002_Adult_FireTemple_Delete"},
+    {0x483f6db0, false, "Npc_Goron_003_Adult_FireTemple_Delete"},
+    {0xdd85b926, false, "Npc_Goron_004_Adult_FireTemple_Delete"},
+    {0x7dd185ea, false, "Npc_Goron_005_Adult_FireTemple_Delete"},
+    {0x8cb3fdb7, false, "Npc_Goron_007_Adult_FireTemple_Delete"},
+    {0x05f23212, false, "Npc_Goron_008_Adult_FireTemple_Delete"},
+    {0xa3b2eb1c, false, "Npc_Goron_009_Adult_FireTemple_Delete"},
+    {0xa4e7353f, false, "Npc_Goron_010_Adult_FireTemple_Delete"},
+    // The Forest Temple's Poe sisters: the pictures all shot (_Appears) and the sister let out (_Generate). Their
+    // defeats and chests were shared, not these: a player who was elsewhere had the pictures to shoot again.
+    {0xfa3e8797, false, "Second_Daughter_Appears"},
+    {0x16282cdb, false, "Second_Daughter_Generate"},
+    {0x4c6d1baf, false, "Third_Daughter_Appears"},
+    {0x71ac9d84, false, "Third_Daughter_Generate"},
+    {0xaec3a41f, false, "Eldest_Daughter_Generate"},
 });
 
 // Every placement in a dungeon's Banc files (Banc/<Dungeon>/*.bcett.byml)

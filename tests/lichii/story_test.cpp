@@ -116,7 +116,8 @@ TEST_CASE("story: what must stay each game's own is left out") {
         if (name.find("SageOf") != std::string::npos) {
             static const std::set<std::string> kOverworld = {
                 "HavePlayedEvent.SageOfFire_CityIn", "HavePlayedEvent.SageOfFire_CityIn_CrackWall",
-                "HavePlayedEvent.SageOfWater_KingZora_IsMelted_Ice", "SageOfWater_Icedelete"};
+                "HavePlayedEvent.SageOfWater_KingZora_IsMelted_Ice", "SageOfWater_Icedelete",
+                "SageOfFire_Step01_DaruniaJr_BombHit", "SageOfFire_Step02_DoorOpen"};
             CHECK_MESSAGE(kOverworld.contains(name), name);
         }
         if (name.rfind("HaveTalked", 0) == 0 && f.kind != CoopStory::Kind::talk) {
@@ -161,6 +162,81 @@ TEST_CASE("story: Merge adds to the list, makes one when there is none, or does 
     const auto size = some->size();
     CHECK(CoopStory::Merge(some, true) == 0);
     CHECK(some->size() == size);
+}
+
+TEST_CASE("story: what one player leaves done in the overworld is done for the other, each way (flag census 0.15.2)") {
+    static constexpr const char* kDone[] = {
+        "DarniaDoor_Opened", "DeathMountainCrater_OpenTresureBox",
+        "DesertColossus_IsSecretHole_TreasureBoxAppear", "DesertColossus_Tbox_On",
+        "GatheringTokenGold_Father_BacktoHuman", "Gerudo_phantomdesert_gate", "Get_StoneOfWater_GetRutoLetter",
+        "Gimmick_MagicBeanSoil_KokiriForest_LostWood", "GoronCity_LostWood_WallCrack_Broke",
+        "GoronCity_Shop_WallCrack_Broke_Left", "GoronCity_secretHole_AppearTreasureBox_clear",
+        "GoronCity_secretHole_AppearTreasureBox_faild", "GoronLargePot_isMoving", "GraveYard_Field_Flat_Dead",
+        "GraveYard_Field_Sharp_Dead", "GraveYard_Hylia_Dampe_002_Tombstone_Save",
+        "HaveReadHrlField_Note12_Enemy", "HountedWasteland_TreasureBoxAppear",
+        "HyruleCastle_IsBoxMoveCorrectPos", "IsZeldaLullabyPlayed_DaruniaEntrance",
+        "KakarikoVillage_GatheringTokenGold_CleanUp", "KakarikoVillage_Gimmick_IsReDeadDestroyed",
+        "LonLonRanch_ClearBlockPuzzle", "MountainTrail_FairyRockBreak", "Npc_Zora_011_IsRedIce",
+        "SacredForestMeadow_Field_WolfosDefeat_01", "SacredForestMeadow_Field_WolfosDefeat_02",
+        "SageOfFire_Step01_DaruniaJr_BombHit", "SageOfFire_Step02_DoorOpen", "Unlocked_ZoraDomain_00",
+        "Unlocked_ZoraDomain_01", "WallCrack_Broke_DesertColossus_FairyFountain",
+        "Zorariver_BrokenRock_Broken"};
+    std::optional<host::SharedFlags> list;
+    CoopStory::Merge(list, true);
+    Game a;
+    Game b;
+    for (const char* name : kDone) {
+        INFO(name);
+        const auto* f = CoopStory::Find(host::flag_hash(name));
+        REQUIRE(f != nullptr);
+        CHECK(f->kind == CoopStory::Kind::world);
+        a.set(Key(name), 0);
+        b.set(Key(name), 0);
+    }
+    host::FlagWatcher wa(*list, host::FlagRole::player);
+    host::FlagWatcher wb(*list, host::FlagRole::player);
+    wa.frame(a);
+    wb.frame(b);
+
+    // Every other one is done by A, the rest by B; each game then has them all.
+    bool mine = true;
+    for (const char* name : kDone) {
+        (mine ? a : b).set(Key(name), 1);
+        mine = !mine;
+    }
+    const auto pass = [](host::FlagWatcher& from, Game& game, host::FlagWatcher& to) {
+        std::size_t sent = 0;
+        for (const auto& out : from.frame(game)) {
+            proto::Message m;
+            REQUIRE(proto::decode(out.bytes, m) == proto::Error::none);
+            const auto* set = std::get_if<proto::FlagSet>(&m);
+            REQUIRE(set);
+            sent += set->flags.size();
+            to.receive(proto::Message{proto::FlagState{1, set->flags}});
+        }
+        return sent;
+    };
+    const std::size_t from_a = pass(wa, a, wb);
+    const std::size_t from_b = pass(wb, b, wa);
+    CHECK(from_a == (std::size(kDone) + 1) / 2);
+    CHECK(from_b == std::size(kDone) / 2);
+    wa.frame(a);
+    wb.frame(b);
+    for (const char* name : kDone) {
+        INFO(name);
+        CHECK(a.get(Key(name)) == 1);
+        CHECK(b.get(Key(name)) == 1);
+    }
+
+    // The game sets and clears these again, or they are one player's own.
+    for (const char* name : {
+        "Market_Child_TimeTempleDoor_Opened", "GerudoFortress_GoToPrison",
+        "GraveYard_Hylia_Dampe_002_Tombstone_Save_SE", "GoronCity_secretHole_AppearTreasureBox_OutOfService",
+        "GraveYard_BrothersSoul_Appears", "SageOfSpirit_BossIn", "Get_StoneOfWater_BigOctoAppear",
+        "Fourth_daughter_Generate", "KakarikoVillage_Windmill_DoorOpened", "Npc_Kokiri_Saria_Child_WarpDone",
+        "IsVisitLocation.GerudoValley"}) {
+        CHECK_MESSAGE(CoopStory::Find(host::flag_hash(name)) == nullptr, name);
+    }
 }
 
 TEST_CASE("story: a scene one player saw counts as seen for the other (issue 173)") {
@@ -373,6 +449,10 @@ TEST_CASE("story: every one-way story flag is a shared world flag named by its h
     CHECK(way("GraveYard_RoyalFamilyTomb_Open") == CoopStory::Way::up);
     CHECK(way("KakarikoVillage_Npc_Hylia_009_Child_DeleteWaterPlane") == CoopStory::Way::up);
     CHECK(way("Npc_Hylia_Soldier_003_GateOpen") == CoopStory::Way::up);
+    CHECK(way("WallCrack_Broke_DesertColossus_FairyFountain") == CoopStory::Way::up);
+    CHECK(way("GoronCity_LostWood_WallCrack_Broke") == CoopStory::Way::up);
+    // The graph writes this one 0 at a load until the stone is back in its place.
+    CHECK(way("GraveYard_Hylia_Dampe_002_Tombstone_Save") == CoopStory::Way::up);
     // Set both ways by the game (area logic, Malon's flows): not one way.
     CHECK_FALSE(way("KokiriForest_Npc_Kokiri_007_Child_Blocker"));
     CHECK_FALSE(way("KokiriForest_Npc_Kokiri_Blocker"));

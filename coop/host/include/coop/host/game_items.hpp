@@ -504,7 +504,7 @@ inline constexpr std::array<Source, 14> kGuarded{{
     {0xcdf86c43, "LostWood_ScrubForestStage_TrueMaskEventLaunched", Family::nut_bag},     // Deku Theater
 }};
 // Other once-per-save rewards: shared only (a heart piece is a count: two at once still add up, docs/items.md).
-inline constexpr std::array<Source, 10> kOther{{
+inline constexpr std::array<Source, 12> kOther{{
     {0x6b8fc751, "DeathMountain_Enemy_Scrub_Business_HeartPiece_01", Family::none},
     {0xe41e1597, "HyruleField_Enemy_Scrub_Business_HeartPiece_01", Family::none},
     {0x1d1793e9, "GoronLargePot_IsGetHeartPiece", Family::none},
@@ -515,6 +515,8 @@ inline constexpr std::array<Source, 10> kOther{{
     {0xe3c6e4a3, "KakarikoVillage_GatheringTokenGold_GetReward50", Family::none},  // a heart piece
     {0x3f43245b, "MiniGame_HorsebackArchery_GotaHeart", Family::none},             // horseback archery: a heart piece
     {0x46e5bc53, "MiniGame_HorsebackArchery_ISGetSpecialPrize", Family::none},
+    {0x5ff7aa30, "Npc_SkullKid_Child_IsGetHeartPiece", Family::none},         // Skull Kid, Saria's Song: a heart piece
+    {0x5a66513c, "UnderTheGrave_DampeRace_HeartGeted", Family::none},              // Dampe's race: a heart piece
 }};
 // A family's units, each one or more keys got together: a bottle slot (PouchData.Bottle<X>.StockNum and
 // BottleInfo.Bottle<X>.IsValid, A to E); an upgrade's tiers (PouchData.<tier>.StockNum and IsGet.<tier>, small

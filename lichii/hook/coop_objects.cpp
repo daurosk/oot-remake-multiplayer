@@ -75,6 +75,7 @@
 #include "coop_actor_events.h"
 #include "coop_boss_native.h"
 #include "coop_boss_guard.h"
+#include "coop_boss_look.h"
 #include "coop_burn_look_game.h"
 #include "coop_boss_sisters.h"
 #include "coop_brain_state.h"
@@ -3536,6 +3537,7 @@ public:
                 }
                 CoopBossOrders::TheTable().Publish({});  // row 222: no owner or copy: our managers decide again
                 CoopBossShooter::TheTable().Publish({});  // rows 222, 286: our bosses' AI shoots again
+                CoopBossLook::TheTable().Set({}, SteadyNowMs());  // fix-twinrova-beam: their AI aims again
                 CoopBrainState::TheTable().Publish({});   // row 149: nothing to hand over
                 CoopCctGate::TheTable().Clear();          // design-boss-rally-0151 P-B: no copy is gated
                 CoopShooterProbe::TheProbe().Publish({});
@@ -3746,6 +3748,13 @@ public:
                                       std::uint64_t result, std::uint64_t) {
                                        return CoopBossGuard::TheTable().Step(guest, after_call, result,
                                                                              TheBossMain().load());
+                                   });
+                // fix-twinrova-beam: boss copies' bones turned where their owner's are (coop_boss_look.h).
+                CoopSvc::AddCaller(CoopBossLook::Table::kCallerOrder,
+                                   [](CoopPuppet::Guest& guest, bool after_call,
+                                      std::uint64_t result, std::uint64_t now_ms) {
+                                       return CoopBossLook::TheTable().Step(guest, after_call, result,
+                                                                            TheBossMain().load(), now_ms);
                                    });
                 // Twinrova hand-over: our bullets' wakes, read only (coop_boss_shots.h).
                 CoopSvc::AddCaller(CoopBossShots::Table::kCallerOrder,
@@ -4321,6 +4330,17 @@ public:
                 }
                 for (const std::string& note : orders.TakeNotes()) {
                     LOG_INFO(Core, "coop: bosses: {}", note);
+                }
+            }
+            {  // fix-twinrova-beam (coop_boss_look.h): where the owners turn the same parts' look-IK bones
+                std::vector<CoopBossLook::Table::Want> wants;
+                wants.reserve(list.size());
+                for (const CoopBossNative::Boss& b : list) {
+                    wants.push_back({b.actor, sync_.BossLookIn(b.actor)});
+                }
+                CoopBossLook::TheTable().Set(wants, SteadyNowMs());
+                for (const std::string& note : CoopBossLook::TheTable().TakeNotes()) {
+                    LOG_INFO(Core, "coop: boss look: {}", note);
                 }
             }
             // Rows 222, 286 (coop_boss_shooter_table.h): the same parts' Shooter calls, then the owner's.
@@ -5957,6 +5977,7 @@ private:
             CoopProjectiles::TheOwnShots().Reset();
             CoopBossOrders::TheTable().Reset();  // row 222: its block and nodes were the old game's
             CoopBossShooter::TheTable().Reset();  // rows 222, 286: its block, templates and records too
+            CoopBossLook::TheTable().Reset();     // fix-twinrova-beam: its block too
             CoopBrainState::TheTable().Reset();   // row 149: its block and blackboards too
             CoopShooterProbe::TheProbe().Reset();
             CoopBossShots::TheTable().Reset();   // its block and bosses were the old game's
@@ -7962,6 +7983,10 @@ private:
                     s.part_orders = CoopBossOrders::TheTable().RootOrders(a);  // S4: a root's orders per part, ours
                     s.shooter = CoopBossShooter::TheTable().OwnerShots(a, SteadyNowMs());  // rows 222, 286: ours
                     s.shooter_body = CoopBossShooter::TheTable().OwnerBodies(a, SteadyNowMs());  // (component 39)
+                    if (CoopBossLook::TheTable().On()) {
+                        ReaderGuest look_guest(r);
+                        s.look_ik = CoopBossLook::ReadSlots(look_guest, a);  // fix-twinrova-beam (component 44)
+                    }
                     s.shots = CoopBossShots::TheTable().OwnerShots(a, CoopEvery::NowUs());  // PR #335: its shots, ours
                     if (own_hit_life) {
                         s.hit_at = NewOwnHitAt(r, a, *own_hit_life, s.position, own_hit_took_life);

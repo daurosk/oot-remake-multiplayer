@@ -1083,6 +1083,20 @@ Error check_part_orders(const BossPartOrders& p) {
   return Error::none;
 }
 
+// Component 44 (fix-twinrova-beam): 1 to 4 valid slots, none twice.
+Error check_look_ik(const BossLookIk& l) {
+  if (l.slots.empty() || l.slots.size() > kMaxLookIkSlots) return Error::bad_value;
+  for (std::size_t i = 0; i < l.slots.size(); ++i) {
+    if (!ValidLookIkSlot(l.slots[i])) return Error::bad_value;
+    for (std::size_t j = 0; j < i; ++j) {
+      if (l.slots[j].controller == l.slots[i].controller && l.slots[j].index == l.slots[i].index) {
+        return Error::bad_value;
+      }
+    }
+  }
+  return Error::none;
+}
+
 // Component 39 (design-ganon-copy-shots-0144): rising seqs, each body valid, all of them within the sample's room.
 Error check_shooter_bodies(const BossShooterBodies& b) {
   if (b.recent.size() > kMaxBossShooterCalls) return Error::bad_value;
@@ -1168,6 +1182,7 @@ Error check_object_state(const ObjectState& s) {
     }
   }
   if (s.shooter_body) COOP_TRY(check_shooter_bodies(*s.shooter_body));  // design-ganon-copy-shots-0144
+  if (s.look_ik) COOP_TRY(check_look_ik(*s.look_ik));                  // fix-twinrova-beam
   if (s.shot_look && *s.shot_look > 0x0f) return Error::bad_value;    // design-trial-weapon-looks-0144 P5
   if (s.anim_plays && (s.anim_plays->empty() || s.anim_plays->size() > 1 + kMaxObjectSlots)) {
     return Error::bad_value;  // design-boss-copy-smooth-0151 S1
@@ -1401,6 +1416,21 @@ void write_object_state(const ObjectState& s, Writer& w) {
     });
   }
   if (s.shot_look) component(ObjectComponent::shot_look, [&] { w.u8(*s.shot_look); });  // weapon looks P5
+  if (s.look_ik) {
+    component(ObjectComponent::look_ik, [&] {  // fix-twinrova-beam
+      w.u8(static_cast<std::uint8_t>(s.look_ik->slots.size()));
+      for (const LookIkSlot& l : s.look_ik->slots) {
+        w.u32(l.controller);
+        w.u32(l.variation);
+        w.u32(l.word);
+        for (const float v : l.at) w.f32(v);
+        for (const float v : l.offset) w.f32(v);
+        w.u8(l.index);
+        w.u8(l.active ? 1 : 0);
+        w.u8(l.mode);
+      }
+    });
+  }
   if (s.anim_plays) {  // design-boss-copy-smooth-0151 S1
     component(ObjectComponent::anim_plays, [&] {
       w.u8(static_cast<std::uint8_t>(s.anim_plays->size()));
@@ -1451,6 +1481,12 @@ void write_object_state(const ObjectState& s, Writer& w) {
 bool ValidShotName(std::string_view name) {
   return !name.empty() && name.size() <= kMaxBossShotChars &&
          std::all_of(name.begin(), name.end(), [](char ch) { return ch >= 0x21 && ch <= 0x7e; });
+}
+
+bool ValidLookIkSlot(const LookIkSlot& s) {
+  const auto finite = [](float v) { return std::isfinite(v); };
+  return s.controller != 0 && s.index < 8 && std::all_of(s.at.begin(), s.at.end(), finite) &&
+         std::all_of(s.offset.begin(), s.offset.end(), finite);
 }
 
 bool ValidShooterBody(const BossShooterBody& b) {
@@ -2695,6 +2731,27 @@ Error decode_component(ObjectComponent id, Reader& c, ObjectState& s, bool& know
     case ObjectComponent::shot_look:  // design-trial-weapon-looks-0144 P5
       COOP_READ(c.u8(s.shot_look.emplace()));
       return *s.shot_look <= 0x0f ? Error::none : Error::bad_value;
+    case ObjectComponent::look_ik: {  // fix-twinrova-beam
+      BossLookIk& l = s.look_ik.emplace();
+      std::uint8_t count = 0;
+      COOP_READ(c.u8(count));
+      if (count > kMaxLookIkSlots) return Error::bad_value;
+      for (std::uint8_t i = 0; i < count; ++i) {
+        LookIkSlot& o = l.slots.emplace_back();
+        std::uint8_t active = 0;
+        COOP_READ(c.u32(o.controller));
+        COOP_READ(c.u32(o.variation));
+        COOP_READ(c.u32(o.word));
+        for (float& v : o.at) COOP_READ(c.f32(v));
+        for (float& v : o.offset) COOP_READ(c.f32(v));
+        COOP_READ(c.u8(o.index));
+        COOP_READ(c.u8(active));
+        COOP_READ(c.u8(o.mode));
+        if (active > 1) return Error::bad_value;
+        o.active = active == 1;
+      }
+      return check_look_ik(l);
+    }
     case ObjectComponent::shooter_body: {  // design-ganon-copy-shots-0144
       BossShooterBodies& b = s.shooter_body.emplace();
       std::uint8_t count = 0;

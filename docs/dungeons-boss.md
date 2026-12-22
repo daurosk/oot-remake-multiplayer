@@ -820,6 +820,41 @@ Not proven in a game yet: the probe run (two games, hs-twinrova-native) must sho
 `N owner's put in, M own skipped` in the copy's, and both games' sisters in the same attack through a forced
 hand-over.
 
+## Where a boss's bones look: the sisters' broom and their beams (fix-twinrova-beam)
+
+**Seen** (two games, Twinrova phase 1, the guest watching): Kotake's ice beam goes into the owner's Mirror Shield and
+comes back; the guest sees neither. The guest's log has every beam made (none refused or dropped), so the shots above
+work. But the beam ends short: the owner's reached its target about 25 m off, 13 to 24 degrees down; the copy's hit the
+floor after 12 to 17 m, 24 to 32 degrees down, with the same heading within 5 degrees.
+
+**Cause (read from main, build e0f3ccfa, and measured from the logs; not yet shown by a run with the fix).** The beam
+is bound to the broom's tip and flies where the broom points. The attack turns the broom at the target with the node
+ExecuteLookIKActivateAndSetLookTarget (enter main+0x2727900, update 0x2727a10, leave 0x2727aa0; controller `Broom`).
+A copy's own AI is held and nothing carried the look-IK, so the copy's broom kept the bare animation's pitch.
+
+**Fix (module, OBJECT_SAMPLE component 44, no version change).** The owner sends its boss's look-IK slots that an AI
+node gave a place. The copy makes the node's own calls on its look-IK component: activate (main+0xc71a20), the place
+each frame (main+0x767dc0, eased over 100 ms), deactivate with the owner's own mode (main+0x890ef0). An owner whose
+component stops, or a boss made ours, lets go, and its own AI aims again. Nothing is asked with co-op idle.
+Code `coop_boss_look.{h,cpp}`; `LICHII_COOP_BOSS_LOOK=0` turns it off. Log: `coop: boss look: ...` per start and end.
+Tests: boss_look_test, codec_test (component 44).
+
+| Case | Covered |
+|---|---|
+| Kotake's ice beam, Koume's fire beam | yes, the same node and controller (fire was measured short too) |
+| Volvagia's fire breath | yes, the same node (controller `Default`); not checked in a game |
+| Nabooru's Iron Knuckle | no: its node (ExecuteLookIKArbiterActivateByTargetSlot) follows a target slot of its own game and holds no place |
+| Barinade's beam | not this cause: it is steered in each game |
+| The beam a Mirror Shield sends back | **no**, see below |
+| A beam taken in by a player who does not own the sister | not known: her beam aims at the owner's Link; not seen in a game |
+
+**The reflected beam is not shown to the others.** The shield of the player who reflects makes it, in that game only
+(`Twinrova_Bullet_IceBeam_MirrorShieldReflect` and the fire one; nodes SelectorMirrorShieldReflectAndAbsorb,
+ExecuteMirrorShieldReflect main+0x2733da0). It is no shot of the boss's Shooter, `coop_enemy_shots.cpp` knows no such
+name, and `spawn_guard.cpp` refuses to make one: it needs the reflecting Link's shield, which a puppet does not have.
+The shots a copy can send back (`coop_shot_reflect`, [objects.md](objects.md) "Shots sent back") are balls, not beams.
+Its hit on the sister does reach every game (row 178). Showing it needs its own design.
+
 ## Mirror Shield state: the manager reads the shield of the player who reflected (fix-twinrova-0140, 0.14.0)
 
 Phase 1 of Twinrova moves on when her battle manager (Enemy_KotakeKoumeBattleManager) sees the Mirror Shield of the

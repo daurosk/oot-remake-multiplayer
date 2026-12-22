@@ -86,6 +86,7 @@
 #include "coop_actor_events.h"
 #include "coop_boss_native.h"
 #include "coop_boss_guard.h"
+#include "coop_boss_look.h"
 #include "coop_boss_orders.h"
 #include "coop_boss_shield.h"
 #include "coop_boss_shooter_table.h"
@@ -790,6 +791,12 @@ void SetBossNative() {
     if (CoopBossGuard::TheTable().On() != board) {
         CoopBossGuard::TheTable().SetOn(board);
         LOG_INFO(Core, "coop: bosses: copy guard {} (LICHII_COOP_BOSS_COPY_BOARD)", board ? "on" : "off");
+    }
+    // fix-twinrova-beam: boss copies' bones turned where their owner's are (fallback key boss_look).
+    const bool look = CoopBossGuard::CopyBoardSwitch(Env("LICHII_COOP_BOSS_LOOK"));
+    if (CoopBossLook::TheTable().On() != look) {
+        CoopBossLook::TheTable().SetOn(look);
+        LOG_INFO(Core, "coop: bosses: look {} (LICHII_COOP_BOSS_LOOK)", look ? "on" : "off");
     }
     // enemy-sync phase 2: copies are held from their owner's first state (Table::held_from_first_, always on since
     // phase 7 removed the LICHII_COOP_COPY_BODY kill switch).

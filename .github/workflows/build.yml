@@ -577,6 +577,8 @@ jobs:
         run: python tools/hookshot/tests/test_coop_music_v4.py -v
       - name: Crash evidence on v4, the heap registers 0x200 bytes and the abort/terminate record (patches-v4 0067, fix-crash-evidence-0144) tests
         run: python tools/hookshot/tests/test_crash_evidence_v4.py -v
+      - name: Crash registers on Linux, one log line the problem report keeps (patches-v4 0097, fix-crash-line-never-deduped-0152) tests
+        run: python tools/hookshot/tests/test_crash_registers_v4.py -v
       - name: Hook site signature check tool (fix-title-step-sig) tests
         run: python tools/hookshot/tests/test_check_site_signatures.py -v
       - name: Native copies' contact guard (Longshot patch 0053) tests

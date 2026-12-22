@@ -667,7 +667,7 @@ foreach ($c in @(@('v0.14.1', $true), @('v0.14.1-rc2', $true), @('Squadala kit v
     Check ((Test-ProblemReleaseVersion $c[0]) -eq $c[1]) "version '$($c[0])' sends by itself: $($c[1])"
 }
 
-# crash-context: a crash seen before makes no report; the run's lines still go with its new record
+# crash-context: a crash seen before makes no report; the run's lines (its CRASH lines too, not counted) go with its new record
 $ctLines = @('[hos host] coop: native ui: scene load began', '[hos host] CRASH: exception 0xc0000005 (read 0x150) at longshot.exe+0x1a2b3c')
 $ct1 = New-Log 'longshot_log.ct1.txt' 'cccc0000cccc0000cccc0000cccc0000' $ctLines
 [void](Add-ProblemSendReport $kit 'kit: x' @($ct1) @($game) 'Testuser' 'TESTPC-01')
@@ -675,7 +675,7 @@ $ct2 = New-Log 'longshot_log.ct2.txt' 'dddd0000dddd0000dddd0000dddd0000' $ctLine
 [System.IO.File]::WriteAllText((Join-Path $game 'bug-reports\pending\crash-20261121T191000Z.txt'), "Exception`r`n")
 $ctZip = Add-ProblemSendReport $kit 'kit: x' @($ct2) @($game) 'Testuser' 'TESTPC-01'
 $ctText = if ($ctZip) { (Read-ZipText $ctZip)['problem-report.txt'] } else { '' }
-Check ($ctText -match '1 crash record' -and $ctText -match 'Before the crash' -and $ctText -match 'scene load began') 'a crash seen before: the record goes with the lines before it'
+Check ($ctText -match '0 new problem\(s\) from 1 session' -and $ctText -match '1x \[hos host\] CRASH: exception' -and $ctText -match 'Before the crash' -and $ctText -match 'scene load began') 'a crash seen before: the record goes with the lines before it'
 Check ((Test-ProblemSendZip $ctZip 'Testuser' 'TESTPC-01') -eq '') 'and that zip passes the gate'
 
 # kit-crash-next-start-hint-0143: the next start says the last crash in one line, once per record, from the record's text only

@@ -781,6 +781,42 @@ $seen = @{ choice = 'on'; runs = @(); sent = [ordered]@{} }
 $againTails = New-Object 'System.Collections.Generic.List[string]'
 Check ($null -eq (New-ProblemReport @($again) $seen (Join-Path $tmp 'seen') '' 'Testuser' 'TESTPC-01' $null $null $againTails) -and $againTails.Count -eq 32) 'a crash seen before: no report, the lines kept for the record'
 
+# fix-crash-line-never-deduped-0152 (report 2197 came without its "CRASH: exception" line): a crash is known by where it
+# stopped; one not reported before brings all its lines, one reported before makes no report (as the Linux kit)
+function New-CrashLog([int]$N, [string]$Off = '0x12d53c0', [string]$Read = '0x10', [string[]]$More = @()) {
+    New-Log "cr0152_$N.txt" ('{0:d32}' -f $N) ($More + @(
+        "[hos Presentation Thread] CRASH: exception 0xc0000005 (read $Read, guest 0xfffff00000000010) at hookshot_coop.dll+$Off",
+        '[hos Presentation Thread] CRASH: host backtrace: hookshot_coop.dll+0x12d53c0 longshot-game.exe+0x3e47b11',
+        "[hos Presentation Thread] CRASH: thread Presentation Thread, sp $Read",
+        '[hos Presentation Thread] CRASH:   x0  0000000000000001  x1  0000000000000002',
+        '[hos Presentation Thread] CRASH: guest backtrace: lr 0x80547f7c 0x805904b8 0'))
+}
+function New-CrashReport([string[]]$Logs, [switch]$HasCrash) {
+    $r = New-ProblemReport $Logs $script:crState (Join-Path $tmp 'cr0152') '' 'Testuser' 'TESTPC-01' -HasCrash:$HasCrash
+    if ($null -eq $r) { return $null }
+    @{ Count = $r.Count; Text = (Read-ReportZip $r.Zip) }
+}
+$crState = @{ choice = 'on'; runs = @(); sent = [ordered]@{} }
+foreach ($e in (Read-ProblemRun (New-CrashLog 1) (New-MaskState) 'Testuser' 'TESTPC-01').Events.Values) { $crState.sent[(Get-ProblemFingerprint $e.Line)] = '2026-12-01' }
+$cr = New-CrashReport @(New-CrashLog 2)
+Check ($cr.Count -eq 4 -and $cr.Text -match 'read 0x10, guest 0xfffff00000000010\) at hookshot_coop\.dll\+0x12d53c0') '0152: prints an older kit kept hide no crash line'
+Check ($null -eq (New-CrashReport @(New-CrashLog 3 '0x12d53c0' '0x7f0012345678'))) '0152: the same place again: no report'
+$cr = New-CrashReport @(New-CrashLog 4 '0x12d5400')
+Check ($cr.Count -eq 4 -and $cr.Text -match '\+0x12d5400' -and $cr.Text -match 'guest backtrace' -and $cr.Text -match 'thread Presentation') '0152: another place: every line of it'
+$cr = New-CrashReport @(New-CrashLog 5 '0x12d5400' '0x20' @('[hos host] warning: coop: flags: could not apply'))
+Check ($cr.Count -eq 1 -and $cr.Text -match '\(read 0x20,') '0152: a known crash goes with a new problem, not counted'
+$cr = New-CrashReport @(New-CrashLog 6 '0x12d5400' '0x30') -HasCrash
+Check ($cr.Count -eq 0 -and $cr.Text -match '\(read 0x30,') '0152: a known crash goes with its new record'
+$cr = New-CrashReport @((New-CrashLog 7 '0x77'), (New-CrashLog 8 '0x99'), (New-CrashLog 9 '0x77' '0x44'))
+Check ($cr.Count -eq 8 -and $cr.Text -match '2x \[hos Presentation Thread\] CRASH: exception .*\+0x77' -and $cr.Text -match '1x \[hos Presentation Thread\] CRASH: exception .*\+0x99') '0152: two crashes in one report, both whole'
+$crKey = { param($h, $t) Get-ProblemCrashKey @("[hos a] CRASH: $h", "[hos a] CRASH: host backtrace: $t") }
+$crAbort = 'abort() on thread ModuleSystemWorker{0} at ucrtbase.dll+0x7a: the process ends here'
+$crTrace = 'ntdll.dll+0x1 ucrtbase.dll+0x7a hookshot_coop.dll+0x{0} longshot-game.exe+0x7'
+Check ((& $crKey ($crAbort -f 3) ($crTrace -f 5)) -eq (& $crKey ($crAbort -f 5) ($crTrace -f 5))) '0152: abort() from one caller is one crash'
+Check ((& $crKey ($crAbort -f 3) ($crTrace -f 5)) -ne (& $crKey ($crAbort -f 3) ($crTrace -f 6))) '0152: abort() from another caller is another'
+Check ((Get-ProblemKind '[hos host] CRASH: exception 0xc0000005 (read 0) at /home/x/.local/share/squadala/s/longshot-game+0x12') -eq 'problem') '0152: no routine rule takes a CRASH line'
+Check ((Get-ProblemKind '[hos host] CRASH: [x1+00000] 00 11') -eq '' -and (Get-ProblemKind '[hos host] coop: samples: 3.0 written/s, 0 refused/s') -eq '') '0152: dumps and rates stay routine'
+
 # tooling-crash-record-boss-brains-0144 (row 1313): every boss brain line before the crash (the newest 60) goes with the
 # last 30 coop: lines, each once, in the log's order; other boss lines do not
 $brLines = @(100..169 | ForEach-Object { "[hos host] coop: bosses: Enemy_Peahat: a copy's brain verb is $_, the owner's 3 (own sets skipped 0, started 0)" }) + @(

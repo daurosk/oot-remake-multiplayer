@@ -389,6 +389,80 @@ class Masking(unittest.TestCase):
             self.assertIsNone(pr.new_report(logs[1:], state, Path(d), "", USER, PC, None, None, again))
             self.assertEqual(len(again), 32)
 
+    # fix-crash-line-never-deduped-0152 (report 2197 came without its "CRASH: exception" line)
+    TRACE = ("longshot-game+0xfb12f12 longshot-game+0xfbbe6f8 libc.so.6+0x3e270 hookshot_coop.so+0x12d53c0 "
+             "hookshot_coop.so+0x109f4fa longshot-game+0x3e47b11")
+
+    def crash_run(self, d, n, off="0x12d53c0", read="0x10", mod="/home/testuser/.local/share/squadala/mods/hookshot_coop.so",
+                  trace=TRACE, more=()):
+        tag = "[hos Presentation Thread] "
+        log = Path(d) / ("run%d.txt" % n)
+        log.write_text("\n".join(["[hos host] run_id: %032d" % n, *more,
+                                  tag + "CRASH: exception 0xc0000005 (read %s, guest 0xfffff00000000010) at %s+%s" % (read, mod, off),
+                                  tag + "CRASH: host registers: fault %s rip 0x7f12ab34cd58 rax 0x0 rdx 0x7f1200000010" % read,
+                                  tag + "CRASH: host backtrace: " + trace,
+                                  tag + "CRASH: thread Presentation Thread, sp 0x10073c9f50",
+                                  tag + "CRASH:   x0  0000000000000001  x1  0000000000000002",
+                                  tag + "CRASH: guest backtrace: lr 0x80547f7c 0x805904b8 0"]) + "\n", encoding="utf-8")
+        return str(log)
+
+    def test_crash_lines_never_deduped_by_their_numbers_0152(self):
+        path = "[hos host] CRASH: exception 0xc0000005 (read 0) at /home/x/.local/share/squadala/s/longshot-game+0x12"
+        self.assertEqual(pr.line_kind(path), "problem")   # (no routine rule is asked: "/s.*/s" took it)
+        self.assertEqual(pr.line_kind("[longshot pre-crash] " + path), "problem")
+        self.assertEqual(pr.line_kind("[hos host] CRASH: [x1+00000] 00 11"), "")
+        self.assertEqual(pr.line_kind("[hos host] warning: coop: could not open /home/x/.local/share/squadala/a"), "problem")
+        self.assertEqual(pr.line_kind("[hos host] coop: samples: 3.0 written/s, 0 refused/s"), "")
+        with tempfile.TemporaryDirectory() as d:
+            state = pr.read_report_state(Path(d) / "state.json")
+            # an install that sent a crash with the old prints: they hide nothing
+            old = pr.read_run(self.crash_run(d, 1), pr.Mask(), USER, PC, [])[1]
+            state["sent"].update({pr.fingerprint(e["line"]): "2026-12-01" for e in old.values()})
+            count, text = pr.new_report([self.crash_run(d, 2)], state, Path(d), "", USER, PC)[1:]
+            self.assertEqual(count, 5)
+            self.assertIn("(read 0x10, guest 0xfffff00000000010) at hookshot_coop.so+0x12d53c0", text)   # (no folders)
+            self.assertIn("CRASH: host registers: fault 0x10 rip 0x7f12ab34cd58", text)
+            # the same place again, other addresses: no report
+            self.assertIsNone(pr.new_report([self.crash_run(d, 3, read="0x7f0012345678")], state, Path(d), "", USER, PC))
+            # another place: every line of it
+            count, text = pr.new_report([self.crash_run(d, 4, off="0x12d5400")], state, Path(d), "", USER, PC)[1:]
+            self.assertEqual(count, 5)
+            for part in ("+0x12d5400", "host backtrace", "guest backtrace", "thread Presentation"):
+                self.assertIn(part, text)
+            # a known crash with another new problem, or a crash record: its lines go too, not counted
+            new = "[hos host] warning: coop: flags: could not apply"
+            count, text = pr.new_report([self.crash_run(d, 5, read="0x20", more=[new])], state, Path(d), "", USER, PC)[1:]
+            self.assertEqual(count, 1)
+            self.assertIn("(read 0x20,", text)
+            count, text = pr.new_report([self.crash_run(d, 6, read="0x30")], state, Path(d), "", USER, PC, has_crash=True)[1:]
+            self.assertEqual(count, 0)
+            self.assertIn("(read 0x30,", text)
+
+    def test_crash_key_0152(self):
+        with tempfile.TemporaryDirectory() as d:
+            state = pr.read_report_state(Path(d) / "state.json")
+            # two crashes in one report: both whole; one crash twice: once, counted twice
+            logs = [self.crash_run(d, 1), self.crash_run(d, 2, off="0x99"), self.crash_run(d, 3, read="0x44")]
+            count, text = pr.new_report(logs, state, Path(d), "", USER, PC)[1:]
+            self.assertEqual(count, 10)
+            self.assertIn("2x [hos Presentation Thread] CRASH: exception 0xc0000005 (read 0x10,", text)
+            self.assertIn("1x [hos Presentation Thread] CRASH: exception 0xc0000005 (read 0x10, guest 0xfffff00000000010) at hookshot_coop.so+0x99", text)
+        key = lambda head, trace: pr.crash_key(["[hos a] CRASH: " + head, "[hos a] CRASH: host backtrace: " + trace])
+        libc = "exception 0xc0000005 (read 0x8, guest 0x1) at libc.so.6+0x50"
+        one = "longshot-game+0x1 libc.so.6+0x3e270 libc.so.6+0x50 hookshot_coop.so+0x%x longshot-game+0x7"
+        self.assertNotEqual(key(libc, one % 5), key(libc, one % 6))       # stopped in libc: our caller tells
+        self.assertEqual(key(libc, one % 5), key(libc.replace("0x8", "0x9"), one % 5))
+        self.assertEqual(key("exception 0xc0000005 (read 0x8) at ?+0x7f01", "x"), key("exception 0xc0000005 (read 0x8) at ?+0x7f99", "x"))
+        abort = "abort() on thread ModuleSystemWorker%d at ucrtbase.dll+0x7a: the process ends here"
+        self.assertEqual(key(abort % 3, one % 5), key(abort % 5, one % 5))
+        self.assertNotEqual(key(abort % 3, one % 5), key(abort % 3, one % 6))
+
+    def test_crash_lines_past_a_full_run_0152(self):
+        with tempfile.TemporaryDirectory() as d:
+            full = ["[hos host] warning: coop: could not take %d" % i for i in range(20000)]
+            events = pr.read_run(self.crash_run(d, 1, more=full), pr.Mask(), USER, PC, [])[1]
+            self.assertEqual(len([e for e in events.values() if e.get("crash")]), 5)
+
     def test_mem_commit_lines_tooling_problem_mem_lines_0144(self):
         # Longshot's own commit-limit lines have no "coop:": problem lines, masked, and in a crash's tail
         for line in ("[hos host] mem: commit of 0x10000 bytes at 0x83bb7000 failed (error 1455)",
@@ -810,7 +884,8 @@ class Kit(unittest.TestCase):
         (self.game / "bug-reports" / "pending" / "crash-20261121T191000Z.txt").write_text("Exception\n")
         z = self.add([self.log("longshot_log.2.txt", "2" * 32, lines)])
         text = zip_text(z)["problem-report.txt"]
-        self.assertIn("1 crash record", text)
+        self.assertIn("0 new problem(s) from 1 session(s)", text)
+        self.assertIn("1x [hos host] CRASH: exception 0xc0000005 (read 0x150) at longshot.exe+0x1a2b3c", text)
         self.assertIn("Before the crash", text)
         self.assertIn("scene load began", text)
         self.assertEqual(pr.check_zip(z, USER, PC), "")

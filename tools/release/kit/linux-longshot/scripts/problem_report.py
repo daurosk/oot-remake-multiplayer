@@ -66,7 +66,7 @@ PROBLEM_ROUTINE = re.compile(
     r'coop: mods: .+ \([^()\s]+ [^()]*\): (?:on|off)(?:, game files)?(?:, code)?\s*$|coop: mods: .+: "[^"]*" changes at the next start\.\s*$|'
     r"coop: enemy form: form gauge: the containers are stuck \([^)]*\): the game's refresh asked|"
     r"coop: host: boss fight: .* owner changes \d+ \(|coop: pose: |coop: actors: in \d+ s|invite code is made|camera lost, markers off|"
-    r"coop: flags: (by the game's events|native)|so far; |coop: objects: list head|/s.*/s|"
+    r"coop: flags: (by the game's events|native)|so far; |coop: objects: list head|[\w)]/s\b.*[\w)]/s\b|"
     r"local co-op: launcher: \d+ started, \d+ ran already, [1-9]\d* did not start; [^:]*\blost \[\], [^:]*: Local co-op: \d+ games need about 4 GB of video memory each; this PC's .* has [\d.,]+ GB\. Play with fewer players on this PC, or online with a second PC\.\s*$|"
     r"local co-op: launcher: \d+ started, \d+ ran already, [1-9]\d* did not start; [^:]*\blost \[\], [^:]*: Local co-op on one Steam Deck needs Desktop Mode \(or a docked screen in Desktop Mode\): Game Mode shows one game window at a time\.\s*$|"
     r"coop: flags: traffic:|coop: host: (stopping; relayed|flags relayed)|coop: event run: .*non-member pauses? refused|the first non-member pause refused|coop: bosses: (boss )?shots?:|coop: objects: copies: \d+ own plays refused|coop: pvp native: (?!the client refused)|coop: pvp stun: (?:ended|our Link plays )|coop: drops: .*unloaded here, not taken|server refused: server full|server the host ended the session|coop: actors: '.*' not made: a copy enemy's own shot|coop: save: our game's gate took the autosave ask( \(an earlier ask was still marked\))? after \d+ refusals|coop: ocarina heard: .*: a replay \(its cell is in a puppet block\): not sent|coop: world: .*: the mover put it down whole: ours not sent|coop: pvp: our Link's life -?\d+ -> -?\d+ \(the game's hit was not taken\)|coop: stuck load: it ended after all|coop: title: a load never ended last time|coop: puppet: P\d+ real Player's poses, last \d+ frames: .*\b0 refused\b|coop: host: refused a connection, reason 11\b|coop: host: refused a connection, reason \d+: the host left before answering|a load window open for \d+ s(?=.*title menu up: (?!no))|CRASH:\s+(?:x\d+\b|\[x\d+)|coop: host: UPnP: could not remove the forward of UDP port \d+: the router drops it by itself|local co-op: launcher: \d+ started, \d+ ran already, 0 did not start; [^:]*\blost \[\], [^:]*$|coop: lift: P\d+'s copy is left to our Link's lift \(.*\), not asked: asked already in this lift|coop: drops: .* lost, actor deleted|coop: puppet: P\d+: create refused \d+ times; trying again every 5 s|coop: hearts: save check: .*-> refused: a (?:randomizer seed|mod's saved values list) is served|coop: multiplayer tab: host: a pasted answer code was not taken: (?!.*could not be used)|coop: puppet: P\d+ lift: our Link's lift would take it, but its game is known to refuse \(.*\): not left to the game, placed again|coop: puppet: P\d+.s real Player is taken out from under our thrown Link|coop: drops: .*, actor kept|coop: puppet: P\d+: Ocarina module 0x|worn again \(gear-refused-0130\)|coop: world: .*sign word .* not written: holds .*\(a pointer or two floats\)|coop: frame: \d+ of \d+ calls of our frame work took over| frame: [\d.]+ ms ours=[\d.]+ ms top=|coop: world: .*: the mover's break came: ours not sent|coop: teleport: .* asked to come here: refused(?: \(off\)|, reason [123]\b)|coop: host: UPnP: the router refused to forward UDP port \d+|coop: flags: count 0x[0-9a-f]+ \+\d+ here was a pickup another player had taken|coop: scrubs: .* hit by another game's hit given here: not sent back|coop: boss: Dm_\w+_BossOut: our game asked it again, not taken .*\(one per game\)|coop: boss: our boss left its pre-battle phase or lost life here|coop: native player: P\d+'s copy's own PreAbyss .*its player's game judges its fall|coop: host: player \d+: \d+ flag change\(s\) refused just after the host's save load|coop: seed gate: the host's game refused this one for the randomizer seed|coop: flags: reward .* got here while another player's copy of the same reward had come: put back, not sent|coop: drops: .* listed again but taken or lost meanwhile: deleted|coop: save: player \d+ asked for our save again within 10 s: ignored|coop: lift probe: the manager refused our Link's request|coop: bosses: .*: copy key .* \(0x[0-9a-f]+\): \d+ put back, 0 refused|coop: world: .*: another game's life 0 not written: our Link moves it|coop: save: our game's gate refused the autosave ask \((?:step 3, )?its cooldown after a save, \+0x15c = [\d.]+\): asked again every|server refused: the host restarted its server \(it has a new join password now\)|coop: server refused: the host took you out of the game|coop: save: the host's save not written: this game uses its own saves \(|coop: refused\s*$|coop: cutscene: our game started the story cutscene .*: not sent|coop: save: resync from host: refused \(not a guest in a session|coop: host: refused a connection, reason 4\s*$|coop: hearts: save check: MaxLife (?P<ml>\d+) expected (?P=ml)\b.*refused: no one-time list|coop: sound count |the owner's move was not taken by the game \(3: its slot had taken a request this frame\)|Multiplayer page says: Turned away: wrong protocol version|the join was turned away \(wrong protocol version\)|server refused: wrong protocol version|(?:server refused: |Multiplayer page says: Turned away: |the join was turned away \()the host plays another randomizer seed than this game|"
@@ -372,9 +372,53 @@ def fingerprint(masked, exact=False):
     return hashlib.sha1(s.encode("utf-8")).hexdigest()[:16]
 
 
+# fix-crash-line-never-deduped-0152 (report 2197): a crash's own lines ("[hos <thread>] CRASH: ..."), the register and stack
+# dumps left out. No routine or context rule is asked about them: a module's path in one (/home/x/.local/share/squadala/)
+# matched a rule for rates.
+CRASH_LINE = re.compile(r"^\s*(?:\[[^\]]*\]\s*)+CRASH:")
+CRASH_DUMP = re.compile(r"CRASH:\s+(?:x\d+\b|\[x\d+)")
+CRASH_PATH = re.compile(r"( at )/[^\n]*/(?=[^/\n]+\+0x[0-9a-f]+)")   # (Linux: the faulting module with its folders)
+CRASH_PART = re.compile(r"CRASH: (?:host backtrace|guest backtrace|host registers|thread )")   # (what follows a crash's first line)
+CRASH_FRAME = re.compile(r"([^\s/\\]+)\+(0x[0-9a-fA-F]+)")
+CRASH_OWN = re.compile(r"(?i)longshot|hookshot")
+
+
+def crash_groups(lines):
+    """The CRASH lines of a run (masked, in order) as one list per crash: a new one starts at each first line."""
+    groups, headed = [], False
+    for t in lines:
+        head = not CRASH_PART.search(t)
+        if not groups or (head and headed):
+            groups.append([])
+            headed = False
+        groups[-1].append(t)
+        headed = headed or head
+    return groups
+
+
+def crash_key(group):
+    """Which crash it is: its first line with the module+offset it stopped at, every other number blanked. Stopped in
+    another module (libc, a driver: memcpy or abort() is one place for many crashes) or nowhere known: our first four
+    frames of the host backtrace too."""
+    head = next((t for t in group if not CRASH_PART.search(t)), group[0])
+    s = re.sub(r"^\s*(?:\[[^\]]*\]\s*)+", "", head)
+    at = CRASH_FRAME.search(s)
+    s = re.sub(r"on thread .*? at ", "on thread # at ", s)
+    s = re.sub(r"(?<![\w.])\?\+0x[0-9a-fA-F]+", "?+#", s)
+    s = re.sub(r"(?<!\+)(?<!exception )\b(?:0x[0-9a-fA-F]+|[0-9a-f]{8,}|\d+(?:\.\d+)?)\b", "#", s)
+    if not at or not CRASH_OWN.match(at.group(1)):
+        frames = CRASH_FRAME.findall(next((t for t in group if "CRASH: host backtrace" in t), ""))
+        if at and at.groups() in frames:
+            frames = frames[frames.index(at.groups()) + 1:]
+        s += "".join(" %s+%s" % f for f in [f for f in frames if CRASH_OWN.match(f[0])][:4])
+    return "crash-" + hashlib.sha1(s.encode("utf-8")).hexdigest()[:16]
+
+
 def line_kind(line):
     """"" (not a problem), "problem", "context", "pair" (see PROBLEM_CONTEXT), "census" (PROBLEM_CENSUS) or "way"
     (PROBLEM_WAY)."""
+    if CRASH_LINE.match(line):
+        return "" if CRASH_DUMP.search(line) else "problem"
     if PROBLEM_CENSUS in line:
         return "census"
     if PROBLEM_WAY.search(line):
@@ -571,12 +615,18 @@ def read_run(path, mask, user, pc, known, names=None, crash_tail=None):
                 kinds[t] = kind
             if t in lines:
                 lines[t] += 1
-            elif len(lines) < 20000:
+            elif len(lines) < (20100 if CRASH_LINE.match(t) else 20000):   # (a crash is a full run's last lines)
                 lines[t] = 1
     if lock_line and lock_line not in lines:
         lines[lock_line] = 1
     events = {}
+    crash = {}   # a crash's masked line -> its count
     for t, count in lines.items():
+        if CRASH_LINE.match(t):
+            masked = protect_names(protect(CRASH_PATH.sub(r"\1", t), mask, user, pc), names)
+            if not has_address(masked):
+                crash[masked] = crash.get(masked, 0) + count
+            continue
         masked = protect_names(protect(t, mask, user, pc), names)
         if has_address(masked):
             continue
@@ -586,6 +636,14 @@ def read_run(path, mask, user, pc, known, names=None, crash_tail=None):
         else:
             cut = 2000 if "CRASH:" in masked else PROBLEM_CENSUS_CUT if kinds.get(t) == "census" else line_cut(masked)
             events[fp] = {"line": masked[:cut], "count": count, "kind": kinds.get(t, "problem")}
+    for group in crash_groups(crash):
+        key_of = crash_key(group)
+        for masked in group:
+            fp = key_of + "-" + fingerprint(masked)
+            if fp in events:
+                events[fp]["count"] += crash[masked]
+            else:
+                events[fp] = {"line": masked[:2000], "count": crash[masked], "kind": "problem", "crash": key_of}
     if crash_tail is not None:
         for t in before_crash or []:
             masked = protect_names(protect(t.strip(), mask, user, pc), names)
@@ -695,6 +753,10 @@ def new_report(logs, state, out_dir, version="", user="", pc="", names=None, ins
         if tail:
             crashed.append((len(read), tail))
         for fp, e in events.items():
+            # (fix-crash-line-never-deduped-0152: a crash is known by where it stopped, not by its lines' prints. One
+            # reported before makes no report, but its lines go with a report made for something else, as context does)
+            if e.get("crash") in state["sent"]:
+                e["kind"] = "context"
             # (filter-21: context is never marked sent, so a print left in sent from when its line was a problem does not
             # hide it)
             if fp in state["sent"] and e.get("kind") != "context":
@@ -758,7 +820,7 @@ def new_report(logs, state, out_dir, version="", user="", pc="", names=None, ins
             pass
     today = time.strftime("%Y-%m-%d")
     for fp in counted:
-        state["sent"][fp] = today
+        state["sent"][new[fp].get("crash") or fp] = today
     return zip_path, len(counted), text
 
 

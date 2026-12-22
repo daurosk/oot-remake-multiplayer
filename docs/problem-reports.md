@@ -138,6 +138,14 @@ fingerprint. `logs\problem-reports.json` keeps the sessions read (each log's `ru
 64 KB) and the fingerprints reported, oldest first (the newest 5000 are kept): a session is read once, and a problem
 reported once is never in a later report, from any session. The log of a game still running is left for the next start.
 
+A crash is not known by its lines' fingerprints (two crashes differ only in their numbers) but by where it stopped: the
+module and offset of its first `CRASH:` line, and, when that is in another module (libc, a driver, `abort()`), our first
+four frames of its host backtrace. A crash not reported before brings all its `CRASH:` lines (not the register and stack
+dumps). One reported before makes no report by itself; its lines go, not counted, with a report made for something else
+(a new problem or its new crash record). No routine or context rule is asked about a `CRASH:` line. On Linux
+`CRASH: host registers:` gives the fault address and the stopped thread's registers. A new version moves the offsets, so a
+crash can be reported once per version.
+
 ## Reading the logs
 
 A session's key comes from the start of its log only, so a session read before is not read again (a start with nothing

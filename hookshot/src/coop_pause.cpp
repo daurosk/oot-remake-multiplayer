@@ -24,6 +24,7 @@
 #include "coop/protocol/messages/player.hpp"
 #include "coop/protocol/messages/modes.hpp"
 #include "coop_auto_rejoin.h"
+#include "coop/net/link_end.hpp"
 #include "coop_char_colours.h"
 #include "coop_colors.h"
 #include "coop_dbno_game.h"
@@ -871,6 +872,7 @@ void Follow(const HosCoopStatus& st) {
     f.guest_in = g_doing == "joined" && st.state == HOS_COOP_CONNECTED;
     f.player_left = std::exchange(g_player_left, false);
     f.player_acted = std::exchange(g_player_acted, false);
+    if (f.player_left || f.player_acted) CoopLobby::LinkLoop()->reset();   // (their own choice: the full tries again)
     {   // (a refusal counted since the last update: CoopLobby's count only grows, so none is missed)
         static std::uint32_t refusals_seen = 0;
         static std::uint32_t names_taken_seen = 0;
@@ -914,6 +916,14 @@ void Follow(const HosCoopStatus& st) {
                 g_menu.SetNote({"Your name is in use in that game: joined with" + g_name_suffix + " after it."});
             }
             g_name_retry = false;
+        } else if (f.turned_away && g_doing == "joined" && !seen.connected && !g_coop_on && seen.link_loop) {
+            // fix-reconnect-loop-breaker-0152: welcomed and dropped over and over: the client stopped (its line is in
+            // the chat). The game being played goes on, as after any drop; no tries (turned_away), Join again is there.
+            LOG_INFO(Core, "coop: multiplayer tab: the link kept dropping: co-op stopped, the Join rows again");
+            const std::string says = seen.refused + ". Co-op stopped: choose Join again to retry.";
+            Leave();
+            g_menu.SetNote({says});
+            if (!g_native || !CoopTitle::Up()) SayOnPage(says.c_str());
         } else if (f.turned_away && g_doing == "joined" && !seen.connected && !g_coop_on && seen.host_ended) {
             // (defaults-0130: the host's own stop is no refusal: said plainly, and auto-rejoin makes no tries)
             LOG_INFO(Core, "coop: multiplayer tab: the host ended the session: co-op stopped, no rejoin tries");
@@ -953,12 +963,11 @@ void Follow(const HosCoopStatus& st) {
             Join(*code, g_rejoin.Retrying(), "auto-rejoin, " + g_rejoin.Why());
             g_auto_join = false;
         }
-    } else if (!g_rejoin.Why().empty()) {
-        static std::string said;
-        if (said != g_rejoin.Why() && g_rejoin.Why().rfind("gave up", 0) == 0) {
-            said = g_rejoin.Why();
-            LOG_INFO(Core, "coop: multiplayer tab: auto-rejoin: {}", said);
-        }
+    } else if (g_rejoin.TakeGaveUp()) {
+        LOG_INFO(Core, "coop: multiplayer tab: auto-rejoin: {}", g_rejoin.Why());
+        g_menu.SetNote({CoopPauseTab::kGaveUpSays});
+        if (!g_native || !CoopTitle::Up()) SayOnPage(CoopPauseTab::kGaveUpSays);
+        CoopHook::LocalNotice(CoopPauseTab::kGaveUpSays);
     }
 }
 

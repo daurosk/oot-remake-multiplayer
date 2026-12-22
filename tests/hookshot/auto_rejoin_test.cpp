@@ -449,3 +449,24 @@ TEST_CASE("auto-rejoin: the host ended the session: no reconnect tries, with rec
         CHECK_FALSE(p.Retrying());
     }
 }
+
+// fix-reconnect-loop-breaker-0152: the last failed try is told on screen, each time (it was one log line per game run).
+TEST_CASE("auto-rejoin: giving up is told once per drop") {
+    Planner p;
+    Facts f = IdleOn();
+    std::uint64_t t = 1000;
+    p.Tick(f, t);
+    for (int drop = 0; drop < 2; ++drop) {
+        CAPTURE(drop);
+        Facts in = f;
+        in.idle = false, in.guest_in = true;
+        p.Tick(in, t += 10000);
+        int told = 0;
+        for (int i = 0; i < 400; ++i) {
+            p.Tick(f, t += 500);
+            told += p.TakeGaveUp() ? 1 : 0;
+        }
+        CHECK(told == 1);
+        CHECK(p.Why() == "gave up after 5 tries");
+    }
+}

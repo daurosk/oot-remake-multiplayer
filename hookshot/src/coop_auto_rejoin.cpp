@@ -69,6 +69,7 @@ bool Planner::Tick(const Facts& f, std::uint64_t now_ms) {
     if (next_ms_ != 0 && f.idle && now_ms >= next_ms_) {
         if (tries_ >= kTries) {
             next_ms_ = 0;
+            gave_up_ = true;
             why_ = "gave up after " + std::to_string(kTries) + " tries";
             return false;
         }

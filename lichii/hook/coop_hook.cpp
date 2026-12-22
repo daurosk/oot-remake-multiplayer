@@ -671,6 +671,8 @@ void ApplyEventOwner(coop::host::PlayerReading& reading) {
         coop::host::name_of(reading.animation), &reading.free_play);
 }
 
+void SoloNotice(std::string line);   // (below: g_solo_chat)
+
 class Coop {
 public:
     // main's address in a game process (split screen with co-op off: LocalFrameOff below).
@@ -705,6 +707,7 @@ public:
         config.steam_link_port = settings_.steam_link_port;   // (Steam guest links; 0: none)
         config.first_way = settings_.first_way;   // (Steam ways: the "ways" line's name of the way in)
         config.log = [](const std::string& line) { LOG_INFO(Core, "{}", line); };
+        if (!settings_.hosting) config.link_loop = CoopLobby::LinkLoop();   // fix-reconnect-loop-breaker-0152
         // Seed gate (docs/seed-gate.md): HELLO names the randomizer seeds this game plays; the join waits until its
         // mods are hashed (the server lets in only the host's seed exactly).
         if (settings_.hosting) {
@@ -4314,6 +4317,10 @@ private:
                         event.link.on_steam_way ? "Steam" : "first");
             LogLinkEnd(event);
             break;
+        case EventKind::link_loop:
+            note_ = coop::net::link_loop_text(event);
+            LOG_WARNING(Core, "{}", coop::net::link_loop_line(event));
+            break;
         case EventKind::player_joined:
             LOG_INFO(Core, "coop: player {} '{}' joined", event.player, event.nickname);
             break;
@@ -4358,7 +4365,14 @@ private:
             sources_reset_ = true;
             chat_.Add("reconnected as player " + std::to_string(event.welcome.player_number), true);
             break;
+        case EventKind::link_loop: {   // fix-reconnect-loop-breaker-0152
+            const std::string line = coop::net::link_loop_text(event) + ". Co-op stopped: choose Join again to retry.";
+            chat_.Add(line, true);
+            SoloNotice(line);   // (the menu ends this session a moment later, and its chat with it)
+            break;
+        }
         case EventKind::disconnected:
+            if (event.last_try) break;   // (link_loop follows, and says it)
             // Row 260: dropped because too much waited to go (a line far slower than the game's traffic): said so.
             // fix-net-silent-drops-0143: the server could not send us a message: the rejoin brings it all again.
             chat_.Add(event.drop_reason == coop::net::DropReason::backlog
@@ -5654,6 +5668,7 @@ std::atomic<bool> g_mod_refused{false};  // a game mod patches where co-op does 
 // Notices with no session (Solo, or co-op off): a typed chat line that could not go says why here (SendTypedChat);
 // ChatLines shows them while there is no session. Cleared when a session starts.
 CoopChat::Log g_solo_chat;
+void SoloNotice(std::string line) { g_solo_chat.Add(std::move(line), true); }
 std::unique_ptr<Coop> g_coop;  // set by Start or Begin, cleared by End or Shutdown
 std::vector<std::unique_ptr<Coop>> g_ended;  // End's: kept until Shutdown (see End)
 // SetColor's colour: a session started after it wears it, not the settings' (guarded).

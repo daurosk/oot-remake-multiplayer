@@ -1196,6 +1196,7 @@ class Kit(unittest.TestCase):
                 ("[hos host] coop: link ended: left (this game stopped co-op: Leave, another Host or Join, or its exit; up 90 s; path relay)", "context"),
                 ("[hos host] coop: rejoin try 2 failed: no answer to the join (the host's server did not answer the join in time; last packet 4000 ms ago; path direct (server))", "context"),
                 ("[hos host] coop: rejoin try 3 got back in", ""),
+                ("[hos host] warning: coop: link loop: stopped after 4 drops in 62 s (timeout)", "problem"),
                 ("[hos host] warning: coop: link keeps ending: timeout, 3 times in 5 min (the lines 'coop: link ended:' above say more)", "problem"),
                 ("[hos host] warning: coop: host: player 2 left: Ann (timed out: no packets for 10 s)", "context"),
                 ("[hos Presentation Thread] coop: dungeon: our game started the event SpritTemple_Room12_OpenShutter: not sent (reconnecting): kept until we are back", "context"),

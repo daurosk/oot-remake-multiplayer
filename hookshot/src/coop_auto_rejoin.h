@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace CoopAutoRejoin {
 
@@ -49,6 +50,8 @@ public:
     const std::string& Why() const { return why_; }
     // A drop is being tried again (for the page's row: "Rejoining...").
     bool Retrying() const { return next_ms_ != 0; }
+    // True once after the drop's last try failed: the player is told (fix-reconnect-loop-breaker-0152).
+    bool TakeGaveUp() { return std::exchange(gave_up_, false); }
 
 private:
     std::uint64_t first_ms_ = 0;
@@ -56,6 +59,7 @@ private:
     bool was_in_ = false;       // this game was in a friend's game: a drop is noticed when it is idle again
     int tries_ = 0;
     std::uint64_t next_ms_ = 0; // the next try after a drop (0: none planned)
+    bool gave_up_ = false;
     bool turned_away_ = false;  // the session turned this game away; until the player's own Host or Join
     std::string why_;
 };

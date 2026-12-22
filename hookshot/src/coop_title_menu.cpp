@@ -5,6 +5,7 @@
 
 #include "coop_steam_link.h"   // (IsSteamCode: a Steam code is never a name to look up)
 #include "hos_coop_host.h"
+#include "coop/net/link_end.hpp"
 #include "coop/protocol/ini_text.hpp"
 #include "coop/protocol/join_password.hpp"
 #include "options.hpp"   // (coop::server::host_password_problem)
@@ -1268,6 +1269,8 @@ std::string ShortReason(const std::string& reason) {
 }
 
 std::string RefusedLine(const std::string& reason) {
+    // (nobody turned it away: the link kept dropping and the client stopped, coop::net::link_loop_text)
+    if (reason.starts_with(coop::net::kLinkLoopSays)) return reason + ".";
     return "Your friend's game turned this one away: " + ShortReason(reason) + ".";
 }
 

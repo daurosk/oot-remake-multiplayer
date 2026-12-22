@@ -121,4 +121,31 @@ std::optional<std::string> LinkEndLoop::note(const std::string& cause, std::uint
          std::to_string(kLoopWindowMs / 60000) + " min (the lines 'coop: link ended:' above say more)";
 }
 
+std::optional<LinkLoopRule::Loop> LinkLoopRule::note(std::uint32_t heard_ms, std::uint64_t now_ms) {
+  std::lock_guard lock(mutex_);
+  if (heard_ms >= kSteadyMs) {
+    drops_.clear();
+    return std::nullopt;
+  }
+  while (!drops_.empty() && now_ms - std::min(now_ms, drops_.front()) >= kWindowMs) drops_.pop_front();
+  drops_.push_back(now_ms);
+  if (drops_.size() < kDrops) return std::nullopt;
+  const Loop loop{static_cast<std::uint32_t>(drops_.size()),
+                  static_cast<std::uint32_t>(now_ms - std::min(now_ms, drops_.front()))};
+  drops_.clear();
+  return loop;
+}
+
+void LinkLoopRule::reset() {
+  std::lock_guard lock(mutex_);
+  drops_.clear();
+}
+
+std::string link_loop_text(const Event& e) { return std::string(kLinkLoopSays) + " (" + drop_cause(e) + ")"; }
+
+std::string link_loop_line(const Event& e) {
+  return "coop: link loop: stopped after " + std::to_string(e.tries) + " drops in " + seconds(e.loop_ms) + " s (" +
+         drop_cause(e) + ")";
+}
+
 }  // namespace coop::net

@@ -915,6 +915,8 @@ TEST_CASE("title menu: a refusal's row keeps the part before the first ':'") {
     CHECK(ShortReason("the session is full") == "the session is full");
     CHECK(ShortReason("a: b: c") == "a");
     CHECK(RefusedLine("x: y") == "Your friend's game turned this one away: x.");
+    CHECK(RefusedLine("The connection to the host keeps dropping (timeout)") ==
+          "The connection to the host keeps dropping (timeout).");
 }
 
 TEST_CASE("title menu: the voice's microphone in coop-options.ini") {

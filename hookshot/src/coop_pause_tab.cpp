@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // coop_pause_tab.h's logic: no game reads or calls, no log (the tests drive it).
 #include "coop_pause_tab.h"
+#include "coop/net/link_end.hpp"
 
 #include "coop_browse.h"
 #include "coop_version_names.h"
@@ -968,7 +969,7 @@ std::vector<std::string> RowTexts(const SessionView& v) {
         rows[kRowHost] = "Host a game";
     }
     if (!v.turned_away.empty()) {
-        rows[kRowJoin] = "Turned away";   // (co-op is still on: the Join view leaves it)
+        rows[kRowJoin] = v.link_loop ? kLinkLostHeader : "Turned away";   // (co-op is still on: the Join view leaves it)
     } else if (v.s.wait_host) {
         rows[kRowJoin] = !v.note.empty() ? v.note : "Copy answer code";   // (what the copy on this row did)
     } else if (v.connecting && !v.s.hosting) {
@@ -1405,11 +1406,14 @@ std::vector<ListLine> DetailLines(const SessionView& v) {
     if (const std::string brand = "Squadala! "; release.rfind(brand, 0) == 0) release.erase(0, brand.size());
     std::string header, why = v.why;
     if (!v.says.empty()) {
-        header = v.says == kHostEndedSays ? kHostEndedHeader : "Could not start", why = v.says;
+        header = v.says == kHostEndedSays ? kHostEndedHeader
+                 : v.says == kGaveUpSays || v.says.starts_with(coop::net::kLinkLoopSays) ? kLinkLostHeader
+                                                                                         : "Could not start";
+        why = v.says;
     } else if (v.s.failed && !v.s.in_one) {
         header = "Co-op failed";
     } else if (!v.turned_away.empty()) {
-        header = "Turned away";
+        header = v.link_loop ? kLinkLostHeader : "Turned away";
         why = v.turned_away + "." + CoopI18n::Tr(v.banned ? " Leave." : " Leave, then join again.");
     } else if (v.s.hosting) {
         header = "Hosting";

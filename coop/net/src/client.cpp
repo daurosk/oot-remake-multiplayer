@@ -25,6 +25,7 @@
 #include "coop/net/enet_path.hpp"
 #include "coop/net/enet_throttle.hpp"
 #include "coop/net/enet_waiting.hpp"
+#include "coop/net/link_end.hpp"
 #include "coop/protocol/codec.hpp"
 #include "coop/protocol/join_password.hpp"
 #include "coop/protocol/traffic_crypto.hpp"
@@ -169,6 +170,7 @@ std::string_view to_string(EventKind kind) {
     case EventKind::player_equip: return "player equip";
     case EventKind::waiting_for_host: return "waiting for host";
     case EventKind::checking_seeds: return "checking seeds";
+    case EventKind::link_loop: return "link loop";
   }
   return "unknown";
 }
@@ -580,6 +582,8 @@ void Client::end_attempt(DropReason reason) {
                                                  (first_host_ == kLoopback && first_port_ == steam_way_port_));
   path_pair_.reset();   // (Steam ways: the server forgot this connection's path; a rejoin's STEAM_HERE gets a new one)
   const bool was_connected = state_ == State::connected;
+  // (this PC's own game: its link to its own server on 127.0.0.1; a dedicated server names a host too, no_host)
+  const bool own_game = is_host() && !no_host_ && first_host_ == kLoopback;
   // fix-owner-online-kick-rejoin-loop-0152: a welcomed connection that ended on its Steam way: that way carried a join
   // but not the game (steam_way_failed_). Said once, with why.
   if (was_connected && on_steam && !steam_way_failed_) {
@@ -612,6 +616,24 @@ void Client::end_attempt(DropReason reason) {
   // (the drop itself counted as one, so after a WELCOME the first rejoin try finds 1 here)
   event.tries = ever_welcomed_ ? std::max(failed_attempts_, 1u) : failed_attempts_ + 1;
   event.reconnecting = ever_welcomed_;
+  // fix-reconnect-loop-breaker-0152: a loop of welcomes and drops ends here (small_path is no failure: below).
+  std::optional<LinkLoopRule::Loop> loop;
+  if (was_connected && !own_game && config_.link_loop && reason != DropReason::small_path) {
+    loop = config_.link_loop->note(event.up_ms - std::min(event.up_ms, event.link.quiet_ms), now_us() / 1000);
+  }
+  if (loop) {
+    event.last_try = true;
+    Event stopped = event;
+    stopped.kind = EventKind::link_loop;
+    stopped.last_try = false;
+    stopped.tries = loop->drops;
+    stopped.loop_ms = loop->span_ms;
+    push(std::move(event));
+    ++failed_attempts_;
+    state_ = State::refused;
+    push(std::move(stopped));
+    return;
+  }
   push(std::move(event));
 
   ++failed_attempts_;

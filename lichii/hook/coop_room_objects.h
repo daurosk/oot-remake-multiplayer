@@ -100,12 +100,28 @@ struct SwitchPlug {
 };
 std::span<const SwitchPlug> SwitchPlugs();
 inline constexpr std::string_view kLoadGuard = "load:";
+// sync-holes p1 (design-sync-holes-sweep-0152 phase 1): the fire plugs (timed torches, torches, the Shadow Temple's
+// spike boards; room_objects.py FIRE_PLUGS) are lines of this table too. A room whose graph ANDs several torches
+// completed only in a game that saw all of them burn, so two players who each lit part of them never opened it. A
+// torch line that raises an event asker has the guard "own" (no flag): it is held only while one of OUR player's own
+// torches of the same event (asks) burns. Then our player took part, so our asker asking its own event is no replay;
+// a game whose player lit nothing holds nothing and gets the result as before (the event's flags and result path).
+inline constexpr std::string_view kOwnGuard = "own";
+// The line's guard has "own" (kOwnGuard).
+bool OwnGuarded(const SwitchPlug& line);
+// A fire plug line (Burning, isBurning): its log lines say "torch".
+bool FireLine(const SwitchPlug& line);
+// sync-holes p2 (design-sync-holes-sweep-0152 phase 2): a light plug line (isLightMax, LightHit): its log lines say
+// "light". The Spirit Temple's big mirror (LightHit) makes the beam below it in every game while one game's light
+// falls on it. The goddess face and the lift's sun switch raise an event asker and have no line: their results come
+// by shared flags (room_objects.py light_lines prints each).
+bool LightLine(const SwitchPlug& line);
 struct GuardFlag {
     std::string_view flag;
     bool at_load = false;  // written "load:<flag>": read by the room only when it loads
     bool operator==(const GuardFlag&) const = default;
 };
-// A line's guard flags, split ("" none), the "load:" mark taken off into at_load.
+// A line's guard flags, split ("" none), the "load:" mark taken off into at_load; "own" is no flag and is left out.
 std::vector<GuardFlag> GuardFlags(const SwitchPlug& line);
 // The lines of a live switch `name` at `at` in `scene` (its placement within kSwitchMatchM).
 inline constexpr float kSwitchMatchM = 1.5f;

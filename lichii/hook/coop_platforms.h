@@ -282,9 +282,6 @@ float Advance(float value, float rate, float cycle, std::uint64_t sent_us, std::
 // round when there is a cycle.
 float DriftSeconds(float ours, float theirs, float rate, float cycle);
 
-// sync-smoothness P4: a clock word `value` nudged by `delta`, looped into [0, cycle) when cycle is over 0.
-float Nudged(float value, float delta, float cycle);
-
 // Share and follow the clocks of the drivers near our Link.
 class PlatformSync {
 public:

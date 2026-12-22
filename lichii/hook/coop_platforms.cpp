@@ -870,17 +870,6 @@ float DriftSeconds(float ours, float theirs, float rate, float cycle) {
     return static_cast<float>(std::fabs(d) / (r > 0.0 ? r : 1.0));
 }
 
-float Nudged(float value, float delta, float cycle) {
-    double v = static_cast<double>(value) + static_cast<double>(delta);
-    if (cycle > 0.0f && (v < 0.0 || v >= cycle)) {
-        v = std::fmod(v, static_cast<double>(cycle));
-        if (v < 0.0) {
-            v += cycle;
-        }
-    }
-    return static_cast<float>(v);
-}
-
 bool PlatformSync::Gliding() const {
     return std::any_of(states_.begin(), states_.end(), [](const auto& e) { return e.second.glide.has_value(); });
 }
@@ -911,7 +900,13 @@ void PlatformSync::Frame(const std::string& scene, std::uint64_t steady_us, cons
             std::min(steady_us > g.at_us ? static_cast<float>(steady_us - g.at_us) / 1e6f : 0.0f, kGlideMaxDtS);
         g.at_us = steady_us;
         const float step = std::copysign(std::min(std::fabs(g.left), kGlideRate * dt * std::fabs(g.rate)), g.left);
-        g.seen = Nudged(*now, step, g.cycle);
+        g.seen = *now + step;
+        // Only the game takes its word round the loop: the cycle is an estimate (one jump seen), and a word put back
+        // over the loop's start would show the platform at the other end for a frame. The next frame nudges again.
+        if (g.cycle > 0.0f && step != 0.0f && (g.seen < 0.0f || g.seen >= g.cycle)) {
+            g.seen = *now;
+            continue;
+        }
         if (step != 0.0f) {
             out.writes.push_back({d.address, d.hash, g.key, g.seen, *now, true});
             g.left -= step;

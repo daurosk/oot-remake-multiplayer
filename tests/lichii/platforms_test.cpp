@@ -1740,9 +1740,6 @@ TEST_CASE("platforms: a follower 0.3 s behind glides level with no step, 2 s beh
 }
 
 TEST_CASE("platforms: a glide round the loop takes the short way and stays in the loop (sync-smoothness P4)") {
-    CHECK(Nudged(3.9f, 0.2f, 4.0f) == doctest::Approx(0.1f));
-    CHECK(Nudged(0.1f, -0.2f, 4.0f) == doctest::Approx(3.9f));
-    CHECK(Nudged(5.0f, 0.2f, 0.0f) == doctest::Approx(5.2f));
     Game a;
     Game b;
     a.self = 1;
@@ -1757,6 +1754,37 @@ TEST_CASE("platforms: a glide round the loop takes the short way and stays in th
     CHECK(DriftSeconds(b.clock, a.clock, 1.0f, 4.0f) <= PlatformSync::kGlideFromS);
     CHECK(b.clock >= 0.0f);
     CHECK(b.clock < 4.0f);
+}
+
+TEST_CASE("platforms: a nudge never takes the word over the loop's end or start (sync-smoothness P4)") {
+    for (const float ahead : {0.3f, -0.3f}) {
+        Game b;
+        b.self = 2;
+        b.cycle = 4.0f;
+        std::uint64_t time = 0;
+        std::size_t glides = 0;
+        // Off by `ahead` again and again, the owner's loop estimated 0.05 short: every place in the loop is met.
+        for (int i = 0; i < 3000; ++i) {
+            time += 1'000'000 / 60;
+            b.Step(1.0f / 60.0f);
+            if (i % 40 == 0) {
+                proto::PlatformClock pc;
+                pc.player_number = 1;
+                pc.scene = "DodongoCavern";
+                pc.server_time_us = time + 10'000'000;
+                pc.ticks.push_back({kHash, kClockKey, std::fmod(b.clock - ahead + 3.95f, 3.95f), 1.0f, 3.95f});
+                b.sync.Receive(pc);
+            }
+            const float before = b.clock;
+            const std::size_t writes = b.sync.Writes();
+            b.Tick(time);
+            if (b.sync.Writes() > writes) {
+                ++glides;
+                CHECK(std::fabs(b.clock - before) < 0.02f);
+            }
+        }
+        CHECK(glides > 100);
+    }
 }
 
 TEST_CASE("platforms: nudges the game takes back each time are stopped (sync-smoothness P4)") {

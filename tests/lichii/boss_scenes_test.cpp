@@ -2324,3 +2324,70 @@ TEST_CASE("E2: a held stage change not taken at T + 1 s is asked again at once, 
     CHECK(out.play == std::optional<std::string>(merge));
     CHECK_FALSE(a.HoldsOn());
 }
+
+namespace {
+constexpr std::uint8_t kPhantom = 3;
+constexpr std::uint32_t kPhantomIntro = 1u << (kPhantom + 16);
+const char* const kPhantomSetting = "ForestTemple_SageOfForest_PhantomGanonAppearance";
+Local PhantomAt(bool event, std::optional<bool> made) {
+    const auto* room = CoopBoss::RoomByIndex(kPhantom);
+    Local l = At(Vec{room->centre_x, room->y_low + 1.0f, room->centre_z}, 2, event, "ForestTemple");
+    l.boss_ours = false;
+    l.boss_alive = made;
+    l.boss_made = made;
+    return l;
+}
+// Our game (a copy's) played its own-setting intro in player 1's fight, which is on.
+void PhantomFightOn(Director& d) {
+    const Vec at = *PhantomAt(false, true).position;
+    d.Receive(Scene(1, kPhantom, proto::BossSceneKind::intro_start, at, "ForestTemple"));
+    d.Tick(PhantomAt(false, std::nullopt), {}, 1'000'000);
+    d.Tick(PhantomAt(true, true), Took(kPhantomSetting), 1'500'000);
+    d.Receive(Scene(1, kPhantom, proto::BossSceneKind::intro_end, at, "ForestTemple"));
+    d.Tick(PhantomAt(true, true), {}, 20'000'000);
+}
+} // namespace
+
+TEST_CASE("fix-phantom-intro-replay-0152: the room's second ask of the intro in the same fight is refused") {
+    Director d;
+    PhantomFightOn(d);
+    CHECK(d.Tick(PhantomAt(true, true), {}, 20'100'000).refuse_deaths == 0);  // (ours still runs)
+    Actions out = d.Tick(PhantomAt(false, true), {}, 21'000'000);
+    REQUIRE(d.phase(kPhantom) == Phase::fight);
+    CHECK(out.refuse_deaths == kPhantomIntro);
+    out = d.Tick(PhantomAt(false, std::nullopt), {}, 60'000'000);  // one missed walk is not a boss gone
+    out = d.Tick(PhantomAt(false, true), {}, 60'100'000);
+    CHECK(out.refuse_deaths == kPhantomIntro);
+    CoopBossScenes::RefusedDeaths().store(out.refuse_deaths);
+    CHECK(CoopBossScenes::RefuseAsk(kPhantomSetting));
+    CHECK(CoopBossScenes::RefuseAsk("Dm_ForestTemple_BossIn"));
+    CHECK_FALSE(CoopBossScenes::RefuseAsk("Dm_ForestTemple_BossOut"));  // (his death still plays)
+    CHECK_FALSE(CoopBossScenes::RefuseAsk("SageOfFire_BossAppear"));    // (another boss's)
+    CoopBossScenes::RefusedDeaths().store(0);
+}
+
+TEST_CASE("fix-phantom-intro-replay-0152: a first ask in the fight, or one after a reload, still plays (report #30)") {
+    const auto plays = [](Director& d, std::uint64_t t) {
+        CHECK(d.Tick(PhantomAt(false, std::nullopt), {}, t).refuse_deaths == 0);
+        const Actions out = d.Tick(PhantomAt(true, true), Took(kPhantomSetting), t + 100'000);
+        CHECK_FALSE(out.skip);
+        CHECK(out.refuse_deaths == 0);
+    };
+    SUBCASE("we came in late: our game's first ask") {
+        Director d;
+        const Vec at = *PhantomAt(false, true).position;
+        d.Receive(Scene(1, kPhantom, proto::BossSceneKind::intro_start, at, "ForestTemple"));
+        d.Receive(Scene(1, kPhantom, proto::BossSceneKind::intro_end, at, "ForestTemple"));
+        plays(d, 30'000'000);
+    }
+    SUBCASE("a reload in the fight: the boss is gone here, the room's ask makes him again") {
+        Director d;
+        PhantomFightOn(d);
+        CHECK(d.Tick(PhantomAt(false, true), {}, 21'000'000).refuse_deaths == kPhantomIntro);
+        d.Tick(Local{}, {}, 30'000'000);  // the load
+        d.Tick(Local{}, {}, 31'500'000);
+        // Made again from its flag before the room asks: still the first ask since.
+        CHECK(d.Tick(PhantomAt(false, true), {}, 32'000'000).refuse_deaths == 0);
+        plays(d, 33'000'000);
+    }
+}

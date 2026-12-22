@@ -198,7 +198,9 @@ struct Actions {
     // our game, our Link is still in its area and no event runs, so any later ask of it by our game is refused at
     // the request (RefuseAsk: the manager's own "not taken"), whoever asks (its own death logic, late). While an
     // event runs the manager refuses such asks itself (the boss's logic asks every frame during its death).
-    std::uint16_t refuse_deaths = 0;
+    // fix-phantom-intro-replay-0152: bit b + 16: boss row b's intro, over in our game in this fight with that boss still
+    // there. Asked again it would play over the running fight (never a first ask: Fight::intro_over).
+    std::uint32_t refuse_deaths = 0;
     // build-boss-rally-pd: the asks to hold at the event request (HeldAsks' layout).
     std::uint32_t hold = 0;
     // fix-boss-end-hold-0144: the boss-asked settings (CoopBossWatch::kAskScenes: its Die, or Appear) of a fight whose
@@ -214,11 +216,12 @@ struct Actions {
 static_assert(kBossCount <= 16);
 
 // The glue publishes the last Tick's refuse_deaths here; the game's event request (any game thread) reads it.
-std::atomic<std::uint16_t>& RefusedDeaths();
+std::atomic<std::uint32_t>& RefusedDeaths();
 // build-boss-rally-pd: the last Tick's held asks (bit b: boss row b's intro, bit b + 16: its death); RefuseAsk
 // refuses them too, so our game's own ask waits for the area's shared start.
 std::atomic<std::uint32_t>& HeldAsks();
-// Whether our game's ask of `name` is refused now: the death (flow or setting) of a boss in RefusedDeaths.
+// Whether our game's ask of `name` is refused now: the death (flow or setting) of a boss in RefusedDeaths,
+// or the intro of a fight our game is in already.
 bool RefuseAsk(std::string_view name);
 // fix-ganon-p2-starter-0144 P1: the boss body whose performer must ask `setting` in our game, as the boss's own
 // StartEvent does (its flow finds an anchor through the starter's links; by name alone it waits there, black):
@@ -231,6 +234,7 @@ public:
     static constexpr std::uint64_t kJoinUs = 3'000'000;      // a start we could not join in time is missed
     static constexpr std::uint64_t kIntroMaxUs = 90'000'000;  // no intro end heard: nobody waits
     static constexpr std::uint64_t kSkipEveryUs = 500'000;
+    static constexpr std::uint64_t kIntroUnmadeUs = 1'000'000;  // no boss read this long: gone, not a missed walk
     static constexpr std::uint64_t kSkipForUs = 6'000'000;
     static constexpr std::uint64_t kMoveEveryUs = 3'000'000;
     static constexpr unsigned kMoveTries = 3;
@@ -353,6 +357,11 @@ private:
         std::uint64_t stage_refused_since = 0;  // fix-ganondorf-end-black-0144: our ask of a stage death first refused
         std::uint32_t stage_asks = 0;           // ... and asked again since
         bool unmade_said = false;           // row 361: the no-move line was logged (once per fight)
+        // fix-phantom-intro-replay-0152: our game's intro of this fight is over (played or skipped) and its event-appear
+        // boss has been there since: a second ask is a replay, refused. Off once the boss is gone kIntroUnmadeUs (a
+        // reload, a walk out): the next ask makes him again, so it plays (player report #30). unmade_since: 0 not gone.
+        bool intro_over = false;
+        std::uint64_t unmade_since = 0;
         bool intro_ran = false, outro_ran = false;  // bsc-scenes-ledger: our game ran its intro / death event
         // bsc-scenes-fix-close-0144: the fight was unknown here (phase none) when its death or heart came: our game
         // joined or rejoined (a Reset at a reconnect) after its start, so no intro could run here (report 898).

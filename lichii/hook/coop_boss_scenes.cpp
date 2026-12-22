@@ -1201,6 +1201,8 @@ Actions Director::Tick(const Local& local, const std::vector<Request>& ours, std
         Fight& f = fights_[b];
         played_at_[b][playing_->kind == Kind::intro ? 0 : 1] = now_us;  // C4
         if (playing_->kind == Kind::intro) {
+            f.intro_over = true;  // fix-phantom-intro-replay-0152
+            f.unmade_since = 0;
             if (f.phase == Phase::intro && f.starter == local.self) {
                 f.phase = Phase::fight;
                 f.at = now_us;
@@ -1369,7 +1371,27 @@ Actions Director::Tick(const Local& local, const std::vector<Request>& ours, std
     // refuses those itself, as it always has: hs-gohma-death 20261115-191432 B, about 50 asks.)
     for (std::size_t i = 0; i < fights_.size(); ++i) {
         if (!local.event && fights_[i].death_played && Here(static_cast<std::uint8_t>(i), local)) {
-            out.refuse_deaths |= static_cast<std::uint16_t>(1u << i);
+            out.refuse_deaths |= 1u << i;
+        }
+    }
+    // fix-phantom-intro-replay-0152: one intro per fight too. The Forest Temple's room asked Phantom Ganon's appear
+    // setting again and again in his fight; taken, it replayed his intro over it (Skip never skips a boss's own
+    // setting: skipping it left the player held, report #30), and the watch took that long event for his death.
+    for (std::size_t i = 0; i < fights_.size(); ++i) {
+        Fight& f = fights_[i];
+        if (!f.intro_over) {
+            continue;
+        }
+        const CoopBoss::Room* room = RoomOf(kBosses[i]);
+        if (room != nullptr && local.scene == room->scene && local.boss_made == true) {
+            f.unmade_since = 0;
+            if (!local.event && !playing_ && (f.phase == Phase::intro || f.phase == Phase::fight)) {
+                out.refuse_deaths |= 1u << (i + 16);
+            }
+        } else if (f.unmade_since == 0) {
+            f.unmade_since = std::max<std::uint64_t>(now_us, 1);
+        } else if (now_us - f.unmade_since >= kIntroUnmadeUs) {
+            f.intro_over = false;
         }
     }
     MergeStep(local, now_us, out);  // fix-twinrova-merge-0144
@@ -1407,8 +1429,8 @@ const char* Director::DeathHold(std::uint8_t boss) const {
     return start ? "an outro_start of it not yet taken by the boss director" : nullptr;
 }
 
-std::atomic<std::uint16_t>& RefusedDeaths() {
-    static std::atomic<std::uint16_t> mask{0};
+std::atomic<std::uint32_t>& RefusedDeaths() {
+    static std::atomic<std::uint32_t> mask{0};
     return mask;
 }
 
@@ -1428,7 +1450,7 @@ std::atomic<std::uint32_t>& HeldAsks() {
 }
 
 bool RefuseAsk(std::string_view name) {
-    const std::uint16_t mask = RefusedDeaths().load(std::memory_order_acquire);
+    const std::uint32_t mask = RefusedDeaths().load(std::memory_order_acquire);
     const std::uint32_t held = HeldAsks().load(std::memory_order_acquire);
     if (mask == 0 && held == 0) {
         return false;
@@ -1437,7 +1459,7 @@ bool RefuseAsk(std::string_view name) {
     if (!of) {
         return false;
     }
-    if (of->second == Kind::outro && (mask >> of->first & 1u) != 0) {
+    if ((mask >> (of->first + (of->second == Kind::intro ? 16 : 0)) & 1u) != 0) {
         return true;
     }
     // build-boss-rally-pd: held for the area's shared start (the Director notes the refusal and starts it).

@@ -11,9 +11,11 @@
 // coop.ini by RestartMark). The logic only: CoopPause feeds it co-op's state every update and joins when it says so.
 #pragma once
 
+#include <cctype>
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace CoopAutoRejoin {
@@ -90,11 +92,38 @@ enum class AfterJoin {
     to_title,     // a file is loaded: back to the title, where the host's save loads
     stay,         // the game being played goes on; the host's save is used from the title on
 };
-// `keeps_game`: a join made again after a drop (the planner's tries, a name taken on the way back in), not a new one.
+// `keeps_game`: a join made again after a drop (the planner's tries, a name taken on the way back in, the player's own
+// after the link kept dropping: WayBack), not a new one.
 constexpr AfterJoin AfterJoined(bool race, bool title_up, bool keeps_game) {
     if (race) return AfterJoin::own_save;
     if (title_up) return AfterJoin::title_load;
     return keeps_game ? AfterJoin::stay : AfterJoin::to_title;
 }
+
+// The way back into a game whose link kept dropping (coop::net::LinkLoopRule: co-op stopped and told the player to
+// choose Join again). That Join is the player's own, but it only does what the planner's next try would have done, so
+// it keeps the game being played as that try did (AfterJoined). Kept until a game is joined, this one hosts, or the
+// title comes up (another file may be picked there). A join that fails on the way keeps it.
+class WayBack {
+public:
+    // The link to the game joined with `text` kept dropping ("" not known: nothing is kept).
+    void Looped(std::string_view text) { game_ = Game(text); }
+    void Forget() { game_.clear(); }
+    // A join with `text` goes back into that game.
+    bool Keeps(std::string_view text) const { return !game_.empty() && Game(text) == game_; }
+
+private:
+    // The code, room or address: the line's first word, without the password (the host may have changed it).
+    static std::string Game(std::string_view text) {
+        std::string word;
+        for (const char c : text) {
+            const auto u = static_cast<unsigned char>(c);
+            if (std::isspace(u) == 0) word += static_cast<char>(std::tolower(u));
+            else if (!word.empty()) break;
+        }
+        return word;
+    }
+    std::string game_;
+};
 
 }  // namespace CoopAutoRejoin

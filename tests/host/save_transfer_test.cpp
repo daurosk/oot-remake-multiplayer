@@ -975,34 +975,64 @@ TEST_CASE("save transfer: a newer save of the same play is found for the host's 
 }
 
 // design-progress-loss-0152 H10: the host plays a file and its slot is not known.
-TEST_CASE("save transfer: no guessed slot goes to a guest before the host's game saved once") {
+TEST_CASE("save transfer: no guessed slot goes to a guest while the host's game can still save") {
   using Send = save::Planner::Send;
   const auto loaded = fs::file_time_type::clock::now();
   const auto old = loaded - std::chrono::hours(1);
   const auto saved = loaded + std::chrono::minutes(3);
-  SUBCASE("a plain ask waits for the first save, however long, and goes once") {
+  SUBCASE("a plain ask waits for the first save and goes once") {
     save::Planner p;
-    CHECK_FALSE(p.guess_held(old, loaded));   // nobody asked
+    CHECK_FALSE(p.guess_held(old, loaded, 1'000));   // nobody asked
     CHECK(p.on_ask(2, 1'000));
-    CHECK(p.guess_held(old, loaded));
+    CHECK(p.guess_held(old, loaded, 1'000));
     CHECK(p.due(old, 2'000, loaded).empty());
-    CHECK(p.due(old, 600'000'000, loaded).empty());
+    CHECK(p.due(old, save::Planner::kFreshSaveCapUs, loaded).empty());   // (1 ms before the limit)
     CHECK_FALSE(p.idle());
-    CHECK(p.due(saved, 601'000'000, loaded) == std::vector<Send>{{2, proto::SaveReason::join}});
+    CHECK(p.due(saved, 1'000 + save::Planner::kFreshSaveCapUs, loaded) == std::vector<Send>{{2, proto::SaveReason::join}});
     CHECK(p.idle());
   }
-  SUBCASE("an open round past its limit waits too, then sends that save as the game now") {
+  SUBCASE("no save in the limit: the newest on disk goes as a guess, before the guest gives up") {
+    // (audit-regressions-0152 finding 1: the guest's re-asks every 15 s never start the wait over)
+    static_assert(save::Planner::kFreshSaveCapUs < save::kGuestMaxAsks * save::kGuestReaskUs);
     save::Planner p;
-    CHECK(p.on_ask(2, 1'000, loaded + std::chrono::minutes(1)));
-    CHECK(p.due(old, 1'000 + save::Planner::kFreshSaveCapUs, loaded).empty());
+    CHECK(p.on_ask(2, 1'000));
+    CHECK(p.on_ask(2, 1'000 + save::kGuestReaskUs));
+    CHECK(p.due(old, save::Planner::kFreshSaveCapUs, loaded).empty());
+    const std::vector<Send> guess{{2, proto::SaveReason::join, false, false, true}};
+    CHECK(p.due(old, 1'000 + save::Planner::kFreshSaveCapUs, loaded) == guess);
+    CHECK(p.idle());
+    // Another guest later has its own wait.
+    CHECK(p.on_ask(3, 100'000'000));
+    CHECK(p.due(old, 100'001'000, loaded).empty());
+  }
+  SUBCASE("an open round holds the guess for as long as it waits, then sends it, never as the game now") {
+    const auto asked = loaded + std::chrono::minutes(1);
+    const std::vector<Send> guess{{2, proto::SaveReason::join, false, false, true}};
+    save::Planner p;
+    CHECK(p.on_ask(2, 1'000, asked));
+    CHECK(p.due(old, save::Planner::kFreshSaveUs, loaded).empty());
     CHECK(p.round_open());
-    CHECK(p.due(saved, 2'000 + save::Planner::kFreshSaveCapUs, loaded) ==
+    CHECK(p.due(old, 1'000 + save::Planner::kFreshSaveUs, loaded) == guess);
+    CHECK(p.last_round_ended() == save::Planner::RoundEnd::limit);
+    save::Planner soon;   // (the game took the ask: up to the cap, and its save goes as the game now)
+    CHECK(soon.on_ask(2, 1'000, asked));
+    soon.extend_round();
+    CHECK(soon.due(old, save::Planner::kFreshSaveCapUs, loaded).empty());
+    CHECK(soon.due(saved, 1'000 + save::Planner::kFreshSaveCapUs, loaded) ==
           std::vector<Send>{{2, proto::SaveReason::join, false, true}});
+    save::Planner off;   // (the game's autosave is off: waiting gives nothing)
+    CHECK(off.on_ask(2, 1'000, asked));
+    off.end_round_off();
+    CHECK(off.due(old, 2'000, loaded) == guess);
+    save::Planner cooled;   // (saved seconds before the load: recent, but not known to be the game played)
+    CHECK(cooled.on_ask(2, 1'000, asked));
+    cooled.end_round_cooldown(loaded + std::chrono::seconds(5));
+    CHECK(cooled.due(loaded - std::chrono::seconds(5), 2'000, loaded) == guess);
   }
   SUBCASE("the slot known (or the title): the save on disk at once, as before") {
     save::Planner p;
     CHECK(p.on_ask(2, 1'000));
-    CHECK_FALSE(p.guess_held(old, std::nullopt));
+    CHECK_FALSE(p.guess_held(old, std::nullopt, 1'000));
     CHECK(p.due(old, 2'000) == std::vector<Send>{{2, proto::SaveReason::join}});
   }
   SUBCASE("since when: the slot not known in play, and a slot known by its write waits for that write") {
@@ -1023,8 +1053,8 @@ TEST_CASE("save transfer: no guessed slot goes to a guest before the host's game
     CHECK(since(loaded, played) == loaded);
     save::Planner p;
     CHECK(p.on_ask(2, 1'000, loaded));
-    CHECK(p.due(old, 60'000'000, since(loaded, played)).empty());
-    CHECK(p.due(saved, 61'000'000, since(loaded, played)) ==
+    CHECK(p.due(old, 5'000'000, since(loaded, played)).empty());
+    CHECK(p.due(saved, 5'500'000, since(loaded, played)) ==
           std::vector<Send>{{2, proto::SaveReason::join, false, true}});
     CHECK_FALSE(since(std::nullopt, played));   // known by a write from the start: nothing waits
     played.on_load_window(true, 1, "save/slot_03", true);

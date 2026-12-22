@@ -1179,6 +1179,10 @@ TEST_CASE("rando: game files of another version than 1.1.1 say what to do") {
     CHECK(OotrrSaid("error: cannot open '/run/media/deck/My Card/games/a.pack' (denied)") ==
           "error: cannot open '<path>/a.pack' (denied)");
     CHECK(OotrrSaid("cannot read D:\\Stuff\\seed.bin and/or x") == "cannot read <path>/seed.bin and/or x");
+    CHECK(OotrrSaid("cannot open C:\\Users\\John Smith\\a.bin") == "cannot open <path>/a.bin");
+    CHECK(OotrrSaid("no space left in /home/john") == "no space left in <path>/<user>");
+    CHECK(OotrrSaid("thread 'main' panicked at src/a.rs:1:2:\nindex out of bounds\nnote: run with `RUST_BACKTRACE=1`") ==
+          "thread 'main' panicked at src/a.rs:1:2: ... index out of bounds");
     CHECK(OotrrSaid(std::string(500, 'a') + " error\n" + std::string(500, 'b')).size() <= 200);
     // OOTRR 0.8.2 (owner 11-29): a seed with Silver Rupee shuffle is made, but its build fails.
     CHECK(BuildFailureHint("error: chest 'IC Push Block' Silver Rupee not found in the scenes") == kSilverRupeesLine);

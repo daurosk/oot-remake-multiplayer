@@ -1516,6 +1516,8 @@ std::string SeeLogLine(const std::string& head) {
 std::string OotrrSaid(std::string_view output) {
     // An absolute path keeps its file name only: the folders name the player's disks and people.
     const auto short_paths = [](std::string line) {
+        // (a profile folder's name first: cut at a space, "Users\John Smith" would leave it where no mask looks)
+        line = ChatSafe(std::move(line), std::string::npos);
         const auto sep = [](char c) { return c == '\\' || c == '/'; };
         for (std::size_t i = 0; i < line.size(); ++i) {
             if (i > 0 && std::string_view(" '\"(=[").find(line[i - 1]) == std::string_view::npos) continue;
@@ -1533,12 +1535,14 @@ std::string OotrrSaid(std::string_view output) {
         }
         return line;
     };
-    const std::vector<std::string> lines = LastLines(output, static_cast<std::size_t>(-1));
+    std::vector<std::string> lines = LastLines(output, static_cast<std::size_t>(-1));
+    // (a Rust panic ends in a "note: run with RUST_BACKTRACE" hint: its message is the line before)
+    std::erase_if(lines, [](const std::string& l) { return l.rfind("note: ", 0) == 0; });
     if (lines.empty()) return "it printed nothing";
     const std::string last = ChatSafe(short_paths(lines.back()), 110);
     for (const std::string& line : lines) {
         if (line.find("Error") == std::string::npos && line.find("error") == std::string::npos &&
-            line.find("Traceback") == std::string::npos) {
+            line.find("Traceback") == std::string::npos && line.find("panicked") == std::string::npos) {
             continue;
         }
         if (line == lines.back()) break;

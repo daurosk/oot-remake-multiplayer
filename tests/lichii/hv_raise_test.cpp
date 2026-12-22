@@ -10,18 +10,18 @@ namespace hr = CoopHvRaise;
 using Answered = hr::List::Answered;
 
 namespace {
-struct Seen {
+struct RaiseSeen {
     std::uint64_t actor = 0;
     std::string name;
     std::array<float, 3> at{};
     std::int32_t life = 0;
     std::optional<int> id;
 };
-const auto kNoneHidden = [](const Seen&) { return false; };
+const auto kNoneHidden = [](const RaiseSeen&) { return false; };
 }  // namespace
 
 TEST_CASE("hv raise: the model is the nearest living shared enemy of a kind a raise copies, within 6 m") {
-    const std::vector<Seen> all{{1, "Enemy_Moblin", {5, 0, 0}, 4, 1},
+    const std::vector<RaiseSeen> all{{1, "Enemy_Moblin", {5, 0, 0}, 4, 1},
                                 {2, "Enemy_Stalfos", {3, 0, 0}, 4, 2},
                                 {3, "Enemy_Wolfos", {1, 0, 0}, 0, 3},          // dead
                                 {4, "Enemy_Wolfos", {1, 0, 0}, 4, std::nullopt},  // not shared
@@ -31,8 +31,8 @@ TEST_CASE("hv raise: the model is the nearest living shared enemy of a kind a ra
     const hr::Point here{0, 0, 0};
     REQUIRE(hr::PickModel(all, here, kNoneHidden) != nullptr);
     CHECK(hr::PickModel(all, here, kNoneHidden)->actor == 2);
-    CHECK(hr::PickModel(all, here, [](const Seen& e) { return e.actor == 2; })->actor == 1);  // another Villain in it
-    CHECK(hr::PickModel(all, hr::Point{-1.1f, 0, 0}, [](const Seen& e) { return e.actor == 2; }) == nullptr);  // 6.1 m
+    CHECK(hr::PickModel(all, here, [](const RaiseSeen& e) { return e.actor == 2; })->actor == 1);  // another Villain in it
+    CHECK(hr::PickModel(all, hr::Point{-1.1f, 0, 0}, [](const RaiseSeen& e) { return e.actor == 2; }) == nullptr);  // 6.1 m
     CHECK(hr::PickModel(all, hr::Point{0, 7, 0}, kNoneHidden) == nullptr);
 }
 
@@ -102,17 +102,17 @@ TEST_CASE("hv raise: bound once by its key, off the list when it left the walk, 
 TEST_CASE("hv raise: a risen enemy is not taken until the spirit was off it once") {
     hr::Risen r;
     r.Add(9);
-    const std::vector<Seen> before;
-    const std::vector<Seen> here{{9, "Enemy_Moblin", {}, 4, 1}};
-    r.Step(before, [](const Seen&) { return false; });  // not in a walk yet: still held
+    const std::vector<RaiseSeen> before;
+    const std::vector<RaiseSeen> here{{9, "Enemy_Moblin", {}, 4, 1}};
+    r.Step(before, [](const RaiseSeen&) { return false; });  // not in a walk yet: still held
     CHECK(r.Holds(9));
-    r.Step(here, [](const Seen&) { return true; });
+    r.Step(here, [](const RaiseSeen&) { return true; });
     CHECK(r.Holds(9));
-    r.Step(here, [](const Seen&) { return false; });
+    r.Step(here, [](const RaiseSeen&) { return false; });
     CHECK_FALSE(r.Holds(9));
     r.Add(9);
-    r.Step(here, [](const Seen&) { return true; });
-    r.Step(before, [](const Seen&) { return true; });  // gone: its address may be another's next
+    r.Step(here, [](const RaiseSeen&) { return true; });
+    r.Step(before, [](const RaiseSeen&) { return true; });  // gone: its address may be another's next
     CHECK_FALSE(r.Holds(9));
 }
 

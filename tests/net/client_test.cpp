@@ -452,6 +452,20 @@ TEST_CASE("client: refusal is reported and not retried") {
   CHECK(events.count(EventKind::connect_failed) == 0);
 }
 
+TEST_CASE("client: after a version refusal no second HELLO goes out, with the Steam way open too") {
+  FakeServer server;
+  Client client(config_for(server));
+  Events events;
+  REQUIRE(client.start());
+  REQUIRE(pump(client, server, [&] { return server.find<proto::Hello>().has_value(); }));
+  server.send(proto::Refused{proto::RefuseReason::wrong_protocol_version}, proto::kChannelSession);
+  REQUIRE(wait_event(client, server, events, EventKind::refused));
+  client.set_steam_way(config_for(server).port, 0);   // (the way's helper comes up after the refusal)
+  pump(client, server, [] { return false; }, 1500);
+  CHECK(client.state() == State::refused);
+  CHECK(server.connects == 1);
+}
+
 TEST_CASE("client: a refused send says why (not connected, its own check), a good one clears it") {
   using coop::net::SendRefusal;
   FakeServer server;

@@ -22,6 +22,13 @@ inline constexpr std::uint64_t kFirstRetryMs = 5000;   // after a drop, the firs
 inline constexpr std::uint64_t kRetryMs = 15000;       // between the tries after that
 inline constexpr int kTries = 5;
 
+// The one rule for a join the player did not press (the start's, a drop's tries, a taken name's "(2)", a PC name tried as
+// a room): none once a session turned this game away for a reason joining again cannot change (CoopLobby::StopsRejoin,
+// counted by Seen::refusals) since the player's own last Host or Join.
+inline bool MayJoinByItself(std::uint32_t refusals_at_own_join, std::uint32_t refusals_now) {
+    return refusals_now == refusals_at_own_join;
+}
+
 // What co-op is doing now, as the planner needs it.
 struct Facts {
     bool enabled = false;       // the setting (coop-options.ini auto_rejoin): the start's join, and the drop's tries

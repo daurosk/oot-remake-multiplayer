@@ -16966,3 +16966,130 @@ TEST_CASE("boss rally P-A: a rally_return DAMAGE goes to the fight owner once, n
   CHECK(h.root_asks(1).empty());
   CHECK(h.session.object_owner(placed(7)) == owned(1, 0));
 }
+
+namespace {
+
+// A game of another version (or game build) knocks once: HELLO, REFUSED, gone. Each knock is a new connection.
+void knock_as(Harness& h, ConnectionId id, const std::string& name, int protocol, const std::string& build,
+              const std::string& game_build = {}) {
+  h.connect(id);
+  Hello hello = hello_from(name);
+  hello.protocol_version = static_cast<std::uint16_t>(protocol);
+  hello.build_id = build;
+  if (!game_build.empty()) hello.game_build_id = game_build;
+  h.receive(id, hello, kChannelSession);
+  h.session.disconnected(id, h.now);
+  h.collect();
+}
+
+struct VersionLog {
+  std::vector<std::string> lines;
+  std::size_t count(const std::string& part) const {
+    return static_cast<std::size_t>(std::count_if(lines.begin(), lines.end(), [&](const std::string& l) {
+      return l.find(part) != std::string::npos;
+    }));
+  }
+};
+
+SessionConfig version_config(VersionLog& log) {
+  SessionConfig config;
+  config.silence_timeout_us = 4'000'000'000;
+  config.log = [&log](const std::string& line) { log.lines.push_back(line); };
+  return config;
+}
+
+void host_of(Harness& h, const std::string& build) {
+  h.player_keys[1] = PlayerKey{1};   // (a public game takes no game without one)
+  h.connect(1);
+  Hello hello = hello_from("Link");
+  hello.build_id = build;
+  h.receive(1, hello, kChannelSession);
+  REQUIRE(h.session.player_count() == 1);
+  h.clear();
+}
+
+}  // namespace
+
+TEST_CASE("a game of a newer version knocking 20 times: the host is told once, the log has one line and a count") {
+  VersionLog log;
+  Harness h(version_config(log));
+  host_of(h, "Longshot v0.15.0");
+  for (ConnectionId id = 2; id < 22; ++id) knock_as(h, id, "Zelda", kProtocolVersion + 1, "Longshot v0.15.1");
+  CHECK(all_to<Refused>(h, 21) == std::vector<Refused>{Refused{RefuseReason::wrong_protocol_version}});   // (each is answered)
+  CHECK(all_to<Chat>(h, 1) ==
+        std::vector<Chat>{Chat{0, "Zelda could not join: their game is newer (v0.15.1) than yours (v0.15.0). Update your game."}});
+  CHECK(log.count("refused a connection, reason 1") == 1);
+  CHECK(h.session.stats().version_refused_again == 19);
+  CHECK(log.count("more times") == 0);
+  h.now += Session::kVersionToldUs;
+  h.session.tick(h.now);
+  h.collect();
+  CHECK(log.count("refused the same game 19 more times, reason 1") == 1);
+  // Later still: the host knows it already.
+  knock_as(h, 30, "Zelda", kProtocolVersion + 1, "Longshot v0.15.1");
+  CHECK(all_to<Chat>(h, 1).size() == 1);
+}
+
+TEST_CASE("a game of an older version: the host is told that they need to update, each player once") {
+  VersionLog log;
+  Harness h(version_config(log));
+  host_of(h, "Longshot v0.15.1");
+  for (ConnectionId id = 2; id < 6; ++id) {
+    knock_as(h, id, id % 2 == 0 ? "Zelda" : "Mika", kProtocolVersion - 1, "Longshot v0.15.0");
+  }
+  CHECK(all_to<Chat>(h, 1) ==
+        std::vector<Chat>{
+            Chat{0, "Zelda could not join: their game is older (v0.15.0) than yours (v0.15.1): they need to update."},
+            Chat{0, "Mika could not join: their game is older (v0.15.0) than yours (v0.15.1): they need to update."}});
+  // Back with a third version, still not the host's: said, it is news.
+  knock_as(h, 9, "Zelda", kProtocolVersion + 1, "Longshot v0.15.2");
+  CHECK(all_to<Chat>(h, 1).size() == 3);
+}
+
+TEST_CASE("a version refusal with no readable or a hidden name says Someone, and a flood of names is capped") {
+  VersionLog log;
+  Harness h(version_config(log));
+  host_of(h, "a test tool");
+  h.connect(2);
+  h.receive_raw(2, Bytes{1, 0, 2, 0, 1, 0}, kChannelSession);
+  REQUIRE(all_to<Chat>(h, 1).size() == 1);
+  CHECK(all_to<Chat>(h, 1)[0].text == "Someone could not join: their game is older than yours: they need to update.");
+  knock_as(h, 3, "Li\xE2\x80\x8Bnk", 1, "x");
+  CHECK(all_to<Chat>(h, 1).size() == 1);   // (a zero-width name: Someone again)
+  for (ConnectionId id = 10; id < 110; ++id) knock_as(h, id, "N" + std::to_string(id), 1, "x");
+  CHECK(all_to<Chat>(h, 1).size() == Session::kMaxVersionChats);
+  CHECK(log.count("refused a connection, reason 1") <= Session::kMaxVersionTold + 1);
+}
+
+TEST_CASE("another game build tells the host once, and a knock before a host is in is told at the next one") {
+  VersionLog log;
+  Harness h(version_config(log));
+  knock_as(h, 50, "Zelda", kProtocolVersion + 1, "Longshot v0.15.1");   // (Host.bat's window, nobody in yet)
+  host_of(h, "Longshot v0.15.0");
+  knock_as(h, 51, "Zelda", kProtocolVersion + 1, "Longshot v0.15.1");
+  CHECK(all_to<Chat>(h, 1).size() == 1);
+  for (ConnectionId id = 2; id < 6; ++id) knock_as(h, id, "Mika", kProtocolVersion, "Longshot v0.15.0", "0000000000000000");
+  const auto chats = all_to<Chat>(h, 1);
+  REQUIRE(chats.size() == 2);
+  CHECK(chats[1].text ==
+        "Mika could not join: their Ocarina of Time is another version than yours. Both games need the same one.");
+  CHECK(log.count("refused a connection, reason 2") == 1);
+}
+
+TEST_CASE("a dedicated server tells nobody in the game and logs a version refusal once per name per 10 minutes") {
+  VersionLog log;
+  SessionConfig config = version_config(log);
+  config.public_game = true;
+  config.dedicated = true;
+  Harness h(config);
+  host_of(h, "Longshot v0.15.1");
+  for (ConnectionId id = 2; id < 12; ++id) knock_as(h, id, "Zelda", kProtocolVersion - 1, "Longshot v0.15.0");
+  CHECK(all_to<Chat>(h, 1).empty());
+  CHECK(log.count("refused a connection, reason 1") == 1);
+  h.now += Session::kVersionToldUs;
+  h.session.tick(h.now);
+  h.collect();
+  CHECK(log.count("refused the same game 9 more times") == 1);
+  knock_as(h, 20, "Zelda", kProtocolVersion - 1, "Longshot v0.15.0");
+  CHECK(log.count("refused a connection, reason 1") == 2);
+}

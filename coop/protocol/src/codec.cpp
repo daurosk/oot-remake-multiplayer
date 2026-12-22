@@ -6523,6 +6523,19 @@ std::optional<std::uint16_t> hello_protocol_version(
   return version;
 }
 
+std::optional<Hello> hello_opening(std::span<const std::uint8_t> bytes) {
+  if (!hello_protocol_version(bytes)) return std::nullopt;
+  Reader r(bytes.subspan(4));  // (after the type and the length)
+  Hello m;
+  if (!r.u16(m.protocol_version) || r.str(m.build_id, kMaxBuildIdChars) != Error::none ||
+      r.str(m.game_build_id, kMaxGameBuildIdChars) != Error::none ||
+      r.str(m.game_version, kMaxGameVersionChars) != Error::none ||
+      r.str(m.nickname, kMaxNicknameChars) != Error::none) {
+    return std::nullopt;
+  }
+  return m;
+}
+
 std::optional<RefuseReason> check_hello(const Hello& hello,
                                         std::string_view expected_game_build_id) {
   if (hello.protocol_version != kProtocolVersion) {

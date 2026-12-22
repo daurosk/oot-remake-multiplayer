@@ -153,6 +153,7 @@ bool g_hosted_friends_only = false;  // ... as Steam friends only (design-lobby-
 CoopAutoRejoin::Planner g_rejoin;
 bool g_player_acted = false, g_player_left = false, g_auto_join = false;
 bool g_join_planned = false, g_join_keeps = false;
+std::uint32_t g_refusals_at_own_join = 0;   // Seen::refusals at the player's own last Host or Join (MayJoinByItself)
 std::string g_join_asker;   // (the same join made again, at its other address or under another name, keeps it)
 std::uint64_t g_last_game_ms = 0;   // when coop.ini's last_invite and the setting were last read
 bool g_last_game = false;           // a last game is kept (coop.ini last_invite)
@@ -774,8 +775,9 @@ void Follow(const HosCoopStatus& st) {
     }
     // A bare name tried as a PC: no game answered there in time, so it is the room of that name on the relay.
     if (!g_room_fallback.empty()) {
-        if (g_doing != "joined" || Lobby().connected) {
-            g_room_fallback.clear();
+        if (g_doing != "joined" || Lobby().connected ||
+            !CoopAutoRejoin::MayJoinByItself(g_refusals_at_own_join, Lobby().refusals)) {
+            g_room_fallback.clear();   // (a game answered: it took this one in, or turned it away)
         } else if (NowMs() - g_room_fallback_ms >= kPcTryMs) {
             const std::string line = std::exchange(g_room_fallback, std::string());
             const auto bare = CoopTitleMenu::BareJoinName(line.substr(0, line.find('@')));
@@ -1005,6 +1007,7 @@ bool Host(const CoopTitleMenu::Options& o, bool test) {
     Fresh();
     DropJoinWait();   // (a join still waiting for its name lookup: dropped)
     g_player_acted = true;
+    g_refusals_at_own_join = Lobby().refusals;
     if (!LauncherLive()) EndLauncher("the player hosts while it is not in a game");
     if (g_doing == "hosting" && !g_coop_on) {
         Save();
@@ -1173,7 +1176,15 @@ bool LookUpThenJoin(const std::string& name, const std::string& text, bool keeps
 bool Join(const std::string& text_in, bool keeps_game, const std::string& asker) {
     Fresh();
     if (!g_resuming) DropJoinWait();   // (a new Join: an earlier one's lookup never joins)
-    if (!g_auto_join) g_player_acted = true;
+    const std::uint32_t refusals = Lobby().refusals;
+    if (!g_auto_join) {
+        g_player_acted = true;
+        g_refusals_at_own_join = refusals;
+    } else if (!CoopAutoRejoin::MayJoinByItself(g_refusals_at_own_join, refusals)) {
+        LOG_INFO(Core, "coop: multiplayer tab: join: not made ({}): that game turned this one away, and joining again "
+                       "does not change it", asker);
+        return false;
+    }
     // (the player's own Join; auto-rejoin never ends co-op that came with the game's start: it may be connecting)
     if (!g_auto_join && !LauncherLive()) EndLauncher("the player joins while it is not in a game");
     if (Busy()) {

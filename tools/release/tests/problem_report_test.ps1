@@ -482,6 +482,7 @@ foreach ($c in @(
     @{ l = '[hos host] coop: multiplayer tab: the pause menu''s Multiplayer page says: Turned away: wrong protocol version'; r = $true }
     @{ l = '[hos host] coop: multiplayer tab: the join was turned away (wrong protocol version): co-op stopped, the Join rows again'; r = $true }
     @{ l = '[gst guest] warning: coop: server refused: wrong protocol version: this game and the server are different releases; run Update.bat in every kit, the host''s too'; r = $true }
+    @{ l = '[gst guest] warning: coop: server refused: wrong protocol version: this game and the server are different releases; the player with the older one: close the game, start Squadala again and say yes to the update'; r = $true }
     @{ l = '[hos host] coop: save: our game''s gate refused the autosave ask (step 3, its cooldown after a save, +0x15c = 39.5): asked again every 250 ms for 6 s'; r = $true }
     @{ l = '[hos host] warning: coop: save: our game did not save within 6 s: sending our last save on disk at once'; r = $false }
 )) { Check ((Test-ProblemLine $c.l) -eq (-not $c.r)) "filter-19 routine=$($c.r): $($c.l)" }
@@ -551,6 +552,8 @@ foreach ($c in @(
 # filter-22 (0143): a joiner's wrong password and the router's UPnP remove answer are context; the near lines still count
 $ctx22 = @(
     '[gst guest] warning: coop: server refused: wrong join password: ask the host for it, then start Join.bat again and type it',
+    '[gst guest] warning: coop: server refused: wrong join password: ask the host for it, type it in the Password row and press Join again',
+    '[hos host] coop: multiplayer tab: the pause menu''s Multiplayer page says: Turned away: wrong join password Ask the host for it, type it in the Password row, then Join again.',
     '[gst guest] warning: coop: server refused: this host asks for its join password on its own network too: type the password the host sent you, then join again',
     '[hos host] coop: multiplayer tab: the join was turned away (wrong join password): co-op stopped, the Join rows again',
     '[hos host] coop: multiplayer tab: the pause menu''s Multiplayer page says: Turned away: wrong join password: ask the host for it',

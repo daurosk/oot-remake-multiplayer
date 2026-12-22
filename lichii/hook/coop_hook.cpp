@@ -702,6 +702,7 @@ public:
         config.pc_parts = [](const coop::protocol::IdPublicKey& host) { return coop::net::this_pc().parts_for(host); };
         config.join_password = settings_.password;
         config.steam_link_port = settings_.steam_link_port;   // (Steam guest links; 0: none)
+        config.from_menu = settings_.from_menu;   // (a refusal's words)
         config.first_way = settings_.first_way;   // (Steam ways: the "ways" line's name of the way in)
         config.log = [](const std::string& line) { LOG_INFO(Core, "{}", line); };
         // Seed gate (docs/seed-gate.md): HELLO names the randomizer seeds this game plays; the join waits until its
@@ -4266,7 +4267,7 @@ private:
             break;
         case EventKind::refused:
             note_ = (event.refuse_reason == coop::protocol::RefuseReason::host_ended ? std::string() : "refused: ") +
-                    std::string(coop::net::refuse_text(event));
+                    coop::net::refuse_text(event);
             LOG_WARNING(Core, "coop: server {}", note_);
             break;
         case EventKind::checking_seeds:   // (seed gate, docs/seed-gate.md)
@@ -6650,6 +6651,7 @@ bool Begin(Settings settings) {
         return false;
     }
     g_started = true;  // Start() then reads no coop.ini
+    settings.from_menu = true;
     LOG_INFO(Core, "coop: on (from the menu), server {}:{}, name '{}', join password {}", settings.server,
              settings.port, settings.name, settings.password.empty() ? "none" : "set");
     if (g_chosen_color) {

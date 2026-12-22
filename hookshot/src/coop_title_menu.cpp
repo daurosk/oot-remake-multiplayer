@@ -1173,6 +1173,17 @@ std::vector<std::string> VpnLines(const std::vector<LanAddress>& vpn, std::uint1
 }
 
 
+namespace {
+
+// A status message ("the relay does not know this join code") as a line of the page.
+std::string AsSentence(std::string text) {
+    if (!text.empty() && text[0] >= 'a' && text[0] <= 'z') text[0] = static_cast<char>(text[0] - 'a' + 'A');
+    if (!text.empty() && text.back() != '.' && text.back() != '?' && text.back() != '!') text += '.';
+    return text;
+}
+
+}  // namespace
+
 std::vector<std::string> PlainStatus(const HostView& v) {
     std::vector<std::string> out;
     if (v.host && v.problem == HOS_COOP_PROBLEM_BAD_CODE && !v.invite.empty()) {   // the friend's answer code
@@ -1254,6 +1265,16 @@ std::vector<std::string> PlainStatus(const HostView& v) {
             return {"Player 1's game on this PC could not be reached.",
                     "Check that game 1 is still open and hosting, then press Join again (no code is needed).",
                     "Still nothing: close every game and start Local Co-op again."};
+        }
+        // (fix-refusal-text-in-game-0152: what the relay, Steam or the password check said was in the log only here, under
+        // "check the code": too many wrong codes, say, needs a wait)
+        if (!v.message.empty()) {
+            if (v.problem == HOS_COOP_PROBLEM_RELAY_JOIN || v.problem == HOS_COOP_PROBLEM_STEAM) {
+                return {"Your friend could not be reached.", AsSentence(v.message)};
+            }
+            if (v.problem == HOS_COOP_PROBLEM_NO_PASSWORD || v.problem == HOS_COOP_PROBLEM_BAD_PASSWORD) {
+                return {AsSentence(v.message)};
+            }
         }
         return {"Your friend could not be reached.",
                 "Check that they are hosting right now and that the code is their newest one.",

@@ -630,6 +630,7 @@ TEST_CASE("client: a JOIN_CHALLENGE is answered once with the proof of the join 
   FakeServer server;
   ClientConfig config = config_for(server);
   config.join_password = "hunter2";
+  config.from_menu = true;
   Client client(config);
   Events events;
   REQUIRE(client.start());
@@ -661,6 +662,7 @@ TEST_CASE("client: a JOIN_CHALLENGE is answered once with the proof of the join 
   CHECK(refuse_reason_text(refused.refuse_reason).starts_with("wrong join password"));
   // A join the player started keeps the plain wrong-password text.
   CHECK_FALSE(refused.reconnecting);
+  CHECK(refused.from_menu);
   CHECK(refuse_text(refused).starts_with("wrong join password"));
   CHECK(client.state() == State::refused);
 }
@@ -798,6 +800,65 @@ TEST_CASE("client: an unknown refusal reason is kept") {
   const Event& refused = events.all[*events.find(EventKind::refused)];
   CHECK(static_cast<int>(refused.refuse_reason) == 99);
   CHECK(refuse_reason_text(refused.refuse_reason) == "unknown reason");
+}
+
+// fix-refusal-text-in-game-0152: the next step names what the player used to join: the menu's rows, or the launcher's
+// files, on this system. The words before the first ':' (menu rows, problem report filters) are the same for all.
+TEST_CASE("client: a refusal's next step follows how the player joined, and the system") {
+  using R = proto::RefuseReason;
+  const auto has = [](const std::string& text, const char* word) { return text.find(word) != std::string::npos; };
+  const auto head = [](std::string_view text) { return std::string(text.substr(0, text.find(':'))); };
+  Event e;
+  e.kind = EventKind::refused;
+  for (const R reason : {R::wrong_protocol_version, R::wrong_game_build, R::server_full, R::name_taken, R::bad_name,
+                         R::bad_password, R::kicked, R::banned, R::not_let_in, R::wrong_coop_version, R::wrong_world,
+                         R::world_not_ready, R::mods_differ, R::no_player_key, R::not_encrypted, R::host_ended}) {
+    e.refuse_reason = reason;
+    for (const bool menu : {false, true}) {
+      for (const bool on_linux : {false, true}) {
+        for (const bool reconnecting : {false, true}) {
+          INFO("reason ", static_cast<int>(reason), " menu ", menu, " linux ", on_linux, " again ", reconnecting);
+          e.from_menu = menu;
+          e.reconnecting = reconnecting;
+          const std::string text = refuse_text(e, on_linux);
+          const std::string next = refuse_next_step(e, on_linux);
+          if (menu || on_linux) {   // (a .bat file is the Windows launcher's only)
+            CHECK_FALSE(has(text, ".bat"));
+            CHECK_FALSE(has(next, ".bat"));
+          }
+          if (!on_linux) CHECK_FALSE(has(text + next, ".sh"));
+          if (!(reason == R::bad_password && reconnecting)) CHECK(head(text) == head(refuse_reason_text(reason)));
+          if (menu) CHECK(next.empty() == (reason == R::host_ended));
+          // The Windows launcher keeps its words.
+          if (!menu && !on_linux && !reconnecting) CHECK(text == refuse_reason_text(reason));
+        }
+      }
+    }
+  }
+  e.reconnecting = false;
+  e.refuse_reason = R::bad_password;
+  e.from_menu = true;
+  CHECK(has(refuse_text(e, false), "Password row"));
+  CHECK(has(refuse_next_step(e, false), "Password row"));
+  e.from_menu = false;
+  CHECK(has(refuse_text(e, false), "Join.bat"));
+  CHECK(has(refuse_next_step(e, false), "Join.bat"));
+  CHECK(refuse_next_step(e, true).empty());
+  e.refuse_reason = R::wrong_protocol_version;
+  for (const bool menu : {false, true}) {
+    e.from_menu = menu;
+    CHECK(has(refuse_text(e, true), "start-squadala.sh"));
+    CHECK(has(refuse_next_step(e, true), "start-squadala.sh"));
+  }
+  // The host's own password on its network, and a reason of a newer server.
+  e.refuse_reason = R::bad_password;
+  e.same_network_key = true;
+  CHECK(refuse_text(e, false).starts_with("this host asks for its join password on its own network too"));
+  CHECK(has(refuse_next_step(e, false), "Password row"));
+  e.same_network_key = false;
+  e.refuse_reason = static_cast<R>(99);
+  CHECK(refuse_text(e, false) == "unknown reason");
+  CHECK(refuse_next_step(e, false).empty());
 }
 
 TEST_CASE("client: a version refusal tells the player to update every kit (0.11.5 vs 0.11.6)") {

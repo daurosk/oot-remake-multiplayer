@@ -9,7 +9,8 @@ diff headers: builder/crates/<dir>/ or game/crates/<dir>/), one crate per invoca
 crates must not see, so crates are never unified), with the pinned Rust and the crates Cargo.lock pins, offline, as
 Longshot's own scripts/longshot_builder.py packages (same toolchain, linker, sysroot, shaderc). Every crate is run even
 when an earlier one fails; exits 1 if any failed, naming each one. A FLAKY test that is a crate's only failure runs again
-alone (at most twice), and the log says so. --list prints the crates and runs nothing.
+alone (at most twice), and the log says so. A WAITS test's one-shot check waits for its event while cargo runs.
+--list prints the crates and runs nothing.
 Python's standard library only (plus Longshot's scripts/, put on the path here)."""
 import argparse
 import glob
@@ -54,6 +55,56 @@ SKIP = {
 BROKEN_EXAMPLES = ("expressions", "statues")
 EXAMPLES_DIR = os.path.join("docs", "modding", "examples")
 ASIDE = "test.ci-skipped"
+
+# Upstream test lines that ask once, at once, for something another test's child process may still hold: while cargo runs
+# they wait for it with the product's own call (put back after, no upstream file changed; not a patches-v4 patch, which
+# would change the players' builder for a test). crate -> [(file, the line's text, the text run, why)]. A text that is not
+# there exactly once stops the job: re-check at a new PIN-v4 (drop the entry once upstream fixed it).
+# fix-longshot-save-lock-flake-0153: Build full 51083787487 on dev 02ed8ea15, the only failure of 87, green on the re-run.
+# On Linux the lock (flock) belongs to the open file, and a child another test is starting has a copy of it from its fork
+# to its exec, so the lock lets go a moment after the drop (as upstream's own single.rs and build-driver's layout.rs
+# tests say, and wait for). The game's start already waits so: build-driver play.rs takes it with take_within, SAVE_WAIT.
+WAITS = {
+    "longshot-builder": [
+        ("builder/crates/longshot-builder/src/main.rs",
+         "assert!(build_base::lock::SaveLock::take(&pack).unwrap().is_some());",
+         "assert!(build_base::lock::SaveLock::take_within(&pack, build_base::lock::SAVE_WAIT).unwrap().is_some());",
+         "game_serves_a_pack_under_the_same_save_lock_across_restarts waits for the save lock, as the game's start does"),
+    ],
+}
+
+
+def put_waits(source, names, waits=None):
+    """WAITS' lines of the crates names put in; what restore_waits takes. ValueError (nothing changed) when one is not
+    there exactly once"""
+    changed = {}
+    for name in names:
+        for path, old, new, _ in (WAITS if waits is None else waits).get(name, []):
+            full = os.path.join(source, *path.split("/"))
+            if full not in changed:
+                with open(full, encoding="utf-8", newline="") as f:
+                    text = f.read()
+                changed[full] = [text, text]
+            text = changed[full][1]
+            if (text.count(old), text.count(new)) == (0, 1):  # a killed earlier local run left it in: put back after this one
+                changed[full][0] = changed[full][0].replace(new, old)
+            elif (text.count(old), text.count(new)) == (1, 0):
+                changed[full][1] = text.replace(old, new)
+            else:
+                raise ValueError("%s: not there exactly once: %s" % (path, old))
+    for full, (_, text) in changed.items():
+        write_text(full, text)
+    return {full: before for full, (before, _) in changed.items()}
+
+
+def restore_waits(changed):
+    for full, before in changed.items():
+        write_text(full, before)
+
+
+def write_text(path, text):
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(text)
 
 
 def hide_examples(source, names=BROKEN_EXAMPLES):
@@ -335,6 +386,11 @@ def main(argv=None):
         return proc.returncode, "".join(lines)
 
     failed = []
+    try:
+        waits = put_waits(source, names)
+    except (OSError, ValueError) as e:
+        print("::error::longshot_crate_tests: WAITS no longer fits the pin: %s" % e)
+        return 1
     moved = hide_examples(source) if "modtool" in names else []
     for d in moved:
         print("longshot_crate_tests: example %s left out (its tests fail on the unpatched pin too)" % os.path.basename(d))
@@ -342,6 +398,7 @@ def main(argv=None):
         failed = run_all(names, run, cargo, triple, a.jobs)
     finally:
         restore_examples(moved)
+        restore_waits(waits)
     print("longshot_crate_tests: %d of %d crates passed%s" % (
         len(names) - len(failed), len(names), "; FAILED: " + " ".join(failed) if failed else ""))
     return 1 if failed else 0
@@ -352,6 +409,8 @@ def run_all(names, run, cargo, triple, jobs):
     for name in names:
         for test, why in SKIP.get(name, []):
             print("longshot_crate_tests: %s: %s left out: %s" % (name, test, why))
+        for _, _, _, why in WAITS.get(name, []):
+            print("longshot_crate_tests: %s: %s" % (name, why))
         print("::group::cargo test -p %s" % name, flush=True)
         code = run_crate(name, cargo, triple, jobs, run)
         print("::endgroup::", flush=True)

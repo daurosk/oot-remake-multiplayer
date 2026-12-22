@@ -553,7 +553,10 @@ function Get-ProblemInstalled([string]$Kit) {
 # The game's finished sessions' logs, where collect-logs looks (Get-KitLogGameExes, Get-KitHookshotLogDirs; on v4 each
 # profile's run logs, Get-KitV4LogFiles: the game folder's log is rotated by every game started in it, the run log is
 # one game's whole output): the running session's own log is left for next time (it is still being written).
-function Get-ProblemLogs([string]$Kit) {
+# -All (fix-devlost-no-log-context-0152: only to look for a crashed run by its run_id, Get-ProblemCrashedRun): also the
+# running game's log (a second game still open, or the crashed game started again) and Longshot 4's own rotated logs of the
+# game folder (a game not started by the kit has no run log). $Running: tests.
+function Get-ProblemLogs([string]$Kit, [switch]$All, $Running = $null) {
     $files = @()
     foreach ($exe in @(Get-KitLogGameExes $Kit)) {
         foreach ($dir in @(Get-KitHookshotLogDirs $exe)) {
@@ -562,9 +565,10 @@ function Get-ProblemLogs([string]$Kit) {
     }
     $files += @(Get-KitCopiedGameLogs (Join-Path $Kit 'logs'))
     $v4 = Get-KitV4Install
-    if ($v4) { $files += @(Get-KitV4Layouts $v4 | ForEach-Object { Get-KitV4LogFiles $_ } | Where-Object { $_.Sub -eq 'run' } | ForEach-Object { $_.File }) }
-    $running = @(Get-Process longshot, hookshot, longshot-game -ErrorAction SilentlyContinue).Count -gt 0
-    @($files | Where-Object { -not ($running -and $_.Name -match '^((longshot|hookshot)_log\.txt|squadala-run\.log)$') } |
+    if ($v4) { $files += @(Get-KitV4Layouts $v4 | ForEach-Object { Get-KitV4LogFiles $_ } | Where-Object { $All -or $_.Sub -eq 'run' } | ForEach-Object { $_.File }) }
+    if ($null -eq $Running) { $Running = @(Get-Process longshot, hookshot, longshot-game -ErrorAction SilentlyContinue).Count -gt 0 }
+    if ($All) { $Running = $false }
+    @($files | Where-Object { -not ($Running -and $_.Name -match '^((longshot|hookshot)_log\.txt|squadala-run\.log)$') } |
         Sort-Object LastWriteTime | ForEach-Object { $_.FullName } | Select-Object -Unique)
 }
 

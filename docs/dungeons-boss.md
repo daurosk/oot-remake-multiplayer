@@ -1718,7 +1718,7 @@ after the tour's place and was warped in.
 Reported 2026-12-21 by two players: King Dodongo stunned by the guest's bomb takes hits only from that guest;
 Barinade can be stunned only by the fight's starter; Big Octo takes no stun from the guest's boomerang, and a host
 stun lets the guest hit; Gohma hangs in the air at her fight's start until she climbs. The cause needs a game run,
-so each cause guess is its own `coop: objects:` log line (code in `coop_objects_sync.cpp`, test
+so each cause guess is its own `coop: objects: share` log line (code in `coop_objects_sync.cpp`, test
 "fix-boss-stun-0152" in `tests/lichii/objects_test.cpp`):
 
 | Line | Where | What it means |
@@ -1727,8 +1727,8 @@ so each cause guess is its own `coop: objects:` log line (code in `coop_objects_
 | `boss stun guess B` | owner | It had a record, but the owner's boss takes no hits or has no life read: not replayed. |
 | `boss stun guess C` | owner | The replay was dropped 300 ms on (no life read, no hurt writer, takes no hits, dead). |
 | `boss stun guess D` | owner | The replay was written, but the owner's game played no stun in 1.5 s: the replayed hit (a sword hit with the record's kinds) does not reach the boss's weak-point interrupt (KD's bomb in the mouth, Big Octo's boomerang, Barinade's stem). |
-| `boss stun: ... stunned our ...` | owner | The replay did stun the owner's boss. |
-| `boss stun guess E` | guest | The guest's no-life hit on the boss copy is not read as the guest's own (no Link or shot of ours its attacker): no stun goes to the owner. |
+| `boss stun: ... stunned our ...` | owner | The replay did stun the owner's boss (for a part: its boss). Neither this nor D is said when the boss was in a stun already, was handed on or died. |
+| `boss stun guess E` | guest | The guest's no-life hit on the boss copy is not read as the guest's own (no Link or shot of ours its attacker): no stun goes to the owner. Not said when another player's shot copy hit there. |
 | `boss copy guess F` | guest | The boss copy is over 2 m off its owner's newest place, or plays another animation, for 1 s (said at most every 10 s). For Gohma at the start: compare the two heights. |
 
 With guess D the fix is a weak-point hit of the right kind on the owner's side; with A, B or C the owner never gets

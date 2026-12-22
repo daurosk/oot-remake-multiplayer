@@ -2603,6 +2603,9 @@ private:
     // design-enemy-sync phase 4 (step 3): the stuns other games said to us (DAMAGE 0) whose kStunReplayUs is over:
     // replayed on our own enemy when it is still ours and no hand-over is pending, else dropped (Apply).
     void ReplayStuns(std::uint8_t self, std::uint64_t now_us, std::vector<LifeWrite>& writes);
+    // fix-boss-stun-0152: the stun animation a boss or part shows as last read, its own or its boss's (a hit on
+    // Barinade's part stuns Barinade); empty: none.
+    std::string StunShownBy(const Object& o) const;
     // fix-boss-stun-0152 (3.7, 3.8): the cause-guess lines for a boss's stun and a boss copy off its owner.
     void StunGuessNotes(Object& o, const Seen& s, std::uint8_t self, std::uint64_t now_us);
     static std::string OwnerAnimationNow(const Object& o);  // its owner's newest sample's animation ("" none)

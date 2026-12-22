@@ -479,7 +479,25 @@ FIRE_HEADER = ("    // sync-holes p1: the fire plugs (FIRE_PLUGS). A line that r
 TWIN_M = 0.5  # two placements of one fire object this close are the same torch (fire_lines)
 
 
-def fire_lines(fire):
+def flag_asks(askers):
+    """{(scene, flag): events} whose asker's trigger reads the flag straight (not negated), from switch_events'
+    `askers`: a torch whose room sets such a flag raises the asker through it (Zora's Domain: the torches' AND sets
+    Unlocked_ZoraDomain_01, which asks TreasureBoxAppear_Magic_Big_Distance)."""
+    out = {}
+    for (event, scene, _), asker in askers.items():
+        for leaf in asker["trigger"]:
+            if leaf[0] == "flag" and not leaf[4]:
+                out.setdefault((scene, leaf[1]), set()).add(event)
+    return out
+
+
+def all_asks(got, scene, by_flag=None):
+    """The events a plug of room_switches' `fire` dict asks: straight, or through a flag its room sets (flag_asks)."""
+    set_flags = re.findall(r"TriggerGameDataSetBoolTrue\[([^\]]+)\]", "+".join(got["readers"]))
+    return got["asks"].union(*((by_flag or {}).get((scene, f), ()) for f in set_flags))
+
+
+def fire_lines(fire, by_flag=None):
     """The kSwitchPlugs lines of room_switches' `fire` dict, sorted. A plug that raises an event asker gets the guard
     "own" (coop_room_objects.h kOwnGuard): a follower holds another player's torch only while one of its own player's
     torches of the same event burns, so two players who each light part of a room complete it in both games (each asks
@@ -488,6 +506,7 @@ def fire_lines(fire):
     out, kept = [], []
     for (scene, name, p, plug) in sorted(fire):
         got = fire[(scene, name, p, plug)]
+        got = {"readers": got["readers"], "asks": all_asks(got, scene, by_flag)}
         # One torch placed in two of a scene's files (Zora's Domain: its prefab and the map, 0.1 m apart) is one line:
         # SwitchPlugsOf matches within kSwitchMatchM (1.5 m), so two lines would send and hold the same plug twice.
         twin = next((k for k in kept if k[0] == (scene, name, plug)
@@ -509,10 +528,10 @@ def fire_lines(fire):
 LIGHT_HEADER = "    // sync-holes p2: the light plugs that raise no event asker (LIGHT_PLUGS, light_lines)."
 
 
-def light_lines(light, known=frozenset(), shared=frozenset()):
+def light_lines(light, known=frozenset(), shared=frozenset(), by_flag=None):
     """(kSwitchPlugs lines, not held comment lines) of room_switches' light plugs, sorted.
 
-    A plug that raises no event asker is held like a timed switch. One that does is not held: a hold would make the
+    A plug that raises no event asker, straight or through a flag (all_asks), is held like a timed switch. One that does is not held: a hold would make the
     follower's asker ask the event again (owner 07:40 UTC 2026-11-17: no replay), and "own" (fire_lines) has nothing to
     join, since each such plug is its asker's only light. Its result reaches a follower through the shared flag the
     event sets, which also deletes the asker (OPEN when `shared`, coop_dungeon.cpp's flags, has none). `known`: the
@@ -523,13 +542,14 @@ def light_lines(light, known=frozenset(), shared=frozenset()):
             continue
         got = light[(scene, name, p, plug)]
         what = "+".join(sorted(r for r in got["readers"] if r)) or "-"
-        if not got["asks"]:
+        asks = all_asks(got, scene, by_flag)
+        if not asks:
             held.append(f'    {{"{scene}", "{name}", {{{p[0]}f, {p[1]}f, {p[2]}f}}, "{plug}", "", ""}},  // {what}')
             continue
         stops = "+".join(sorted(f for f in got["stops"] if f in shared))
         how = f"result and asker's end <- {stops}" if stops else "OPEN: no shared flag deletes the asker"
         not_held.append(f"//   {scene} {name} {{{p[0]}, {p[1]}, {p[2]}}} {plug}: {what}; "
-                        f"asks {'+'.join(sorted(got['asks']))}; {how}")
+                        f"asks {'+'.join(sorted(asks))}; {how}")
     return held, not_held
 
 
@@ -571,7 +591,8 @@ def main(argv=None):
         print(f'    "{name}",')
     print()
     wiring = {}
-    switch_events(args.romfs, wiring=wiring)
+    askers = {}
+    switch_events(args.romfs, wiring=wiring, askers=askers)
     asking = asking_lines(wiring, eye)
     not_held = []
     for scene, name, p, plug, users in switches:
@@ -587,12 +608,13 @@ def main(argv=None):
               f'"{"+".join(events)}"}},  '
               f'// {users}; asks {"+".join(events)}')
     print(FIRE_HEADER)
-    for line in fire_lines({k: v for k, v in fire.items() if is_fire(k[1], k[3])}):
+    by_flag = flag_asks(askers)
+    for line in fire_lines({k: v for k, v in fire.items() if is_fire(k[1], k[3])}, by_flag):
         print(line)
     known = {s[:4] for s in switches}
     if args.eye_switches:
         known |= eye_switch_lines(args.eye_switches, driven_only=False)
-    held, light_not_held = light_lines({k: v for k, v in fire.items() if is_light(k[1], k[3])}, known, flags or set())
+    held, light_not_held = light_lines({k: v for k, v in fire.items() if is_light(k[1], k[3])}, known, flags or set(), by_flag)
     print(LIGHT_HEADER)
     for line in held:
         print(line)

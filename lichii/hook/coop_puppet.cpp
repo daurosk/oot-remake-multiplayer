@@ -10927,6 +10927,8 @@ constexpr std::size_t kNumbers = std::size_t{coop::protocol::kMaxPlayers} + 1;
 // jitter-3: by their sample time, taken at presence's shown time (coop_follow.h Delayed).
 std::array<CoopFollow::Delayed<Received>, kNumbers> g_anims;  // by player number; guarded
 std::array<std::uint32_t, kNumbers> g_anim_serials{};         // the same; guarded
+// design-sync-smoothness-0152 P2: each player's newest PLAYER_SAMPLE whose shield state was taken; guarded.
+std::array<coop::protocol::SampleTime, kNumbers> g_shield_at{};
 std::array<Gear, kNumbers> g_gear;                         // the same; guarded
 std::array<std::optional<std::uint8_t>, kNumbers> g_drawn;  // the same; guarded
 std::array<std::optional<std::uint8_t>, kNumbers> g_lit;    // the same; guarded (issue 248)
@@ -11007,6 +11009,7 @@ void OnEvent(const coop::net::Event& event) {
     if (event.kind == EventKind::disconnected) {
         std::lock_guard lock(g_anim_mutex);
         g_anims = {};
+        g_shield_at = {};
         g_gear = {};
         g_drawn = {};
         g_lit = {};
@@ -11024,6 +11027,7 @@ void OnEvent(const coop::net::Event& event) {
     } else if (event.kind == EventKind::player_left && event.player < g_anims.size()) {
         std::lock_guard lock(g_anim_mutex);
         g_anims[event.player].Clear();
+        g_shield_at[event.player] = {};
         g_gear[event.player] = {};
         g_drawn[event.player].reset();
         g_lit[event.player].reset();
@@ -11158,8 +11162,20 @@ void OnEvent(const coop::net::Event& event) {
     } else if (event.kind == EventKind::message) {
         const auto* sample = std::get_if<coop::protocol::PlayerSample>(&event.message);
         // fix-twinrova-0140 (coop_boss_shield.h): each player's Mirror Shield state, for our battle manager's query.
-        if (sample != nullptr) {
-            CoopBossShield::TheTable().Set(sample->player_number, sample->shield_state);
+        // design-sync-smoothness-0152 P2: PLAYER_SAMPLE comes order-free: a late one never sets back the state.
+        if (sample != nullptr && sample->player_number < g_shield_at.size()) {
+            bool newest = false;
+            {
+                std::lock_guard lock(g_anim_mutex);
+                coop::protocol::SampleTime& at = g_shield_at[sample->player_number];
+                newest = !coop::protocol::late_stamp(sample->time, at);
+                if (newest && sample->time.server_time_us != 0) {
+                    at = sample->time;
+                }
+            }
+            if (newest) {
+                CoopBossShield::TheTable().Set(sample->player_number, sample->shield_state);
+            }
         }
         if (sample == nullptr || !sample->animation || sample->player_number == 0 ||
             sample->player_number >= g_anims.size()) {

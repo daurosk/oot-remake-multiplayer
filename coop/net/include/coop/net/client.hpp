@@ -227,6 +227,10 @@ struct ClientConfig {
 // flag ENet sends it reliably, and on a lossy VPN one lost fragment held
 // the channel until the timeout (issue 143).
 std::uint32_t packet_flags(std::uint8_t channel);
+// design-sync-smoothness-0152 P2: the same, plus ENet's unsequenced flag for a message type sent order-free
+// (protocol::order_free): a late packet is handed over, not dropped. One longer than a datagram is still sent as
+// unreliable fragments (ENet only sends a packet that fits one datagram unsequenced).
+std::uint32_t packet_flags(std::uint8_t channel, std::uint16_t type);
 
 // Row 544: the calling thread, a network pump (this game's client, or the server a hosting game runs), raised to the
 // game's own highest thread priority. Longshot runs its process ABOVE_NORMAL and its game threads at ABOVE_NORMAL and
@@ -774,6 +778,8 @@ class Client {
   bool run_world_ = false;
   // Each player's world as its newest sample named it on the wire: 0 not known, 1 the story, 2 a run.
   std::array<std::uint8_t, protocol::kMaxPlayers + 1> world_of_{};
+  // design-sync-smoothness-0152 P2: the newest PLAYER_SAMPLE taken from each player (protocol::late_stamp).
+  std::array<protocol::SampleTime, protocol::kMaxPlayers + 1> newest_sample_{};
   std::size_t other_world_time_dropped_ = 0;
 
   std::map<FlagKey, protocol::FlagEntry> flags_;

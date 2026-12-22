@@ -5734,6 +5734,78 @@ TEST_CASE("a late message does not take back a scene the player left, a real ret
   CHECK(messages_to<ObjectSample>(h, 1).empty());  // player 1 is in Kakariko
 }
 
+TEST_CASE("a late player sample (order-free) is relayed but never takes the player back to a scene it left") {
+  OwnerHarness h;
+  PlayerSample now = standing("Kakariko", 0);
+  now.time.server_time_us = 2'000'000;
+  h.receive(1, now, kChannelPlayerSamples);
+  REQUIRE(h.session.object_owner(placed(7)) == owned(2, 1));
+  h.clear();
+  // Sent 10 ms before the Kakariko one, still in the Field; it came after it (design-sync-smoothness-0152 P2).
+  PlayerSample before = standing("Field", 3);
+  before.time.server_time_us = 1'990'000;
+  h.receive(1, before, kChannelPlayerSamples);
+  CHECK(h.session.stats().late_samples == 1);
+  CHECK(messages_to<ObjectOwner>(h, 1).empty());
+  CHECK(h.session.object_owner(placed(7)) == owned(2, 1));
+  h.receive(2, ObjectSample{0, placed(7), 1, state_at(1, 12)}, kChannelObjectSamples);
+  CHECK(messages_to<ObjectSample>(h, 1).empty());  // player 1 is still in Kakariko
+  // Its clock moved back a little: an older stamp, but sent later (a newer sequence): where it is now.
+  PlayerSample moved = standing("Kakariko", 0);
+  moved.time = {2'050'000, 7};
+  h.receive(1, moved, kChannelPlayerSamples);
+  moved.time = {2'020'000, 8};
+  h.receive(1, moved, kChannelPlayerSamples);
+  CHECK(h.session.stats().late_samples == 1);
+  // A real return is taken at once.
+  PlayerSample back = standing("Field", 3);
+  back.time.server_time_us = 2'100'000;
+  h.receive(1, back, kChannelPlayerSamples);
+  CHECK(h.session.stats().late_samples == 1);
+  h.receive(1, present_in("Field", {placed(7)}), kChannelOwnership);
+  CHECK(messages_to<ObjectOwner>(h, 1) == std::vector<ObjectOwner>{{placed(7), 2, 1, 0}});
+}
+
+TEST_CASE("a late player sample in the same place still goes to the others") {
+  ObjectHarness h;
+  h.receive(1, present_in("Graveyard", {}), kChannelOwnership);
+  h.receive(2, present_in("Graveyard", {}), kChannelOwnership);
+  PlayerSample newer = standing("Graveyard", 1);
+  newer.time.server_time_us = 3'000'000;
+  PlayerSample older = standing("Graveyard", 0);
+  older.time.server_time_us = 2'980'000;
+  h.receive(1, newer, kChannelPlayerSamples);
+  h.receive(1, older, kChannelPlayerSamples);
+  CHECK(h.session.stats().late_samples == 1);
+  CHECK(messages_to<PlayerSample>(h, 2).size() == 2);  // presence there places the late one by its stamp
+}
+
+TEST_CASE("an object sample older than its object's newest (order-free, late) is neither taken nor relayed") {
+  ObjectHarness h;
+  h.receive(1, present_in("Graveyard", {placed(7)}), kChannelOwnership);
+  h.receive(2, present_in("Graveyard", {placed(7)}), kChannelOwnership);
+  h.clear();
+  ObjectState newer = state_at(2, 10);
+  newer.time.server_time_us = 5'000'000;
+  ObjectState older = state_at(1, 12);  // its life before the hit: taken, it would read as a refill
+  older.time.server_time_us = 4'950'000;
+  h.receive(1, ObjectSample{0, placed(7), 0, newer}, kChannelObjectSamples);
+  h.receive(1, ObjectSample{0, placed(7), 0, older}, kChannelObjectSamples);
+  auto to2 = messages_to<ObjectSample>(h, 2);
+  REQUIRE(to2.size() == 1);
+  CHECK(to2[0].state.time.server_time_us == 5'000'000);
+  CHECK(h.session.stats().late_samples == 1);
+  CHECK(h.session.stats().object_relayed == 1);
+  // The same stamp again is no late one (taken as before); a stamp further back than kLateStampUs is the owner's
+  // clock set back: taken.
+  h.receive(1, ObjectSample{0, placed(7), 0, newer}, kChannelObjectSamples);
+  ObjectState reset = state_at(3, 10);
+  reset.time.server_time_us = 1'000'000;
+  h.receive(1, ObjectSample{0, placed(7), 0, reset}, kChannelObjectSamples);
+  CHECK(h.session.stats().late_samples == 1);
+  CHECK(h.session.stats().object_relayed == 3);
+}
+
 TEST_CASE("owners are said again every 10 s, for a game that forgot them") {
   OwnerHarness h;
   h.run(9 * kSecond);

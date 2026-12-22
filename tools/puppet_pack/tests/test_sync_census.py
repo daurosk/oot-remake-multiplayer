@@ -66,15 +66,47 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(torch["plugs"]["Burning"]["reads"], 2)  # both through the AND's multi-input list
         self.assertEqual(torch["inputs"], {"Burn"})  # Logic_Create of t1 is unwired (-1): not kept
         self.assertEqual(f["TBox"]["inputs"], {"Logic_Create"})
+        self.assertEqual([f[n]["undriven"] for n in ("CandleStick_TimeExtinguish", "TBox", "Tree")],
+                         [{}, {"Logic_Create": {"Scene"}}, {"": {"Scene"}}])
         self.assertEqual((f["Tree"]["placed"], f["Tree"]["nodes"], f["Tree"]["plugs"]), (1, 0, {}))
-        self.assertEqual(doc["flags"]["Room_Torches"], {"read": {"Scene"}, "set": {"Scene"}})
+        self.assertEqual(doc["flags"]["Room_Torches"], {"read": {"Scene"}, "set": {"Scene"},
+                                                        "from": {"plug:CandleStick_TimeExtinguish.Burning"}})
 
     def test_flag_use(self):
         self.assertEqual(sc.flag_use("TriggerGameDataSetBoolTrue"), "set")
         self.assertEqual(sc.flag_use("HoldGameDataGetBool"), "read")
 
 
+    def test_sources_and_readers(self):
+        scenes, gr = fake_room()
+        f = sc.scan_graphs(scenes, lambda logic: gr)["families"]
+        torch = f["CandleStick_TimeExtinguish"]
+        self.assertEqual(torch["from"], {"Burn": {"flag:Room_Torches"}})
+        # two torches ANDed: each is only half of what the flag needs
+        self.assertEqual(torch["plugs"]["Burning"]["to"], {"set:Room_Torches&"})
+        self.assertEqual(f["TBox"]["from"], {"Logic_Create": {"flag:Room_Torches"}})
+
+    def test_module_sensor_and_once(self):
+        """A module call's output is followed into the module, a module input out to its caller; a sensor of the
+        player's own Link is "link"; a gate with UpdateOnce marks the source as read at load."""
+        room = [node("ActorLogic", "lamp", bool_in=[("IsOn", 1, 0), ("BootUp", 3, 0), ("Open", 4, 0)]),
+                node("Mod.module", "m1", bool_in=[("In", 2, 0)], bool_out=["Result"]),
+                node("HoldGameDataGetBool", bool_out=["Bool"], sdef={"GameDataNameBool": "Flag_A"}),
+                node("HoldActorObserverBySensorHitInfo", bool_out=["IsHit"], sdef={"ActorName": "Player"}),
+                dict(node("OperateOR", bool_in=[("BoolMulti", 2, 0), ("UpdateOnce", -1, 0)], bool_out=["True"]),
+                     bdef={"UpdateOnce": 1})]
+        port = lambda name, **kw: dict(node("", **kw), imm={"Name": name})  # noqa: E731
+        module = [port("In", bool_out=["In"]), port("Result", bool_in=[("Result", 0, 0)])]
+        graphs = {"Logic/Room.ain": (room, None), "Logic/Mod.module.ain": (module, None)}
+        scenes = {"S": ([{"Gyaml": "Obj_Lamp_A_01", "Hash": 1}], [{"Logic": "Logic/Room.ain", "References": [
+            {"Path": "AiGroup", "Id": "lamp", "Reference": 1},
+            {"Path": "AiGroup/m1/x", "Logic": "Logic/Mod.module.ain", "InstanceName": "m1"}]}])}
+        f = sc.scan_graphs(scenes, graphs.get)["families"]["Lamp"]
+        self.assertEqual(f["from"], {"IsOn": {"flag:Flag_A"}, "BootUp": {"link"}, "Open": {"flag:Flag_A@once"}})
+
+
 class FakeCarriers:
+    events, lands, hashes = {"Shared_Event"}, {"Land_Cover_A_01"}, {sc.murmur3("Shared_Flag")}
     flags = {"Shared_Flag", "Boss_ShutIn"}
     not_shared = {"Boss_ShutIn"}
 
@@ -134,6 +166,80 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual(holes, ["family Block", "family Pillar", "family Torch", "flag Lone_Flag", "plug Pot.Wobble",
                                  "plug Torch.Burning"])
 
+    def follow(self, plugs=None, pack=("AIInfoRef",), flags=("Lone_Flag",), visit=None, undriven=None,
+               **sources):
+        """Verdict and detail of a family "Lamp" with these input sources and plug readers."""
+        row = {"names": ["Obj_Lamp_A_01"], "placed": 1, "nodes": 1, "scenes": ["S"], "inputs": sorted(sources),
+               "from": sources, "pack": list(pack), "undriven": undriven or {},
+               "plugs": {p: {"reads": 1, "scenes": ["S"], "to": to} for p, to in (plugs or {}).items()}}
+        doc = {"families": {"Lamp": row, "TBox": fake_doc()["families"]["TBox"]}, "visit": visit or {},
+               "exps": {"Good_Exp": ["Shared_Flag", f"#{sc.murmur3('Shared_Flag'):08x}"], "Step_Exp": ["enum"]},
+               "flags": {n: {"table": "Bool", "read": ["S"], "set": []} for n in flags}}
+        fams, plug_rows, _, _ = sc.classify(doc, FakeCarriers(), self.reasons)
+        return next(r[1:] for r in fams if r[0] == "Lamp"), {k: v for k, v, _ in plug_rows if k.startswith("Lamp.")}
+
+    def test_family_follows_shared_sources(self):
+        verdict = lambda *a, **kw: self.follow(*a, **kw)[0][0]  # noqa: E731
+        self.assertEqual(verdict(IsOn=["flag:Shared_Flag"]), "derived")
+        for shared in ("asker:Shared_Event.EventBool", "plug:TBox.OpenState", "exp:Good_Exp", "actor:Land_Cover_A_01.Dead",
+                       "actor:Enemy_DungeonBoss_X.IsBattle"):
+            self.assertEqual(verdict(IsOn=["flag:Shared_Flag", shared]), "derived", shared)
+        for own in ("link", "asker:Other_Event.EventBool", "asker:?.EventBool", "exp:Step_Exp", "node:HoldIsChildhoodOrAdulthood",
+                    "flag:Boss_ShutIn", "plug:Lamp.Moving", "actor:Enemy_Keese.Dead"):
+            self.assertEqual(verdict(IsOn=["flag:Shared_Flag", own]), "HOLE", own)
+        # an own Link's sensor may reset the object, not drive it; create and delete alone prove nothing with an AI
+        self.assertEqual(verdict(IsOn=["flag:Shared_Flag"], RespawnTrigger=["link"]), "derived")
+        self.assertEqual(verdict(Logic_Create=["flag:Shared_Flag"]), "HOLE")
+
+    def test_every_placement_is_driven(self):
+        """A placement without a driving input (no node, or only create and delete) is not vouched for by the others."""
+        def one(undriven, plugs=None, **kw):
+            doc_from = kw.pop("sources", {"IsOn": ["flag:Shared_Flag"]})
+            return self.follow(plugs, undriven=undriven, **kw, **doc_from)[0][0]
+        self.assertEqual(one({}), "derived")
+        self.assertEqual(one({"": ["DreamWorld"]}), "derived")  # one player's own battle
+        for undriven in ({"": ["S"]}, {"Logic_Delete": ["DreamWorld", "S"]}):
+            self.assertEqual(one(undriven), "HOLE", undriven)
+        broken = {"plugs": {"Dead": ["set:Shared_Flag"]}, "pack": ["LifeRef"],
+                  "sources": {"Logic_Delete": ["flag:Shared_Flag"]}}
+        self.assertEqual(one({"Logic_Delete": ["S"], "": ["DreamWorld"]}, **broken), "derived")
+        self.assertEqual(one({"Logic_Delete": ["S"], "": ["S"]}, **broken), "HOLE")
+
+    def test_unshared_flag_is_named(self):
+        for sources in ({"IsOn": ["flag:Lone_Flag"]}, {"IsOn": ["flag:Shared_Flag"], "Logic_Delete": ["flag:Lone_Flag"]}):
+            (verdict, detail), _ = self.follow(**sources)
+            self.assertEqual((verdict, detail), ("HOLE", "reads flags nobody shares: Lone_Flag"))
+
+    def test_visit_flag_is_as_good_as_its_setters(self):
+        one = lambda froms: self.follow(IsOn=["flag:Visit"], visit={"Visit": froms})[0][0]  # noqa: E731
+        self.assertEqual(one(["flag:Shared_Flag"]), "derived")
+        self.assertEqual(one(["link"]), "HOLE")
+        self.assertEqual(one(["flag:Visit"]), "HOLE")  # it cannot vouch for itself
+        self.assertEqual(one([]), "HOLE")
+
+    def test_plug_readers(self):
+        def one(*to):
+            (fam, _), plugs = self.follow({"P": list(to)}, IsOn=["flag:Shared_Flag"])
+            return plugs["Lamp.P"], fam
+        self.assertEqual(one("set:Shared_Flag"), ("derived", "derived"))
+        self.assertEqual(one("set:S_NaviHelp_01", "input:TBox.Open", "actor:Area.Logic_Create"), ("derived", "derived"))
+        # half of a gate, an unshared flag, an event nobody hears of, a reader nobody knows: the plug and its family stay
+        for to in ("set:Shared_Flag&", "set:Lone_Flag", "asker:Other_Event", "node:TriggerDungeonRoomStepForward.IsDrive",
+                   "input:Gone.Open", "actor:Enemy_Keese.Open"):
+            self.assertEqual(one(to), ("HOLE", "HOLE"), to)
+
+    def test_broken_object_deleted_by_its_own_flag(self):
+        dead = {"Dead": ["set:Shared_Flag"]}
+        self.assertEqual(self.follow(dead, pack=["LifeRef"], Logic_Delete=["flag:Shared_Flag"])[0][0], "derived")
+        self.assertEqual(self.follow(dead, pack=["LifeRef", "AIInfoRef"], Logic_Delete=["flag:Shared_Flag"])[0][0], "HOLE")
+        self.assertEqual(self.follow({"Dead": ["set:Lone_Flag"]}, pack=["LifeRef"], Logic_Delete=["flag:Lone_Flag"])[0][0],
+                         "HOLE")
+
+    def test_reason_endings(self):
+        self.assertEqual(sc.said("It opens from flags (derived per game).")[0], "derived")
+        self.assertEqual(sc.said("It never changes (scenery).")[0], "scenery")
+        self.assertEqual(sc.said("Each player's own.")[0], "per player")
+
     def test_gate_new_hole_and_stale_line(self):
         undecided = ["family Block", "family Pillar", "family Torch", "flag Lone_Flag", "plug Torch.Burning", "family Gone"]
         new, stale = sc.gate(fake_doc(), FakeCarriers(), self.reasons, undecided)
@@ -172,6 +278,8 @@ class HookRulesTest(unittest.TestCase):
             self.assertFalse(r.is_taken(own), own)  # IsOwnFollower: each game's own
         self.assertTrue(r.is_taken("Animal_Horse_Wagon"))
         self.assertTrue(r.is_driver("Obj_InsideTheDekuTree_ElevatorLift_A_01"))
+        self.assertTrue(r.is_bomb_flower("Obj_BombFlower_A_01"))
+        self.assertFalse(r.is_bomb_flower("Obj_BombFlower_Grass_For_Break_Obj_DeathMtTrail_BrokenRock"))
 
     def test_tables_read(self):
         c = sc.Carriers()
@@ -179,6 +287,8 @@ class HookRulesTest(unittest.TestCase):
         self.assertTrue(c.eye_plugs and c.riders and c.groups and c.event_plugs)
         self.assertIn("DodongoCavern_CandleStick", c.flags)
         self.assertIn("InsideTheDekuTree_BossArea_ShutIn", c.not_shared)
+        self.assertTrue({"InsideTheDekuTree_Gimmick_FallingLadder", "ForestTemple_Room11_RoomSpin"} <= c.events)
+        self.assertIn("Land_HrlField_HidingHoleCover_A_01", c.lands)
         self.assertEqual(c.of(["Obj_Fairy_HidingHole_FairyFountain"]), [])  # drops are not placed objects
         self.assertEqual([k for k, _ in c.of(["Obj_CandleStick_TimeExtinguish_A_01"])], ["switch share"])  # phase 1
         self.assertEqual([k for k, _ in c.of(["Obj_SpiritTemple_Mirror_A_01"])], ["switch share"])  # phase 2
@@ -198,6 +308,14 @@ class CommittedCensusTest(unittest.TestCase):
         self.assertEqual(new, [], "a placed object, a read plug or a saved flag has no carrier and no reason: give it "
                                   "a carrier in the hook or a reason in sync_census_reasons.txt")
         self.assertEqual(stale, [], "these are no longer holes: delete them from sync_census_undecided.txt")
+
+    def test_split_party_objects_are_not_called_derived(self):
+        """A ride, a cycle or a half of a gate that starts in one game only follows nothing by itself."""
+        fams, plugs, _, _ = sc.classify(self.doc, self.carriers, self.reasons)
+        v = {k: verdict for k, verdict, _ in fams + plugs}
+        for key in ("ShadowTemple_PaddleShip", "ForestTemple_FallingCeiling", "SpiritTemple_MoveClimbWall", "Gerudo_PalmFruit",
+                    "Gerudo_StoneStatue.IsOn_Xm", "CandleStick_TimeExtinguish.Burning", "FireTemple_MoveFloor.RequestMove"):
+            self.assertNotEqual(v[key], "derived", key)
 
     def test_every_reason_line_is_used(self):
         r = sc.Reasons()

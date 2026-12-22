@@ -927,6 +927,7 @@ TEST_CASE("story: the clock gate's two flags are on no shared list (docs/time.md
 TEST_CASE("story: saved overworld results no list named are shared, a player's own stay out (sync-holes sweep p3)") {
     // Each a saved Bool (ResetTypeValue 8) set by a room graph from what one player did.
     for (const char* n : {"DessertClossus_IsStormSongPlayed",          // the Colossus oasis (its water group's flag)
+                          "DesertColossus_IsStormSongPlayed_01",       // its fairies: a game with the flag above cannot set it
                           "LakeHylia_secretHole_appearTreasureBox",    // the hole's timed-torch chest
                           "GoronCity_CandleStickNearGoron_IsOn",       // the torch that stays lit
                           "HrlField_IsGetRupeeFromTree"}) {            // the tree's one rupee
@@ -939,8 +940,8 @@ TEST_CASE("story: saved overworld results no list named are shared, a player's o
     std::optional<host::SharedFlags> list;
     CoopStory::Merge(list, true);
     REQUIRE(list);
-    for (const char* n : {"DessertClossus_IsStormSongPlayed", "LakeHylia_secretHole_appearTreasureBox",
-                          "GoronCity_CandleStickNearGoron_IsOn", "HrlField_IsGetRupeeFromTree"}) {
+    for (const char* n : {"DessertClossus_IsStormSongPlayed", "DesertColossus_IsStormSongPlayed_01",
+                          "LakeHylia_secretHole_appearTreasureBox", "GoronCity_CandleStickNearGoron_IsOn", "HrlField_IsGetRupeeFromTree"}) {
         const auto key = host::FlagKey(host::flag_hash(n), 0);
         for (const bool from_a : {true, false}) {
             Game a;
@@ -967,7 +968,7 @@ TEST_CASE("story: saved overworld results no list named are shared, a player's o
     // The scarecrow (your own song), a fountain's fairies (not saved: ResetTypeValue 9) and a write-only flag.
     for (const char* n : {"SubEvent_GetScarecrow_ScarecrowMarker_Appear", "HidingHole_DisappearFairy",
                           "HidingHole_EnteredFairySpring", "Gimmick_RedIce_Melted",
-                          "DesertColossus_IsStormSongPlayed_01", "DesertColossus_IsStormSongPlayed_02"}) {
+                          "DesertColossus_IsStormSongPlayed_02"}) {
         CHECK_MESSAGE(CoopStory::Find(host::flag_hash(n)) == nullptr, n);
     }
     std::set<std::string> dungeon;

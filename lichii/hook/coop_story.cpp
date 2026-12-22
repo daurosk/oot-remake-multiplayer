@@ -67,8 +67,11 @@ namespace {
 //   Saved room results no list named (design-sync-holes-sweep phase 3, each
 //   checked ResetTypeValue 8 and read from its Logic module): the Desert
 //   Colossus oasis filled by the Song of Storms (DessertClossus_IsStormSongPlayed,
-//   Logic/DesertColossus_Common_89ff; the water group's flag, kGroupFlags), the
-//   Hyrule Field hole's chest that its four timed torches reveal
+//   Logic/DesertColossus_Common_89ff; the water group's flag, kGroupFlags) and its
+//   seven fairies (DesertColossus_IsStormSongPlayed_01, set later in the same event,
+//   makes them once the water has moved; without it a game that got the first flag
+//   could never have them: that flag deletes the song spot and sets _02, which ends
+//   the event before it sets _01), the Hyrule Field hole's chest that its four timed torches reveal
 //   (LakeHylia_secretHole_appearTreasureBox, HidingHole_Level_Hole_30: set when
 //   the chest event ends, read as the chest module's Clear),
 //   the Goron City torch that stays lit (GoronCity_CandleStickNearGoron_IsOn:
@@ -80,8 +83,8 @@ namespace {
 //   (ResetTypeValue 9, not saved: a fountain's fairies per visit), and
 //   Gimmick_RedIce_Melted (written by Gimmick_RedIce_Any_01 as the ice melts,
 //   read by no room graph, event flow or actor pack; the ice itself is a shared
-//   world breakable), and DesertColossus_IsStormSongPlayed_01 / _02 (_01 gates the
-//   Colossus song fairies: your own song; _02 each game sets from the shared flag).
+//   world breakable). DesertColossus_IsStormSongPlayed_02 is not listed: each game
+//   sets it from the shared flag.
 // talk: a talk Alex's play-test asked to be shared (2026-11-12): the Kokiri
 //   Shop keeper's first talk and her Deku Shield talk. Other talks stay each
 //   player's own.
@@ -94,6 +97,7 @@ constexpr std::array kFlags = std::to_array<Flag>({
     {0x079b10a1u, Kind::scene, "HavePlayedEvent.Dm_MelodyGet_Sun_01"},
     {0x0895a9ffu, Kind::world, "Market_Adult_GetLightPrelude"},
     {0x0b450ae4u, Kind::scene, "HavePlayedEvent.Dm_Goron_0010"},
+    {0x0b6b12d4u, Kind::world, "DesertColossus_IsStormSongPlayed_01"},  // sync-holes sweep p3: the oasis's fairies
     {0x0bc9161fu, Kind::scene, "HavePlayedEvent.Dm_Kokiri_0080"},
     {0x0bf7ce9du, Kind::world, "KakarikoVillage_LeaveKakariko_Npc_Hylia_Talon_Adult"},
     {0x0db0556fu, Kind::world, "GerudoFortress_Saved_Npc_Hylia_013_Adult"},  // player report 99
@@ -103,9 +107,9 @@ constexpr std::array kFlags = std::to_array<Flag>({
     {0x1330a253u, Kind::scene, "HavePlayedEvent.Dm_FairyFountain_Courage"},
     {0x13e870d1u, Kind::scene, "HavePlayedEvent.GoTo_DeathMountainCrater"},
     {0x13f3c149u, Kind::scene, "HavePlayedEvent.Dm_HrlField_0073"},
+    {0x14024ac2u, Kind::world, "DessertClossus_IsStormSongPlayed"},  // sync-holes sweep p3: the Colossus oasis (kGroupFlags)
     // Issue 193: the Threads of Time tab is masked until this is set, and only
     // the owl's Goto_HyruleCastle event (Dm_HrlField_0010, shared) sets it.
-    {0x14024ac2u, Kind::world, "DessertClossus_IsStormSongPlayed"},  // sync-holes sweep p3: the Colossus oasis (kGroupFlags)
     {0x1450c74fu, Kind::scene, "UI_IsFinishChallengeMenuOpenEvent"},
     {0x14b2d7bcu, Kind::scene, "HavePlayedEvent.Dm_MelodyGet_Sun_10"},
     {0x14d6db1eu, Kind::scene, "HavePlayedEvent.Dm_LostWood_0000"},

@@ -192,6 +192,7 @@ bool Run::Tick(std::uint64_t now, const Party& party) {
         if (party.in_arena >= 1 && (party.in_arena >= party.players || InState(now) >= kGatherMaxMs)) {
             info_.party_size = static_cast<std::uint8_t>(std::clamp(party.in_arena, 1, 255));
             info_.xp_need = CoopRogueLevel::NeedFor(1, info_.party_size);   // (level 1's need, design-rogue-levelup 4.0)
+            level_party_ = info_.party_size;
             Enter(RunState::countdown, now);
             return true;
         }
@@ -231,16 +232,33 @@ bool Run::AddKill(std::uint32_t xp) {
     return true;
 }
 
-int Run::AddXp(std::uint32_t points, int party_now) {
+bool Run::SetParty(int in_arena) {
+    if (!owner_ || info_.state != RunState::waves) return false;
+    const auto n = static_cast<std::uint8_t>(std::clamp(in_arena, 1, 255));
+    if (n == info_.party_size) return false;
+    info_.party_size = n;
+    return true;
+}
+
+int Run::LevelParty() const {
+    if (level_party_ > 0) return level_party_;
+    // (a mirror taken over: the count whose need is the run's xp_need; none matches: the arena's count now)
+    const int level = std::max<int>(info_.party_level, 1);
+    for (int p = 1; p <= CoopRogueLevel::kMaxParty; ++p)
+        if (CoopRogueLevel::NeedFor(level, p) == info_.xp_need) return p;
+    return std::max<int>(info_.party_size, 1);
+}
+
+int Run::AddXp(std::uint32_t points) {
     if (!owner_ || info_.state != RunState::waves || points == 0) return 0;
     CoopRogueLevel::Progress p;
     p.level = std::max<int>(info_.party_level, 1);
     p.xp_into = info_.xp;
-    p.party = std::max<int>(info_.party_size, 1);
-    const int gained = CoopRogueLevel::AddXp(p, points, party_now);
+    p.party = LevelParty();
+    const int gained = CoopRogueLevel::AddXp(p, points, std::max<int>(info_.party_size, 1));
     info_.party_level = static_cast<std::uint16_t>(std::min(p.level, 0xffff));
     info_.xp = p.xp_into;
-    info_.party_size = static_cast<std::uint8_t>(std::clamp(p.party, 1, 255));
+    level_party_ = p.party;
     info_.xp_need = CoopRogueLevel::NeedFor(p.level, p.party);
     if (gained > 0) dirty_ = true;
     return gained;
@@ -282,6 +300,7 @@ void Run::Cancel() {
     info_ = RunInfo{};
     owner_ = true;
     left_ms_ = 0;
+    level_party_ = 0;
     dirty_ = dirty_ || was_on;   // (the cleared value goes out once)
 }
 
@@ -295,6 +314,7 @@ void Run::Mirror(const RunInfo& in, std::uint64_t now, std::uint64_t wall) {
     }
     info_ = in;
     owner_ = false;
+    level_party_ = 0;   // (the owner's; LevelParty finds it again after a TakeOver)
     left_ms_ = in.state_left_ms;
     state_at_ = now;
     clock_at_ = now;

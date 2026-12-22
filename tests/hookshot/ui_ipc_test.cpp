@@ -797,6 +797,45 @@ TEST_CASE("squadala ui: the module's close asks the host's close with exit code 
 
 // design-menu-ux G6: the v4 window's `page` carries each row's tint, the page's `end` and the players' colours; a page
 // with no extra is the page it always was (no new field), so a v3 export and the old goldens are unchanged.
+// owner-rando-settings-string-too-long-0152: the typing row's text field gets the whole text (PageExtra::field), not
+// the row's drawn value ("..." + its end + "_"); a module with no field gives the value less its "_" cursor.
+TEST_CASE("ui ipc codec: a typing page carries its field's whole text") {
+    HosCoopMenuRow rows[2]{};
+    rows[0].name = "Seed";
+    rows[0].value = "";
+    rows[0].kind = HOS_COOP_MENU_ACTION;
+    rows[1].name = "Settings string";
+    rows[1].value = "...QQQQ_";
+    rows[1].kind = HOS_COOP_MENU_ACTION;
+    HosCoopMenuPage p{};
+    p.size = sizeof p;
+    p.rows = rows;
+    p.rows_n = 2;
+    p.selected = 1;
+    CHECK(PageJson(4, 1, p).find("\"field\"") == std::string::npos);   // (not typing: no field)
+    p.typing = 1;
+    PageExtra x;
+    const std::string whole = "OOTRR1-" + std::string(700, 'Q');
+    x.field = whole;
+    auto v = CoopModJson::Parse(PageJson(4, 1, p, &x));
+    REQUIRE(v);
+    CHECK(v->Text("field") == whole);
+    CHECK(v->Get("rows")->array[1].Text("value") == std::string("...QQQQ_"));   // (the drawn value as it was)
+    // Over the window's own limit (Longshot refuses a longer value): "", the row's value is the hint.
+    x.field = std::string(CoopUiIpc::kFieldMax, 'Q');
+    CHECK(CoopModJson::Parse(PageJson(4, 1, p, &x))->Text("field") == *x.field);
+    x.field = std::string(CoopUiIpc::kFieldMax + 1, 'Q');
+    CHECK(CoopModJson::Parse(PageJson(4, 1, p, &x))->Text("field") == std::string());
+    x.field.reset();
+    v = CoopModJson::Parse(PageJson(4, 1, p, &x));
+    REQUIRE(v);
+    CHECK(v->Text("field") == std::string("...QQQQ"));
+    rows[1].value = "dauro_";
+    v = CoopModJson::Parse(PageJson(4, 1, p));
+    REQUIRE(v);
+    CHECK(v->Text("field") == std::string("dauro"));
+}
+
 TEST_CASE("squadala ui G6: rows carry tint, the page end and tint_rgb, no extra: no new field") {
     HosCoopMenuRow rows[3]{};
     rows[0].name = "Saria";

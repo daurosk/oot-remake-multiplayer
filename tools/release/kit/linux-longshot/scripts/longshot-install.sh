@@ -784,6 +784,10 @@ if "green" in (m.get("tunics") or {}):
 gone = [f for f in want if f and not os.path.isfile(os.path.join(d, f))]
 if gone:
     print(gone[0])
+# (design-trial-hud-icons-0152 phase 2: every pack the tool makes now says "hud_icons", 0 when it made none; a manifest
+# without the key is from an older tool, so the Trial HUD shows names only. The key only, never its files: no loop)
+elif "hud_icons" not in m:
+    print("the Trial HUD icons (coop_puppet.json \"hud_icons\")")
 ' "$2" 2>/dev/null </dev/null || true
 }
 # design-pack-parts-0144 phase 4: squadala_pack_held NOTE: 0 while a make started beside the game at an earlier start runs

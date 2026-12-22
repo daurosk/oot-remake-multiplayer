@@ -174,14 +174,12 @@ unsigned DamagePct(unsigned wave) {
     return std::min(100 + kWaveRules.damage_step_pct * (w - 1), kWaveRules.damage_most_pct);
 }
 
-unsigned XpOf(const KindRow& kind, bool elite) {
-    if (kind.tier == Tier::boss) {
-        return kind.cost * kBossRules.xp;
-    }
-    if (kind.tier == Tier::champion) {
-        return kind.cost * kWaveRules.champion_xp;
-    }
-    return kind.cost * (elite ? kWaveRules.elite_xp : 1u);
+unsigned XpOf(const KindRow& kind, bool elite, unsigned wave) {
+    const unsigned tier = kind.tier == Tier::boss ? kBossRules.xp
+                                                  : kWaveRules.tier_xp[static_cast<std::size_t>(kind.tier)];
+    const unsigned times = (elite ? kWaveRules.elite_xp : 1u) * tier;
+    const unsigned pct = kind.cost * times * LifePct(wave);
+    return std::max(1u, (pct + 50) / 100);
 }
 
 }  // namespace CoopRogueWaves

@@ -68,6 +68,11 @@ std::optional<std::uint64_t> Invoke(CoopPuppet::Guest& guest, const CoopPuppet::
 // fix-crash-own-call-note-0144: the order of the caller whose call is being made (the one the last Next asked; 0: the
 // puppet director). The calc thread, between Next and the next Next (inside RunFrame's invoke).
 int CurrentOrder();
+// design-element-fx-0152 P2: where a call's result returned in memory (the callee's x8) lands this frame: 128 bytes, read
+// right after the call. A runtime that knows the place says it before its RunFrame; 0: this one does not (the
+// emulator's cave). The calc thread.
+void SetResultPlace(std::uint64_t at);
+std::uint64_t ResultPlace();
 // Tests only: the callers added so far are dropped, and who is asked first is
 // `first` (the puppet director by default; a test sets a stand-in).
 void ResetForTest(Caller first = {});

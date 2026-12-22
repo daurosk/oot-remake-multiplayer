@@ -136,7 +136,9 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                                             std::uint64_t main_base, std::uint64_t now_ms) {
     std::lock_guard lock(mutex_);
     if (main_base != main_base_) {
-        actors_.clear();  // a new game: its memory is not the old one's
+        if (main_base_ != 0) {
+            actors_.clear();  // a new game: its memory is not the old one's (the first game's looks stay)
+        }
         block_ = 0;
         allocating_ = false;
         main_base_ = main_base;

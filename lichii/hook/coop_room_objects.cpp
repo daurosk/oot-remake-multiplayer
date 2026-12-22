@@ -11,7 +11,7 @@ namespace {
 // design-looping-movers-phase-0143 phase 2).
 // clang-format off
 constexpr Placement kPlacements[] = {
-{"BottomOfTheWell", "GroundControlActor_ResidentMoveTo", {-36.7f, 124.0f, -35.5f}, ""},
+    {"BottomOfTheWell", "GroundControlActor_ResidentMoveTo", {-36.7f, 124.0f, -35.5f}, ""},
     {"BottomOfTheWell", "GroundControlActor_ResidentMoveTo", {13.6f, 129.1f, -69.6f}, ""},
     {"BottomOfTheWell", "GroundControlActor_ResidentMoveTo", {13.6f, 133.3f, 7.1f}, ""},
     {"BottomOfTheWell", "GroundControlActor_ResidentMoveTo", {13.6f, 137.4f, -42.4f}, ""},

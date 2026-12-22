@@ -19,7 +19,6 @@ family DodongoCave_StoneTablet
 family DreamWorldTimerManager
 family Dream_Battle_StoneMonument
 family FallingIcicle
-family Fan
 family Fire
 family FireTemple_Fire
 family FireTemple_FireWallTrap
@@ -101,7 +100,6 @@ family ShadowTemple_CandleStick
 family ShadowTemple_DrumField
 family ShadowTemple_FallingCeiling
 family ShadowTemple_GimmickFloor
-family ShadowTemple_Guillotine
 family ShadowTemple_PaddleShip
 family SongOfTimeBlock
 family SpiritTemple_FallNet
@@ -863,7 +861,6 @@ plug InsideTheDekuTree_ElevatorLift.OnWait2nd
 plug IronKnuckle_Chair.Dead
 plug IronKnuckle_Pillar.Dead
 plug ShadowTemple_GimmickFloor.OffState
-plug ShadowTemple_Guillotine.isFalling
 plug ShadowTemple_MoveFloor.IsCrushPlayer
 plug ShadowTemple_PaddleShip.IsStop
 plug SpiritTemple_GoddessStatueFace.isLightMax

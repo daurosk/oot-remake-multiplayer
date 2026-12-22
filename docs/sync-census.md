@@ -10,8 +10,8 @@ reads or sets, with what carries it to the other games or why it stays each play
 That list may only shrink: test_sync_census.py fails on a new hole and on a line that is no longer one.
 The phases of design-sync-holes-sweep-0152 close most of them; each fix deletes its lines.
 
-- Families: 566 (220 carried, 108 per player, 84 scenery, 28 derived, 126 undecided)
-- Plugs read by room graphs: 382 (250 carried, 79 per player, 53 undecided)
+- Families: 566 (222 carried, 108 per player, 84 scenery, 28 derived, 124 undecided)
+- Plugs read by room graphs: 382 (251 carried, 79 per player, 52 undecided)
 - Saved flags read or set by room graphs: 1621 (858 named by a shared list, 68 per player, 695 undecided)
 
 Carriers: world = CoopWorld (coop_world.cpp IsWorldObject), take = the objects sync's taken rule
@@ -22,7 +22,8 @@ A carrier delivers only its own plugs: world and take the life (Dead, Logic_Aliv
 moved object's place and turn, a switch its state; a table that names the actor delivers all of them.
 Also: switch flags = eye_switches.py's switch name rules (their saved flags, coop_dungeon.cpp kFlags),
 event result = the object.plug a coop_event_result.cpp trigger line names, story item = coop_story.cpp's
-Item_ of the same name, bean spots = coop_bean_spots.h, song of time signs = kSongOfTimeFlags.
+Item_ of the same name, pause counter = kPlacements' free hazards (coop_counters.cpp AlignPause),
+bean spots = coop_bean_spots.h, song of time signs = kSongOfTimeFlags.
 **derived** = made and removed by its room's logic only (no plug of it read, no input but create, delete,
 reset, no life and no AI of its own): each game computes it from the flags and plugs that feed it,
 which are census lines themselves.
@@ -153,7 +154,7 @@ which are census lines themselves.
 | `Fairy_HidingHole_FairyFountain` | 56 | 56 | HyruleField, InsideGanonCastle, SacredForestMeadow, ZoraRiver | per player | A fairy heals the player who catches it; a fountain refills each time you enter. |
 | `FallingIcicle` | 43 | 43 | IceCavern, InsideGanonCastle | undecided |  |
 | `FallingRockManager` | 16 | 16 | DeathMountainTrail, DreamWorld, FireTemple | per player | They fall under the player who walks there. A path never closes for a player who has not used it. |
-| `Fan` | 10 | 0 | InsideGanonCastle, ShadowTemple | undecided |  |
+| `Fan` | 10 | 0 | InsideGanonCastle, ShadowTemple | carried | pause counter |
 | `Fire` | 7 | 7 | FireTemple, InsideGanonCastle | undecided |  |
 | `FireTemple_CandleStick` | 103 | 0 | DeathMountainCrater, DreamWorld, FireTemple | scenery | no logic node, no life, no AI in its pack |
 | `FireTemple_CrackFloor` | 1 | 1 | FireTemple | carried | world, take, keys |
@@ -439,7 +440,7 @@ which are census lines themselves.
 | `ShadowTemple_FallingFloor` | 2 | 2 | ShadowTemple | carried | world, keys |
 | `ShadowTemple_GimmickFloor` | 1 | 1 | ShadowTemple | undecided |  |
 | `ShadowTemple_GlassTruth` | 33 | 0 | ShadowTemple | scenery | no logic node, no life, no AI in its pack |
-| `ShadowTemple_Guillotine` | 5 | 1 | ShadowTemple | undecided |  |
+| `ShadowTemple_Guillotine` | 5 | 1 | ShadowTemple | carried | pause counter |
 | `ShadowTemple_HookShotDecoration` | 14 | 0 | ShadowTemple | scenery | no logic node, no life, no AI in its pack |
 | `ShadowTemple_InteractiveSpiderWebParts` | 1 | 0 | ShadowTemple | carried | take, keys |
 | `ShadowTemple_MoveFloor` | 8 | 2 | DreamWorld, ShadowTemple | carried | platforms |
@@ -859,7 +860,7 @@ which are census lines themselves.
 | `ShadowTemple_Door.IsPushPlusZ` | 10 | carried | doors |
 | `ShadowTemple_Door.OpenKey` | 18 | carried | doors |
 | `ShadowTemple_GimmickFloor.OffState` | 1 | undecided |  |
-| `ShadowTemple_Guillotine.isFalling` | 1 | undecided |  |
+| `ShadowTemple_Guillotine.isFalling` | 1 | carried | pause counter |
 | `ShadowTemple_MoveFloor.IsCrushPlayer` | 2 | undecided |  |
 | `ShadowTemple_PaddleShip.IsStop` | 3 | undecided |  |
 | `ShadowTemple_SkullPot.Dead` | 9 | carried | world, take, event result, keys |

@@ -85,6 +85,8 @@ class LentKeyStore final : public FlagStore {
   bool is_count(FlagKey key) override { return inner_.is_count(key); }
   bool is_max(FlagKey key) override { return inner_.is_max(key); }
   bool holds(FlagKey key) override { return inner_.holds(key); }
+  bool holds_exact(const protocol::FlagEntry& entry) override { return inner_.holds_exact(entry); }
+  const char* refusal() override { return inner_.refusal(); }
   bool busy(FlagKey key) override { return inner_.busy(key); }
   Known known(FlagKey key) override { return inner_.known(key); }  // row 1180
   bool is_one_way(FlagKey key) override { return inner_.is_one_way(key); }

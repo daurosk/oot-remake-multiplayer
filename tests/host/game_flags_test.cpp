@@ -339,6 +339,20 @@ TEST_CASE("game flag store: kinds for FlagWatcher") {
   CHECK(store.read({0x22, 0})->value == 0xffffffffu);
 }
 
+TEST_CASE("game flag store: a refused write says why (row 2207)") {
+  auto w = game();
+  GameFlagStore store(w);
+  const auto why = [&](const protocol::FlagEntry& e) {
+    CHECK_FALSE(store.write(e));
+    return std::string(store.refusal());
+  };
+  CHECK(why({{0x25u, 0}, protocol::FlagKind::boolean, 1}).find("not in the game's table") != std::string::npos);
+  CHECK(why({{0x18u, 1}, protocol::FlagKind::boolean, 1}).find("array element") != std::string::npos);
+  CHECK(why({{0x18u, 0}, protocol::FlagKind::boolean, 2}).find("kind or value") != std::string::npos);
+  CHECK(store.write({{0x18u, 0}, protocol::FlagKind::boolean, 1}));
+  CHECK(std::string(store.refusal()).empty());  // the last write's only
+}
+
 TEST_CASE("game flag store: 64-bit keys for FlagWatcher") {
   auto w = game();
   GameFlagStore store(w);

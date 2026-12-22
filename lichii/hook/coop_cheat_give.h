@@ -58,6 +58,13 @@ public:
     std::optional<coop::protocol::FlagEntry> read(coop::host::FlagKey key) override { return flags_.read(key); }
     bool write(const coop::protocol::FlagEntry& entry) override;
     bool is_count(coop::host::FlagKey key) override { return flags_.is_count(key); }
+    bool is_max(coop::host::FlagKey key) override { return flags_.is_max(key); }
+    bool is_one_way(coop::host::FlagKey key) override { return flags_.is_one_way(key); }
+    bool holds(coop::host::FlagKey key) override { return flags_.holds(key); }
+    bool holds_exact(const coop::protocol::FlagEntry& entry) override { return flags_.holds_exact(entry); }
+    bool busy(coop::host::FlagKey key) override { return flags_.busy(key); }
+    Known known(coop::host::FlagKey key) override { return flags_.known(key); }
+    const char* refusal() override { return flags_.refusal(); }
 
 private:
     coop::host::FlagStore& flags_;

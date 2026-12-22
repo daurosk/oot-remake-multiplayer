@@ -152,6 +152,10 @@ public:
     }
     bool is_one_way(coop::host::FlagKey key) override { return inner_.is_one_way(key); }
     bool holds(coop::host::FlagKey key) override { return inner_.holds(key); }
+    bool holds_exact(const coop::protocol::FlagEntry& entry) override { return inner_.holds_exact(entry); }
+    // Row 1180: without it every key was known here, so one the game's table has not was tried each frame for ever.
+    Known known(coop::host::FlagKey key) override { return inner_.known(key); }
+    const char* refusal() override { return inner_.refusal(); }
     bool busy(coop::host::FlagKey key) override { return inner_.busy(key); }
     bool write_exact(const coop::protocol::FlagEntry& entry) override { return inner_.write_exact(entry); }
     bool write_load_back(const coop::protocol::FlagEntry& entry) override { return inner_.write_load_back(entry); }

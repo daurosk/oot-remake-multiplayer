@@ -55,6 +55,8 @@ public:
     bool is_count(coop::host::FlagKey key) override { return inner_.is_count(key); }
     bool is_max(coop::host::FlagKey key) override { return inner_.is_max(key); }
     bool holds(coop::host::FlagKey key) override { return inner_.holds(key); }
+    bool holds_exact(const coop::protocol::FlagEntry& entry) override { return inner_.holds_exact(entry); }
+    const char* refusal() override { return inner_.refusal(); }
     bool busy(coop::host::FlagKey key) override { return inner_.busy(key); }
     Known known(coop::host::FlagKey key) override { return inner_.known(key); }
     bool is_one_way(coop::host::FlagKey key) override { return inner_.is_one_way(key); }

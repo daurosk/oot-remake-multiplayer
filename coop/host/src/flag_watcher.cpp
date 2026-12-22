@@ -294,7 +294,7 @@ void FlagWatcher::reward_give_again(FlagStore& store, RewardGuard& guard) {
     bool ok = true;
     for (const FlagEntry& e : p.got) ok = store.write_exact(e) && ok;
     if (!ok) {
-      for (const FlagEntry& e : p.got) note_write_failure(store, key_of(e), "reward given again");
+      for (const FlagEntry& e : p.got) note_write_failure(store, key_of(e), "reward given again", store.holds_exact(e));
       continue;
     }
     // Ours again: the next diff reads it as our own gain of a unit already counted (got), so it is sent.
@@ -444,7 +444,7 @@ bool FlagWatcher::reward_put_back(FlagStore& store, FlagKey key, const FlagEntry
   FlagEntry back = before;
   back.key = key;
   if (!store.write_exact(back)) {  // exact: OR and max would keep ours
-    note_write_failure(store, key, "reward put back");
+    note_write_failure(store, key, "reward put back", store.holds_exact(back));
     return false;  // sent as any gain: the share keeps it, as before row 272
   }
   ++stats_.applied;
@@ -1194,8 +1194,8 @@ void FlagWatcher::apply_reset(FlagStore& store, const std::vector<FlagEntry>& fl
 void FlagWatcher::note_write_failure(FlagStore& store, const FlagKey& key, const char* site, bool hold_applies) {
   // Waiting on purpose, not a failure (FlagStats::held_retries): the store holds the key (HoldFlagStore), or the
   // game's queue has no room for it now (busy, issue 175); the same pair answer_set() keeps for later. A hold
-  // applies only where it refuses the write: write_exact() lets a held key's 0 through (hold_applies false), so a
-  // refused 0 there is the game's own refusal and stays a write failure.
+  // applies only where it refuses the write: write_exact() lets a held key's 0 through (hold_applies false,
+  // FlagStore::holds_exact), so a refused 0 there is the game's own refusal and stays a write failure.
   // Row 1180: the game's table is not in now (a boot, a load): the write waits for it, as for busy().
   if (store.busy(key) || (hold_applies && store.holds(key)) || store.known(key) == FlagStore::Known::not_yet) {
     ++stats_.held_retries;
@@ -1208,11 +1208,12 @@ void FlagWatcher::note_write_failure(FlagStore& store, const FlagKey& key, const
     it = write_failure_keys_.emplace(key, 0).first;
   }
   // Row 140: a key failing kFailureSayAt times is said once (key, site), for the log.
-  if (++it->second == kFailureSayAt) keeps_failing_.push_back({key, site, it->second});
+  if (++it->second == kFailureSayAt) keeps_failing_.push_back({key, site, it->second, store.refusal()});
   if (it->second > stats_.top_write_failure_count || stats_.top_write_failure == key) {
     stats_.top_write_failure = key;
     stats_.top_write_failure_count = it->second;
     stats_.top_write_failure_site = site;
+    stats_.top_write_failure_why = store.refusal();
   }
 }
 
@@ -1258,10 +1259,11 @@ bool FlagWatcher::write_exact(FlagStore& store, const FlagEntry& entry) {
       if (!written_for_others_.empty() && written_for_others_.back() == key) written_for_others_.pop_back();
       return false;
     }
-    note_write_failure(store, key, "write_exact", entry.value != 0);
+    const bool held = store.holds_exact(entry);
+    note_write_failure(store, key, "write_exact", held);
     unwritten_[key] = entry;
     unwritten_exact_.insert(key);
-    if (store.busy(key) || (entry.value != 0 && store.holds(key))) note_waiting(store, entry);
+    if (store.busy(key) || held) note_waiting(store, entry);
     if (!written_for_others_.empty() && written_for_others_.back() == key) {
       written_for_others_.pop_back();
     }
@@ -2135,7 +2137,7 @@ void FlagWatcher::diff(FlagStore& store, Table& changes) {
       }
       // Not put back now: still never sent. The value before stays the one
       // seen, so the next frame sees the rise again and tries again.
-      note_write_failure(store, key, "diff rise");
+      note_write_failure(store, key, "diff rise", store.holds_exact(back));
       it->second = before;
       continue;
     }
@@ -2268,7 +2270,7 @@ bool FlagWatcher::hold_reset(FlagStore& store, FlagKey key, const FlagEntry& bef
     seen = back;
     return true;
   }
-  note_write_failure(store, key, "reset hold");
+  note_write_failure(store, key, "reset hold", store.holds_exact(back));
   ++h->second.tries;
   seen = now;
   return true;

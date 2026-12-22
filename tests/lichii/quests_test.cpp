@@ -1162,3 +1162,24 @@ TEST_CASE("quests: row 1949: every step that arms the game's no-escape box is th
     CHECK(CoopQuests::OutOfFight(kForest, host::flag_hash("DefeatBoss")) == host::flag_hash("GoToBossRoom"));
     CHECK(CoopQuests::OutOfFight(0x12345678u, 0x9u) == 0x9u);  // not a shared quest: as it is
 }
+
+TEST_CASE("quests: the store passes on what the ones under it know and refuse (rows 1180, 2207)") {
+    class Under final : public host::FlagStore {
+    public:
+        std::optional<proto::FlagEntry> read(host::FlagKey) override { return std::nullopt; }
+        bool write(const proto::FlagEntry&) override { return false; }
+        bool holds_exact(const proto::FlagEntry&) override { return true; }
+        Known known(host::FlagKey) override { return Known::no; }
+        const char* refusal() override { return "under"; }
+    } under;
+    CoopQuests::Store store(
+        under, [](std::uint32_t) { return std::optional<std::uint32_t>{}; },
+        [](std::uint32_t, std::uint32_t) { return false; });
+    const proto::FlagEntry other{host::FlagKey(0x12345678u, 0), proto::FlagKind::boolean, 1};
+    CHECK(store.known(other.key) == host::FlagStore::Known::no);
+    CHECK(store.holds_exact(other));
+    CHECK_FALSE(store.write(other));
+    CHECK(std::string(store.refusal()) == "under");
+    CHECK_FALSE(store.write({host::FlagKey(CoopQuests::Quests().front().hash, 0), proto::FlagKind::int32, 1}));
+    CHECK(std::string(store.refusal()).starts_with("CoopQuests::Store"));
+}

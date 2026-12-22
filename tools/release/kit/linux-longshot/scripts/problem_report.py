@@ -97,6 +97,15 @@ PROBLEM_ROUTINE = re.compile(
     r"coop: objects: \S+: its own play .* was refused in the frame it became ours: played now|"
     r"coop: world: \S+ \S+ moved here with no Link of ours at it: not a push of ours, not sent \(the pusher.s game owns it\)|"
     r"coop: awake: held \S+ of player \d+: its game's far-skip is refused \(requests |"
+    # filter-43 (0152): routine lines of kit v0.15.1 rows 2014-2130 (red setup checks, watched copy writes, guess notes, lines not sent while the link is down, unsteered boss)
+    r"coop: hv preflight: .+ fail\s*$|"
+    r"coop: copy ctx: .*\(seen, not refused\)\s*$|"
+    r"coop: puppet: P\d+ \S+: carried: its player's AS variables \(row 307\) are not written while carried|"
+    r"coop: boss aim guess: |coop: objects: look guess: |coop: enemy form: form root guess: |"
+    r"coop: navi: our Npc_Navi (?:is not on the actor list|is not out), sending NAVI_SAMPLE \(not sent\)\s*$|coop: drops: asked for the drops of .+ \(not sent\)\s*$|coop: objects: rolled \S+ shared as made \d+ \(not sent\)\s*$|"
+    r"coop: ocarina heard: .*: note, not sent \(our command is not playing the Ocarina\)\s*$|"
+    r"coop: objects: boss copy anim .*\bgave up 0, own asks refused 0\b|"
+    r"coop: boss aim: \S+ not steered \(N4 failed: .*\): one owner, it goes at the owner's Link\s*$|"
     # fix-linux-child-env-steam-0152 (row 2098): the loader's notice of Steam's 32-bit overlay in a helper's LD_PRELOAD (a
     # v0.15.0 module said it as the merge's "ERROR: ld.so: ..."; later ones as "ld.so note (not an error): ...")
     r"coop: merge: (?:ERROR: ld\.so|ld\.so note \(not an error\)): object .* from LD_PRELOAD cannot be preloaded .*: ignored\.?\s*$", re.I)
@@ -139,7 +148,7 @@ PROBLEM_CENSUS_CUT = 1000
 # WAY lines (design-room-direct-way-0144 E): how each room guest reached the host (the host's "direct way: guest let
 # through" / "direct way: no, <why>", the guest's "direct way: result" / "direct way: silent"). Never a problem and not
 # counted; in a report sent for other lines they are their own section, "Ways to the host". (as problem-report.ps1)
-PROBLEM_WAY = re.compile(r"coop: (?:host: direct way: (?:guest let through|no, )|join: direct way: (?:result |silent ))")
+PROBLEM_WAY = re.compile(r"coop: (?:host: direct way: (?:guest let through|no, )|join: direct way: (?:result |silent )|net: ways: )")
 # A start merge that failed or timed out: the report keeps the last PROBLEM_MERGE_KEPT lines of the tool's own output
 # before it (context: in the text, not counted).
 PROBLEM_MERGE_END = re.compile(r"coop: merge: (?:ended with \d+ after|did not end in \d+ ms|could not be started)")

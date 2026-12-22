@@ -49,7 +49,16 @@ $script:ProblemRoutine = 'coop: mods: .+ \([^()\s]+ [^()]*\): (?:on|off)(?:, gam
     'coop: copy ctx: feel: .* asked .* \(refused: skipped with its own nothing answer\)\s*$|' +
     'coop: objects: \S+: its own play .* was refused in the frame it became ours: played now|' +
     'coop: world: \S+ \S+ moved here with no Link of ours at it: not a push of ours, not sent \(the pusher.s game owns it\)|' +
-    'coop: awake: held \S+ of player \d+: its game''s far-skip is refused \(requests '
+    'coop: awake: held \S+ of player \d+: its game''s far-skip is refused \(requests |' +
+    # filter-43 (0152): routine lines of kit v0.15.1 rows 2014-2130 (red setup checks, watched copy writes, guess notes, lines not sent while the link is down, unsteered boss)
+    'coop: hv preflight: .+ fail\s*$|' +
+    'coop: copy ctx: .*\(seen, not refused\)\s*$|' +
+    'coop: puppet: P\d+ \S+: carried: its player''s AS variables \(row 307\) are not written while carried|' +
+    'coop: boss aim guess: |coop: objects: look guess: |coop: enemy form: form root guess: |' +
+    'coop: navi: our Npc_Navi (?:is not on the actor list|is not out), sending NAVI_SAMPLE \(not sent\)\s*$|coop: drops: asked for the drops of .+ \(not sent\)\s*$|coop: objects: rolled \S+ shared as made \d+ \(not sent\)\s*$|' +
+    'coop: ocarina heard: .*: note, not sent \(our command is not playing the Ocarina\)\s*$|' +
+    'coop: objects: boss copy anim .*\bgave up 0, own asks refused 0\b|' +
+    'coop: boss aim: \S+ not steered \(N4 failed: .*\): one owner, it goes at the owner''s Link\s*$'
 # CONTEXT lines (filter-13): a notice the player already reads in the game; never a report by itself, not counted, kept in
 # the text of a report sent for other lines. PAIR lines: a problem only when the same report has $ProblemPairNeeds (the
 # create's abandon line); alone they are routine. (as problem_report.py)
@@ -87,7 +96,7 @@ $script:ProblemCensusCut = 1000
 # WAY lines (design-room-direct-way-0144 E): how each room guest reached the host (the host's "direct way: guest let
 # through" / "direct way: no, <why>", the guest's "direct way: result" / "direct way: silent"). Never a problem and not
 # counted; in a report sent for other lines they are their own section, "Ways to the host". (as problem_report.py)
-$script:ProblemWayRx = New-Object regex 'coop: (?:host: direct way: (?:guest let through|no, )|join: direct way: (?:result |silent ))', 'Compiled'
+$script:ProblemWayRx = New-Object regex 'coop: (?:host: direct way: (?:guest let through|no, )|join: direct way: (?:result |silent )|net: ways: )', 'Compiled'
 # A start merge that failed or timed out: the report keeps the last $ProblemMergeKept lines of the tool's own output
 # before it (context: in the text, not counted)
 $script:ProblemMergeEnd = 'coop: merge: (?:ended with \d+ after|did not end in \d+ ms|could not be started)'
@@ -352,7 +361,7 @@ function Read-ProblemRun([string]$Path, [hashtable]$Mask, [string]$UserName = $e
                     elseif ($seenKinds.Count -lt 40 -and -not $lines.Contains($t)) { $seenKinds[$kind] = $t; $lines[$t] = 1; $kinds[$t] = 'context' }
                     continue
                 }
-                if ($line.Contains(': direct way: ') -and $script:ProblemWayRx.IsMatch($line)) {
+                if (($line.Contains(': direct way: ') -or $line.Contains('coop: net: ways: ')) -and $script:ProblemWayRx.IsMatch($line)) {
                     $t = $line.Trim()
                     $kinds[$t] = 'way'
                     if ($lines.Contains($t)) { $lines[$t]++ } elseif ($lines.Count -lt 20000) { $lines[$t] = 1 }

@@ -497,8 +497,9 @@ bool CounterSync::AlignPause(Node& n, const Seen& s, std::uint8_t leader, std::u
         return true;
     }
     // Not come yet: we began first (its next start of this wait is the nearer one). Held from running out until it
-    // comes: only when the leader gave this wait's period, and only until its next start is due (review M1: a flat 60 s held every follower's lift at each wait when
-    // the leader stopped, or never sent this wait), never past kMaxHoldUs.
+    // comes: only when the leader gave this wait's period, and only until its next start is due (review M1: a flat
+    // 60 s held every follower's lift at each wait when the leader stopped, or never sent this wait), never past
+    // kMaxHoldUs.
     std::uint64_t due_us = 0;
     if (th != nullptr && th->start_us != 0 && th->period_us != 0) {
         due_us = th->start_us + static_cast<std::uint64_t>(kHoldDuePeriods * th->period_us) + pause_us;

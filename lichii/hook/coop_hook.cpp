@@ -839,6 +839,7 @@ public:
         // one-time pots too), shared from the start: the host's snapshot then carries one taken before a save +
         // reload, and a copy another game still has loaded goes (CoopPickups::IsOneTime). Row 471: + gold twins.
         CoopPickups::SetOneTime({});
+        CoopChests::SetSeedOpened({});
         one_time_.reset();
         heart_check_.Arm();  // rows 514/515: the host's save in the game now is checked too (host only, below)
         // fix-local-coop-profile-files-0141 (row 543): why this session has no list (with heart lines), for the
@@ -873,6 +874,19 @@ public:
                 }
                 for (const std::uint32_t flag : list->flags) {
                     session_->share_pickup_named(coop::protocol::FlagKey(flag, std::uint16_t{0}));
+                }
+                // The chests the seed made (a trap chest, a boss's heart container): each one's opened Bool, one way
+                // like the game's own chests' (CoopChests::OpenedFlags), so its item is given once for the group.
+                if (CoopChests::On()) {
+                    std::vector<CoopChests::SeedOpened> chests;
+                    for (const auto& c : list->chests) {
+                        session_->share_pickup_named(coop::protocol::FlagKey(c.flag, std::uint16_t{0}));
+                        chests.push_back({c.flag, c.key});
+                    }
+                    if (!chests.empty()) {
+                        LOG_INFO(Core, "coop: chests: {} chests this seed made shared", chests.size());
+                    }
+                    CoopChests::SetSeedOpened(std::move(chests));
                 }
                 CoopPickups::SetOneTime(*list);
                 one_time_ = *list;  // rows 514/515: its heart lines, for the host's save check
@@ -4854,14 +4868,16 @@ private:
         }
         const bool first = chest_flags_.empty();
         std::size_t rose = 0;
-        for (const auto& o : CoopChests::OpenedFlags()) {
-            const auto v = game.read(coop::protocol::FlagKey(o.flag, std::uint16_t{0}));
-            if (!v) continue;
+        const auto look = [&](std::uint32_t flag) {
+            const auto v = game.read(coop::protocol::FlagKey(flag, std::uint16_t{0}));
+            if (!v) return;
             const bool open = v->value != 0;
-            auto [it, fresh] = chest_flags_.try_emplace(o.flag, open);
-            if (!fresh && !it->second && open && !chest_for_others_.contains(o.flag)) ++rose;
+            auto [it, fresh] = chest_flags_.try_emplace(flag, open);
+            if (!fresh && !it->second && open && !chest_for_others_.contains(flag)) ++rose;
             it->second = open;
-        }
+        };
+        for (const auto& o : CoopChests::OpenedFlags()) look(o.flag);
+        for (const auto& o : CoopChests::SeedOpenedFlags()) look(o.flag);
         if (first) return;
         if (rose == 1) {
             pickup_share_.ChestOpened(now);

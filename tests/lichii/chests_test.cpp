@@ -230,3 +230,47 @@ TEST_CASE("chests: Merge shares the opened flags too, opened in A, B's chest is 
     CHECK(CoopChests::KeyOfOpened(taken[0].hash) == std::optional<std::uint64_t>{o.key});
     CHECK(wa.take_written_for_others().empty());
 }
+
+TEST_CASE("chests: a chest the seed made is shared once and stays open after a reload") {
+    CHECK(CoopChests::SeedOpenedFlags().empty());
+    // Gerudo Training Ground, Heavy Block Fourth: a trap chest the seed made a chest, on an unused Bool.
+    constexpr std::uint32_t kSpare = 0x0000001f;
+    constexpr std::uint64_t kPlace = 0x6d60b2f312e38b28ull;
+    CHECK_FALSE(CoopChests::KeyOfOpened(kSpare).has_value());
+    CoopChests::SetSeedOpened({{kSpare, kPlace}});
+    CHECK(CoopChests::KeyOfOpened(kSpare) == std::optional<std::uint64_t>{kPlace});
+    CHECK(CoopChests::KeyOfOpened(0x39e4b7ecu).has_value());  // the game's own still answer
+
+    std::optional<host::SharedFlags> list;
+    CoopChests::Merge(list, true);
+    const auto flag = host::FlagKey(kSpare, 0);
+    Game a;
+    Game b;
+    a.set(flag, 0);
+    b.set(flag, 0);
+    host::FlagWatcher wa(*list, host::FlagRole::player);
+    host::FlagWatcher wb(*list, host::FlagRole::player);
+    for (host::FlagWatcher* w : {&wa, &wb}) {
+        for (const auto& c : CoopChests::SeedOpenedFlags()) w->share_pickup_named(host::FlagKey(c.flag, 0));
+    }
+    wa.frame(a);
+    wb.frame(b);
+    a.set(flag, 1);  // A opens it
+    proto::Message m;
+    const auto* set = AsSet(wa.frame(a), m);
+    REQUIRE(set);
+    const proto::FlagState state{1, set->flags};
+    wa.receive(proto::Message{state});
+    wb.receive(proto::Message{state});
+    wa.frame(a);
+    wb.frame(b);
+    CHECK(b.values[flag].value == 1);
+    CHECK(wb.take_written_for_others() == std::vector<host::FlagKey>{flag});
+    CHECK(wa.take_written_for_others().empty());
+    // B loads a save from before it: the chest is open again, not there to be taken a second time.
+    b.set(flag, 0);
+    for (int i = 0; i < 5; ++i) wb.frame(b);
+    CHECK(b.values[flag].value == 1);
+    CoopChests::SetSeedOpened({});
+    CHECK_FALSE(CoopChests::KeyOfOpened(kSpare).has_value());
+}

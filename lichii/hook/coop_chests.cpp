@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstdlib>
+#include <mutex>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -306,6 +307,16 @@ bool EnvOff(const char* name) {
 #endif
 }
 
+// The session's seed chests: written at its start, read by the game's thread and the notices.
+struct Seed {
+    std::mutex mutex;
+    std::vector<SeedOpened> chests;
+};
+Seed& TheSeed() {
+    static Seed seed;
+    return seed;
+}
+
 } // namespace
 
 std::span<const Key> Keys() {
@@ -316,8 +327,27 @@ std::span<const Opened> OpenedFlags() {
     return kOpened;
 }
 
+void SetSeedOpened(std::vector<SeedOpened> chests) {
+    Seed& s = TheSeed();
+    std::lock_guard lock(s.mutex);
+    s.chests = std::move(chests);
+}
+
+std::vector<SeedOpened> SeedOpenedFlags() {
+    Seed& s = TheSeed();
+    std::lock_guard lock(s.mutex);
+    return s.chests;
+}
+
 std::optional<std::uint64_t> KeyOfOpened(std::uint32_t flag) {
     for (const Opened& o : kOpened) {
+        if (o.flag == flag) {
+            return o.key;
+        }
+    }
+    Seed& s = TheSeed();
+    std::lock_guard lock(s.mutex);
+    for (const SeedOpened& o : s.chests) {
         if (o.flag == flag) {
             return o.key;
         }

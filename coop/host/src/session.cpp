@@ -167,6 +167,7 @@ FrameReport Session::frame(const std::optional<PlayerReading>& reading, FlagStor
     report.host_reset = watcher_->take_reset();
     report.table_owed = watcher_->table_owed();
     report.received = watcher_->take_received();
+    report.count_lines = watcher_->take_count_lines();
     if (const auto seen = watcher_->take_save_load()) {
       report.save_load = true;
       report.save_load_flags = seen->flags;

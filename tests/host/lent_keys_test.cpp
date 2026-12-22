@@ -176,3 +176,18 @@ TEST_CASE("lent keys: a count that cannot be read or written lends nothing") {
   CHECK(lines[0].find("not lent") != std::string::npos);
   CHECK(lent.lent(FlagKey{0x1234u, 0}) == 0);
 }
+
+TEST_CASE("lent keys: the host's save load while a key is lent takes no key from the group (fix-rehost-small-keys-0152)") {
+  KeyStore game;  // 1 key
+  LentKeys lent;
+  FlagWatcher w(SharedFlags({kKeys}), FlagRole::player);
+  frame(lent, game, w);
+  lent.lend(kKeys);
+  frame(lent, game, w);
+  REQUIRE(game.keys == 2);
+  CHECK(w.receive(proto::FlagReset{1, {total(3)}}));
+  CHECK(frame(lent, game, w).empty());  // before: -1, the lent key taken off the save's 3
+  CHECK(game.keys == 3);
+  CHECK(lent.lent(kKeys) == 0);
+  CHECK(frame(lent, game, w).empty());
+}

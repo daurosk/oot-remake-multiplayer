@@ -32,6 +32,7 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <string>
 #include <variant>
 #include <utility>
 #include <vector>
@@ -509,6 +510,11 @@ class FlagWatcher {
   };
   // What was received since the last call (at most kMaxReceived kept).
   std::vector<Received> take_received() { return std::exchange(received_, {}); }
+
+  // fix-rehost-small-keys-0152: the counts (small keys, tokens, heart pieces) in words, for the log: at a save load,
+  // a FLAG_RESET sent or taken, a join snapshot, and each change sent or added. At most kMaxCountLines a session.
+  static constexpr int kMaxCountLines = 400;
+  std::vector<std::string> take_count_lines() { return std::exchange(count_lines_, {}); }
   static constexpr std::size_t kMaxReceived = 4096;
   // A FLAG_ORIGIN names its asker for this many frames.
   static constexpr std::uint64_t kOriginFrames = 600;
@@ -524,7 +530,13 @@ class FlagWatcher {
   // first frame with Link, what our game changed meanwhile. Never set on the
   // emulator (the old rule holds there). A host's load window with the title
   // in it is a save load too (forest-temple-a): its FLAG_RESET goes out.
+  //
+  // fix-rehost-small-keys-0152: the title screen goes away some frames before the game's load node starts, and the game
+  // clears its flags in between while the Link of the play before may still read. That is no play (the small keys went
+  // out as used): with set_native_loads, from the title's going until a load node speaks the game is loading.
   void set_title(bool up) {
+    if (up && !title_up_) title_load_due_ = true;
+    if (!up && title_up_) title_left_at_ = frames_;
     title_up_ = up;
     if (up) title_seen_ = true;
   }
@@ -541,6 +553,7 @@ class FlagWatcher {
   void note_save_load_start() {
     native_loading_ = true;
     native_since_ = frames_;
+    title_load_due_ = false;
   }
   // `retry`: Game Over's Try Again (patch 0024's Game Over mark, no title since). Not a save the player chose: as
   // host too, the group's values go back into our game and no FLAG_RESET goes out, so a host's death never takes
@@ -551,6 +564,7 @@ class FlagWatcher {
     if (!native_loading_) native_fresh_ = true;  // row 360: no load start before it: the title's New Game
     native_same_play_ = same_play;
     native_loaded_ = true;
+    title_load_due_ = false;
     native_retry_ = native_retry_ || retry;
   }
   // A start with no save in after this long (a load the game gave up): loading no more.
@@ -654,7 +668,8 @@ class FlagWatcher {
     none,       // no window
     no_link,    // set_loading: no Link of ours read (a scene or room load, a cutscene that takes our Link away)
     title,      // set_loading: the title menu up (Hookshot), Link read or not
-    save_load,  // the game's own load node started and the save is not in yet (native_forced_, kNativeLoadMaxFrames)
+    save_load,  // the game's own load node started (or the title went, its load to come) and the save is not in yet
+                // (native_forced_, kNativeLoadMaxFrames)
     settle,     // Link back: the settle frames after the hold, our changes sent
   };
   WindowHold window_hold() const {
@@ -954,6 +969,20 @@ class FlagWatcher {
   bool park_unknown(FlagStore& store, const protocol::FlagEntry& entry, bool exact);
   void unpark_unknown();
   Table unadded_;     // host: count deltas whose write failed; tried again
+  // fix-rehost-small-keys-0152: a watcher kept over a reconnect (reset()). Until the join snapshot is in, a count's
+  // change is not judged: whether what our game did while away counts depends on the room. The same room: our play,
+  // added to the group's total (write()). Another room (the host hosted again: join_new_room_): its save decides, and
+  // last_ is another session's count, so nothing of the difference is a change of ours.
+  bool join_counts_ = false;
+  bool join_new_room_ = false;
+  std::uint64_t join_since_ = 0;                    // frames_ at reset()
+  void join_counts_done(FlagStore& store);          // the snapshot is in (or never came): counts are judged again
+  void put_back_later(FlagStore& store, FlagKey key, const protocol::FlagEntry& value);
+  std::vector<std::string> count_lines_;
+  int count_lines_said_ = 0;
+  void say_count(std::string line);
+  void say_added(const protocol::FlagEntry& delta, const std::optional<protocol::FlagEntry>& had);
+  std::string counts_text(FlagStore& store, const Table* table = nullptr) const;  // the game's counts, or the table's
   Table group_;         // each shared flag as the group last had it (set_loading)
   Table group_before_;  // an Int's value in our game just before group_ took it
   bool loading_ = false;
@@ -989,6 +1018,8 @@ class FlagWatcher {
   bool old_counted_ = false;     // this window's old sign counted in old_sign_loads
   bool scene_readable_ = true;  // set_scene
   bool title_up_ = false;       // set_title: up now
+  bool title_load_due_ = false;       // set_title: it came up, and no load node has spoken since
+  std::uint64_t title_left_at_ = 0;   // set_title: the frame it went (kNativeLoadMaxFrames bounds the wait)
   bool title_seen_ = false;     // set_title: up since the last frame() (also while not connected)
   bool window_title_ = false;   // the title was up in this load window
   bool check_offline_ = false;  // reset(): a connection's first frame with Link looks at title_seen_

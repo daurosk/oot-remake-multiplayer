@@ -2148,6 +2148,7 @@ public:
         }
         }
         for (const auto& line : report.heal_lines) LOG_INFO(Core, "{}", line);  // design-flag-heal-0142
+        for (const auto& line : report.count_lines) LOG_INFO(Core, "coop: flags: counts: {}", line);
         if (const coop::host::FlagStats fs = session_->flag_stats(); fs.away_given != away_told_) {
             away_told_ = fs.away_given;  // rca-trial-outsider-flags-0144: once per way home (0 again: a new session)
             if (fs.away_given != 0) {

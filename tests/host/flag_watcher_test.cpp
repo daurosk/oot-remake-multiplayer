@@ -1934,6 +1934,8 @@ TEST_CASE("flag watcher: with the game's own load nodes the old signs are only c
   for (int i = 0; i < FlagWatcher::kTitleFrames + 2; ++i) w.frame(store);
   store.set(kDoor, 1);
   w.frame(store);
+  w.set_title(false);  // no load node ever speaks: the wait for one is bounded (fix-rehost-small-keys-0152)
+  for (std::uint64_t i = 0; i <= FlagWatcher::kNativeLoadMaxFrames + 1; ++i) w.frame(store);
   for (const auto& m : decode(link_back(w, store))) CHECK_FALSE(std::holds_alternative<proto::FlagReset>(m));
   CHECK(w.stats().host_resets == 0);
   CHECK(w.stats().old_sign_loads == 1);
@@ -2366,6 +2368,13 @@ TEST_CASE("flag watcher: window_hold names the title menu and the game's own loa
   w.set_loading(true);  // the session's set_loading(no Link || title up)
   w.frame(store);
   CHECK(w.window_hold() == FlagWatcher::WindowHold::title);
+  w.set_title(false);
+  w.set_loading(false);  // the title is gone, its file's load still to start (fix-rehost-small-keys-0152)
+  w.frame(store);
+  CHECK(w.window_hold() == FlagWatcher::WindowHold::save_load);
+  w.note_save_load_start();
+  w.frame(store);
+  w.note_save_loaded();
   link_back(w, store);
   CHECK(w.window_hold() == FlagWatcher::WindowHold::none);
   w.note_save_load_start();
@@ -5898,4 +5907,208 @@ TEST_CASE("dungeon items: a key the joiner uses while its join snapshot is held 
     CHECK(t.keys(t.guest_game) == 1);
     CHECK(j.keys() == 1);
   }
+}
+
+
+// fix-rehost-small-keys-0152 (rows 2176, 2177: "deleted all of our small keys when rehosting"): a guest whose watcher
+// is kept over the reconnect judged its counts against the old session's.
+TEST_CASE("dungeon items: a guest back in a room hosted again takes the host's keys, and sends none of the old room's (fix-rehost-small-keys-0152)") {
+  for (const DungeonRow& r : dungeon_rows()) {
+    CAPTURE(r.name);
+    TwoGames t(r);
+    t.keys(t.host_game, 4);
+    t.run();
+    Joiner j(r, 4);
+    j.w.receive(proto::FlagLoad{1, 0});  // the first room
+    j.w.receive(proto::FlagSnapshot{0, 1, j.table(4)});
+    run3(t, j, 4);
+    REQUIRE(j.keys() == 4);
+    // The host is gone; our game's count moves meanwhile. Then the host hosts again from its save (4 keys).
+    j.keys(1);
+    j.w.reset();
+    run3(t, j, 2);  // connected, the room and its snapshot not in yet
+    CHECK(t.keys(t.host_game) == 4);  // before: 1
+    j.w.receive(proto::FlagLoad{2, 0});
+    run3(t, j, 2);
+    j.w.receive(proto::FlagSnapshot{0, 1, j.table(4)});
+    run3(t, j, 6);
+    CHECK(t.keys(t.host_game) == 4);
+    CHECK(t.keys(t.guest_game) == 4);
+    CHECK(j.keys() == 4);
+    j.keys(3);  // from there our play counts
+    run3(t, j);
+    CHECK(t.keys(t.host_game) == 3);
+    CHECK(t.keys(t.guest_game) == 3);
+  }
+}
+
+TEST_CASE("dungeon items: a key used in a short drop of the same room still counts (fix-rehost-small-keys-0152)") {
+  for (const DungeonRow& r : dungeon_rows()) {
+    CAPTURE(r.name);
+    TwoGames t(r);
+    t.keys(t.host_game, 4);
+    t.run();
+    Joiner j(r, 4);
+    j.w.receive(proto::FlagLoad{1, 0});
+    j.w.receive(proto::FlagSnapshot{0, 1, j.table(4)});
+    run3(t, j, 4);
+    j.keys(3);
+    j.w.reset();
+    run3(t, j, 2);
+    j.w.receive(proto::FlagLoad{1, 0});
+    j.w.receive(proto::FlagSnapshot{0, 1, j.table(4)});
+    run3(t, j, 6);
+    CHECK(t.keys(t.host_game) == 3);
+    CHECK(t.keys(t.guest_game) == 3);
+    CHECK(j.keys() == 3);
+  }
+}
+
+TEST_CASE("dungeon items: a kept watcher that gets no join snapshot judges its counts again (fix-rehost-small-keys-0152)") {
+  const DungeonRow r = dungeon_rows()[0];
+  TwoGames t(r);
+  t.keys(t.host_game, 4);
+  t.run();
+  Joiner j(r, 4);
+  for (int i = 0; i < 4; ++i) j.w.frame(j.store);
+  j.w.reset();
+  for (int i = 0; i < static_cast<int>(FlagWatcher::kHoldMaxFrames) + 2; ++i) j.w.frame(j.store);
+  j.keys(3);
+  run3(t, j);
+  CHECK(t.keys(t.host_game) == 3);
+}
+
+TEST_CASE("dungeon items: the group's keys refused at the end of a guest's save load wait, the save's are not sent (fix-rehost-small-keys-0152)") {
+  for (const DungeonRow& r : dungeon_rows()) {
+    CAPTURE(r.name);
+    TwoGames t(r);
+    t.keys(t.host_game, 4);
+    t.run();
+    Joiner j(r, 4);
+    for (int i = 0; i < 4; ++i) j.w.frame(j.store);
+    j.w.note_save_load_start();
+    run3(t, j, 1);
+    j.keys(1);  // an older save
+    j.w.note_save_loaded();
+    run3(t, j, 1);
+    j.game.no_room.insert(r.keys);
+    run3(t, j, FlagWatcher::kSettleFrames + 6);
+    CHECK(t.keys(t.host_game) == 4);  // before: 1
+    j.game.no_room.clear();
+    run3(t, j, 4);
+    CHECK(j.keys() == 4);
+    CHECK(t.keys(t.host_game) == 4);
+    CHECK(t.keys(t.guest_game) == 4);
+  }
+}
+
+TEST_CASE("dungeon items: the counts are said at a join, a save load and a change (fix-rehost-small-keys-0152)") {
+  const DungeonRow r = dungeon_rows()[0];
+  const std::string dungeon = r.name.substr(std::string_view("DungeonInfo.").size());
+  TwoGames t(r);
+  t.keys(t.host_game, 4);
+  t.run();
+  Joiner j(r, 2);
+  j.w.receive(proto::FlagSnapshot{0, 1, j.table(4)});
+  j.w.frame(j.store);
+  auto lines = j.w.take_count_lines();
+  REQUIRE(lines.size() == 1);
+  CHECK(lines[0].find("the group has " + dungeon + ".SmallKeyNum 4; our game had " + dungeon + ".SmallKeyNum 2") != std::string::npos);
+  t.host.take_count_lines();
+  j.keys(3);
+  run3(t, j);
+  lines = j.w.take_count_lines();
+  REQUIRE(lines.size() == 1);
+  CHECK(lines[0].find("4 -> 3") != std::string::npos);
+  lines = t.host.take_count_lines();
+  REQUIRE(lines.size() == 1);
+  CHECK(lines[0].find(".SmallKeyNum -1 (we had 4)") != std::string::npos);
+}
+
+// Player log (rows 2176, 2177): on a second join of one run the title screen went, the game cleared its flags (maps and
+// floors "went back here ... put back") and only then its load node started, the old Link still read.
+TEST_CASE("dungeon items: the flags cleared between the title's going and the save load send no key as used (fix-rehost-small-keys-0152)") {
+  for (const DungeonRow& r : dungeon_rows()) {
+    CAPTURE(r.name);
+    TwoGames t(r);
+    t.keys(t.host_game, 4);
+    t.run();
+    Joiner j(r, 0);
+    j.w.set_native_loads(true);
+    const auto frames = [&](bool title, int n) {
+      for (int i = 0; i < n; ++i) {
+        j.w.set_title(title);
+        j.w.set_loading(title);  // Link reads as soon as the title is gone
+        run3(t, j, 1);
+      }
+    };
+    frames(true, 20);
+    j.w.receive(proto::FlagLoad{1, 0});
+    j.w.receive(proto::FlagSnapshot{0, 1, j.table(4)});
+    frames(true, 30);
+    REQUIRE(j.keys() == 4);
+    frames(false, FlagWatcher::kSettleFrames + 5);
+    j.keys(0);
+    frames(false, 10);
+    CHECK(t.keys(t.host_game) == 4);  // before: 0
+    j.w.note_save_load_start();
+    frames(false, 5);
+    j.keys(4);  // the host's save
+    j.w.note_save_loaded();
+    frames(false, FlagWatcher::kSettleFrames + 30);
+    CHECK(t.keys(t.host_game) == 4);
+    CHECK(t.keys(t.guest_game) == 4);
+    CHECK(j.keys() == 4);
+    j.keys(3);  // play counts again
+    frames(false, 5);
+    CHECK(t.keys(t.host_game) == 3);
+  }
+}
+
+TEST_CASE("dungeon items: the host's own flags cleared before its save load take no key from the guests (fix-rehost-small-keys-0152)") {
+  for (const DungeonRow& r : dungeon_rows()) {
+    CAPTURE(r.name);
+    TwoGames t(r);
+    t.host.set_native_loads(true);
+    t.keys(t.host_game, 4);
+    t.run();
+    REQUIRE(t.keys(t.guest_game) == 4);
+    const auto frames = [&](bool title, int n) {
+      for (int i = 0; i < n; ++i) {
+        t.host.set_title(title);
+        t.host.set_loading(title);
+        t.run(1);
+      }
+    };
+    frames(true, 20);
+    frames(false, FlagWatcher::kSettleFrames + 5);
+    t.keys(t.host_game, 0);
+    frames(false, 10);
+    CHECK(t.keys(t.guest_game) == 4);  // before: 0
+    t.host.note_save_load_start();
+    frames(false, 5);
+    t.keys(t.host_game, 4);
+    t.host.note_save_loaded();
+    frames(false, FlagWatcher::kSettleFrames + 30);
+    CHECK(t.keys(t.host_game) == 4);
+    CHECK(t.keys(t.guest_game) == 4);
+  }
+}
+
+TEST_CASE("dungeon items: a title that ends in no load holds our counts for a bounded time (fix-rehost-small-keys-0152)") {
+  const DungeonRow r = dungeon_rows()[0];
+  TwoGames t(r);
+  t.keys(t.host_game, 4);
+  t.run();
+  Joiner j(r, 4);
+  j.w.set_native_loads(true);
+  j.w.set_title(true);
+  j.w.set_loading(true);
+  for (int i = 0; i < 5; ++i) j.w.frame(j.store);
+  j.w.set_title(false);
+  j.w.set_loading(false);
+  for (std::uint64_t i = 0; i < FlagWatcher::kNativeLoadMaxFrames + FlagWatcher::kSettleFrames + 5; ++i) j.w.frame(j.store);
+  j.keys(3);
+  run3(t, j);
+  CHECK(t.keys(t.host_game) == 3);
 }

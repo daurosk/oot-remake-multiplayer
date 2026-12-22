@@ -47,6 +47,7 @@
 #include "coop_lan_net.h"
 #include "coop_lobby_game.h"
 #include "coop_lobby_tab.h"
+#include "coop_local_game.h"
 #include "coop_local_start.h"
 #include "coop_longshot_settings.h"
 #include "coop_menu_handoff.h"
@@ -1619,6 +1620,13 @@ void OpenRows(const Opening& o) {
     g_menu.SetInputRows(o.input ? o.controller : std::string(), o.input ? o.keyboard : std::string());
     g_menu.SetMicrophones(o.options.voice ? o.microphones : std::nullopt);
     g_menu.SetSkipTitle(o.skip_title);
+    std::array<bool, CoopAimStick::kSeats> aim_seats{};   // (design-n64-aim-stick-0152: split screen's players in play)
+    if (const CoopLocalGame::Game* local = CoopLocalGame::Installed()) {
+        for (int seat = 1; seat < CoopAimStick::kSeats; ++seat) {
+            aim_seats[static_cast<std::size_t>(seat)] = local->Players().Has(seat);
+        }
+    }
+    g_menu.SetAimSeats(aim_seats);
     g_menu.SetLocalSeat(ThisLocalSeat());   // (game 1 has voice: the Voice page reads it, review note 1b)
     // design-custom-models-0145 phase 2: the custom models in the pack (the kit's LICHII_COOP_MODELS, "A,B") and the one
     // worn since this start (LICHII_COOP_SKIN), once: a choice made since stays while the game runs.

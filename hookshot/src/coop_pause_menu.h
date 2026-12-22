@@ -463,6 +463,9 @@ public:
     // Player 2 to 9 of this PC's local co-op (CoopLocalStart::LocalSeat): game 1 has voice, this game's is off for the
     // run (coop_voice.cpp ForLocalSeat), so the Voice page shows it off as a value to read with kGame1HasVoice.
     void SetLocalSeat(bool on) { local_seat_ = on; }
+    // design-n64-aim-stick-0152: which of local co-op's extra players in this game (seat 1 to 3; [0] is not read) are in
+    // play: each has its own Aim with the left stick row.
+    void SetAimSeats(const std::array<bool, CoopAimStick::kSeats>& in) { aim_seats_ = in; }
     // Row 229: what the voice's microphone gives now (CoopVoice::MicStatus): the Microphone row's words after its
     // name ("(Off in Longshot)", MicStatusWords) and one sentence after the Proximity voice chat row's help
     // (MicStatusNote); both "" when it reaches the others or is not known yet.
@@ -580,7 +583,7 @@ private:
         kRejoin, kCode, kClearCode, kJoinIp, kJoinPort, kJoinPassword, kJoinNow, kRelay, kRoom,
         kName, kLook, kPlayers, kVoice, kMic, kVoiceMode, kChatKey, kController, kKeyboard, kMapPlayers, kMapNames,
         kNameTags,   // (player-markers-toggle-0144)
-        kAimStick,   // (design-n64-aim-stick-0152)
+        kAimStick, kAimStick2, kAimStick3, kAimStick4,   // (design-n64-aim-stick-0152: one per seat, in seat order)
         kModel, kModelRestart, kOthersModels,   // (design-custom-models-0145 phase 2)
         kSameNetwork, kGameKind,
         kOpenCustomize, kNgPlus, kSaveSet,
@@ -730,6 +733,7 @@ private:
     bool skip_title_ = false;   // SetSkipTitle
     bool rando_shortcut_ = false;   // SetRandoShortcut
     bool local_seat_ = false;   // SetLocalSeat
+    std::array<bool, CoopAimStick::kSeats> aim_seats_{};   // SetAimSeats
     std::string voice_words_, voice_note_;   // SetVoiceStatus
     int ngplus_level_ = 0, ngplus_unlocked_ = 0, ngplus_hearts_ = 0;   // (Navi) New Game+ (SetNgPlus)
     struct CharAges {   // SetCharacterAges

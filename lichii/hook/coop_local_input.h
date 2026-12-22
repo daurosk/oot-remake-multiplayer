@@ -68,6 +68,10 @@ public:
             if (actors_[Index(k)].load(std::memory_order_relaxed) == actor) return k;
         return 0;
     }
+    // Whether extra player `player` (1 to kMostExtra) has a Player in the world now.
+    bool Has(int player) const {
+        return player >= 1 && player <= kMostExtra && actors_[Index(player)].load(std::memory_order_relaxed) != 0;
+    }
     bool Any() const {
         for (const auto& a : actors_)
             if (a.load(std::memory_order_relaxed) != 0) return true;

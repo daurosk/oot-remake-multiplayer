@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 AUTOTEST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, AUTOTEST)
@@ -255,7 +256,11 @@ class SessionTools(unittest.TestCase):
     def test_longshot_requests(self):
         asked = []
         kit_session.longshot(self.d, "A", "record", {"path": "x.rec"}, self.pipe(dict, asked))
-        self.assertEqual(asked[0][1]["path"], os.path.join(self.d, "x.rec"))
+        self.assertEqual(asked[0][1]["path"], os.path.join(self.d, "recordings", "x.rec"))
+        kit_session.longshot(self.d, "A", "record", {}, self.pipe(dict, asked))   # never the player's own folder
+        self.assertEqual(os.path.dirname(asked[1][1]["path"]), os.path.join(self.d, "recordings"))
+        kit_session.longshot(self.d, "A", "record", {"action": "stop"}, self.pipe(dict, asked))
+        self.assertNotIn("path", asked[2][1])
         with self.assertRaisesRegex(ValueError, "quit_game"):
             kit_session.longshot(self.d, "A", "quit")
         with self.assertRaisesRegex(ValueError, "no request fly"):
@@ -266,7 +271,20 @@ class SessionTools(unittest.TestCase):
         r = kit_session.watch(self.d, "A", flags="Key", seconds=0.5, bridge=self.pipe(dict, asked),
                               sleep=lambda s: setattr(self, "now", self.now + s), clock=lambda: self.now)
         self.assertEqual(r["events"], [{"event": "map", "map": "field"}])
-        self.assertEqual(asked[0][1], {"events": ["map", "oot", "state"], "flags": ["Key"], "changes": True})
+        self.assertEqual(asked[0][1], {"events": ["game", "map", "state"], "flags": ["Key"], "every": 6})
+        with self.assertRaisesRegex(ValueError, "events are of"):   # (Longshot's own names: its control-bridge.md)
+            kit_session.watch(self.d, "A", events="oot", bridge=self.pipe(dict))
+
+    def test_watch_keeps_flag_changes_and_no_names(self):
+        def look(frame, v):
+            return {"event": "game", "sub": 1, "frame": frame, "game": {"pos": [frame, 0, 0], "flags": {"Key": v}}}
+        r = kit_session._tidy([look(6, 1), look(12, 1), look(18, 2)], "Key")
+        self.assertEqual([(e["frame"], e["flags"]) for e in r], [(6, {"Key": 1}), (18, {"Key": 2})])
+        home = os.path.join(os.path.abspath(os.sep), "Users", "tester")
+        with mock.patch.object(kit_session.os.path, "expanduser", return_value=home):
+            line = "save in %s and %s, by Tester; testers" % (os.path.join(home, "x"), home.replace("\\", "/") + "/y")
+            r = kit_session._tidy([{"event": "log", "line": line}], None)
+        self.assertEqual(r[0]["line"], "save in %s and ~/y, by <user>; testers" % os.path.join("~", "x"))
 
     def test_the_bridge_keeps_events_only_when_asked(self):
         ours, game = socket.socketpair()

@@ -6,7 +6,6 @@ actors, and the requests of Longshot's own control bridge that no other tool sen
 needs Pillow).
 """
 import collections
-import json
 import os
 import re
 import sys
@@ -26,6 +25,8 @@ STATE_FIELDS = ("frame", "state", "map", "pos", "facing", "camera", "life", "max
 LISTED = 60      # rows of each list `compare` returns
 WIDTH = 240      # characters of a log line kept
 EVENTS = 5000    # events `watch` keeps
+KINDS = ("game", "log", "map", "present", "state")   # what the control bridge's subscribe sends
+FLAG_EVERY = 6   # frames between two looks at the flags `watch` was given
 POLL_S = 0.5
 TAIL = 1024      # bytes before a mark kept as a checksum: a log started again is known even when it is longer already
 FROZEN_S = 5.0   # s without a new frame: the game is held or frozen
@@ -97,13 +98,13 @@ TOOLS = [
     {"name": "longshot", "description": "Send one request of Longshot's own control bridge (its "
      "docs/dev/reference/control-bridge.md), for what no other tool does: `sequence` (frame-exact input steps), "
      "`option_get` and `option_set` (Longshot's settings; put the old value, `was`, back after the test), `age`, `saves`, "
-     "`record` and `play` (input recordings; a bare file name, kept in the session folder), `mem_read_many`, `wait`. "
+     "`record` and `play` (input recordings; a bare file name, kept in the session's `recordings` folder), `mem_read_many`, `wait`. "
      "`cmd` is one of %s; `args` its arguments." % ", ".join(LONGSHOT),
      "inputSchema": {"type": "object", "required": ["player", "cmd"], "properties": {
          "player": _WHO, "cmd": {"type": "string"}, "args": {"type": "object"}}}},
     {"name": "watch", "description": "Listen to one game for `seconds` (default 10, at most 120) and return what it sent "
-     "as it happened: `events` of state, map, log, oot (default state, map). `log`: only log lines holding this text. "
-     "`flags`: game flag names, sent when one changes. For the order and the frame of things that looks now and then miss.",
+     "as it happened: `events` of state, map, log, game, present (default state, map). `log`: only log lines holding this text. "
+     "`flags`: game flag names; their values first, then again each time one changed (looked at every %d frames). For the order and the frame of things that looks now and then miss." % FLAG_EVERY,
      "inputSchema": {"type": "object", "required": ["player"], "properties": {
          "player": _WHO, "events": {"type": ["array", "string"]}, "log": {"type": "string"},
          "flags": {"type": ["array", "string"]}, "seconds": {"type": "number", "minimum": 0.5, "maximum": 120},
@@ -658,7 +659,7 @@ def _map(s, x):
             return live.snapshot(b).get("map")
         finally:
             b.close()
-    except (OSError, TimeoutError, RuntimeError):
+    except (OSError, TimeoutError, RuntimeError, hookshot.BridgeError):
         return None
 
 
@@ -697,10 +698,14 @@ def longshot(d, player, cmd, args=None, bridge=None):
     s, args = live.open_session(d), dict(args or {})
     if set(args) & {"cmd", "id", "check", "reply_timeout"}:
         raise ValueError("args holds the request's own arguments only")
+    if cmd == "record" and args.get("action", "start") == "start" and not args.get("path"):
+        args["path"] = "%s-%d.rec" % (player, int(time.time() * 1000))   # (else it goes to the player's own folder)
     if cmd in ("record", "play") and args.get("path"):
         if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_. -]*", str(args["path"])):
-            raise ValueError("path is a file name only (letters, digits, - _ .): it is kept in the session's folder")
-        args["path"] = os.path.join(d, args["path"])
+            raise ValueError("path is a file name only (letters, digits, - _ .): it is kept in the session's recordings folder")
+        folder = os.path.join(d, "recordings")   # (its own: a recording never replaces session.json or a log)
+        os.makedirs(folder, exist_ok=True)
+        args["path"] = os.path.join(folder, args["path"])
     b = bridge or live.bridge(s, player)
     try:
         return b.request(cmd, reply_timeout=float(args.get("timeout") or 20) + 10, **args)
@@ -709,17 +714,44 @@ def longshot(d, player, cmd, args=None, bridge=None):
         live.touch(d)
 
 
+def _no_names(line):
+    """A log line without the home folder and the user's name: the bridge's log events are raw (the log file's are not)."""
+    home = os.path.expanduser("~")
+    for h in {home, home.replace("\\", "/"), home.replace("\\", "\\\\")}:
+        if len(h) > 1:
+            line = re.sub(re.escape(h), "~", line, flags=re.I)
+    user = os.path.basename(home)
+    return re.sub(r"(?<!\w)%s(?!\w)" % re.escape(user), "<user>", line, flags=re.I) if len(user) > 2 else line
+
+
+def _tidy(events, flags):
+    """The events as `watch` gives them: log lines without names, and with `flags` only the looks where one changed."""
+    out, last = [], None
+    for e in events:
+        if isinstance(e.get("line"), str):
+            e = dict(e, line=_no_names(e["line"]))
+        if flags and e.get("event") == "game":
+            now = (e.get("game") or {}).get("flags")
+            if now == last:
+                continue
+            last, e = now, {"event": "game", "frame": e.get("frame"), "flags": now}
+        out.append(e)
+    return out
+
+
 def watch(d, player, events=None, log=None, flags=None, seconds=10.0, max=100, bridge=None, sleep=time.sleep,
           clock=time.monotonic):
     s = live.open_session(d)
     kinds = _words(events) or ["state", "map"]
+    if set(kinds) - set(KINDS):
+        raise ValueError("events are of %s" % ", ".join(KINDS))
     ask = {}
     if log:
         ask["log"] = log
         kinds.append("log")
     if flags:
-        ask.update(flags=_words(flags), changes=True)
-        kinds.append("oot")
+        ask.update(flags=_words(flags), every=FLAG_EVERY)
+        kinds.append("game")
     ask["events"] = sorted(set(kinds))
     b = bridge or live.bridge(s, player)
     try:
@@ -730,12 +762,13 @@ def watch(d, player, events=None, log=None, flags=None, seconds=10.0, max=100, b
             live.touch(d)
             sleep(min(1.0, float(seconds)))
         gone = b.closed
-        got = list(b.events)
+        kept = list(b.events)
     finally:
         b.close()   # (the subscription ends with its connection)
-    out = {"count": len(got), "events": [json.loads(json.dumps(e)) for e in got[-max:]]}
+    got = _tidy(kept, flags)
+    out = {"count": len(got), "events": got[-max:]}
     if len(got) > max:
-        out["left_out"] = "the oldest %d%s" % (len(got) - max, " and more" if len(got) == EVENTS else "")
+        out["left_out"] = "the oldest %d%s" % (len(got) - max, " and more" if len(kept) == EVENTS else "")
     if gone:
         out.update(ok=False, why="the game closed the connection (it quit or crashed)")
     return out

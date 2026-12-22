@@ -634,8 +634,9 @@ on both games at once. Tested without a game by `tools/autotest/tests/test_live_
   Different maps are an error, and `left_out` says how many rows were cut.
 - **`longshot`**: one request of Longshot's own control bridge for what no other tool does: `sequence`, `option_get`,
   `option_set`, `age`, `saves`, `record`, `play`, `mem_read_many`, `wait`. It has no memory writes, and a
-  recording is a bare file name in the session folder.
+  recording is a bare file name in the session's `recordings` folder.
 - **`watch`**: what one game sends as it happens for some seconds: map, state, log and flag changes, in order.
+  Log lines come without the home folder and the user's name.
 
 Errors of the tools say what to do next where the kit knows it.
 

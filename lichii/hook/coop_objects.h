@@ -184,6 +184,9 @@ void ReplayOnHorse(std::uint64_t horse, std::int32_t amount, const std::array<fl
                    std::uint32_t strength);
 void HurtOurForm(std::uint64_t form, std::int32_t amount, const std::array<float, 3>& at,
                  const std::array<float, 3>& from, const std::array<std::uint32_t, kPvpKindWords>& kind);
+// fix-hv-combat-0152: the same for a hit that names no kind (PVP_HIT): a plain slash, as HurtOurLink's.
+void HurtOurForm(std::uint64_t form, std::int32_t amount, const std::array<float, 3>& at,
+                 const std::array<float, 3>& from);
 
 // Emulator thread, each frame (G1, coop/host/event_owner.hpp): whether an event
 // runs in our game (`in_event`: the actors it binds here act for it and their

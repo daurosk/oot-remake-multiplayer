@@ -2482,6 +2482,15 @@ void Director::NewFrame(CoopPuppet::Guest& guest, std::uint64_t now_ms) {
         given_up_.clear();
     }
     std::erase_if(remade_, [this](const auto& e) { return Wanted(e.first) == nullptr; });
+    // fix-hv-combat-0152: another player's form keeps one key for the whole form, but its copy goes and is wanted again
+    // under it (they were not heard for a while, PvP switched, they fell and stood up). Kept as started, it was never
+    // made again: no body to strike, their game dropping our geometric hits. Not wanted and out of its slot: forgotten.
+    // One that went by itself while wanted, or was given up, stays as it was.
+    std::erase_if(started_, [this](std::uint64_t key) {
+        return (key & kFormCopyKeyBit) != 0 && (key >> 59) == 0 && Wanted(key) == nullptr &&
+               given_up_.count(key) == 0 &&
+               std::none_of(slots_.begin(), slots_.end(), [key](const Slot& s) { return s.key == key; });
+    });
     // Row 392: followed copies (Copy::velocity) no longer wanted or followed: they start again when they are.
     std::erase_if(follow_, [this](const auto& f) {
         const Copy* c = Wanted(f.first);

@@ -1980,6 +1980,34 @@ TEST_CASE("form move P1 C3: a Tektite's stick asks the hop as an ability, the ne
     CHECK(at == 21);
 }
 
+// fix-hv-combat-0152: with the stick held the next travelling hop starts as the last one ends, so a press early in a hop
+// was too old (kPressKeepFrames) at every hop's end: B / Y did nothing on a moving Tektite.
+TEST_CASE("hv combat: a Tektite's B / Y pressed early in a travelling hop is asked when that hop ends") {
+    const Kind& k = Row("CoopForm_Tektite_Blue");
+    Driver d(k);
+    std::optional<Move> next;
+    std::uint64_t at = 0;
+    for (std::uint64_t f = 1; f <= 80 && !next; ++f) {
+        Pad p = LinkPad(1.0f);
+        p.attack = f == 5;
+        if (d.Playing()) {
+            const bool landed = f > 58;  // (the hop's clip ran its 58 frames)
+            p.anim_command = std::string(landed ? "Wait" : "Jump");
+            p.anim_rest = landed;
+            p.anim_frame = 0.0f;
+        }
+        const auto m = d.Step(p, f, Slot{d.Playing() ? k.walk : verb::kWait, false});
+        if (m && !d.AskedCarryOn() && f > 5) {
+            next = m;
+            at = f;
+        }
+        d.Answer(true, f);
+    }
+    REQUIRE(next);
+    CHECK(at == 59);
+    CHECK(next->verb == k.attack.verb);
+}
+
 TEST_CASE("form move P1: no kind's locomotion ask carries more than its verb and place (no desired distance)") {
     for (const Kind& k : kKinds) {
         CAPTURE(k.actor);

@@ -21,11 +21,14 @@
 #include "coop/host/session.hpp"
 #include "coop/net/client.hpp"
 #include "coop_dbno_game.h"
+#include "coop_enemy_forms_game.h"
+#include "coop_heroes_villains_game.h"
 #include "coop_hv_mode.h"
 #include "coop_rogue_run.h"
 #include "coop_objects.h"
 #include "coop_puppet.h"
 #include "coop_pvp.h"
+#include "coop_pvp_native.h"
 #include "coop_pvp_native_game.h"
 
 namespace CoopPvp {
@@ -321,7 +324,14 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
         // can be hit as usual.
         local.event = reading && coop::host::our_link_in_event(reading->event_running.value_or(false),
                                                                reading->event_whose);
-        local.life = CoopObjects::OurLinkLife();
+        // fix-hv-combat-0152: with our own enemy form on, the form's life is ours, as for a native strike
+        // (coop_pvp_native_game.cpp): an attacker with no body of us yet still sends these, and they emptied the
+        // hidden Link's hearts.
+        const bool form_on = CoopEnemyFormsGame::OurFormOn();
+        const auto form_life = CoopEnemyFormsGame::OurFormLifePair();
+        local.life = CoopPvpNative::StrikeLife(
+            CoopObjects::OurLinkLife(), form_on,
+            form_life ? std::optional<std::int32_t>(form_life->life) : std::nullopt);
         local.rising = Rising(server_now_us);
         if (!reading) {
             local.status |= proto::status::loading;  // no Link to read: a load
@@ -353,7 +363,15 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
                 NoteHurt(server_now_us);  // closes the native gate for this swing (row 309)
                 // Row 388: the same swing's strike settles this take instead of taking again (no mercy).
                 CoopPvpNativeGame::NoteLegacyTaken(h.player_number, h.cause, d->take, server_now_us);
-                CoopObjects::HurtOurLink(d->take, h.at, h.from);
+                if (form_on) {
+                    CoopObjects::HurtOurForm(CoopEnemyFormsGame::OurFormActor(),
+                                             CoopPvpNative::FormTake(d->take, form_life ? form_life->max : 0), h.at,
+                                             h.from);
+                    CoopHvGame::NoteFormHit(h.player_number);  // Heroes vs Villains: the killer if the form dies of it
+                    CoopEnemyFormsGame::AskReaction();
+                } else {
+                    CoopObjects::HurtOurLink(d->take, h.at, h.from);
+                }
                 local.life = d->hurt.life;
             }
             LOG_INFO(Core, "coop: pvp: hit from P{} ({} quarter hearts): {}", h.player_number, h.amount,

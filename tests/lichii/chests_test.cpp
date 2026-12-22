@@ -267,9 +267,17 @@ TEST_CASE("chests: a chest the seed made is shared once and stays open after a r
     CHECK(b.values[flag].value == 1);
     CHECK(wb.take_written_for_others() == std::vector<host::FlagKey>{flag});
     CHECK(wa.take_written_for_others().empty());
-    // B loads a save from before it: the chest is open again, not there to be taken a second time.
+    // B loads a save from before it, through the title: the chest is open again, not there to be taken a second time,
+    // and B's load sends nothing.
+    wb.set_loading(true);
+    wb.set_scene(false);
+    for (int i = 0; i < host::FlagWatcher::kTitleFrames; ++i) CHECK(wb.frame(b).empty());
     b.set(flag, 0);
-    for (int i = 0; i < 5; ++i) wb.frame(b);
+    CHECK(wb.frame(b).empty());
+    CHECK(b.values[flag].value == 1);
+    wb.set_scene(true);
+    wb.set_loading(false);
+    for (int i = 0; i <= host::FlagWatcher::kSettleFrames; ++i) CHECK(wb.frame(b).empty());
     CHECK(b.values[flag].value == 1);
     CoopChests::SetSeedOpened({});
     CHECK_FALSE(CoopChests::KeyOfOpened(kSpare).has_value());

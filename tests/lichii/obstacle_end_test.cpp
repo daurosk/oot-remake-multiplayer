@@ -106,7 +106,6 @@ TEST_CASE("obstacle end: a wall is asked to die of a life of 0, again every 100 
     CHECK(!w.Frame());
     CHECK(w.mallocs == 0);  // nothing taken: nothing made
     w.Want(End::burst);
-    CHECK(!w.Frame());  // the malloc's frame
     const auto call = w.Frame();
     REQUIRE(call);
     CHECK(call->function == kMain + e::addr::kDeath);
@@ -126,7 +125,6 @@ TEST_CASE("obstacle end: the bridge gets the falling pieces' own message, to its
     World w;
     w.g.Put<std::uint32_t>(kActor + e::addr::kActorTransceiver, 77);
     w.Want(End::fall);
-    w.Frame();
     const auto call = w.Frame();
     REQUIRE(call);
     CHECK(call->function == kMain + e::addr::kFall);

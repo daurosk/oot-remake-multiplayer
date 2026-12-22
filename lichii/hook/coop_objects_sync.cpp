@@ -3277,8 +3277,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                         e.at = s.position;
                         e.since_us = now_us;
                         endings_.insert_or_assign(s.address, std::move(e));
-                        if (end == CoopObstacleEnd::End::burst && s.life && s.life->life > 0 &&
-                            CoopWorld::IsBreakable(s.name)) {
+                        if (end == CoopObstacleEnd::End::burst && s.life && s.life->life > 0) {
                             writes.push_back({s.address, 0, 0, {}});  // dead for its game too, not only asked to die
                         }
                     } else if (end != CoopObstacleEnd::End::none) {

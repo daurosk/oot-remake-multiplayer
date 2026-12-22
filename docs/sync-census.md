@@ -10,14 +10,14 @@ reads or sets, with what carries it to the other games or why it stays each play
 That list may only shrink: test_sync_census.py fails on a new hole and on a line that is no longer one.
 The phases of design-sync-holes-sweep-0152 close most of them; each fix deletes its lines.
 
-- Families: 566 (229 carried, 129 per player, 89 scenery, 75 derived, 44 undecided)
-- Plugs read by room graphs: 382 (255 carried, 72 derived, 44 per player, 11 undecided)
+- Families: 566 (230 carried, 129 per player, 89 scenery, 75 derived, 43 undecided)
+- Plugs read by room graphs: 382 (256 carried, 72 derived, 44 per player, 10 undecided)
 - Saved flags read or set by room graphs: 1621 (914 named by a shared list, 705 per player, 2 undecided)
 
 Carriers: world = CoopWorld (coop_world.cpp IsWorldObject), take = the objects sync's taken rule
 (coop_objects_sync.cpp RemovedWhenTaken), platforms = CoopPlatforms::IsDriver, lift ride = kRiderNames,
 switch share = kSwitchPlugs, group flag = kGroupFlags (coop_room_objects.cpp), eye switch = kSwitches
-(coop_eye_switch.cpp), and the tables of coop_dungeon.cpp (keys), coop_chests.cpp (chests), coop_door_seen.cpp (doors), coop_boss_door.cpp (boss door), coop_presence_gates.inc (presence gates), coop_pickup_share_table.inc (pickups), coop_pivot.h (pivot), coop_event_result.cpp (event result).
+(coop_eye_switch.cpp), and the tables of coop_dungeon.cpp (keys), coop_chests.cpp (chests), coop_door_seen.cpp (doors), coop_boss_door.cpp (boss door), coop_presence_gates.inc (presence gates), coop_pickup_share_table.inc (pickups), coop_pivot.h (pivot), coop_event_result.cpp (event result), coop_ride_start.cpp (ride start).
 A carrier delivers only its own plugs: world and take the life (Dead, Logic_Alive, ...), world also a
 moved object's place and turn, a switch its state; a table that names the actor delivers all of them.
 Also: switch flags = eye_switches.py's switch name rules (their saved flags, coop_dungeon.cpp kFlags),
@@ -449,7 +449,7 @@ on the way needs another object's state too.
 | `ShadowTemple_HookShotDecoration` | 14 | 0 | ShadowTemple | scenery | no logic node, no life, no AI in its pack |
 | `ShadowTemple_InteractiveSpiderWebParts` | 1 | 0 | ShadowTemple | carried | take, keys |
 | `ShadowTemple_MoveFloor` | 8 | 2 | DreamWorld, ShadowTemple | carried | platforms |
-| `ShadowTemple_PaddleShip` | 3 | 3 | DreamWorld, ShadowTemple | undecided | reads flags nobody shares: ShadowTemple_Level_PaddelShip_Elevator_AbyssTriggered |
+| `ShadowTemple_PaddleShip` | 3 | 3 | DreamWorld, ShadowTemple | carried | ride start |
 | `ShadowTemple_RotateBlade` | 1 | 0 | ShadowTemple | carried | platforms |
 | `ShadowTemple_RotateBlade_GlassTruth` | 1 | 0 | ShadowTemple | carried | platforms |
 | `ShadowTemple_RotateFloor` | 1 | 1 | ShadowTemple | carried | platforms |
@@ -867,7 +867,7 @@ on the way needs another object's state too.
 | `ShadowTemple_GimmickFloor.OffState` | 1 | derived | only drives ShadowTemple_Statue.IsSendAttention |
 | `ShadowTemple_Guillotine.isFalling` | 1 | carried | pause counter |
 | `ShadowTemple_MoveFloor.IsCrushPlayer` | 2 | per player | A lift that crushes you resets your own boat ride. |
-| `ShadowTemple_PaddleShip.IsStop` | 3 | undecided |  |
+| `ShadowTemple_PaddleShip.IsStop` | 3 | carried | ride start |
 | `ShadowTemple_SkullPot.Dead` | 9 | carried | world, take, event result, keys |
 | `ShadowTemple_SpikeBoard.Dead` | 6 | carried | event result, keys |
 | `ShadowTemple_SpikeBoard.SyncOut` | 2 | carried | keys |

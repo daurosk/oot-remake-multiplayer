@@ -190,6 +190,7 @@
 #include "coop_lift_probe.h"
 #include "coop_lift_ride.h"
 #include "coop_platform_carry.h"
+#include "coop_ride_start.h"  // design-census-ship-0152: the Shadow Temple ship's place
 #include "coop_room_objects.h"
 #include "coop_switch_share.h"
 #include "coop_torch_flame.h"
@@ -4977,11 +4978,12 @@ public:
         // Never in race mode: each player's world is their own there, and a puppet on our lift moved it (the same
         // rule as the switch stander below; the puppets' places are public, so no message gate stops this path).
         const bool world_answers_puppets = !CoopRaceMode::InForce();
+        CoopRideStart::TheShips().Set(std::move(ships_seen_));  // at its dock or not, for another player's start
         // N5 (coop_platform_carry.h): the same lifts' places, so a copy standing on one is drawn on it. Never in
         // race mode: the lifts are not in step there.
         if (puppet_carry_on_ && world_answers_puppets) {
-            std::vector<CoopPlatformCarry::Lift> carry;
-            carry.reserve(ride_lifts_.size());
+            std::vector<CoopPlatformCarry::Lift> carry = ride_ships_;  // (the ship: its own footprint and yaw)
+            carry.reserve(ride_ships_.size() + ride_lifts_.size());
             for (const auto& l : ride_lifts_) {
                 carry.push_back({l.address, {l.position[0], l.position[1], l.position[2]}});
             }
@@ -5440,6 +5442,8 @@ public:
     std::set<std::string> slot_said_;                                  // kinds said once: no slot found
     std::vector<CoopLiftRide::Lift> ride_lifts_;  // jabu-lifts (#65): this walk's lifts
     std::vector<CoopPlatformCarry::MotorLift> motor_lifts_;  // this walk's motor lifts (coop_platform_carry.h Solids)
+    std::vector<CoopPlatformCarry::Lift> ride_ships_;  // design-census-ship-0152: this walk's Shadow Temple ship
+    CoopRideStart::Ships::Seen ships_seen_;            // ... and its place by name
     bool lift_ride_on_ = true;                    // LICHII_COOP_LIFT_RIDE=0 turns it off
     bool puppet_carry_on_ = true;                 // N5: LICHII_COOP_PUPPET_CARRY=0 turns it off
     std::vector<CoopLiftRide::Lift> stand_switches_;  // ai-switches: this walk's step switches
@@ -7240,6 +7244,8 @@ private:
         gimmicks_.clear();  // dungeon gimmicks for the probe
         ride_lifts_.clear();  // jabu-lifts (#65)
         motor_lifts_.clear();  // fix-owner-dodongo-entry-pillar-0152
+        ride_ships_.clear();  // design-census-ship-0152
+        ships_seen_.clear();
         stand_switches_.clear();  // ai-switches
         share_switches_.clear();  // room-objects
         share_askers_.clear();    // issue 194: the room's event askers, for a load-guarded switch line
@@ -7765,6 +7771,19 @@ private:
                 l.yaw = std::atan2(r.Get<float>(a + kActorRotation + 4 * 2).value_or(0.0f),
                                    r.Get<float>(a + kActorRotation + 4 * 8).value_or(1.0f));
                 motor_lifts_.push_back(l);
+            }
+            if (CoopRideStart::IsRideActor(known.first)) {  // design-census-ship-0152
+                CoopPlatformCarry::Lift l;
+                l.address = a;
+                for (std::size_t i = 0; i < 3; ++i) {
+                    l.at[i] = r.Get<float>(a + kActorPosition + 4 * i).value_or(0.0f);
+                }
+                if (const auto m = r.Get<std::array<float, 9>>(a + kActorRotation)) {
+                    l.yaw = CoopMirrorBodies::YawOf(*m);
+                }
+                l.footprint = CoopPlatformCarry::kShipFootprint;
+                ships_seen_.emplace_back(known.first, l.at);
+                ride_ships_.push_back(l);
             }
             if (switch_stand_on_ && CoopLiftRide::IsStandSwitch(known.first)) {  // ai-switches
                 CoopLiftRide::Lift l;

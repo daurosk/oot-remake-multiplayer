@@ -167,6 +167,18 @@ class PerformerPlaysTest(unittest.TestCase):
         self.assertEqual(cls, "asker")
         self.assertIn("Obj_Stair plays Stair_Demo_Anim", why)
 
+    def test_an_asker_with_no_trigger_and_no_output_is_inert(self):
+        # design-census-ship-0152: the Shadow Temple ship's named asker is wired to nothing; the proxy beside it (no event
+        # name) starts the ship. "live" there was a false green.
+        key = ("Ship_Departure", "Cave", (0.0, 0.0, 0.0))
+        w = {"trigger": [], "outputs": {}, "results": [], "delete": []}
+        self.assertEqual(eye_switches.asker_class(key, w, SHARED)[0], "inert")
+        # a trigger, or an output somebody reads: a real asker
+        plate = ("actor", "Obj_StepSwitch_A_01", 2, "FirstOn", False, 0, (0.0, 0.0, 0.0), ())
+        self.assertEqual(eye_switches.asker_class(key, {**w, "trigger": [plate]}, SHARED)[0], "live")
+        read = {**w, "outputs": {"EventBool": 1}, "results": [("flag", "Room_Done", "set")]}
+        self.assertEqual(eye_switches.asker_class(key, read, SHARED)[0], "live")
+
     def test_a_shutter_lock_is_never_covered_by_a_shared_flag(self):
         # row 336 (Dodongo's Cavern Lizalfos rooms): LockPlusZ <- NOT(room flag OR asker EventBool); the flag landing
         # alone left the shutters shut in the game that did not play the event, so the asker is class asker

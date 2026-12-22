@@ -611,6 +611,7 @@ TABLES = (
     ("pickups", "coop_pickup_share_table.inc"),
     ("pivot", "coop_pivot.h"),
     ("event result", "coop_event_result.cpp"),
+    ("ride start", "coop_ride_start.cpp"),
 )
 
 EVENT_FILES = ("coop_live_places.cpp", "coop_event_result.cpp", "coop_shared_scenes.cpp", "coop_hallway.cpp")

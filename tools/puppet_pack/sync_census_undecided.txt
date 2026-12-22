@@ -33,7 +33,6 @@ family Plant_MagicBeanBud
 family Plant_MagicBeanLeaf
 family ShadowTemple_CandleStick
 family ShadowTemple_FallingCeiling
-family ShadowTemple_PaddleShip
 family SongOfTimeBlock
 family SpiritTemple_MoveClimbWall
 family SpiritTemple_RayShaft
@@ -55,6 +54,5 @@ plug Gerudo_StoneStatue.IsOn_Xm
 plug Gerudo_StoneStatue.IsOn_Xp
 plug Gerudo_StoneStatue.IsOn_Zm
 plug Gerudo_StoneStatue.IsOn_Zp
-plug ShadowTemple_PaddleShip.IsStop
 plug Tree.IsShake
 plug Tree_Tutorial.IsShake

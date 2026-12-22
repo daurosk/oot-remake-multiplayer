@@ -161,6 +161,7 @@
 #include "coop_puppet.h"
 #include "coop_puppet_own.h"
 #include "coop_ride.h"
+#include "coop_ride_start.h"
 #include "coop_enemy_forms.h"
 #include "coop_enemy_forms_game.h"
 #include "coop_rogue_effects_game.h"
@@ -1821,6 +1822,11 @@ public:
                 LogDrained(dungeon_drops_, "dungeon", "starts");
             }
             for (const auto& e : got) {
+                // design-census-ship-0152: a ride's start is no played event of ours: never the live decider's.
+                if (const auto* ride = CoopRideStart::RideOf(e.scene, e.name)) {
+                    RemoteRide(*ride, e, view, memory);
+                    continue;
+                }
                 if (e.scene == hold_scene_ &&
                     CoopDungeon::HeldIn(coop::host::flag_hash("HavePlayedEvent." + e.name))) {
                     LOG_INFO(Core, "coop: dungeon: player {} started the event {} in this scene", e.player_number,
@@ -1828,6 +1834,7 @@ public:
                     live_decider_.Started(e.name, e.scene);
                 }
             }
+            OurRide(view, memory);  // design-census-ship-0152: our own ship left: said once
             const bool running_now = reading && reading->event_running.value_or(false);
             if (memory && !hold_scene_.empty()) {
                 // Only the held gimmick events (their result comes no other way);
@@ -1887,6 +1894,7 @@ public:
             LogDrained(dungeon_drops_, "dungeon", "starts");
             dungeon_kept_.Clear();  // fix-event-start-lost-0143: no hold (co-op idle, solo): nothing of ours waits
             result_held_events_.clear();  // co-op idle or no hold: nothing of others waits (row 336 clock stops)
+            (void)ride_decider_.Local(std::nullopt, 0);  // not read now: no start of ours said late
         }
         CoopFrameTop::Here("dungeon-event-starts");  // fix-396: the part that just ran (coop_frame_top.h)
         if (shared_scenes_) {
@@ -4791,6 +4799,7 @@ private:
     std::uint64_t read_misses_ = 0;
     const char* read_miss_step_ = nullptr;
     CoopLiveEvents::Decider live_decider_;
+    CoopRideStart::Decider ride_decider_;  // design-census-ship-0152: the Shadow Temple ship's start
     std::mutex live_mutex_;  // the requester runs on the calc thread (CoopSvc caller)
     CoopLiveEvents::Requester live_requester_;
     CoopLiveEvents::StartSource start_source_;  // our own gimmick event starts
@@ -4969,6 +4978,74 @@ private:
             return guess->room;
         }
         return std::nullopt;
+    }
+
+    // design-census-ship-0152 (coop_ride_start.h): LICHII_COOP_RIDE_START=0: each player rides their own ship.
+    static bool RideStartOn() {
+        static const bool on = [] {
+            const char* v = std::getenv("LICHII_COOP_RIDE_START");
+            return v == nullptr || std::string_view(v) != "0";
+        }();
+        return on;
+    }
+
+    // Another player's ship left: ours leaves too (our own flag, by the game's setter), if it can.
+    void RemoteRide(const CoopRideStart::Ride& ride, const coop::protocol::DungeonEvent& e, const FrameView& view,
+                    std::optional<EmulatorMemory>& memory) {
+        if (!RideStartOn() || !view.scene || *view.scene != ride.scene) return;  // (relayed to our last scene)
+        ride_decider_.Visit(*view.scene);
+        bool in_room = false;
+        if (view.position) {
+            const std::array<float, 3> at{(*view.position)[0], (*view.position)[1], (*view.position)[2]};
+            in_room = CoopRooms::ClearlyIn(DungeonRooms(), ride.scene, at, ride.room) == CoopRooms::Where::in_room;
+        }
+        const std::uint64_t now_ms = SteadyMs();
+        auto verdict = ride_decider_.Remote(memory ? coop::host::GameFlags(*memory).get_bool(ride.hash) : std::nullopt,
+                                            in_room, CoopRideStart::TheShips().AtHome(ride), now_ms);
+        if (verdict == CoopRideStart::Verdict::set) {
+            if (coop::host::GameFlags::set_bool(*memory, ride.hash, true)) {
+                ride_decider_.Wrote(now_ms);
+                LOG_INFO(Core, "coop: sync: ship departure from P{}: ours leaves too", e.player_number);
+                return;
+            }
+            // The game's queue is full or was being emptied: asked again next frame, under the same guards.
+            std::lock_guard lock(dungeon_events_mutex_);
+            CoopEventKeep::PushNewest(dungeon_events_in_, e, kStartQueueCap, [](const auto& a, const auto& b) {
+                return a.scene == b.scene && a.name == b.name;
+            });
+            return;
+        }
+        LOG_INFO(Core, "coop: sync: ship departure from P{} dropped ({})", e.player_number,
+                 CoopRideStart::Why(verdict));
+    }
+
+    // Our own ship's start, said once to the others in our scene. Read only while another player is in it.
+    void OurRide(const FrameView& view, std::optional<EmulatorMemory>& memory) {
+        const std::string scene = view.scene.value_or(std::string());
+        ride_decider_.Visit(scene);
+        const auto* ride = RideStartOn() ? CoopRideStart::RideIn(scene) : nullptr;
+        if (ride == nullptr) return;
+        const bool others = session_->with_presence([&](coop::presence::Presence& p) {
+            for (const std::uint8_t n : p.players()) {
+                const auto* player = p.player(n);
+                if (player != nullptr && player->scene() == scene) return true;
+            }
+            return false;
+        });
+        std::optional<bool> flag;
+        if (others && memory) flag = coop::host::GameFlags(*memory).get_bool(ride->hash);
+        if (!ride_decider_.Local(flag, SteadyMs())) return;
+        coop::protocol::DungeonEvent e;
+        e.scene = scene;
+        e.name = std::string(ride->flag);
+        session_->with_client([&](coop::net::Client& c) {
+            if (c.send(coop::protocol::Message{e})) {
+                LOG_INFO(Core, "coop: sync: our ship departed: sent to the others in this scene");
+            } else {  // (not kept: a start said late would move a ship whose rider has gone)
+                LOG_INFO(Core, "coop: sync: our ship departed: {}", NotSentOf(c).text);
+            }
+            return 0;
+        });
     }
 
     // cutscene-bleed (#251, review-0116-c item 2): our Link is clearly in another dungeon room than `room`: the

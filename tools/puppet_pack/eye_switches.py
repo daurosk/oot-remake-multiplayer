@@ -664,6 +664,13 @@ def clear_events(askers, locks):
     return out
 
 
+def inert(wire):
+    """An asker that names an event but has no trigger wired and no output read (design-census-ship-0152: the Shadow
+    Temple ship's ShadowTemple_Gimmick_Departure, beside the nameless proxy that really starts the ship). With no result
+    to miss it read as "live": a false green."""
+    return "trigger" in wire and not wire["trigger"] and not wire.get("outputs") and not wire["results"]
+
+
 def asker_class(key, wire, shared, plays=()):
     """(class, why) of one asker for result only (row 98(2), owner 07:40 UTC 2026-11-17: a gimmick event another
     player played is never replayed here). "live": every room result of the asker reaches the room through a shared
@@ -671,8 +678,11 @@ def asker_class(key, wire, shared, plays=()):
     hangs on our asker's outputs (an actor input, an unshared flag, a flag the room reads only at its load), so our
     asker's outputs are set (the game's set-bool, what the event flow's EventTriggerSetEventBool does) before its held
     flags land. `plays` (performer_plays(), row 165): a performer's AS is a result no shared flag gives (the room reads
-    the played state only at its load), so such an asker is "asker" too."""
+    the played state only at its load), so such an asker is "asker" too. "inert" (inert()): it asks and gives nothing,
+    so its event is never a live place."""
     event, scene, at = key
+    if inert(wire):
+        return "inert", "no trigger wired and no output read: how its room gets the result is not known from here"
     cls, _, why = classify((event, scene, "", at, "", at), {"on": [], "results": wire["results"],
                                                              "delete": wire["delete"]}, shared, locks=True)
     if plays:

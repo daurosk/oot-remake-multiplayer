@@ -52,6 +52,7 @@ inline const char* ReasonText(proto::PossessReason r) {
     case proto::PossessReason::near_hero: return "too near a Hero";
     case proto::PossessReason::engaged: return "in a fight";
     case proto::PossessReason::forced: return "the game made it leave";
+    case proto::PossessReason::no_malice: return "not enough Malice";
     }
     return "unknown";
 }

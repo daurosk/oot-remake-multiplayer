@@ -23,7 +23,7 @@ inline constexpr std::uint8_t kHvUnlimited = 255;  // a count with no limit (as 
 inline constexpr std::uint8_t kHvByMode = 254;     // Hero respawns not set: unlimited in free play, 3 in rounds
 inline constexpr std::uint8_t kHvRoundRespawns = 3;
 inline constexpr std::uint16_t kHvMaliceRaise = 100;  // one raise, in Malice points
-inline constexpr std::uint16_t kHvMaliceMax = 300;    // a Villain's meter holds three
+inline constexpr std::uint16_t kHvMaliceMax = kMaxMalicePoints;  // a Villain's meter holds three
 
 // When Heroes see who is in an enemy (the Lens of Truth shows it whatever this says).
 enum class HvNames : std::uint8_t { always = 0, after_hit = 1, never = 2 };

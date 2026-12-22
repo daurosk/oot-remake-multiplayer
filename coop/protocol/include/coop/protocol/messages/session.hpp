@@ -82,7 +82,10 @@ namespace coop::protocol {
 // (trailing bytes), so it would miss the shared boss intro start: it is refused at HELLO instead.
 // Also 29 (0.15.1 shipped on 28 without them): design-boss-rally-0151 P-A, component 30 kind 4 (reflect) and
 // DAMAGE cause 15 (rally_return) with its 16-byte rally tail.
-inline constexpr std::uint16_t kProtocolVersion = 29;
+// 30 (0.15.2, on top of 29; docs/protocol.md "Protocol 30" lists all it adds): the Malice raise
+// (design-hv-open-options-0152 M1), MALICE_STATE 600 and RAISE_ASK 601. A 29 game would skip its meter and a 29 server
+// never answers an ask, so the host's Malice spawns option would do nothing there: refused at HELLO instead.
+inline constexpr std::uint16_t kProtocolVersion = 30;
 // A public game (anyone joins without typing a password) lists itself on the relay's room list with this bit
 // on top of kProtocolVersion; the relay repeats the version as given. A listing without it is a private game
 // (or an older kit's): the joiner asks for the host's password and never tries the public one on it.

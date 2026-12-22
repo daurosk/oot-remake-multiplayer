@@ -1200,6 +1200,10 @@ void Session::dispatch_player_message(ConnectionId id, Connection& c, std::uint8
     on_possess_ask(id, c, *ask, now_us);
     return;
   }
+  if (const auto* ask = std::get_if<RaiseAsk>(&message)) {
+    on_raise_ask(c, *ask, now_us);
+    return;
+  }
   if (const auto* st = std::get_if<PossessState>(&message)) {
     HvResult r;
     if (!hv_.from_owner(c.number, *st, now_us, r)) ++stats_.hv_dropped;
@@ -2677,6 +2681,7 @@ constexpr std::uint8_t kBusy = status::loading | status::paused | status::dead;
 
 // Heroes vs Villains: a take's reach (4 m, for lag), and how long a BOSS_ROOM holds (in_room is resent every 2 s).
 constexpr double kHvReachM = 4.0;
+constexpr double kHvRaiseReachM = 8.0;  // a raise's place from the asker (the games look 6 m around, 1.5 m beside)
 constexpr std::uint64_t kBossRoomFreshUs = 5'000'000;
 
 constexpr std::uint8_t kFighting = object_presence::in_fight | object_presence::targeting;
@@ -7498,8 +7503,7 @@ void Session::on_possess_ask(ConnectionId id, Connection& c, const PossessAsk& m
     t.busy = busy(c) || (c.status & status::in_cutscene) != 0;
     t.outside = !hv_.area().empty() && o.scene != hv_.area();
     // Its own game's BOSS_ROOM says it is in the room; elsewhere in the dungeon the normal rules hold.
-    t.boss_room = !c.boss_room_scene.empty() && c.boss_room_scene == c.scene &&
-                  now_us - c.boss_room_us < kBossRoomFreshUs;
+    t.boss_room = in_boss_room(c, now_us);
     // Ambush protection: engaged by its last fight (or its last chase of a Hero) within the host's seconds, or by
     // chasing a Hero now.
     const protocol::HvSettings& rules = hv_.rules();
@@ -7535,6 +7539,41 @@ void Session::on_possess_ask(ConnectionId id, Connection& c, const PossessAsk& m
   o.possessed_by = id;
   ++stats_.hv_takes;
   hv_send(hv_.took(c.number, m.id, o.epoch, now_us));
+}
+
+bool Session::in_boss_room(const Connection& c, std::uint64_t now_us) {
+  return !c.boss_room_scene.empty() && c.boss_room_scene == c.scene && now_us - c.boss_room_us < kBossRoomFreshUs;
+}
+
+// RAISE_ASK (design-hv-open-options-0152 M1): the take rules for the place asked for; allowed, the Malice is paid and the
+// Villain's own game makes the enemy.
+void Session::on_raise_ask(Connection& c, const RaiseAsk& m, std::uint64_t now_us) {
+  if (!hv_.raise_due(c.number, now_us)) {
+    ++stats_.hv_raise_dropped;
+    return;
+  }
+  const auto from_place = [&](const Connection& o) -> std::optional<double> {
+    if (!o.position || (now_us > o.position_at && now_us - o.position_at > config_.position_stale_us)) return std::nullopt;
+    return metres(*o.position, m.at);
+  };
+  HvTarget t;
+  const auto mine = from_place(c);
+  t.in_reach = mine && *mine <= kHvRaiseReachM;
+  t.busy = busy(c) || (c.status & status::in_cutscene) != 0;
+  t.outside = !hv_.area().empty() && c.scene != hv_.area();
+  t.boss_room = in_boss_room(c, now_us);
+  for (const auto& [other_id, other] : connections_) {
+    if (other.number == 0 || other.scene != c.scene || hv_.side(other.number) != protocol::HvSide::hero) continue;
+    const auto far = from_place(other);
+    if (!far) continue;
+    if (!t.hero_m || *far < *t.hero_m) t.hero_m = *far;
+    if (hv_.rules().protect && hv_.shielded(other.number, now_us) && (!t.shielded_m || *far < *t.shielded_m)) {
+      t.shielded_m = *far;
+    }
+  }
+  const PossessReason why = hv_.check_raise(c.number, m.kind, t, now_us);
+  ++(why == PossessReason::none ? stats_.hv_raises : stats_.hv_raise_refused);
+  hv_send(hv_.raise_answer(c.number, m.ask, why, now_us));
 }
 
 std::uint8_t Session::max_players() const {

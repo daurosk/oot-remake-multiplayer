@@ -27,6 +27,7 @@
 #include "coop_form_copies.h"
 #include "coop_heroes_villains.h"
 #include "coop_hv_life.h"
+#include "coop_hv_malice.h"
 #include "coop_hv_mode.h"
 #include "coop_hv_possess.h"
 #include "coop_hv_side_game.h"
@@ -81,6 +82,7 @@ struct Shared {
     std::deque<std::variant<proto::PossessAsk, proto::PossessState>> out;  // for the frame to send
     hp::LastHit last_hit;
     std::vector<std::string> lines;  // -> our chat
+    CoopHvMalice::Meter malice;      // our Malice, as the server last said
 };
 
 Shared& TheShared() {
@@ -742,7 +744,28 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
     s.self = event.kind == coop::net::EventKind::disconnected ? 0 : client.player_number();
     if (const auto* m = std::get_if<proto::PossessState>(&event.message)) {
         s.in.push_back(*m);
+    } else if (const auto* ms = std::get_if<proto::MaliceState>(&event.message)) {
+        if (auto line = s.malice.On(*ms, s.self)) {
+            Say("malice: " + std::to_string(ms->points) + " points, ask " + std::to_string(ms->ask) + ", reason " +
+                std::to_string(static_cast<int>(ms->reason)));
+            if (s.lines.size() < 8) s.lines.push_back(std::move(*line));
+        }
     }
+    using coop::net::EventKind;
+    if (event.kind == EventKind::welcomed || event.kind == EventKind::reconnected ||
+        event.kind == EventKind::disconnected) {
+        s.malice.Reset();  // (a new connection has a new meter)
+    }
+}
+
+bool OnChat(std::string_view text) {
+    if (!CoopHvMalice::IsCommand(text)) return false;
+    const proto::HvSettings hv = CoopHvMode::InForce();
+    const bool villain = CoopHvSideGame::MySide() == proto::HvSide::villain;
+    Shared& s = TheShared();
+    std::lock_guard lock(s.mutex);
+    if (s.lines.size() < 8) s.lines.push_back(s.malice.Line(hv, villain));
+    return true;
 }
 
 void Frame(coop::host::Session* session) {

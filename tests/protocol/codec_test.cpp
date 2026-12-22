@@ -4941,6 +4941,55 @@ TEST_CASE("player form + form moves: types 570/571, session and samples channels
   CHECK(decode(short_moves, back) != Error::none);
 }
 
+TEST_CASE("heroes villains: MALICE_STATE 600 and RAISE_ASK 601 (protocol 30), who sends what, every refused field") {
+  CHECK(static_cast<std::uint16_t>(MessageType::malice_state) == 600);
+  CHECK(static_cast<std::uint16_t>(MessageType::raise_ask) == 601);
+  CHECK(kProtocolVersion >= 30);
+  for (MessageType type : {MessageType::malice_state, MessageType::raise_ask}) {
+    CHECK(channel_of(type) == kChannelSession);
+    CHECK(allowed_on_channel(type, kChannelSession));
+    CHECK_FALSE(allowed_on_channel(type, kChannelOwnership));
+  }
+  CHECK(may_send(Sender::server, MessageType::malice_state));
+  CHECK_FALSE(may_send(Sender::client, MessageType::malice_state));
+  CHECK(may_send(Sender::client, MessageType::raise_ask));
+  CHECK_FALSE(may_send(Sender::server, MessageType::raise_ask));
+
+  Bytes out;
+  Message back;
+  const auto refused = [&](const Message& m) { return encode(m, out) == Error::bad_value; };
+  const auto reads = [&](const Message& m) { return decode(must_encode(m), back) == Error::none && back == m; };
+  CHECK(reads(MaliceState{2, 0, 0, PossessReason::none}));
+  CHECK(reads(MaliceState{2, kMaxMalicePoints, 255, PossessReason::no_malice}));
+  CHECK(check_received(Message{MaliceState{2, 1, 0, PossessReason::none}}, Sender::server, kChannelSession) ==
+        Error::none);
+  CHECK(refused(MaliceState{0, 0, 0, PossessReason::none}));                          // nobody's
+  CHECK(refused(MaliceState{2, kMaxMalicePoints + 1, 0, PossessReason::none}));
+  CHECK(refused(MaliceState{2, 0, 0, PossessReason::no_malice}));                     // a reason with no ask
+  CHECK(refused(MaliceState{2, 0, 1, static_cast<PossessReason>(kMaxRaiseReason + 1)}));
+  Bytes state = must_encode(Message{MaliceState{2, 0, 1, PossessReason::range}});
+  state.back() = kMaxRaiseReason + 1;
+  CHECK(decode(state, back) == Error::bad_value);
+
+  const RaiseAsk ask{0, 1, "Enemy_Moblin", {1.0f, 0.0f, -2.0f}};
+  CHECK(reads(ask));
+  CHECK(check_received(Message{ask}, Sender::client, kChannelSession) == Error::none);
+  RaiseAsk bad = ask;
+  bad.ask = 0;
+  CHECK(refused(bad));
+  bad = ask;
+  bad.kind.clear();
+  CHECK(refused(bad));
+  bad.kind = std::string(kMaxActorNameChars + 1, 'x');
+  CHECK(encode(Message{bad}, out) != Error::none);
+  bad = ask;
+  bad.at[2] = std::numeric_limits<float>::quiet_NaN();
+  CHECK(refused(bad));
+  // The new reason is a raise's only: POSSESS_STATE still refuses it.
+  CHECK(refused(PossessState{2, ObjectId{ObjectKind::placed, 0, 7}, 0, PossessStatus::refused, PossessReason::no_malice,
+                             0, 0}));
+}
+
 TEST_CASE("heroes villains: types 580 to 584, session channel, who sends what, every refused field") {
   CHECK(static_cast<std::uint16_t>(MessageType::side_pick) == 580);
   CHECK(static_cast<std::uint16_t>(MessageType::round_state) == 584);

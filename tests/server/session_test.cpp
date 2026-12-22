@@ -13599,6 +13599,50 @@ TEST_CASE("heroes villains: a take needs 4 m of reach, no event, no boss room") 
   CHECK(refusal() == PossessReason::none);
 }
 
+TEST_CASE("heroes villains: RAISE_ASK is answered to the asker, by the place asked for, and paid only when allowed") {
+  OwnerHarness h;
+  h.receive(1, ModSettings{0, {{"coop", "heroes_villains", "on"}}}, kChannelSession);
+  h.receive(2, SidePick{1}, kChannelSession);
+  hv_start(h, {1, 2});
+  h.clear();
+  h.run(250'000);
+  REQUIRE(messages_to<MaliceState>(h, 2).size() == 1);
+  CHECK(messages_to<MaliceState>(h, 2)[0].points == 100);
+  CHECK(messages_to<MaliceState>(h, 1).empty());
+  std::uint8_t number = 0;
+  const auto ask = [&](ConnectionId who, float x) {
+    h.stand(1, 0);
+    h.stand(2, 20);
+    h.clear();
+    h.receive(who, RaiseAsk{0, ++number, "Enemy_Moblin", {x, 0, 0}}, kChannelSession);
+    CHECK(messages_to<MaliceState>(h, who == 1 ? 2 : 1).empty());
+    const auto got = messages_to<MaliceState>(h, who);
+    REQUIRE(got.size() == 1);
+    CHECK(got[0].ask == number);
+    h.run(1'250'000);
+    return got[0].reason;
+  };
+  CHECK(ask(1, 1) == PossessReason::not_villain);
+  CHECK(ask(2, 29) == PossessReason::range);
+  h.receive(2, BossRoom{0, "Field", 1, BossState::in_room}, kChannelSession);
+  CHECK(ask(2, 18) == PossessReason::event_or_boss_room);
+  h.receive(2, BossRoom{0, "Field", 1, BossState::left}, kChannelSession);
+  h.stand(2, 7);
+  h.clear();
+  h.receive(2, RaiseAsk{0, 50, "Enemy_Moblin", {5, 0, 0}}, kChannelSession);  // 5 m from the Hero at 0
+  REQUIRE(messages_to<MaliceState>(h, 2).size() == 1);
+  CHECK(messages_to<MaliceState>(h, 2)[0].reason == PossessReason::near_hero);
+  h.receive(2, RaiseAsk{0, 51, "Enemy_Moblin", {5, 0, 0}}, kChannelSession);  // at once again: no answer
+  CHECK(messages_to<MaliceState>(h, 2).size() == 1);
+  CHECK(h.session.stats().hv_raise_dropped == 1);
+  h.run(1'250'000);
+  CHECK(h.session.stats().hv_raises == 0);
+  CHECK(ask(2, 18) == PossessReason::none);
+  CHECK(h.session.stats().hv_raises == 1);
+  CHECK(ask(2, 18) == PossessReason::no_malice);
+  CHECK(h.session.stats().hv_raise_refused == 5);
+}
+
 TEST_CASE("heroes villains: no take of an enemy that is fighting or has noticed a Hero") {
   OwnerHarness h;  // player 1 (a Hero) owns enemy 7
   h.receive(1, ModSettings{0, {{"coop", "heroes_villains", "on"}, {"coop", "hv_near_m", "0"}}}, kChannelSession);

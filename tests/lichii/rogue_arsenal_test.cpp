@@ -2,9 +2,24 @@
 // lookups and levels (design-rogue-arsenal appendix A1 / A2, phase P0a: one live row).
 #include <doctest/doctest.h>
 
+#include <iterator>
+#include <string_view>
+
 #include "coop_rogue_arsenal.h"
 
 namespace ra = CoopRogueArsenal;
+
+namespace {
+// design-trial-cool-abilities-0152 P2: the new rows, appended after the item rows (no id above moves).
+constexpr std::string_view kCoolP2[]{"storm_call",  "frost_nova",      "fire_trail",    "spin_tempest",
+                                     "farores_step", "boomerang_orbit", "fairy_guardian"};
+bool IsCoolP2(std::string_view id) {
+    for (const std::string_view c : kCoolP2) {
+        if (c == id) return true;
+    }
+    return false;
+}
+}  // namespace
 
 TEST_CASE("rogue arsenal: the table keeps its rules, and P0a has bomb_bloom live") {
     CHECK(ra::TableOk());
@@ -130,7 +145,8 @@ TEST_CASE("rogue arsenal: item rows (design-rogue-item-upgrades-0144 appendix A2
         if (r.kind != ra::Kind::item) {
             CHECK(r.item == ra::Item::none);
             CHECK(r.on_hit.block == ra::HitBlock::none);
-            CHECK(items == 0);  // (no item row before a row of another kind)
+            // (no item row before a row of another kind, but the cool-abilities P2 rows APPENDED after them)
+            CHECK((items == 0 || IsCoolP2(r.id)));
             continue;
         }
         INFO(r.id);
@@ -476,7 +492,7 @@ TEST_CASE("rogue arsenal P1: N1 rows are live through the area carrier (16 live,
         CHECK_FALSE((r.live && r.trial));
         trial += r.trial ? 1 : 0;
     }
-    CHECK(trial == 8);   // (was 24: design F1)
+    CHECK(trial == 9);   // (was 24: design F1; the 8 above + P2's fairy_guardian, N6)
 }
 
 TEST_CASE("rogue arsenal P1: Carrier swaps PlayerShockWave to Item_Bomb + cond 6 while kBareShootableLive false") {
@@ -519,7 +535,7 @@ TEST_CASE("rogue arsenal P1: a Block::area row's rules (its reach, its cond or t
     ra::Row r{.id = "area_probe", .name = "Area Probe", .kind = ra::Kind::ability, .block = ra::Block::area,
               .cooldown_ms = ra::Levels{6000, 5500, 5000, 4500, 4000}, .count = ra::Levels{2, 3, 4, 5, 6},
               .radius_dm = ra::Levels{40, 45, 50, 55, 60}, .live = true, .look = "ChargeAttack_Splash",
-              .area_cond = 6};
+              .caption = "Area probe", .area_cond = 6};
     CHECK(ra::RowOk(r));
     const ra::Carried c = ra::Carrier(r, 3);
     CHECK(c.cond == 6);
@@ -541,5 +557,121 @@ TEST_CASE("rogue arsenal P1: a Block::area row's rules (its reach, its cond or t
     CHECK_FALSE(ra::RowOk(bad));
     bad = *ra::Find("bomb_bloom");
     bad.area_cond = 6;
-    CHECK_FALSE(ra::RowOk(bad));   // (area_cond only on an area row)
+    CHECK_FALSE(ra::RowOk(bad));   // (area_cond only on an area row, or P2's touching orbit copies)
+}
+
+TEST_CASE("rogue arsenal P2 (cool abilities): the new rows, 5 levels each, live / trial as the design table") {
+    // appended after the last item row: the levelup ids (index + 1) of every row before them stay where they were
+    std::size_t last_item = 0;
+    for (std::size_t i = 0; i < ra::kRows.size(); ++i) {
+        if (ra::kRows[i].kind == ra::Kind::item) last_item = i;
+    }
+    for (std::size_t k = 0; k < std::size(kCoolP2); ++k) {
+        INFO(kCoolP2[k]);
+        REQUIRE(last_item + 1 + k < ra::kRows.size());
+        CHECK(ra::kRows[last_item + 1 + k].id == kCoolP2[k]);
+    }
+    CHECK(ra::kRows.size() == last_item + 1 + std::size(kCoolP2));
+    struct Want {
+        std::string_view id;
+        ra::Block block;
+        ra::Kind kind;
+        int cond;
+        std::string_view look;
+        std::string_view thing;
+        bool live;
+        ra::Levels cooldown;
+        ra::Levels count;
+        ra::Levels radius;
+    };
+    for (const Want& w : {
+             Want{"storm_call", ra::Block::area, ra::Kind::weapon, 6, "ChargeAttack_Splash", "", true,
+                  {6000, 5500, 5000, 4500, 4000}, {2, 3, 4, 5, 6}, {40, 45, 50, 55, 60}},
+             Want{"frost_nova", ra::Block::area, ra::Kind::weapon, 1, "NayruTrigger", "", true,
+                  {10000, 9500, 9000, 8000, 7000}, {3, 4, 5, 6, 8}, {35, 40, 45, 50, 55}},
+             Want{"fire_trail", ra::Block::area, ra::Kind::weapon, 0, "DinTrigger", "", true,
+                  {500, 500, 500, 500, 500}, {2, 2, 3, 3, 4}, {25, 25, 30, 30, 35}},
+             Want{"spin_tempest", ra::Block::area, ra::Kind::weapon, 6, "RotationCut_ChargeFull", "Item_Bomb", true,
+                  {8000, 7500, 7000, 6500, 6000}, {1, 2, 2, 3, 4}, {30, 30, 35, 35, 40}},
+             Want{"farores_step", ra::Block::scale, ra::Kind::ability, -1, "", "", true,
+                  {12000, 11000, 10000, 9000, 8000}, {}, {}},
+             Want{"boomerang_orbit", ra::Block::make, ra::Kind::weapon, 6, "", "CoopShot_Boomerang", true,
+                  {3000, 2750, 2500, 2250, 2000}, {1, 1, 2, 2, 3}, {}},
+             Want{"fairy_guardian", ra::Block::make, ra::Kind::weapon, -1, "", "Obj_Fairy", false,
+                  {15000, 13500, 12000, 10500, 9000}, {1, 1, 1, 1, 1}, {}},
+         }) {
+        INFO(w.id);
+        const ra::Row* r = ra::Find(w.id);
+        REQUIRE(r != nullptr);
+        CHECK(ra::RowOk(*r));
+        CHECK(r->max_level == ra::kMaxLevel);
+        CHECK(r->block == w.block);
+        CHECK(r->kind == w.kind);
+        CHECK(r->area_cond == w.cond);
+        CHECK(r->look == w.look);
+        CHECK(r->thing == w.thing);
+        CHECK(r->live == w.live);
+        CHECK(r->trial == !w.live);  // (never both; fairy_guardian: trial, N6)
+        CHECK_FALSE(r->caption.empty());
+        CHECK(r->ages == ra::Ages::both);
+        for (std::size_t i = 0; i < 5; ++i) {
+            CHECK(r->cooldown_ms[i] == w.cooldown[i]);
+            CHECK(r->count[i] == w.count[i]);
+            CHECK(r->radius_dm[i] == w.radius[i]);
+        }
+    }
+    // the cond rows' live follows their condition type's proof (one switch per type)
+    CHECK(ra::Find("storm_call")->live == CoopCondProofs::Live(6));
+    CHECK(ra::Find("frost_nova")->live == CoopCondProofs::Live(1));
+    CHECK(ra::Find("fire_trail")->live == CoopCondProofs::Live(0));
+    // fire_trail: only on the move, the cast once a 4 s
+    CHECK(ra::Find("fire_trail")->moving_only);
+    CHECK(ra::Find("fire_trail")->look_gap_ms == 4000);
+    // spin_tempest: Item_Bomb set off at the foes, the balance sheet's percents
+    const ra::Row& spin = *ra::Find("spin_tempest");
+    CHECK(spin.set_off);
+    CHECK(spin.pct == ra::Levels{250, 150, 200, 150, 150});
+    const ra::Carried sc = ra::Carrier(spin, 3);
+    CHECK(sc.thing == "Item_Bomb");
+    CHECK(sc.at_foes);
+    CHECK(sc.cond == 6);
+    CHECK(sc.radius_dm == 35);
+    // boomerang_orbit: orbiting copies, a touch stuns within 1 m; its make is not carried (no area at the fire)
+    const ra::Row& orbit = *ra::Find("boomerang_orbit");
+    CHECK(orbit.aim == ra::Aim::orbit);
+    CHECK(orbit.touch_dm == 10);
+    CHECK(orbit.lift_dm == 8);
+    CHECK(ra::Carrier(orbit, 1).cond == -1);
+    CHECK_FALSE(ra::LinkSideToo(orbit));
+    // fairy_guardian: the fairy 1.2 m up circling Link; the heal (quarter hearts) is the Link side's
+    const ra::Row& fairy = *ra::Find("fairy_guardian");
+    CHECK(fairy.aim == ra::Aim::orbit);
+    CHECK(fairy.lift_dm == 12);
+    CHECK(fairy.amount == ra::Levels{1, 1, 2, 2, 3});
+    CHECK(ra::LinkSideToo(fairy));
+    // farores_step: its ward after a dodge
+    CHECK(ra::Find("farores_step")->ward_ms == ra::Levels{1000, 1000, 1250, 1250, 1500});
+}
+
+TEST_CASE("rogue arsenal P2: RowOk's new rules (touch on an orbit make only, moving_only on a fired row, a look gap needs a look)") {
+    ra::Row r = *ra::Find("boomerang_orbit");
+    REQUIRE(ra::RowOk(r));
+    r.area_cond = -1;
+    CHECK_FALSE(ra::RowOk(r));  // a touch starts a condition
+    r = *ra::Find("boomerang_orbit");
+    r.aim = ra::Aim::ring;
+    CHECK_FALSE(ra::RowOk(r));  // touch_dm only with Aim::orbit
+    r = *ra::Find("boomerang_orbit");
+    r.touch_dm = 0;
+    CHECK_FALSE(ra::RowOk(r));  // area_cond on a make row only through its touch
+    r = *ra::Find("farores_step");
+    r.moving_only = true;
+    CHECK_FALSE(ra::RowOk(r));  // nothing fires to wait
+    r = *ra::Find("storm_call");
+    r.look = {};
+    r.look_gap_ms = 1000;
+    CHECK_FALSE(ra::RowOk(r));
+    r = *ra::Find("fairy_guardian");
+    r.live = true;
+    CHECK_FALSE(ra::RowOk(r));  // live and trial at once
 }

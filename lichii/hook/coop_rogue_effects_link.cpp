@@ -50,8 +50,9 @@ Loadout::Armed Loadout::Arm(std::string_view id, int level) {
     if (row == nullptr) {
         return Armed::unknown;
     }
-    if (row->block == ra::Block::make && row->ward_every_ms[0] == 0) {
-        return Armed::make;  // (P2: a make combo with its own ward owns that ward here, its fires are the Runner's)
+    if ((row->block == ra::Block::make || row->block == ra::Block::area) && !ra::LinkSideToo(*row)) {
+        return Armed::make;  // (P2: a make combo with its own ward owns that ward here, its fires are the Runner's;
+                             // cool-abilities P2: fairy_guardian's heal is here, its fairy the Runner's)
     }
     if (!(row->live || row->trial)) {
         return Armed::not_live;  // (a trial row: the dev command's, never offered by the pick)
@@ -70,6 +71,8 @@ Loadout::Armed Loadout::Arm(std::string_view id, int level) {
 void Loadout::Disarm() {
     owned_.clear();
     wave_ = false;
+    step_ready_ = false;
+    stepped_ = false;
     if (ward_on_) {
         ward_until_ = 0;  // ends at the next Step
     }
@@ -77,6 +80,10 @@ void Loadout::Disarm() {
 
 void Loadout::Disarm(std::string_view id) {
     std::erase_if(owned_, [id](const Owned& o) { return o.row->id == id; });
+    if (id == "farores_step") {
+        step_ready_ = false;
+        stepped_ = false;
+    }
 }
 
 int Loadout::Level(std::string_view id) const {
@@ -165,6 +172,7 @@ Orders Loadout::Step(std::uint64_t now_ms, const Hold& hold, const std::optional
     if (v && v->max <= 0) {
         v.reset();  // (no Life component read: nothing written)
     }
+    step_ready_ = false;  // (farores_step: set again below while owned and due)
     if (hold.Any()) {
         return out;  // (a held wave's gift waits; a Heart Vessel never fills a downed Link)
     }
@@ -219,7 +227,19 @@ Orders Loadout::Step(std::uint64_t now_ms, const Hold& hold, const std::optional
                 out.lines.push_back(std::string(r.id) + ": ward up " + std::to_string(ra::At(r, r.ward_ms, o.level)) +
                                     " ms");
             }
-        } else if (r.id == "fairys_favor" || r.id == "fairy_fountain") {
+        } else if (r.id == "farores_step") {
+            // cool-abilities P2: the Life step dropped one enemy hit (Stepped): the ward and Farore's look now, and
+            // the cooldown from here; ready again once it passed.
+            if (std::exchange(stepped_, false)) {
+                o.last = now_ms;
+                const std::uint32_t ward = ra::At(r, r.ward_ms, o.level);
+                StartWard(out, now_ms, ward);
+                out.keys.push_back(kStepKey);
+                out.lines.push_back("farores_step: a hit dodged, ward " + std::to_string(ward) + " ms (level " +
+                                    std::to_string(o.level) + ")");
+            }
+            step_ready_ = Due(o, now_ms, m.Cooldown(ra::At(r, r.cooldown_ms, o.level)));
+        } else if (r.id == "fairys_favor" || r.id == "fairy_fountain" || r.id == "fairy_guardian") {
             if (!v || v->life <= 0 || v->life >= v->max || !Due(o, now_ms, m.Cooldown(ra::At(r, r.cooldown_ms, o.level)))) {
                 continue;  // (full: it waits, the timer kept ready)
             }

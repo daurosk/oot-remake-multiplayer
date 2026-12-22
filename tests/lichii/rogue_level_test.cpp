@@ -681,3 +681,24 @@ TEST_CASE("build-trial-child-start-0144: Adult Link is offered to a child once, 
         CHECK_MESSAGE(lv::Weight(r, child, lv::Table()) == 0, std::string(r.name));
     }
 }
+
+TEST_CASE("rogue level: the cool-abilities P2 rows are offered (the trial one never) and their cards say the numbers") {
+    namespace ar = CoopRogueArsenal;
+    const auto row = [](std::string_view id) -> const lv::Row* {
+        for (std::size_t i = 0; i < ar::kRows.size(); ++i) {
+            if (ar::kRows[i].id == id) return lv::Find(static_cast<std::uint8_t>(i + 1));
+        }
+        return nullptr;
+    };
+    for (const char* id : {"storm_call", "frost_nova", "fire_trail", "spin_tempest", "farores_step", "boomerang_orbit"}) {
+        INFO(id);
+        const lv::Row* r = row(id);
+        REQUIRE(r != nullptr);
+        for (int l = 1; l <= 5; ++l) CHECK(lv::AboutOf(*r, l).find('{') == std::string::npos);
+    }
+    CHECK(row("fairy_guardian") == nullptr);
+    // (the card starts with its level)
+    CHECK(lv::AboutOf(*row("storm_call"), 2).find("Stuns up to 3 foes within 4.5 m every 5.5 s") != std::string::npos);
+    CHECK(lv::AboutOf(*row("spin_tempest"), 1).find("Blasts and stuns 1 foe within 3 m every 8 s, 250% power") != std::string::npos);
+    CHECK(lv::AboutOf(*row("farores_step"), 5).find("Dodges one hit every 8 s, then a 1.5 s ward") != std::string::npos);
+}

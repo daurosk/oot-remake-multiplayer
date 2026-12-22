@@ -39,6 +39,9 @@ inline constexpr float kSpreadM = 1.5f;     // CHOICE (P0a builder): more actors
 inline constexpr std::size_t kCapAll = 12;  // design 4.1: 16 copy slots, 4 left for real arrows / bombs
 inline constexpr float kRingM = 2.0f;       // Aim::ring: this far round Link (appendix A2 nut_burst)
 inline constexpr float kOutM = 1.0f;        // CHOICE (P0b builder): Aim::toward_foe: this far from Link
+// design-trial-cool-abilities-0152 P2 Aim::orbit: the circle (20 dm) and one turn's time (1 turn / 2 s).
+inline constexpr float kOrbitM = 2.0f;
+inline constexpr std::uint64_t kOrbitTurnMs = 2000;
 
 // Design 4.1: live shared effect actors per player = max(1, 12 / max(1, players - 1)). Solo (1 player): 12.
 std::size_t LiveCap(std::size_t players);
@@ -51,7 +54,9 @@ constexpr bool FiresInForm(const Row& row) {
     if (row.kind == CoopRogueArsenal::Kind::item) {
         return false;
     }
-    return row.block == CoopRogueArsenal::Block::make || row.block == CoopRogueArsenal::Block::vitals;
+    // design-trial-cool-abilities-0152 4.4: an AREA row fires too, centred on the form (its look on Link skipped).
+    return row.block == CoopRogueArsenal::Block::make || row.block == CoopRogueArsenal::Block::vitals ||
+           row.block == CoopRogueArsenal::Block::area;
 }
 
 // What stops a fire (design 4.1); the timer is kept while any holds.
@@ -61,8 +66,13 @@ struct Hold {
     bool menu = false;
     bool loading = false;  // no Link in the world: a load, the title
     bool in_form = false;  // our enemy form is on: not a blanket hold (phase C), each row asks FiresInForm
+    // design-trial-cool-abilities-0152 P2: the fire's centre stood still this frame (Moved): a Row::moving_only row
+    // waits (not a blanket hold).
+    bool still = false;
     bool Any() const { return downed || event || menu || loading; }
-    bool Holds(const Row& row) const { return Any() || (in_form && !FiresInForm(row)); }
+    bool Holds(const Row& row) const {
+        return Any() || (in_form && !FiresInForm(row)) || (still && row.moving_only);
+    }
 };
 
 // Phase C: where a fire starts and which way it faces: our Link's place and forward, in an enemy form the form
@@ -99,6 +109,8 @@ public:
     const Row* row() const { return armed_.empty() ? nullptr : armed_.front().row; }
     int level() const { return armed_.empty() ? 1 : armed_.front().level; }
     int Level(std::string_view id) const;  // 0: not armed
+    // P2: an armed row's cooldown at its level with Haste x Bloom (0: not armed); boomerang_orbit's touch gap.
+    std::uint32_t Cooldown(std::string_view id) const;
     std::size_t Size() const { return armed_.size(); }
     std::string Show() const;              // "bomb_bloom 2, chu_pack 1" (none: empty)
     // A scene swap: every timer starts again at a full cooldown from `now_ms`.
@@ -158,6 +170,34 @@ struct MakeOrder {
     std::optional<float> yaw;
     std::uint32_t delay_ms = 0;
     int target = -1;
+    float phase = 0.0f;  // design-trial-cool-abilities-0152 P2 Aim::orbit: its place on the circle (OrbitAt)
+};
+// P2 Aim::orbit: a copy's place 'ms' after it was put at 'phase' (radians, as a yaw: 0 is +z) on the kOrbitM circle
+// round 'centre', turning once every kOrbitTurnMs (the same way as a yaw grows).
+Vec3 OrbitAt(const Vec3& centre, float phase, std::uint64_t ms);
+// P2 moving_only: the fire's centre moved from 'before' to 'now' this frame: along the ground at least kMovedLeastM
+// (Link standing still is not), at most kMovedMostM (a warp or a load is not).
+inline constexpr float kMovedLeastM = 0.005f;
+inline constexpr float kMovedMostM = 1.0f;
+bool Moved(const Vec3& before, const Vec3& now);
+// P2 Row::look_gap_ms: a fire's look is started now (gap 0: every fire; none started yet: now).
+constexpr bool LookDue(std::uint32_t gap_ms, std::optional<std::uint64_t> last_ms, std::uint64_t now_ms) {
+    return gap_ms == 0 || !last_ms || now_ms - *last_ms >= gap_ms;
+}
+// P2 Row::touch_dm (boomerang_orbit): the enemies a row's orbiting copies touch now. Due: the indices in 'foes'
+// ('keys': each enemy's actor, same order) within 'touch_m' of any of 'copies', each enemy at most once a 'gap_ms'
+// (marked when given). Entries older than kForgetMs are forgotten (no growth over a run).
+class Touches {
+public:
+    static constexpr std::uint64_t kForgetMs = 60000;
+    std::vector<int> Due(const std::vector<Vec3>& copies, const std::vector<Vec3>& foes,
+                         const std::vector<std::uint64_t>& keys, float touch_m, std::uint32_t gap_ms,
+                         std::uint64_t now_ms);
+    void Clear() { last_.clear(); }
+    std::size_t Size() const { return last_.size(); }
+
+private:
+    std::map<std::uint64_t, std::uint64_t> last_;
 };
 // The actors of a fire of `row` (its Aim, lift and stagger; see coop_rogue_arsenal.h Aim).
 std::vector<MakeOrder> Orders(const Row& row, const Vec3& link, std::optional<float> facing_yaw,

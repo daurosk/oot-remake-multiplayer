@@ -41,7 +41,11 @@ enum class Ages : std::uint8_t { child, adult, both };
 //   at_link    - on Link's feet (the k-th one stagger_ms later)
 //   ring       - evenly round Link, 2 m out, the first one ahead of him
 //   toward_foe - 1 m from Link toward the nearest enemies (else ahead), turned to face it
-enum class Aim : std::uint8_t { at_foe, at_link, ring, toward_foe };
+//   orbit      - design-trial-cool-abilities-0152 P2 (APPENDED): on a circle round the fire's centre
+//                (CoopRogueEffects::kOrbitM), the k-th of count k / count of a turn on, the first ahead of Link,
+//                turning once every CoopRogueEffects::kOrbitTurnMs; the Runner moves each copy every frame and keeps
+//                it while the row is armed (each fire makes the missing ones)
+enum class Aim : std::uint8_t { at_foe, at_link, ring, toward_foe, orbit };
 
 inline constexpr int kMaxLevel = 5;
 using Levels = std::array<std::uint32_t, kMaxLevel>;
@@ -167,7 +171,8 @@ struct Row {
     // 100 as "+5%", {less} 100 - amount as "10%", {cut} 1000 - amount thousandths as "8%" ({cut_opt}: ", their timers
     // -N%" or nothing), {qh} amount quarter hearts, {hearts} amount hearts, {reach} amount dm in m, {ward} ward_ms in s
     // ({ward_opt}: ", then a N s ward" or nothing), {every} ward_every_ms in s, {frozen} frozen_pct as "400%", {nth}
-    // every_nth as "10". An item row's caption is plain words: AboutOf adds its on-hit numbers.
+    // every_nth as "10"; design-trial-cool-abilities-0152: {foes} the most enemies the row's area takes (AreaMost),
+    // {area} its carrier's reach in m. An item row's caption is plain words: AboutOf adds its on-hit numbers.
     std::string_view caption{};
     // design-rogue-weapon-upgrades-0144 W2: an effect row (item Item::effect) names the weapon row of this table whose
     // made actors' hits it acts on (OnMadeHit). Never on any other row; an item row's own bomb is never a weapon row's
@@ -176,6 +181,15 @@ struct Row {
     // design-trial-cool-abilities-0152 P1: a Block::area row's condition type started on each enemy of its area (the
     // game's BadCondition type: Burning 0, Frozen 1, stun 6); -1: none (an area row then needs a thing).
     int area_cond = -1;
+    // design-trial-cool-abilities-0152 P2:
+    //   moving_only  a fire waits while its centre (our Link, our form) stood still this frame (fire_trail; Link on
+    //                Epona moves too), its timer kept ready
+    //   look_gap_ms  the least gap between two of its looks (0: every fire; fire_trail: DinTrigger once a 4 s)
+    //   touch_dm     a make row's Aim::orbit copies: an enemy within this of one has area_cond started, each enemy at
+    //                most once a cooldown_ms (x Haste) (boomerang_orbit; CoopRogueEffects::Touches)
+    bool moving_only = false;
+    std::uint32_t look_gap_ms = 0;
+    std::uint32_t touch_dm = 0;
     // Every table fills a Row by field name (designated initializers): a new field can never shift another's numbers.
 };
 
@@ -594,7 +608,68 @@ inline constexpr std::array kRows{
         .item = Item::effect, .element = Element::flame,
         .on_hit = OnHit{.block = HitBlock::cond, .chance = Levels{30, 50, 70}, .cond_type = 0},
         .caption = "Bomb Bloom may set alight what it hits", .of = "bomb_bloom"},
+    // design-trial-cool-abilities-0152 P2 (section 3 table; 5 levels each): the new rows, APPENDED after the item rows
+    // (the levelup ids are the index + 1, so no id above moves). The area rows: the look on our Link, then the
+    // condition (spin_tempest: and a bomb set off) on the enemies within radius_dm, nearest first, at most count
+    // (Carrier); a condition row has no hit of its own (pct 100: the game's, balance sheet base 0). Each is live by its
+    // condition type's proof (CondLive: one switch per type); fairy_guardian stays trial (N6, the owner's hand list).
+    // spin_tempest's percents are the balance sheet's (the design's 100 .. 180 fail its 10-45 % a level rule: the
+    // bomb's 2-life hit is rounded to whole life): whole hits of 5, 3, 4, 3, 3 on 1, 2, 2, 3, 4 enemies.
+    // CHOICE (P2 builder): weapons for every Runner row (the pick's weapon slots are the Runner's four), farores_step
+    // an ability (a Link-side row as nayrus_ward).
+    Row{.id = "storm_call", .name = "Storm Call", .kind = Kind::weapon, .max_level = kMaxLevel, .block = Block::area,
+        .cooldown_ms = Levels{6000, 5500, 5000, 4500, 4000}, .count = Levels{2, 3, 4, 5, 6},
+        .radius_dm = Levels{40, 45, 50, 55, 60}, .pct = Levels{100, 100, 100, 100, 100}, .ages = Ages::both,
+        .live = CondLive(6), .proof = "cool-abilities F6, F7: PROOF COND6", .trial = !CondLive(6),
+        .look = "ChargeAttack_Splash", .caption = "Stuns up to {foes} foes within {area} every {cd}", .area_cond = 6},
+    Row{.id = "frost_nova", .name = "Frost Nova", .kind = Kind::weapon, .max_level = kMaxLevel, .block = Block::area,
+        .cooldown_ms = Levels{10000, 9500, 9000, 8000, 7000}, .count = Levels{3, 4, 5, 6, 8},
+        .radius_dm = Levels{35, 40, 45, 50, 55}, .pct = Levels{100, 100, 100, 100, 100}, .ages = Ages::both,
+        .live = CondLive(1), .proof = "cool-abilities F6, F7: PROOF COND1", .trial = !CondLive(1),
+        .look = "NayruTrigger", .caption = "Freezes up to {foes} foes within {area} every {cd}", .area_cond = 1},
+    Row{.id = "fire_trail", .name = "Fire Trail", .kind = Kind::weapon, .max_level = kMaxLevel, .block = Block::area,
+        .cooldown_ms = Levels{500, 500, 500, 500, 500}, .count = Levels{2, 2, 3, 3, 4},
+        .radius_dm = Levels{25, 25, 30, 30, 35}, .pct = Levels{100, 100, 100, 100, 100}, .ages = Ages::both,
+        .live = CondLive(0), .proof = "cool-abilities F6, F7: PROOF COND0", .trial = !CondLive(0),
+        .look = "DinTrigger", .caption = "On the move, sets up to {foes} foes within {area} alight", .area_cond = 0,
+        .moving_only = true, .look_gap_ms = 4000},
+    Row{.id = "spin_tempest", .name = "Spin Tempest", .kind = Kind::weapon, .max_level = kMaxLevel,
+        .block = Block::area, .thing = "Item_Bomb", .set_off = true, .cooldown_ms = Levels{8000, 7500, 7000, 6500, 6000},
+        .count = Levels{1, 2, 2, 3, 4}, .radius_dm = Levels{30, 30, 35, 35, 40}, .pct = Levels{250, 150, 200, 150, 150},
+        .ages = Ages::both, .live = CondLive(6), .proof = "cool-abilities F5, F6, F7: PROOF COND6",
+        .trial = !CondLive(6), .look = "RotationCut_ChargeFull",
+        .caption = "Blasts and stuns {n} foe{s} within {area} every {cd}, {pct} power", .area_cond = 6},
+    // farores_step: one enemy hit on our Link dropped once a cooldown_ms (x Haste), then a ward_ms ward and the game's
+    // FaroreTrigger look (CoopRogueEffectsLink::kStepKey; the Life step drops the hit, as iron_hide's).
+    Row{.id = "farores_step", .name = "Farore's Step", .kind = Kind::ability, .max_level = kMaxLevel,
+        .block = Block::scale, .cooldown_ms = Levels{12000, 11000, 10000, 9000, 8000}, .ages = Ages::both,
+        .live = true, .proof = "cool-abilities F7 (FaroreTrigger); fact 8 (the Life step)",
+        .ward_ms = Levels{1000, 1000, 1250, 1250, 1500}, .caption = "Dodges one hit every {cd}, then a {ward} ward"},
+    // boomerang_orbit: the pack's boomerang model (CoopShot_Boomerang: no hit of its own) circling Link; a touch stuns.
+    // CHOICE (P2 builder): 0.8 m up (Link's waist; at his feet it would run in the ground), the touch measured from
+    // the ground under it. The model is on our own screen only; the stun is synced as every condition.
+    Row{.id = "boomerang_orbit", .name = "Boomerang Orbit", .kind = Kind::weapon, .max_level = kMaxLevel,
+        .block = Block::make, .thing = "CoopShot_Boomerang", .cooldown_ms = Levels{3000, 2750, 2500, 2250, 2000},
+        .count = Levels{1, 1, 2, 2, 3}, .radius_dm = Levels{0, 0, 0, 0, 0}, .pct = Levels{100, 100, 100, 100, 100},
+        .ages = Ages::both, .live = CondLive(6), .proof = "cool-abilities F6, F9: PROOF COND6", .aim = Aim::orbit,
+        .lift_dm = 8, .trial = !CondLive(6), .caption = "{n} boomerang{s} circle Link, stunning foes they touch", .area_cond = 6,
+        .touch_dm = 10},
+    // fairy_guardian (TRIAL, N6: whether the bare Obj_Fairy runs and heals by itself on touch is not proven): the
+    // game's fairy circling Link 1.2 m up; the heal is the Link side's own (amount quarter hearts every cooldown_ms,
+    // as fairys_favor). Its actor is made only while we play alone (coop_rogue_effects_game.cpp): in a session the drop
+    // sync would take an Obj_Fairy for our own roll and share it; there the heal alone goes on while it is trial.
+    Row{.id = "fairy_guardian", .name = "Fairy Guardian", .kind = Kind::weapon, .max_level = kMaxLevel,
+        .block = Block::make, .thing = "Obj_Fairy", .cooldown_ms = Levels{15000, 13500, 12000, 10500, 9000},
+        .count = Levels{1, 1, 1, 1, 1}, .radius_dm = Levels{0, 0, 0, 0, 0}, .pct = Levels{100, 100, 100, 100, 100},
+        .ages = Ages::both, .live = false, .proof = "cool-abilities F11, N6", .aim = Aim::orbit, .lift_dm = 12,
+        .trial = true, .amount = Levels{1, 1, 2, 2, 3}, .caption = "A fairy circles Link, healing {qh} every {cd}"},
 };
+
+// design-trial-cool-abilities-0152 P2: a Runner row whose Link side owns a part too (a make combo's own ward;
+// fairy_guardian's heal).
+constexpr bool LinkSideToo(const Row& r) {
+    return r.ward_every_ms[0] != 0 || r.id == "fairy_guardian";
+}
 
 constexpr const Row* Find(std::string_view id) {
     for (const Row& r : kRows) {
@@ -738,8 +813,15 @@ constexpr bool RowOk(const Row& r) {
     // design-trial-cool-abilities-0152 P1: area_cond only on an area row, a type of the game's 17; an area row starts a
     // condition or makes a thing (or both).
     const bool fires = r.block == Block::make || r.block == Block::area;
-    if ((r.block != Block::area && r.area_cond != -1) || r.area_cond < -1 || r.area_cond >= 17 ||
-        (r.block == Block::area && r.area_cond < 0 && r.thing.empty())) {
+    // P2: a make row's Aim::orbit copies start area_cond on what they touch (touch_dm), nothing else does.
+    const bool touches = r.block == Block::make && r.aim == Aim::orbit && r.touch_dm != 0;
+    if ((r.block != Block::area && !touches && r.area_cond != -1) || r.area_cond < -1 || r.area_cond >= 17 ||
+        (r.block == Block::area && r.area_cond < 0 && r.thing.empty()) || (touches && r.area_cond < 0) ||
+        (r.touch_dm != 0 && !touches)) {
+        return false;
+    }
+    // P2: moving_only on a fired row only; a look gap only with a look.
+    if ((r.moving_only && !fires) || (r.look_gap_ms != 0 && r.look.empty())) {
         return false;
     }
     if ((r.on_ward || r.on_ward_hit) && (!fires || r.ward_every_ms[0] == 0 || r.ward_ms[0] == 0)) {

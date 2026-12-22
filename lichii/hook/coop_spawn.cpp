@@ -2973,7 +2973,9 @@ std::optional<CoopPuppet::Call> Director::Next(CoopPuppet::Guest& guest, std::ui
         if (!Due(copy, now_ms)) {
             continue;
         }
-        if (CoopProjectiles::IsImpact(copy.actor) || copy.actor == CastFieldStandIn("DinFire")) {
+        if (CoopProjectiles::IsImpact(copy.actor) || copy.actor == CastFieldStandIn("DinFire") ||
+            copy.actor == StandIn("Weapon_Boomerang")) {
+            // (design-trial-cool-abilities-0152 P2: boomerang_orbit asks for the pack's boomerang model by its name)
             // Issue 166: ours only; a pack without them never gets the create (row 343: nor the cast fields',
             // never the game's own ExpandFireField, which would burn and hit here).
             std::lock_guard lock(mutex_);

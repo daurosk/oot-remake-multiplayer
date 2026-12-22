@@ -1,6 +1,9 @@
 // Trial of Courage P1b (lichii/hook/coop_rogue_effects_make.h): the effect copies' rule (design N4).
 #include <doctest/doctest.h>
 
+#include <cmath>
+#include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "coop_rogue_arsenal.h"
@@ -126,4 +129,103 @@ TEST_CASE("rogue make P1: at LiveCap a condition row still fires (count 0), any 
     REQUIRE(b.Arm("bomb_bloom", 1) == re::Runner::Armed::ok);
     CHECK_FALSE(b.Step(0, {}, 12, 12));
     CHECK(b.Step(1, {}, 11, 12));   // (its timer was kept ready)
+}
+
+// ---- design-trial-cool-abilities-0152 P2 ----
+TEST_CASE("rogue make P2: orbit position (20 dm circle, 1 turn / 2 s) and the orbit orders spread evenly") {
+    const re::Vec3 c{10.0f, 5.0f, -3.0f};
+    const re::Vec3 p0 = re::OrbitAt(c, 0.0f, 0);
+    CHECK(p0[0] == doctest::Approx(10.0f));
+    CHECK(p0[1] == doctest::Approx(5.0f));
+    CHECK(p0[2] == doctest::Approx(-1.0f));  // 2 m along +z (phase 0, as a yaw)
+    const re::Vec3 q = re::OrbitAt(c, 0.0f, 500);  // a quarter turn later
+    CHECK(q[0] == doctest::Approx(12.0f));
+    CHECK(q[2] == doctest::Approx(-3.0f).epsilon(1e-4));
+    const re::Vec3 h = re::OrbitAt(c, 0.0f, 1000);  // half a turn
+    CHECK(h[2] == doctest::Approx(-5.0f));
+    const re::Vec3 w = re::OrbitAt(c, 0.0f, 2000);  // one whole turn: back where it began
+    CHECK(w[0] == doctest::Approx(p0[0]).epsilon(1e-4));
+    CHECK(w[2] == doctest::Approx(p0[2]).epsilon(1e-4));
+    for (std::uint64_t ms : {0ull, 137ull, 999ull, 1733ull}) {  // always on the circle
+        const re::Vec3 p = re::OrbitAt(c, 1.0f, ms);
+        CHECK(std::hypot(p[0] - c[0], p[2] - c[2]) == doctest::Approx(2.0f));
+    }
+    const ra::Row& row = *ra::Find("boomerang_orbit");
+    const auto o = re::Orders(row, c, 0.0f, {}, 3);
+    REQUIRE(o.size() == 3);
+    CHECK(o[0].phase == doctest::Approx(0.0f));
+    CHECK(o[1].phase == doctest::Approx(6.28318530718f / 3));
+    CHECK(o[2].phase == doctest::Approx(2 * 6.28318530718f / 3));
+    CHECK(o[0].at[2] == doctest::Approx(-1.0f));  // the first ahead of Link
+    const auto f = re::Orders(*ra::Find("fairy_guardian"), c, 0.0f, {}, 1);
+    REQUIRE(f.size() == 1);
+    CHECK(f[0].at[1] == doctest::Approx(6.2f));  // 1.2 m up
+}
+
+TEST_CASE("rogue make P2: a touch stuns each enemy once a gap") {
+    re::Touches t;
+    const std::vector<re::Vec3> copies{{0, 0, 2}};
+    const std::vector<re::Vec3> foes{{0, 0, 2.5f}, {0, 0, 5}, {0.9f, 0, 2}};
+    const std::vector<std::uint64_t> keys{11, 12, 13};
+    CHECK(t.Due(copies, foes, keys, 1.0f, 3000, 1000) == std::vector<int>{0, 2});  // within 1 m; the far one not
+    CHECK(t.Due(copies, foes, keys, 1.0f, 3000, 2000).empty());                  // within its gap
+    CHECK(t.Due(copies, foes, keys, 1.0f, 3000, 4000) == std::vector<int>{0, 2});  // the gap passed
+    CHECK(t.Due({{0, 0, 5}}, foes, keys, 1.0f, 3000, 4100) == std::vector<int>{1});  // another enemy: its own gap
+    CHECK(t.Size() == 3);
+    t.Due({}, foes, keys, 1.0f, 3000, 4100 + re::Touches::kForgetMs + 1);
+    CHECK(t.Size() == 0);  // forgotten (no growth over a run)
+}
+
+TEST_CASE("rogue make P2: fire_trail waits while the centre stands still, and its look comes once a gap") {
+    CHECK(re::Moved({0, 0, 0}, {0.1f, 0, 0}));
+    CHECK_FALSE(re::Moved({0, 0, 0}, {0.001f, 0, 0}));  // standing (sway)
+    CHECK_FALSE(re::Moved({0, 0, 0}, {0, 3.0f, 0}));     // a fall straight down is not a move along the ground
+    CHECK_FALSE(re::Moved({0, 0, 0}, {5.0f, 0, 0}));     // a warp
+    re::Runner r;
+    REQUIRE(r.Arm("fire_trail", 1) == re::Runner::Armed::ok);
+    re::Hold still;
+    still.still = true;
+    CHECK_FALSE(r.Step(0, still, 0, 12));  // stood still: no fire, the timer kept ready
+    const auto f = r.Step(1, {}, 0, 12);
+    REQUIRE(f);
+    CHECK(f->row->id == "fire_trail");
+    CHECK_FALSE(r.Step(300, {}, 0, 12));  // its 500 ms cooldown
+    CHECK(r.Step(501, {}, 0, 12));
+    // a still Link holds no other row
+    re::Runner b;
+    REQUIRE(b.Arm("storm_call", 1) == re::Runner::Armed::ok);
+    CHECK(b.Step(0, still, 0, 12));
+    CHECK(re::LookDue(0, 100, 100));
+    CHECK(re::LookDue(4000, std::nullopt, 0));
+    CHECK_FALSE(re::LookDue(4000, 1000, 4999));
+    CHECK(re::LookDue(4000, 1000, 5000));
+}
+
+TEST_CASE("rogue make P2: area rows arm in the Runner, fire in a form, and a touch row's gap takes Haste") {
+    for (const char* id : {"storm_call", "frost_nova", "fire_trail", "spin_tempest", "boomerang_orbit"}) {
+        INFO(id);
+        const ra::Row& row = *ra::Find(id);
+        CHECK(re::FiresInForm(row));  // design 4.4: centred on the form
+        re::Hold h;
+        h.in_form = true;
+        CHECK_FALSE(h.Holds(row));
+    }
+    re::Runner r;
+    CHECK(r.Arm("fairy_guardian", 1) == re::Runner::Armed::ok);  // trial: the dev command's proof run
+    REQUIRE(r.Arm("boomerang_orbit", 3) == re::Runner::Armed::ok);
+    CHECK(r.Cooldown("boomerang_orbit") == 2500);
+    r.Tune(500, 0);
+    CHECK(r.Cooldown("boomerang_orbit") == 1250);
+    CHECK(r.Cooldown("storm_call") == 0);  // not armed
+    // storm_call over LiveCap still fires (condition only), spin_tempest too (its bombs cut, the stun on)
+    re::Runner s;
+    REQUIRE(s.Arm("spin_tempest", 1) == re::Runner::Armed::ok);
+    const auto f = s.Step(0, {}, 12, 12);
+    REQUIRE(f);
+    CHECK(f->count == 0);
+    // spin_tempest's bombs go on the enemies of its area, never at Link
+    const auto o = rc::Orders(*ra::Find("spin_tempest"), {0, 0, 0}, 0.0f, {{0, 0, 2}, {0, 0, 9}}, 4, 5);
+    REQUIRE(o.size() == 1);  // one enemy within 4 m
+    CHECK(o[0].thing == "Item_Bomb");
+    CHECK(o[0].order.at[2] == doctest::Approx(2.0f));
 }

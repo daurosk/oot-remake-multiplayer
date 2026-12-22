@@ -77,6 +77,10 @@ std::atomic<std::uint32_t> g_iron_looks{0};
 std::atomic<bool> g_embrace_ready{false};
 std::atomic<bool> g_embraced{false};
 std::atomic<std::int32_t> g_life_now{0};
+// design-trial-cool-abilities-0152 P2 farores_step: the next enemy hit on our Link may be dropped (the Loadout's
+// StepReady as of its last Step), and one was (the Step does the rest: Loadout::Stepped).
+std::atomic<bool> g_step_ready{false};
+std::atomic<bool> g_stepped{false};
 
 struct Job {
     enum class Kind : std::uint8_t { look, ward_on, ward_off };
@@ -146,6 +150,7 @@ void PublishMods(const rl::Loadout& loadout) {
     g_frost.store(m.frost_pct, std::memory_order_release);
     g_fortitude.store(m.fortitude_pct, std::memory_order_release);
     g_iron_every.store(m.iron_every, std::memory_order_release);
+    g_step_ready.store(loadout.StepReady(), std::memory_order_release);
     if (!m.embrace) {
         g_embrace_ready.store(false, std::memory_order_release);
     }
@@ -479,6 +484,9 @@ std::optional<CoopPuppet::Call> Step(CoopPuppet::Guest& guest, const Here& here)
     if (g_embraced.exchange(false, std::memory_order_acq_rel)) {
         s.loadout.Embraced();
     }
+    if (g_stepped.exchange(false, std::memory_order_acq_rel)) {
+        s.loadout.Stepped();  // (cool-abilities P2 farores_step: the Life step dropped a hit)
+    }
     const rl::Orders o = s.loadout.Step(here.now_ms, here.hold, vitals);
     if (s.loadout.TakeEmbraceReady()) {
         g_embrace_ready.store(true, std::memory_order_release);
@@ -624,7 +632,8 @@ std::int32_t OnOurLink(std::int32_t sum, std::uint64_t attacker, bool ours) {
     const std::uint32_t pct = g_fortitude.load(std::memory_order_acquire);
     const std::uint32_t iron = g_iron_every.load(std::memory_order_acquire);
     const bool embrace = g_embrace_ready.load(std::memory_order_acquire);
-    if ((pct == 100 && iron == 0 && !embrace) || attacker == 0) {
+    const bool step = g_step_ready.load(std::memory_order_acquire);
+    if ((pct == 100 && iron == 0 && !embrace && !step) || attacker == 0) {
         return sum;  // (no attacker: not an enemy's hit)
     }
     if (CoopPvp::On()) {
@@ -632,6 +641,10 @@ std::int32_t OnOurLink(std::int32_t sum, std::uint64_t attacker, bool ours) {
         if (!CoopDifficulty::HitsAsEnemy(by)) {
             return sum;  // (PvP: another player's hit is not an enemy's)
         }
+    }
+    if (step && g_step_ready.exchange(false, std::memory_order_acq_rel)) {
+        g_stepped.store(true, std::memory_order_release);
+        return 0;  // cool-abilities P2 farores_step: this enemy hit dodged (the ward and look at the next Step)
     }
     std::int32_t took = sum;
     if (pct != 100) {

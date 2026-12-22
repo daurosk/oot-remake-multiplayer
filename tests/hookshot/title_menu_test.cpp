@@ -25,6 +25,23 @@ TEST_CASE("title menu: ini lines are read past comments, the last one wins") {
     CHECK(IniGet("server = 1.2.3.4:27510\n", "server") == "1.2.3.4:27510");
 }
 
+TEST_CASE("title menu: a hand-saved coop.ini (UTF-8 mark, UTF-16) keeps its keys, written back once and without a mark") {
+    // fix-coop-ini-bom-0152: Notepad's "UTF-8 with BOM" and "Unicode" saves.
+    const std::string bom = "\xEF\xBB\xBF";
+    CHECK(IniGet(bom + "name = Saria\r\nport = 1\r\n", "name") == "Saria");
+    CHECK(IniSet(bom + "name = A\r\nport = 1\r\n", "name", "Saria", true) == "name = Saria\r\nport = 1\r\n");
+    CHECK(IniSet(bom + "# comment\r\nname = A\r\n", "port", "2", true) == "# comment\r\nname = A\r\nport = 2\r\n");
+    std::string utf16 = "\xFF\xFE";
+    for (const char c : std::string("name = Saria\r\n")) {
+        utf16 += c;
+        utf16 += '\0';
+    }
+    CHECK(IniGet(utf16, "name") == "Saria");
+    CHECK(IniSet(utf16, "name", "Navi", true) == "name = Navi\r\n");
+    // a clean file reads and writes exactly as before
+    CHECK(IniSet("name = A\nport = 1\n", "name", "B", true) == "name = B\nport = 1\n");
+}
+
 TEST_CASE("title menu: setting a key replaces its line, else uncomments it, else appends") {
     CHECK(IniSet("name = A\r\nport = 1\r\n", "name", "Saria", true) == "name = Saria\r\nport = 1\r\n");
     CHECK(IniSet("# Pick one:\n# color = blue\n", "color", "red", true) == "# Pick one:\ncolor = red\n");

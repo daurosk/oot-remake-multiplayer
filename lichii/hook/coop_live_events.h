@@ -194,6 +194,9 @@ public:
     // Our own game started `name` in `scene` (StartWatch): never asked here
     // again this visit, also when its flag or another player's start comes later.
     void Ours(const std::string& name, const std::string& scene);
+    // fix-owner-deku-blocks-resync-0152: our game is on the title or loads a save: the visit ends (its room loads
+    // again), so the next Next or Started starts a new one, also in the same scene: each held event is asked again.
+    void Leave() { scene_.clear(); }
 
 private:
     void Visit(const std::string& scene);

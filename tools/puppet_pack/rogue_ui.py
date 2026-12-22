@@ -48,6 +48,15 @@ others are still made; the module then finds none of it and says so):
       once it found the gauge's fill animation FunctionalAnimGaugeRatio in it (coop_rogue_hud.h Bar), so without that
       the HUD looks as P2 made it (the design's fallback: the numbers only). No PlayerStatus_00 / PaMpGauge_00 or a
       template not as expected: the HUD is made without the bar (logged), never left out for it.
+  design-trial-hud-icons-0152 Phase 1 (my picks as the game's HUD item buttons): CoopRogueHud_00 also gets up to
+      HUD_ICON_MAX copies of PlayerStatus_00's Pa_SelectItem_00 (the game's HUD item button, a PaItemBtn_00 part with
+      its picture Pa_ReplaceIcon_00 and count digits T_ItemNum_00) under our names HUD_ICON, STORED HIDDEN (the module
+      shows the used ones, coop_rogue_hud.h Icons), in one row left-aligned in the picks line's box, at the record's
+      own scale (0.85 in 1.1.1) or, when fewer than HUD_ICON_MIN_SLOTS would fit, the scale that fits that many
+      (icon_row; the pack log says "hud icons: N slots of WxH"); the picks line T_RogueHud_02 moves to the row's right
+      end (HUD_MORE_WIDTH wide) and shows only "+k"; a row taller than the line takes its own height and the bar goes
+      under it. All or nothing for the buttons: any trouble and the HUD is made as before (the names line), logged.
+      The manifest's "hud_icons" says how many (0: none).
   Both rows have the pick row's keys: Common, UISimpleInfoScreen, Name = BodyLayoutFile, NO LifetimeGroup (made by the
   module for a run, coop_rogue_screens.h).
 """
@@ -90,6 +99,14 @@ HUD_BAR_HOST = "PlayerStatus_00"       # the HUD layout whose Pa_MpGauge_00 is t
 HUD_BAR_TEMPLATE = "Pa_MpGauge_00"
 HUD_BAR_GAP = 8.0                      # between the last line and the bar
 HUD_BAR_BODY = "W_GaugeSh_00"          # PaMpGauge_00's frame: the gauge's widest body piece (centred on the HUD)
+HUD_ICON = "Pa_RogueIcon_%02d"          # Phase 1 icons (coop_rogue_hud.h IconPath)
+HUD_ICON_TEMPLATE = "Pa_SelectItem_00"  # PlayerStatus_00's HUD item button: the record the copies are made from
+HUD_ICON_LAYOUT = "PaItemBtn_00"        # the game's item button part
+HUD_ICON_MAX = 10                       # CoopRogueHud::kMaxIcons
+HUD_ICON_MIN_SLOTS = 6                  # fewer at the record's scale: scaled down to fit this many
+HUD_ICON_GAP = 8.0
+HUD_MORE_WIDTH = 240.0                  # the "+k" line's box at the row's right end
+HUD_ICONS_LEFT = "hud icons"            # make()'s left key for the buttons
 PART_TYPE = 6                          # a part pane's kind (snail_uiedit.TYPE_DICT: its records in dict 0xC0)
 RESULT = "CoopRogueResult_00"          # hookshot/src/coop_rogue_result.h kScreen
 RESULT_SOURCE = "GameOver_00"
@@ -251,15 +268,73 @@ def bar_body_x(gauge):
     return (x0 + x1) / 2
 
 
-def bar_place(timer, bar_size, body_x=0.0):
+def bar_place(timer, bar_size, body_x=0.0, bottom=None):
     """(x, y) of the level bar part: the gauge's body (body_x right of the part's origin, bar_body_x) centred on the
-    frame, under the last HUD line."""
+    frame, under the last HUD line (or under bottom, the icon row's lower edge, when given)."""
     x, y = hud_places(timer)[-1]
     _, h = HUD_LINE_SIZE
-    return x - body_x, y - h / 2 - HUD_BAR_GAP - bar_size[1] / 2
+    if bottom is None:
+        bottom = y - h / 2
+    return x - body_x, bottom - HUD_BAR_GAP - bar_size[1] / 2
 
 
-def bar_pane(status, timer, gauge):
+def icon_row(timer, size, scale):
+    """Phase 1: (n, scale, [(x, y)] of the n buttons, (x, y, width) of the "+k" line, the row's lower edge) for buttons
+    of pane size 'size' at the record's 'scale': left-aligned in the picks line's box with HUD_MORE_WIDTH left for
+    "+k", HUD_ICON_GAP apart; under HUD_ICON_MIN_SLOTS at that scale: the scale that fits that many; at most
+    HUD_ICON_MAX. The row's middle on the line's when it is not taller, else its top on the line's top."""
+    w, h = size
+    if not (w > 0 and h > 0 and scale > 0):
+        raise RogueUiError("%s's %s has no size or scale" % (HUD_BAR_HOST, HUD_ICON_TEMPLATE))
+    lx, ly = hud_places(timer)[-1]
+    lw, lh = HUD_LINE_SIZE
+    room = lw - HUD_MORE_WIDTH
+    n = int(room // (w * scale + HUD_ICON_GAP))
+    if n < HUD_ICON_MIN_SLOTS:
+        scale = (room / HUD_ICON_MIN_SLOTS - HUD_ICON_GAP) / w
+        n = HUD_ICON_MIN_SLOTS
+    n = min(HUD_ICON_MAX, n)
+    sw, sh = w * scale, h * scale
+    mid = ly if sh <= lh else ly + lh / 2 - sh / 2
+    left = lx - lw / 2
+    places = [(left + i * (sw + HUD_ICON_GAP) + sw / 2, mid) for i in range(n)]
+    more_left = left + n * (sw + HUD_ICON_GAP)
+    right = lx + lw / 2
+    more = ((more_left + right) / 2, mid, right - more_left)
+    return n, scale, places, more, min(ly - lh / 2, mid - sh / 2)
+
+
+def icon_panes(status, timer):
+    """Phase 1: ([the button panes (snail_uiedit.NewPane)], (x, y, width) of the "+k" line, the row's lower edge,
+    ((w, h), scale)): PlayerStatus_00's Pa_SelectItem_00 part under our names HUD_ICON, showing PaItemBtn_00, at
+    icon_row's places, stored hidden (the module shows the used ones)."""
+    _need(status, (HUD_ICON_TEMPLATE,), HUD_BAR_HOST)
+    try:
+        parts = {p.name: p for p in ui_pack.read_layout(status)[1]}
+    except ui_pack.UiPackError as e:
+        raise _err(e) from e
+    host = _editor(status, HUD_BAR_HOST)
+    try:
+        v = host.pane(HUD_ICON_TEMPLATE)
+        if HUD_ICON_TEMPLATE not in parts or v.type != PART_TYPE:
+            raise RogueUiError("%s's %s is not a part" % (HUD_BAR_HOST, HUD_ICON_TEMPLATE))
+        if v.material != 0xFFFF or v.ext != 0xFFFF:
+            raise RogueUiError("%s's %s has a material or an extension (not a plain part)" %
+                               (HUD_BAR_HOST, HUD_ICON_TEMPLATE))
+        size = tuple(v.size)
+        _, scale, places, more, bottom = icon_row(timer, size, float(v.scale[0]))
+        panes = []
+        for i, place in enumerate(places):
+            new = host.new_part(HUD_ICON_TEMPLATE, HUD_ICON % i, HUD_ICON_LAYOUT, size=size)
+            nv = new.view
+            nv.pos, nv.scale, nv.visible = place, (scale, scale), False
+            panes.append(new)
+        return panes, more, bottom, (size, scale)
+    except _EDITOR_ERRORS as e:
+        raise RogueUiError("%s: %s: %s" % (HUD_BAR_HOST, type(e).__name__, e)) from e
+
+
+def bar_pane(status, timer, gauge, bottom=None):
     """P5: the level bar's pane (a snail_uiedit.NewPane): PlayerStatus_00's Pa_MpGauge_00 part under our name, showing
     PaMpGauge_00 (gauge: its bytes), at bar_place with its body centred, its own size, scale 1, stored hidden (the
     module shows it; see the notes)."""
@@ -282,23 +357,31 @@ def bar_pane(status, timer, gauge):
                                (HUD_BAR_HOST, HUD_BAR_TEMPLATE))
         new = host.new_part(HUD_BAR_TEMPLATE, HUD_BAR, HUD_BAR_LAYOUT, size=size)
         nv = new.view
-        nv.pos, nv.scale, nv.visible = bar_place(timer, size, body_x), (1.0, 1.0), False
+        nv.pos, nv.scale, nv.visible = bar_place(timer, size, body_x, bottom), (1.0, 1.0), False
         return new
     except _EDITOR_ERRORS as e:
         raise RogueUiError("%s: %s: %s" % (HUD_BAR_HOST, type(e).__name__, e)) from e
 
 
-def make_hud_layout(timer, status=None, gauge=None):
+def make_hud_layout(timer, status=None, gauge=None, icons=False):
     """CoopRogueHud_00.buil from the mini-game timer's layout (see the notes); with status (PlayerStatus_00's bytes)
-    and gauge (PaMpGauge_00's) the P5 level bar too."""
+    and gauge (PaMpGauge_00's) the P5 level bar too; with status and icons the Phase 1 buttons too."""
     _need(timer, (HUD_TIME, HUD_FRAME, HUD_LINE_SOURCE) + HUD_HIDE, HUD_SOURCE)
     places = hud_places(timer)
-    bar = bar_pane(status, timer, gauge) if status is not None else None
+    row = icon_panes(status, timer) if icons and status is not None else None
+    bar = bar_pane(status, timer, gauge, row[2] if row else None) if status is not None and gauge is not None else None
     ed = _editor(timer, HUD_SOURCE)
     try:
-        _text_copies(ed, HUD_LINE_SOURCE, [HUD_LINE % i for i in range(HUD_LINES)], places, HUD_LINE_SIZE, HUD_SOURCE)
+        names = [HUD_LINE % i for i in range(HUD_LINES)]
+        _text_copies(ed, HUD_LINE_SOURCE, names, places, HUD_LINE_SIZE, HUD_SOURCE)
+        if row:   # (the picks line: "+k" at the row's right end)
+            x, y, w = row[1]
+            v = ed.pane(names[-1])
+            v.pos, v.size = (x, y), (w, HUD_LINE_SIZE[1])
         for n in HUD_HIDE:
             ed.pane(n).visible = False
+        if row:
+            ed.insert("RootPane", row[0])
         if bar is not None:
             ed.insert("RootPane", [bar])
     except _EDITOR_ERRORS as e:
@@ -306,20 +389,55 @@ def make_hud_layout(timer, status=None, gauge=None):
     return _built(ed, HUD, HUD_SOURCE)
 
 
+def hud_parts_missing(have):
+    """(why the bar cannot be made, why the Phase 1 buttons cannot be made) from the archive's file names (None: its
+    files are there)."""
+    def missing(names):
+        for n in names:
+            if n + ".buil" not in have:
+                return "%s has no %s" % (fs.COMMON_ARCHIVE, n + ".buil")
+        return None
+    return missing((HUD_BAR_LAYOUT, HUD_BAR_HOST)), missing((HUD_ICON_LAYOUT, HUD_BAR_HOST))
+
+
+def icon_info(hud):
+    """(how many Phase 1 buttons a built CoopRogueHud_00 holds, (w, h) of one as drawn: its pane size by its scale)."""
+    n = sum(1 for p in ui_pack.read_layout(hud)[1] if p.name.startswith(HUD_ICON[:-4]))
+    if n == 0:
+        return 0, (0.0, 0.0)
+    v = _editor(hud, HUD).pane(HUD_ICON % 0)
+    return n, (v.size[0] * v.scale[0], v.size[1] * v.scale[1])
+
+
 def make_hud_with_bar(timer, have):
-    """(CoopRogueHud_00.buil, why the bar was left out or None): the bar when the archive has its part layout and
-    host, else (or when the bar cannot be made) the HUD without it, as P2 made it."""
-    why = None
-    if HUD_BAR_LAYOUT + ".buil" not in have:
-        why = "%s has no %s" % (fs.COMMON_ARCHIVE, HUD_BAR_LAYOUT + ".buil")
-    elif HUD_BAR_HOST + ".buil" not in have:
-        why = "%s has no %s" % (fs.COMMON_ARCHIVE, HUD_BAR_HOST + ".buil")
-    else:
+    """(CoopRogueHud_00.buil, why the bar was left out or None, why the buttons were left out or None): each of the
+    two when the archive has its files and it can be made, else the HUD without it (the bar's fallback: the numbers;
+    the buttons': the names line), as before."""
+    why_bar, why_icons = hud_parts_missing(have)
+    status, gauge = have.get(HUD_BAR_HOST + ".buil"), have.get(HUD_BAR_LAYOUT + ".buil")
+    if why_icons is None:
         try:
-            return make_hud_layout(timer, have[HUD_BAR_HOST + ".buil"], have[HUD_BAR_LAYOUT + ".buil"]), None
+            icon_panes(status, timer)
         except (RogueUiError, ui_pack.UiPackError) as e:
-            why = str(e)
-    return make_hud_layout(timer), why
+            why_icons = str(e)
+    if why_bar is None:
+        try:
+            bar_pane(status, timer, gauge)
+        except (RogueUiError, ui_pack.UiPackError) as e:
+            why_bar = str(e)
+    last = None
+    for icons, bar in ((why_icons is None, why_bar is None), (False, why_bar is None), (False, False)):
+        try:
+            data = make_hud_layout(timer, status if (icons or bar) else None, gauge if bar else None, icons=icons)
+        except (RogueUiError, ui_pack.UiPackError) as e:
+            last = e
+            if icons:
+                why_icons = str(e)
+            elif bar:
+                why_bar = str(e)
+            continue
+        return data, why_bar, why_icons
+    raise last
 
 
 def result_places(card):
@@ -447,9 +565,10 @@ def _screens():
     }
 
 
-def make(reader, dicts, recompress):
+def make(reader, dicts, recompress, info=None):
     """({rel: file bytes as the game reads them}, growth, (Common's plain size before, after), {P2 screen: why it was
-    left out, or None when made}); raises RogueUiError (or UiPackError) when the pick screen cannot be made (the HUD
+    left out, or None when made}); info (a dict, optional) gets "hud_icons" (the HUD's Phase 1 buttons, 0 none) and
+    "hud_icon_size" (one as drawn); raises RogueUiError (or UiPackError) when the pick screen cannot be made (the HUD
     and the result card are each left out on their own)."""
     from . import byml, sarc
     files, growth = {}, []
@@ -471,7 +590,7 @@ def make(reader, dicts, recompress):
             if source + ".buil" not in have:
                 raise RogueUiError("%s has no %s" % (fs.COMMON_ARCHIVE, source + ".buil"))
             if screen == HUD:
-                ours[screen], left[HUD_BAR] = make_hud_with_bar(have[source + ".buil"], have)
+                ours[screen], left[HUD_BAR], left[HUD_ICONS_LEFT] = make_hud_with_bar(have[source + ".buil"], have)
             else:
                 ours[screen] = maker(have[source + ".buil"])
             left[screen] = None
@@ -491,6 +610,9 @@ def make(reader, dicts, recompress):
 
     rel, data, grew = ui_pack.edit_screens(reader, dicts, recompress, rows_edit)
     files[rel] = data
+    if info is not None:
+        n, size = icon_info(ours[HUD]) if HUD in ours and not left.get(HUD_ICONS_LEFT) else (0, (0.0, 0.0))
+        info["hud_icons"], info["hud_icon_size"] = n, size
     made = [(n + ".buil", d) for n, d in ours.items()]
     ui_pack.check_own_parts(entries, entries + made, fs.COMMON_ARCHIVE)
     for item in made:
@@ -532,10 +654,12 @@ def make(reader, dicts, recompress):
     return files, growth, sizes, left
 
 
-def build(romfs, out_romfs, dicts, table, write, recompress, log=print, run=None):
-    """The files into out_romfs, their size-table entries grown; all or nothing. Returns the files written."""
+def build(romfs, out_romfs, dicts, table, write, recompress, log=print, run=None, made=None):
+    """The files into out_romfs, their size-table entries grown; all or nothing. Returns the files written. made (a
+    dict, optional) gets "hud_icons": the HUD's Phase 1 buttons (0: none; the manifest's key)."""
     run = run or ui_pack.PackRun(romfs, table)
-    files, growth, (before, after), left = make(run, dicts, recompress)
+    info = {}
+    files, growth, (before, after), left = make(run, dicts, recompress, info)
     run.check(growth)
     run.commit(files, growth)
     for rel, data in files.items():
@@ -546,6 +670,10 @@ def build(romfs, out_romfs, dicts, table, write, recompress, log=print, run=None
     shown = [SCREEN] + [n for n, why in sorted(left.items()) if not why and n in _screens()]
     if left.get(HUD) is None and HUD in left:
         shown[shown.index(HUD)] = HUD + (" with the level bar" if not left.get(HUD_BAR) else "")
+    if info.get("hud_icons"):
+        log("Trial of Courage: hud icons: %d slots of %.0fx%.0f" % ((info["hud_icons"],) + tuple(info["hud_icon_size"])))
+    if made is not None:
+        made["hud_icons"] = info.get("hud_icons", 0)
     log("Trial of Courage's screens: %s (pick: the item choice's layout with %d slots and 2 lines; %d files; Common "
         "archive %d -> %d bytes plain, no LifetimeGroup: made only for a run)" % (", ".join(shown), SLOTS, len(files),
                                                                                  before, after))

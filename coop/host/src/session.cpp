@@ -122,6 +122,17 @@ FrameReport Session::frame(const std::optional<PlayerReading>& reading, FlagStor
         out.emplace_back(std::move(message));
       }
     }
+    // fix-owner-deku-blocks-resync-0152: on the title our game is in no scene; the server is told once (an empty
+    // OBJECT_PRESENT with no scene). A save that loads back into the scene we left is then an entry the server sees,
+    // so it replays that scene's world (blocks where the others left them, broken webs) as for any player who comes
+    // in. Before, nothing was sent on the title, the scene never changed for the server, and the reloaded room kept
+    // the map's places. Only Hookshot knows the title (set_title_up); nothing changes elsewhere.
+    if (title_up_ && !title_told_) {
+      title_told_ = true;
+      out.emplace_back(protocol::Message{protocol::ObjectPresent{}});
+    } else if (!title_up_) {
+      title_told_ = false;
+    }
     if (watcher_ && flags != nullptr && !race_) {
       // No Link to read: the game is loading (FlagWatcher::set_loading). Hookshot's title menu up is never play
       // either, Link or not (forest-temple-a: a host's save load through it was not seen as one, and the old

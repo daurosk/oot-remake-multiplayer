@@ -14,8 +14,11 @@
 //   (UpdateOnce: the Deku ladder's RoomC_Cleared). Our asker's outputs are set with the game's own set-bool
 //   (ExecuteLogicSetBool, coop_logic_set.h; the eye switch path's shape, coop_eye_switch.h), one output at a time in
 //   table order, each until it reads back 1 for kApplyFrames frames. Then the event's held flags land (Hold below).
-//   Asker not found, or an output that never stays 1 within kTryMs: the flags stay held until we leave the dungeon or
-//   load (the safe floor of issue 129), one log line.
+//   Asker not found, or an output that never stays 1 within kTryMs: tried again kRetryGapMs later, kSetTries tries in
+//   all (fix-owner-deku-blocks-resync-0152: one miss used to hold the flags, and the follow keepers of the event's
+//   block, for the whole visit: the Deku basement block stayed unmoved for the partner); after the last, the flags stay
+//   held until we leave the dungeon or load (the safe floor of issue 129), one log line. A save load (the title, Game
+//   Over's Try Again) is a new visit (Setter::Leave): the room loads again.
 // - performer plays (row 165): an event flow's EventPlayAS on a room actor whose Logic_Delete reads the event's played
 //   state (Dodongo's broken stair, the Forest Temple's box puzzle boxes, Ganon's Castle's lift rock). The room swaps
 //   that actor for its end actor only when it loads with the event played, so the other player's played flag changes
@@ -333,6 +336,10 @@ inline constexpr std::uint64_t kSwapWaitMs = 4000;
 // set, or nullptr when it is. `main` is the game's image base.
 const char* SwapByteNot(const CoopLogicProbe::Plug& plug, std::uint64_t main);
 inline constexpr std::uint64_t kTryMs = 3000;
+// fix-owner-deku-blocks-resync-0152: a set that ended unset (our asker not found yet, an output that did not stay 1) is
+// tried again this long after, kSetTries tries in all, before its flags stay held for the visit.
+inline constexpr int kSetTries = 3;
+inline constexpr std::uint64_t kRetryGapMs = 5000;
 
 // The svc caller: one event's result at a time.
 class Setter {
@@ -354,6 +361,9 @@ public:
     // The hook thread, once a frame: a new scene is a new visit (nothing set yet); a wanted event of another scene, or
     // one `played(event)` says our game has played, is dropped.
     void Visit(const std::string& scene, const std::function<bool(const std::string&)>& played = nullptr);
+    // fix-owner-deku-blocks-resync-0152: our game is on the title or loads a save: the visit ends (the room loads again,
+    // nothing of ours is set in it); the next Visit starts a new one, also in the same scene.
+    void Leave();
     // The events whose result was set this visit.
     std::set<std::string> Applied();
     // Row 336 (pure but for the clock): the lock-only events (IsLockOnly) of this visit whose set is given up: ended
@@ -391,6 +401,9 @@ private:
         bool repulse = false;        // issue 194: a re-pulse of a result set this visit (Repulse)
         bool zeroed = false;         // repulse: this output read 0 for kApplyFrames (its falling edge is in)
         int zero_sets = 0;           // repulse: our set-bools of 0 on this output
+        int tries = 0;               // fix-owner-deku-blocks-resync-0152: tries that ended unset (kSetTries)
+        std::uint64_t retry_at_ms = 0;  // the next try waits until then (0: none waiting)
+        bool left = false;           // Leave: ends with the old visit, counted nowhere
     };
     // Row 335: one performer to swap for its end actor once its AS is done.
     struct Swap {

@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "coop_actor_live.h"  // fix-crash-gohma-fight-update-0152
 #include "coop_fairy.h"
 
 namespace CoopLiveEvents {
@@ -573,6 +574,14 @@ std::optional<CoopPuppet::Call> Requester::Step(CoopPuppet::Guest& guest, bool a
                 notes_.push_back("live event " + current_ + ": our room's asker went away before the link: not asked "
                                  "(by name alone it would only hold our game; it stays held until we leave or load)");
                 return FreeFirst(guest, main);  // the build made its members: free them
+            }
+            if (current_starter_ != 0 && !current_room_asker_ && !CoopActorLive::LiveIn(guest, current_starter_)) {
+                // fix-crash-gohma-fight-update-0152: a starter given with the ask (our Link, a boss door) waits as long
+                // as another event runs, a save load included. Gone: no link, as the game's Set leaves it for an actor
+                // being deleted.
+                notes_.push_back("live event " + current_ + ": its starter is gone (its record names it no more): asked "
+                                 "with no starter");
+                current_starter_ = 0;
             }
             if (current_starter_ != 0) {
                 c.function = main + addr::kSetLink;

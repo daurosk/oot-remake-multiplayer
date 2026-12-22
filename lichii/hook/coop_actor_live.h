@@ -2,8 +2,8 @@
 #pragma once
 // fix-crash-gohma-fight-update-0152: whether an actor address we kept is still that actor, before the game is given it.
 // ActorLink::Set (main+0x2bc440) copies [actor+0x1b0] (the actor's record) and [actor+0x18] (its generation) into the
-// link and checks neither: the address of an actor that was deleted (a real-Player copy, our Link or a boss from before
-// a save load) puts whatever its memory holds now in the link. The next step that takes the link (main+0x37a9e0: a
+// link and refuses only an actor with no record yet or in state 7-11: the address of an actor already deleted (a
+// real-Player copy, our Link or a boss from before a save load) puts whatever its memory holds now in the link. The next step that takes the link (main+0x37a9e0: a
 // Target slot's, in every action update main+0xcb9c0) then reads [record+0x48] through it and crashes. The test is the
 // game's own (main+0x37a9e0): the record names the actor (+0x40) with the actor's generation (+0x48), and the actor is
 // not being deleted (+0x2c is not 7-11, main+0x37cca0).

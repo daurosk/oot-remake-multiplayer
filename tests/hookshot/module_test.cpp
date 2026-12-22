@@ -2706,6 +2706,9 @@ TEST_CASE("hookshot: F1 in free play opens co-op's - menu, elsewhere Longshot's 
     CHECK(module.find("CoopPause::WantClose();") != std::string::npos);
     CHECK(module.find("CoopPause::WantMultiplayerTab();") != std::string::npos);
     CHECK(module.find("const int tabs = CoopMenuTabsRule::LongshotTabs(MenuNow(), CoopPause::Tabs());") != std::string::npos);
+    // (the Squadala window's own count: with Longshot's it opened empty in free play)
+    CHECK(module.find("return CoopMenuTabsRule::WindowTabs(g_on, longshot, CoopPause::Tabs());") != std::string::npos);
+    CHECK(module.find("menu.tabs = [] { return hos_coop_menu_tabs(); };") == std::string::npos);
     CHECK(module.find("now.minus_now = now.minus_tabs && CoopPauseTab::MinusMenuNow();") != std::string::npos);
     CHECK(module.find("!CoopTitle::Up() && CoopPauseTab::OpenMultiplayer()") == std::string::npos);   // (the title too)
     CHECK(module.find("if (!g_on) return g_original_on ? 1 : 0;") != std::string::npos);   // (original game: its tab)

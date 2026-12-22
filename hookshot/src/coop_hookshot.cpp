@@ -7755,7 +7755,13 @@ COOP_HOOKSHOT_EXPORT int hos_coop_menu_picture(int tab, HosCoopMenuPicture* out)
 static void StartUiWindow() {
     CoopUiIpc::SetLog([](const char* line) { LOG_INFO(Core, "{}", line); });
     CoopUiIpc::MenuCalls menu;
-    menu.tabs = [] { return hos_coop_menu_tabs(); };
+    menu.tabs = [] {
+        static CoopBoundary::Site site{"coop_window_tabs"};
+        return CoopExportGuard::Guard(site, static_cast<int>(0), [&]() -> int {
+            const int longshot = hos_coop_menu_tabs();   // (asked in every state: its log line, tools/autotest reads it)
+            return CoopMenuTabsRule::WindowTabs(g_on, longshot, CoopPause::Tabs());
+        });
+    };
     menu.tab_name = [](int tab) { return hos_coop_menu_tab_name(tab); };
     menu.page = [](int tab, HosCoopMenuPage* out) { return hos_coop_menu_page(tab, out); };
     // design-menu-ux G6: the page just filled on this thread (CoopPause::HeldPage), its rows' tints and `end`.

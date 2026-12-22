@@ -78,7 +78,8 @@ Mods tab's Reset game) carries `how` and the question; the window asks it once m
 restarts a kit game itself (`coop_ui_restart_os.cpp`: Windows starts the kit's `Start Squadala.bat` as v3's patch 0072
 did, then v4's close with exit code 0; Linux closes with 75 for `start.sh`), and any other game restarts through
 Longshot Builder (`modsHost.restartToApply`). Logs: `restart: through the kit's start file (...)`. The window docks at the screen's start, opens
-when the module wants it (the title's Multiplayer rows: Host, Join, Settings) or on its key (**Open Squadala**, F2 by default), and B or
+when the module wants it (the title's Multiplayer rows: Host, Join, Settings) or on its key (**Open Squadala**, F2 by default), with co-op's
+tabs in free play too (`CoopMenuTabsRule::WindowTabs`; only Longshot's own menu has none there), and B or
 Esc is the module's Back (the window stays when Back went somewhere, closes when not). Logs: `coop: Squadala window:
 listening at ...`, `connected`, `disconnected`. Tests: `tests/hookshot/ui_ipc_test.cpp`, the mod's
 `test/window.test.ts` (`Longshot.exe mod test` in `game/mods/squadala` of a v4 tree, over a fake module).

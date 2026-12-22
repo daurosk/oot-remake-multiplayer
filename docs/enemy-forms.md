@@ -207,7 +207,7 @@ Link is shown again where the form was. Each end is one `coop: enemy form: back 
 
 ## The kinds (P2, `lichii/hook/coop_enemy_forms_kinds.h`, `tools/puppet_pack/enemy_forms.py` KINDS)
 
-49 kinds, one row each, the same in both files (a test checks them against each other). Each button asks one command of
+50 kinds, one row each, the same in both files (a test checks them against each other). Each button asks one command of
 the enemy's own action root (most are ones its own AI asks; a few are only in the action root). Moves are asked with a
 place ahead of the form, or at the lock-on target, where the enemy's AI puts its foe (each ask node's `TargetPos`); the
 Stalchild's take none.
@@ -267,6 +267,7 @@ player in PvP besides taking hearts.
 | Flat (`Poe_Flat`) | both | Walk (floats) | BasicAttack | - | Transform (fades out and back) | - | - | - | - |
 | Big Green Bubble (`Bubble_Green_Big`) | both | Walk (floats) | BasicAttack (root only) | RushAttack (root only) | JumpAttack (root only) | - | Dash:Patrol | Tired | two attributes in its AttackParam, not named yet |
 | Bari (`Bari`) | both | Walk (floats) | BasicAttack | - | Disappear / Appear (hides, drops back in) | - | - | Shout | shocks |
+| Dead Hand (`DeadHand`) | both | Walk (root only) | BasicAttack (the bite) | - | - | - | - | Walk:Crouch (root only; next L is StandUp) | - |
 
 The flyers (design-form-kinds-families-0143 phase 1): the enemy's own Walk module flies it and its Wait hovers; the
 stick asks Walk toward a place ahead at the body's own height, so nothing of ours sets a height and there is no up /
@@ -326,6 +327,14 @@ does not (`enemy_forms.py` FORM_DROP_HOLDER), because they would be real enemies
 a pose: the game switches its attack sensors off while it plays. The Skull Kid is no kind: its only attack is a shot, and
 by the game's code an enemy's shot leaves on the enemies' attack layer (`OneShotShooterShoot`'s LayerSensor input), so a
 form's needles would hurt players and no enemy. That was read, not seen in a game.
+
+Dead Hand (design-forms-missing-kinds-0152 phase 4): it bites, and L brings its neck down as it creeps on (the next L
+stands it up). It cannot sink: only its Appear brings it back up, and that move writes the save (it marks the fight as
+seen), so no button asks it. The pack used to leave out every enemy with a save write or an event start in its action
+layer. Now it leaves one out only when a form can reach it (`enemy_forms.py` refused_nodes, R-reach): by a button, a hit
+reaction, a landing or a file another part of the form runs. The hook answers every other ask on a form as taken and
+never runs it (`OnRequest`). Its hands stay with the real one (FORM_DROP_HOLDER). Its Walk and Walk:Crouch are root only
+(`form root guess:`). The Mad Scrub is no kind for the Skull Kid's reason: its only attack is its nut, shot the same way.
 
 ### The jump button and the status effects (owner 12-09, fix-owner8-form-attacks)
 
@@ -434,9 +443,8 @@ run with the forms on, whether the gate is on or not.
   ours: that game sends KILL_CREDIT (forms-sync-342) and `CoopEnemyFormsUnlock::Credit` writes it here through the
   Int's queued set. With the count gate (Hookshot patch 0070, `coop_kill_gate.h`) each credit adds 1, and neither a
   copy's death here nor the owner game's own count of a kill credited away counts, so a credit is the only count of
-  that death; a boss or mini-boss the game keeps dead is credited to every player in the scene, and no kill counts in the
-  Boss Rush hall. Without the gate (the
-  Lichii emulator, an older Hookshot) a credit writes 1 only while the counter is 0. That is the only save change of
+  that death; a boss or mini-boss the game keeps dead, and Dead Hand (`kSharedKills`, fought like one), is credited to
+  every player in the scene, and no kill counts in the Boss Rush hall. Without the gate (the Lichii emulator, an older Hookshot) a credit writes 1 only while the counter is 0. That is the only save change of
   ours. Credits still waiting when the save leaves (title, load) are dropped.
 - With the forms off (Mods > Enemy forms, or `LICHII_COOP_ENEMY_FORMS=0`) nothing is read or written.
 - Owner kits, every form unlocked in the save itself: `tools/autotest/forms_unlock_saves.py ROOT [ROOT ...]` (games

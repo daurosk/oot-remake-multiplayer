@@ -7226,7 +7226,7 @@ void Sync::ShareKill(Object& o, std::uint8_t self, std::uint64_t now_us, std::ve
     if (theirs && credit_self) {
         credit_self(o.name);
     }
-    notes_.emplace_back(std::string("shared kill (a boss the game keeps dead): credited to every player in the scene") +
+    notes_.emplace_back(std::string("shared kill (a boss the game keeps dead, or a mini-boss fight): credited to every player in the scene") +
                         (theirs ? " and to us" : "") + ": " + o.name);
 }
 

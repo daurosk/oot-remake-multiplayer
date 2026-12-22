@@ -2,6 +2,7 @@
 #include "coop_puppet.h"
 
 #include "coop_body_count.h"  // row 953: our live puppets, strays and untracked actors
+#include "coop_mem_probe.h"   // fix-puppet-stray-storm-low-memory-0152: kLowMb / kRearmMb
 #include "coop_freeze_watch.h"  // fix-native-adopt-freeze-0144
 #include "coop_camera.h"
 #include "coop_cloth.h"
@@ -930,6 +931,9 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                 native_proven_[n].clear();
             }
         }
+        for (auto& slot : slots_) {  // fix-puppet-stray-storm-low-memory-0152: their bodies' (and donors') back-off too
+            if (const unsigned n = PlayerOf(slot.number); n < 32 && (reset & (1u << n)) != 0) EndBackOff(slot, now_ms);
+        }
         if (reset == ~0u) RetryNativeCharacters(true);  // fix-carry-refused-custom-models-0144: a new session
     }
     if (const std::uint32_t loads = NativeSceneLoads(); loads != native_scene_loads_) {
@@ -1134,6 +1138,7 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
             }
         }
     }
+    MemoryState();  // fix-puppet-stray-storm-low-memory-0152
     if (input_.scene != scene_) {
         scene_ = input_.scene;
         scene_since_ms_ = now_ms;
@@ -1184,6 +1189,8 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                     " stray actor(s) let go: the scene changed (the load deletes them)");
                 slot.strays.clear();
             }
+            // fix-puppet-stray-storm-low-memory-0152: a new scene: its back-off ends (asked within kRetryMs, as before)
+            EndBackOff(slot, now_ms);
         }
     }
     std::uint32_t live = 0;  // LiveMask(): rebuilt each frame
@@ -1343,6 +1350,7 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                     (list == sound_lists_.end() ? std::string{} : ", sound list " + list->second));
                 slot.phase = Phase::live;
                 slot.since_ms = now_ms;
+                slot.fails_in_row = 0;  // fix-puppet-stray-storm-low-memory-0152: made (in a row only)
                 ELinkTook(slot, guest);   // fix-crash-as-custom-param-0144: what its effect user took
                 drops_here_.erase(slot.actor_name);  // fix-players-invisible-until-load-0144: made here: a new count
                 slot.shown = Show::show;  // a new actor stands where it was made
@@ -1411,10 +1419,12 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                 // load before it ran) is made again, never counted.
                 const bool held_out = slot.taken != 0 && slot.actor == slot.taken && have_state && !Gone(state);
                 const bool counts = slot.taken == 0 || held_out;
+                const std::uint64_t wait_ms = FailedCreate(slot);
                 Say("P" + std::to_string(slot.number) + " " + slot.actor_name +
                     " not spawned after " + std::to_string(now_ms - slot.since_ms) + " ms (actor " +
                     Hex(slot.actor) + ", state " + (have_state ? std::to_string(state) : "-") +
-                    "); trying again in 5 s");
+                    "); trying again in " + std::to_string(wait_ms / 1000) + " s" +
+                    (slot.fails_in_row > 1 ? " (" + std::to_string(slot.fails_in_row) + " in a row)" : std::string()));
                 // rc6 smoke (A: the main thread held its core 10.5 s at the warp, every create timed out, the plain
                 // puppet's too): one slow load must not cost the session its real Players (the retry 5 s later
                 // spawns). Only kNativeTimeouts timeouts in a row of the same player's real Player are the fallback.
@@ -1469,7 +1479,7 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                     slot.request = 0;
                 }
                 slot.phase = Phase::idle;
-                slot.retry_ms = now_ms + 5000;
+                slot.retry_ms = now_ms + wait_ms;
                 slot.take = slot.drop = false;
             }
             break;
@@ -2476,9 +2486,10 @@ void Director::Finish(Guest& guest, std::uint64_t result, std::uint64_t now_ms) 
     switch (pending_) {
     case Pending::malloc:
         if (result == 0) {
-            Say(who + ": malloc gave nothing; trying again in 5 s");
+            const std::uint64_t wait_ms = FailedCreate(slot);
+            Say(who + ": malloc gave nothing; trying again in " + std::to_string(wait_ms / 1000) + " s");
             slot.phase = Phase::no_block;
-            slot.retry_ms = now_ms + 5000;
+            slot.retry_ms = now_ms + wait_ms;
         } else {
             const std::array<std::uint8_t, block::kSize> zero{};
             guest.Write(result, zero.data(), zero.size());
@@ -2622,9 +2633,11 @@ void Director::Finish(Guest& guest, std::uint64_t result, std::uint64_t now_ms) 
         slot.take = false;
         WriteValue(guest, slot.handle, std::uint64_t{0});  // as the game does
         if (std::uint64_t vtable = 0; result == 0 || !ReadValue(guest, result, vtable)) {
-            Say(who + ": request " + Hex(slot.request) + " gave no actor; trying again in 5 s");
+            const std::uint64_t wait_ms = FailedCreate(slot);
+            Say(who + ": request " + Hex(slot.request) + " gave no actor; trying again in " +
+                std::to_string(wait_ms / 1000) + " s");
             slot.phase = Phase::idle;
-            slot.retry_ms = now_ms + 5000;
+            slot.retry_ms = now_ms + wait_ms;
         } else {
             TookActor(slot, result, vtable);
             Say(who + ": took actor " + Hex(result) + " from request " + Hex(slot.request));
@@ -3072,6 +3085,15 @@ std::optional<Call> Director::Next(Slot& slot, Guest& guest, std::uint64_t now_m
                     held_said_ = true;
                     Say(std::string("bodies held (") + CreatesHeldWhy() + "): players shown by name tag and fairy");
                 }
+                slot.retry_ms = now_ms;
+                return std::nullopt;
+            }
+            // fix-puppet-stray-storm-low-memory-0152: a slot whose create failed twice in a row (kMemoryHoldFails) is not
+            // asked again while the PC is nearly out of memory: each try allocates and frees a whole body. Shown as a not-made puppet is (name tag
+            // and fairy); asked at once when memory is back, within kRetryMs in a new scene or session. A body's first
+            // two creates still go (a real Player's fallback puppet too): a tight but working PC shows its players.
+            if (t->actor != slot.actor_name) slot.fails_in_row = 0;  // another body: its own count
+            if (MemoryHold(slot)) {
                 slot.retry_ms = now_ms;
                 return std::nullopt;
             }
@@ -9043,6 +9065,41 @@ void Director::LateTaken(Slot& slot, Guest& guest, const Slot::Late& late, std::
         ") is a stray (not the copy wanted here now): deleted with the game's call until it is gone");
 }
 
+std::uint64_t Director::FailedCreate(Slot& slot) {
+    slot.fails_in_row = std::min(slot.fails_in_row + 1, 1000);
+    return kRetryMs << std::min(slot.fails_in_row - 1, kRetryDoublings);
+}
+
+void Director::EndBackOff(Slot& slot, std::uint64_t now_ms) {
+    slot.fails_in_row = 0;
+    slot.retry_ms = std::min(slot.retry_ms, now_ms + kRetryMs);
+}
+
+void Director::MemoryState() {
+    const std::uint64_t free_mb = CoopBodyCount::CommitFree();
+    if (free_mb != 0 && free_mb < CoopMemProbe::kLowMb) {
+        memory_low_ = true;
+    } else if (free_mb == 0 || free_mb >= CoopMemProbe::kRearmMb) {
+        if (memory_hold_said_) {
+            Say("creates go on: memory is free again (" + std::to_string(free_mb) + " MB)");
+        }
+        memory_low_ = memory_hold_said_ = false;
+    }
+}
+
+bool Director::MemoryHold(const Slot& slot) {
+    if (!memory_low_ || slot.fails_in_row < kMemoryHoldFails) {
+        return false;
+    }
+    if (!memory_hold_said_) {
+        memory_hold_said_ = true;
+        Say("P" + std::to_string(slot.number) + " " + slot.actor_name + ": creates that keep failing wait: this PC is nearly "
+            "out of memory (" + std::to_string(CoopBodyCount::CommitFree()) + " MB free); asked again when memory is "
+            "free or the scene changes");
+    }
+    return true;
+}
+
 void Director::TookActor(Slot& slot, std::uint64_t actor, std::uint64_t vtable) {
     slot.taken = actor;
     slot.vtable = vtable;
@@ -9219,11 +9276,13 @@ void Director::Poll(Slot& slot, Guest& guest, std::uint64_t now_ms) {
     } else if (state == addr::kRequestDrop) {
         slot.drop = true;
     } else if (state == 5 || state == 6) {
+        const std::uint64_t wait_ms = FailedCreate(slot);
         Say("P" + std::to_string(slot.number) + " " + slot.actor_name + ": request " +
-            Hex(request) + " failed (state " + std::to_string(state) + "); trying again in 5 s");
+            Hex(request) + " failed (state " + std::to_string(state) + "); trying again in " +
+            std::to_string(wait_ms / 1000) + " s");
         WriteValue(guest, slot.handle, std::uint64_t{0});
         slot.phase = Phase::idle;
-        slot.retry_ms = now_ms + 5000;
+        slot.retry_ms = now_ms + wait_ms;
     }
 }
 
@@ -10874,6 +10933,8 @@ constexpr std::size_t kNumbers = std::size_t{coop::protocol::kMaxPlayers} + 1;
 // jitter-3: by their sample time, taken at presence's shown time (coop_follow.h Delayed).
 std::array<CoopFollow::Delayed<Received>, kNumbers> g_anims;  // by player number; guarded
 std::array<std::uint32_t, kNumbers> g_anim_serials{};         // the same; guarded
+// design-sync-smoothness-0152 P2: each player's newest PLAYER_SAMPLE whose shield state was taken; guarded.
+std::array<coop::protocol::SampleTime, kNumbers> g_shield_at{};
 std::array<Gear, kNumbers> g_gear;                         // the same; guarded
 std::array<std::optional<std::uint8_t>, kNumbers> g_drawn;  // the same; guarded
 std::array<std::optional<std::uint8_t>, kNumbers> g_lit;    // the same; guarded (issue 248)
@@ -10954,6 +11015,7 @@ void OnEvent(const coop::net::Event& event) {
     if (event.kind == EventKind::disconnected) {
         std::lock_guard lock(g_anim_mutex);
         g_anims = {};
+        g_shield_at = {};
         g_gear = {};
         g_drawn = {};
         g_lit = {};
@@ -10971,6 +11033,7 @@ void OnEvent(const coop::net::Event& event) {
     } else if (event.kind == EventKind::player_left && event.player < g_anims.size()) {
         std::lock_guard lock(g_anim_mutex);
         g_anims[event.player].Clear();
+        g_shield_at[event.player] = {};
         g_gear[event.player] = {};
         g_drawn[event.player].reset();
         g_lit[event.player].reset();
@@ -11105,8 +11168,20 @@ void OnEvent(const coop::net::Event& event) {
     } else if (event.kind == EventKind::message) {
         const auto* sample = std::get_if<coop::protocol::PlayerSample>(&event.message);
         // fix-twinrova-0140 (coop_boss_shield.h): each player's Mirror Shield state, for our battle manager's query.
-        if (sample != nullptr) {
-            CoopBossShield::TheTable().Set(sample->player_number, sample->shield_state);
+        // design-sync-smoothness-0152 P2: PLAYER_SAMPLE comes order-free: a late one never sets back the state.
+        if (sample != nullptr && sample->player_number < g_shield_at.size()) {
+            bool newest = false;
+            {
+                std::lock_guard lock(g_anim_mutex);
+                coop::protocol::SampleTime& at = g_shield_at[sample->player_number];
+                newest = !coop::protocol::late_stamp(sample->time, at);
+                if (newest && sample->time.server_time_us != 0) {
+                    at = sample->time;
+                }
+            }
+            if (newest) {
+                CoopBossShield::TheTable().Set(sample->player_number, sample->shield_state);
+            }
         }
         if (sample == nullptr || !sample->animation || sample->player_number == 0 ||
             sample->player_number >= g_anims.size()) {

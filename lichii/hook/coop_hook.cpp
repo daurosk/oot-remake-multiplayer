@@ -755,7 +755,8 @@ public:
         shop_sale_ = once_.shop_sale;
         if (flag_error.empty() && once_.gifts) {  // one-time gifts (coop_shop_sale.h kOnceGifts): once for the group
             const std::size_t added = CoopShopSale::MergeGifts(session.shared);
-            LOG_INFO(Core, "coop: gifts: sharing {} one-time gift flags (Great Fairies, cows, Medigoron, frogs)", added);
+            LOG_INFO(Core, "coop: gifts: sharing {} one-time gift flags (Great Fairies, cows, Medigoron, frogs, "
+                           "randomizer: silver rupee items)", added);
         }
         if (flag_error.empty() && shop_sale_) {
             const std::size_t added = CoopShopSale::Merge(session.shared);
@@ -1075,6 +1076,9 @@ public:
             for (const auto& f : CoopShopSale::kOnceGifts) {
                 session_->share_pickup_named(coop::protocol::FlagKey(f.hash, std::uint16_t{0}));
             }
+            for (const auto& f : CoopShopSale::kSilverCounts) {  // a seed's silver rupee items count for everyone
+                session_->share_pickup_named(coop::protocol::FlagKey(f.hash, std::uint16_t{0}));
+            }
         }
         if (item_pickups_) {  // issue 89: every Gold Skulltula's key, and the token count guarded by them
             std::vector<coop::protocol::FlagKey> skulltulas;
@@ -1133,6 +1137,7 @@ public:
         CoopTeleport::OnEvent(event, client);  // /teleport (docs/setup.md "Chat commands")
         CoopPvp::OnEvent(event, client);  // PvP (docs/play-online.md "PvP")
         CoopHvSideGame::OnEvent(event, client);  // Heroes vs Villains sides and rounds (docs/heroes-villains.md)
+        CoopHvSpiritGame::OnEvent(event);  // who is in a boss room, for a spirit at its door
         CoopHvSetupGame::OnEvent(event, client);  // its setup page: HV_READY, HV_PREFLIGHT, HV_SETUP (design-hv-setup-menu-0144)
         CoopHvGame::OnEvent(event, client);  // Heroes vs Villains possession (step 3)
         CoopPartyWait::OnEvent(event, client);  // wait for the party (docs/party-wait.md)
@@ -1533,6 +1538,7 @@ public:
             const bool sale_on = once_.scrub_sale;
             const bool shop_on = shop_sale_;
             const bool gift_on = once_.gifts;
+            const bool rewards_on = once_.rewards;
             // Row 98(2): this frame's result hold (coop_event_result.h): a new scene is a new visit; the flags of an
             // event whose result we set here land; a result guard (ours, and the eye switch path's guards, which used
             // to wait for its replay) of a class-asker event not set here and not played waits.
@@ -1551,7 +1557,9 @@ public:
                 // Row 336: a lock-only event (class live in 0.12.0) whose set is given up lands as it did there.
                 // B1 (Dark Link's room): another game's room lock waits at the door until our Link is inside.
                 std::optional<CoopEventResult::FightHere> fight;
+                std::optional<std::array<float, 3>> link_at;  // fix-lockroom-clear-0152: the nearest asker for a replay
                 if (reading && reading->scene) {
+                    link_at = std::array<float, 3>{reading->position[0], reading->position[1], reading->position[2]};
                     fight = CoopEventResult::FightHere{
                         {reading->position[0], reading->position[1], reading->position[2]},
                         coop::host::GameFlags(*memory)
@@ -1560,7 +1568,9 @@ public:
                 }
                 result_hold = CoopEventResult::HoldFor(hold_scene_, event_result_.Applied(), played, have_key,
                                                        event_result_.GivenUp(result_held_events_, SteadyMs(),
-                                                                             OurLinkInEvent(reading)),
+                                                                             OurLinkInEvent(reading),
+                                                                             CoopEventResult::AllDead(hold_scene_),
+                                                                             link_at),
                                                        fight);
                 const std::pair<std::size_t, std::size_t> waits{result_hold.waiting_keys.size(),
                                                                 result_hold.waiting.size()};
@@ -1583,7 +1593,7 @@ public:
                 }
             }
             hold.emplace(*shop_view, [link, scene, talk, near, sale_here, sale_scene, sale_on, shop_on, gift_on,
-                                   result_hold, gifts_held, quest_held](coop::protocol::FlagKey key) {
+                                   rewards_on, result_hold, gifts_held, quest_held](coop::protocol::FlagKey key) {
                 if (key.kind == coop::protocol::FlagKeyKind::key64) {
                     // Row 98(2) trigger guards: a shared key that would raise our asker's trigger (a silver rupee
                     // counter's key, its last token, an ice block) waits until our game has played the event.
@@ -1606,6 +1616,9 @@ public:
                 }
                 if (gift_on && CoopShopSale::GiftWaits(key.hash, sale_here.in_event)) {
                     return true;  // a one-time gift another player got waits while our event runs (kOnceGifts)
+                }
+                if (rewards_on && coop::host::rewards::waits(key.hash, sale_here.in_event)) {
+                    return true;  // bombchu bowling's clears: our own prize is paid and counted first
                 }
                 if (sale_on) {
                     CoopScrubSale::Here here = sale_here;
@@ -4265,10 +4278,12 @@ private:
             LOG_WARNING(Core,
                         "coop: connection lost; reconnecting (nothing from the server for {} ms, "
                         "round trip {} ms, loss {}%, datagram {} bytes, largest message sent {} "
-                        "bytes, ENet waiting {} bytes, lost fragment bytes taken off its count {})",
+                        "bytes, ENet waiting {} bytes, lost fragment bytes taken off its count {}; ended: {}, "
+                        "on its {} way)",
                         event.link.quiet_ms, event.link.round_trip_ms, event.link.loss_percent,
                         event.link.mtu, event.link.largest_sent, event.link.waiting_bytes,
-                        event.link.mended_bytes);
+                        event.link.mended_bytes, coop::net::to_string(event.drop_reason),
+                        event.link.on_steam_way ? "Steam" : "first");
             break;
         case EventKind::player_joined:
             LOG_INFO(Core, "coop: player {} '{}' joined", event.player, event.nickname);
@@ -5950,6 +5965,7 @@ void LocalFrameOff(Core::System& system, bool writes) {
             mend_since_us.NewLoad();  // the title or a load: nothing to read yet
         }
     }
+    CoopObjects::GsItemsSolo(system, solo_running);  // a randomizer's Gold Skulltula items (coop_gs_item.h)
     // map-icons-255-4: the play-test bridge's map change warps (an entrance, a boss stage, the other age) with no
     // session: CoopTeleport::MapChange only stores the ask, and only CoopTeleport::Frame carries it out (and keeps the
     // arrival's starter and the event window), which the session's frame calls. Called here while it has one under

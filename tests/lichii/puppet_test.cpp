@@ -29,7 +29,9 @@
 #include "coop_native_player.h"
 #include "coop_move_probe.h"
 #include "coop_pose.h"
+#include "coop_body_count.h"
 #include "coop_callers.h"
+#include "coop_mem_probe.h"
 #include "coop_puppet.h"
 #include "coop_puppet_own.h"
 #include "coop_puppet_sound.h"
@@ -5773,11 +5775,119 @@ TEST_CASE("puppet stray: an actor that spawns late after a retry is deleted, one
     CHECK(d.Slots()[0].actor == kActor2);
     CHECK(Deletes(Frame(d, g, timeout + 9000), kActor) == 0);
 
-    bool said = false;
+    int said = 0;  // fix-puppet-stray-storm-low-memory-0152: one stray, one line (its deletes are not each said)
     for (const auto& line : log) {
-        said = said || line.find("is a stray (its create timed out)") != std::string::npos;
+        said += line.find("is a stray (its create timed out)") != std::string::npos ? 1 : 0;
     }
-    CHECK(said);
+    CHECK(said == 1);
+}
+
+namespace {
+struct CommitFreeReset {
+    ~CommitFreeReset() { CoopBodyCount::SetCommitFree(0); }
+};
+}  // namespace
+
+// fix-puppet-stray-storm-low-memory-0152 (row 2018: 56 creates of one PvP puppet timed out and were deleted on a PC with
+// 974 MB free): a create that times out again in a row waits twice as long, capped; a made one ends the back-off.
+TEST_CASE("puppet: creates that time out in a row wait 5, 10, 20, then 40 s") {
+    Game g;
+    std::vector<std::string> log;
+    Director d([&](const std::string& line) { log.push_back(line); });
+    d.SetInput(Wants({At(1, 0, 0, 0)}));
+    std::uint64_t t = 0;
+    auto calls = Frame(d, g, t);
+    REQUIRE(Find(calls, addr::kCreate) != nullptr);
+    for (const std::uint64_t wait : {5000u, 10000u, 20000u, 40000u, 40000u}) {
+        t += Director::kCreateTimeoutMs + 1;
+        CHECK(Frame(d, g, t).empty());                         // the timeout
+        CHECK(d.Slots()[0].phase == Phase::idle);
+        calls = Frame(d, g, t + wait - 100);
+        CHECK(Find(calls, addr::kCreate) == nullptr);          // still waiting
+        t += wait;
+        calls = Frame(d, g, t);
+        REQUIRE(Find(calls, addr::kCreate) != nullptr);       // asked again
+    }
+    int forty = 0;
+    for (const auto& line : log) {
+        forty += line.find("trying again in 40 s (") != std::string::npos ? 1 : 0;
+    }
+    CHECK(forty == 2);
+    // Made at last: the next timeout waits 5 s again.
+    const Call* create = Find(calls, addr::kCreate);
+    REQUIRE(create != nullptr);
+    g.Spawn(create->x[3]);
+    Frame(d, g, t + 10);
+    Frame(d, g, t + 20);
+    REQUIRE(d.Slots()[0].phase == Phase::live);
+}
+
+// The same fix: while the PC is nearly out of memory, a slot whose create failed twice is not asked again (no create, time
+// out, delete loop); one line; asked at once when memory is back. A slot's first two creates still go.
+TEST_CASE("puppet: a failed create waits while the PC is nearly out of memory, one line, asked when memory is back") {
+    CommitFreeReset reset;
+    CoopBodyCount::SetCommitFree(CoopMemProbe::kLowMb - 50);
+    Game g;
+    std::vector<std::string> log;
+    Director d([&](const std::string& line) { log.push_back(line); });
+    d.SetInput(Wants({At(1, 0, 0, 0)}));
+    auto calls = Frame(d, g, 0);
+    REQUIRE(Find(calls, addr::kCreate) != nullptr);            // the first create goes, low memory or not
+    std::uint64_t t = Director::kCreateTimeoutMs + 1;
+    CHECK(Frame(d, g, t).empty());                             // timed out
+    calls = Frame(d, g, t += Director::kRetryMs);
+    REQUIRE(Find(calls, addr::kCreate) != nullptr);            // the second goes too (the fallbacks count two)
+    t += Director::kCreateTimeoutMs + 1;
+    CHECK(Frame(d, g, t).empty());                             // timed out again
+    for (t += 1000; t < 200000; t += 1000) {
+        calls = Frame(d, g, t);
+        CHECK(Find(calls, addr::kCreate) == nullptr);  // held: no create for minutes
+    }
+    int held = 0;
+    for (const auto& line : log) {
+        held += line.find("creates that keep failing wait: this PC is nearly out of memory") != std::string::npos ? 1 : 0;
+    }
+    CHECK(held == 1);
+    // Still under kRearmMb: held (no flapping at the line).
+    CoopBodyCount::SetCommitFree(CoopMemProbe::kLowMb + 100);
+    calls = Frame(d, g, t += 1000);
+    CHECK(Find(calls, addr::kCreate) == nullptr);
+    // Back over kRearmMb: asked at once, said once.
+    CoopBodyCount::SetCommitFree(CoopMemProbe::kRearmMb + 1);
+    calls = Frame(d, g, t += 1000);
+    CHECK(Find(calls, addr::kCreate) != nullptr);
+    int back = 0;
+    for (const auto& line : log) {
+        back += line.find("creates go on: memory is free again") != std::string::npos ? 1 : 0;
+    }
+    CHECK(back == 1);
+}
+
+// The same fix: a real Player that failed twice falls back to its puppet at once, low memory or not (its first create).
+TEST_CASE("puppet: low memory never holds the first create of a real Player's fallback puppet") {
+    CommitFreeReset memory;
+    NativeReset reset;
+    g_native_fails.clear();
+    CoopPuppet::SetNativeAllowed(0xffffu);
+    CoopPuppet::SetNativeFail(&RecordNativeFail);
+    Game g;
+    Director d;
+    CoopBodyCount::SetCommitFree(CoopMemProbe::kLowMb - 50);  // low all along: the second try is what falls back
+    d.SetInput(Wants({At(1, 0, 0, 0, CoopNativePlayer::RemoteActorFor(false))}));
+    Frame(d, g, 0);
+    Frame(d, g, Director::kCreateTimeoutMs + 1);          // timeout 1
+    auto calls = Frame(d, g, Director::kCreateTimeoutMs + 6000);
+    REQUIRE(Find(calls, addr::kCreate) != nullptr);
+    std::uint64_t t = 2 * Director::kCreateTimeoutMs + 6001;
+    Frame(d, g, t);                                       // timeout 2: the fallback
+    REQUIRE(g_native_fails.size() == 1);
+    d.SetInput(Wants({At(1, 0, 0, 0)}));                  // the planner names its puppet
+    bool made = false;
+    for (int i = 0; i < 30 && !made; ++i) {
+        calls = Frame(d, g, t += 33);
+        made = Find(calls, addr::kCreate) != nullptr;
+    }
+    CHECK(made);
 }
 
 TEST_CASE("puppet stray: a rejoin whose old puppet is not deleted in time keeps one puppet") {

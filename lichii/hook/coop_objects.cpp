@@ -58,6 +58,7 @@
 #include "coop_life_gauge.h"
 #include "coop_strike.h"
 #include "coop_gold_mode.h"
+#include "coop_gs_item.h"
 #include "coop_caller_orders.h"
 #include "coop_boss.h"
 #include "coop_hit_replay.h"
@@ -190,6 +191,7 @@
 #include "coop_platform_carry.h"
 #include "coop_room_objects.h"
 #include "coop_switch_share.h"
+#include "coop_torch_flame.h"
 #include "coop_live_events.h"
 #include "coop_logic_probe.h"
 #include "coop_logic_set.h"  // row 362: kInputType
@@ -2525,6 +2527,66 @@ Mover& TheMover() {
     return mover;
 }
 
+// A randomizer's Gold Skulltula items (coop_gs_item.h): the deaths GsWalk asked, made through the game's own function on
+// the game's thread, each once, only while the address still holds that actor and no death of it is asked.
+class GsCaller {
+public:
+    struct Ask {
+        u64 actor = 0;
+        ActorStamp stamp;
+    };
+    void Want(u64 main, std::vector<Ask> asks) {
+        std::lock_guard lock(mutex_);
+        main_ = main;
+        asks_ = std::move(asks);
+    }
+    std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest) {
+        std::lock_guard lock(mutex_);
+        while (!asks_.empty()) {
+            const Ask ask = asks_.back();
+            asks_.pop_back();
+            const auto read = [&guest](u64 at) {
+                u64 v = 0;
+                return at != 0 && guest.Read(at, &v, sizeof v) ? v : u64{0};
+            };
+            u32 state = 0;
+            if (main_ == 0 || read(ask.actor) != main_ + kActorVtable ||
+                read(ask.actor + kActorNode + kNodeOwner) != ask.actor ||
+                !guest.Read(ask.actor + kActorState, &state, sizeof state) || state != kStateAlive) {
+                continue;
+            }
+            const u64 name_at = read(ask.actor + kActorName);
+            if (ActorStamp{name_at, read(name_at), read(ask.actor + kActorPlacement)} != ask.stamp) {
+                continue;
+            }
+            const u64 table = read(ask.actor + kActorComponents);
+            const u64 life = table != 0 ? read(table + CoopGsItem::kLifeSlot) : 0;
+            u32 word = 0;
+            if (life == 0 || !guest.Read(life + CoopGsItem::kLifeWord, &word, sizeof word) ||
+                CoopGsItem::DeathAsked(word)) {
+                continue;
+            }
+            CoopPuppet::Call c;
+            c.function = main_ + CoopPuppet::addr::kRequestDeath;
+            c.x[0] = life;
+            c.x[1] = CoopGsItem::kDeathLifeDepleted;
+            c.x[2] = 0;
+            c.x[3] = 0;
+            return c;
+        }
+        return std::nullopt;
+    }
+
+private:
+    std::mutex mutex_;
+    u64 main_ = 0;
+    std::vector<Ask> asks_;
+};
+GsCaller& TheGsCaller() {
+    static GsCaller caller;
+    return caller;
+}
+
 // Whether an event runs in our game, from the hook's reading each frame
 // (SetLocalEvent; issue 144).
 std::atomic<bool>& TheLocalEvent() {
@@ -3486,6 +3548,7 @@ public:
                     CoopSpawn::TheDirector().SetEnemies(main_, {});  // (a run that ended in a session since)
                 }
             }
+            GsSolo(system, TheLocalEvent().load());  // (connecting, or a session's frame with no scene or clock)
             if (session == nullptr) {
                 TheRogueBusy().store(rogue_run_.Running() || rogue_listed_, std::memory_order_release);
             }
@@ -3557,6 +3620,7 @@ public:
         if (pose_ && sharing_) {
             Place(system, server_now_us);
         }
+        PlatformFrame(system, *scene);  // sync-smoothness P4
         if (!share_every_.Due(CoopEvery::NowUs())) {
             return;
         }
@@ -3716,6 +3780,12 @@ public:
                                    [](CoopPuppet::Guest& guest, bool after_call, std::uint64_t result,
                                       std::uint64_t now_ms) {
                                        return CoopSwitchShare::TheSetter().Step(guest, after_call, result, now_ms);
+                                   });
+                // sync-holes p6: another player's torch is held on ours: it burns too, by the game's own ignite.
+                CoopSvc::AddCaller(CoopCallerOrders::kTorchFlame,
+                                   [](CoopPuppet::Guest& guest, bool after_call, std::uint64_t result,
+                                      std::uint64_t now_ms) {
+                                       return CoopTorchFlame::TheFlame().Step(guest, after_call, result, now_ms);
                                    });
                 // Issue 149: another player's hit on a Scrub Brother, given to our manager.
                 CoopSvc::AddCaller(kScrubsCallerOrder,
@@ -5236,6 +5306,7 @@ public:
     // room-objects (coop_switch_share.h): the timed switches' presses. LICHII_COOP_SWITCH_SHARE: on unless 0;
     // "probe" sends and logs, never sets.
     int switch_share_mode_ = 1;  // 0 off, 1 on, 2 probe
+    bool torch_flame_on_ = true;  // sync-holes p6 (coop_torch_flame.h); LICHII_COOP_TORCH_FLAME, on unless 0
     struct ShareSwitch {
         u64 address = 0;
         std::string name;
@@ -5388,6 +5459,7 @@ public:
     // fix-owner-dodongo-lizalfos-chest-0152 (log only): what was said this visit of each enemy clear's kill actor
     // (CoopEventResult::EnemyClearFoes), by placement hash.
     std::map<u64, CoopEventResult::ClearFoe> clear_said_;
+    std::set<u64> clear_died_;  // fix-lockroom-clear-0152: kill actors of an enemy clear seen dead here, not alive again since
     // The follow keepers (CoopEventResult::FollowKeepers) of `scene` by our game's played flags; none before the game's
     // main is known.
     std::set<std::uint64_t> TriggerFollowKeepers(Core::System& system, const std::string& scene) const {
@@ -5428,6 +5500,7 @@ public:
             owned_seen_.clear();
             owned_died_at_.clear();
             clear_said_.clear();
+            clear_died_.clear();
         }
         std::unordered_map<u64, u64> hash_at;  // address -> placement hash
         std::unordered_map<u64, u64> life_at;  // address -> its Life component
@@ -5537,7 +5610,15 @@ public:
                 const auto w = walk_of.find(h);
                 return w == walk_of.end() ? std::nullopt : std::optional<bool>(w->second.first);
             };
-            for (const auto& f : CoopEventResult::EnemyClearFoes(scene, seen_of, played)) {
+            const auto foes = CoopEventResult::EnemyClearFoes(scene, seen_of, played);
+            // fix-lockroom-clear-0152: the enemy clears every enemy of which is dead here (Setter::GivenUp replays
+            // them when another player's played flag waits).
+            for (const auto& f : foes) {
+                if (f.state == CoopEventResult::ClearFoe::dead) clear_died_.insert(f.hash);
+                if (f.state == CoopEventResult::ClearFoe::alive) clear_died_.erase(f.hash);
+            }
+            CoopEventResult::SetAllDead(scene, CoopEventResult::ClearsAllDead(foes, clear_died_));
+            for (const auto& f : foes) {
                 const auto said = clear_said_.find(f.hash);
                 const std::optional<CoopEventResult::ClearFoe> before =
                     said == clear_said_.end() ? std::nullopt : std::optional<CoopEventResult::ClearFoe>(said->second);
@@ -5844,6 +5925,7 @@ private:
             horde_.Reset();
             rogue_.Reset();  // Trial of Courage P0: the dev command's too
             rogue_spots_.Reset();
+            gs_items_.Clear();  // coop_gs_item.h: the old game's actors
             {
                 ScrubsBox& box = TheScrubs();  // a new game run: its block is gone
                 std::lock_guard lock(box.mutex);
@@ -5925,6 +6007,13 @@ private:
             for (const auto& line : setter.TakeNotes()) {
                 LOG_INFO(Core, "coop: {}", line);
             }
+            if (torch_flame_on_) {  // sync-holes p6
+                auto& flame = CoopTorchFlame::TheFlame();
+                flame.Want(CoopSwitchShare::TheSharer().TakeFlames(), main_, SteadyNowMs());
+                for (const auto& line : flame.TakeNotes()) {
+                    LOG_INFO(Core, "coop: {}", line);
+                }
+            }
         }
         for (const auto& line : notes) {
             LOG_INFO(Core, "coop: {}{}", line, switch_share_mode_ == 2 ? " (probe: not set)" : "");
@@ -5933,6 +6022,45 @@ private:
 
     // Moving platforms (coop_platforms.h): our drivers' clocks out, the
     // owners' clocks into ours.
+    void WritePlatformWord(Reader& r, const CoopPlatforms::PlatformSync::Write& w) {
+        const u64 at = NodeWordAt(r, w.address, w.key).value_or(PlatformWordAt(r, w.address, w.key));
+        if (at == 0 || memory_ == nullptr || !memory_->IsValidVirtualAddressRange(at, 4)) {
+            return;
+        }
+        u32 bits = 0;
+        std::memcpy(&bits, &w.value, 4);
+        memory_->Write32(at, bits);
+        if (!w.glide && platform_lines_ < 200) {
+            ++platform_lines_;
+            LOG_INFO(Core, "coop: platforms: {:016x} {} {:.3f} -> {:.3f}", w.hash, CoopPlatforms::Where(w.key), w.was,
+                     w.value);
+        }
+    }
+
+    // sync-smoothness P4: a gliding platform's next nudge, every Present frame (the walk below is every two). The
+    // drivers are the last walk's: one that is no longer that live actor (AwayHeld's test) is not written.
+    void PlatformFrame(Core::System& system, const std::string& scene) {
+        if (platforms_mode_ != 1 || !platforms_.Gliding()) {
+            return;
+        }
+        Reader r(system.ApplicationMemory());
+        memory_ = &system.ApplicationMemory();
+        std::erase_if(platform_drivers_, [&r](const auto& d) {
+            const auto state = r.Get<u32>(d.address + kActorState);
+            return !state || *state < kStateKeptFirst || *state > kStateAsleep || r.Name(d.address) != d.name;
+        });
+        CoopPlatforms::PlatformSync::Out out;
+        const auto read = [&r, this](const CoopPlatforms::PlatformSync::Driver& d,
+                                     std::uint64_t key) -> std::optional<float> {
+            const u64 at = NodeWordAt(r, d.address, key).value_or(PlatformWordAt(r, d.address, key));
+            return at != 0 ? r.Get<float>(at) : std::nullopt;
+        };
+        platforms_.Frame(scene, CoopEvery::NowUs(), platform_drivers_, read, out);
+        for (const auto& w : out.writes) {
+            WritePlatformWord(r, w);
+        }
+    }
+
     void Platforms(Reader& r, const std::string& scene, u8 self, u64 server_now_us,
                    std::vector<coop::protocol::Message>& send) {
         {
@@ -6022,18 +6150,7 @@ private:
             send.emplace_back(std::move(m));
         }
         for (const auto& w : out.writes) {
-            const u64 at = NodeWordAt(r, w.address, w.key).value_or(PlatformWordAt(r, w.address, w.key));
-            if (at == 0 || memory_ == nullptr || !memory_->IsValidVirtualAddressRange(at, 4)) {
-                continue;
-            }
-            u32 bits = 0;
-            std::memcpy(&bits, &w.value, 4);
-            memory_->Write32(at, bits);
-            if (platform_lines_ < 200) {
-                ++platform_lines_;
-                LOG_INFO(Core, "coop: platforms: {:016x} {} {:.3f} -> {:.3f}", w.hash,
-                         CoopPlatforms::Where(w.key), w.was, w.value);
-            }
+            WritePlatformWord(r, w);
         }
         floor_places_.clear();
         for (const auto& p : out.places) {
@@ -6091,6 +6208,100 @@ private:
         CoopWorldSnapshot::TheStore().Put(std::move(snap));
     }
     CoopEvery::Every world_every_{100'000};
+
+    // A randomizer's Gold Skulltula items with no session (coop_gs_item.h): the present thread, every frame. Nothing is
+    // read of the actors but while one is known, or in an event of our game and 3 s after it (the get event).
+public:
+    void GsSolo(Core::System& system, bool event_running) {
+        const u64 now = CoopEvery::NowUs();
+        if (event_running) {
+            gs_until_us_ = now + kGsAfterEventUs;
+        }
+        if (gs_items_.Empty() && now >= gs_until_us_) {
+            gs_names_.clear();
+            return;
+        }
+        if (!gs_every_.Due(now) || !Ready(system)) {
+            return;
+        }
+        Reader r(system.ApplicationMemory());
+        std::vector<u64> actors;
+        if (!List(r, actors)) {
+            return;
+        }
+        std::unordered_map<u64, std::pair<ActorStamp, std::string>> names;
+        std::vector<GsFound> found;
+        for (const u64 a : actors) {
+            const u64 name_at = r.Ptr(a + kActorName).value_or(0);
+            const ActorStamp stamp{name_at, name_at ? r.Get<u64>(name_at).value_or(0) : 0,
+                                   r.Ptr(a + kActorPlacement).value_or(0)};
+            const auto it = gs_names_.find(a);
+            std::string name = it != gs_names_.end() && it->second.first == stamp ? std::move(it->second.second)
+                                                                                  : r.Name(a);
+            if (CoopGsItem::IsGsItem(name)) {
+                found.push_back({a, name, stamp});
+            }
+            names.emplace(a, std::make_pair(stamp, std::move(name)));
+        }
+        gs_names_ = std::move(names);
+        GsWalk(r, found);
+    }
+private:
+    struct GsFound {
+        u64 actor = 0;
+        std::string name;
+        ActorStamp stamp;
+    };
+    // The "_GS" actors of one whole walk (GsSolo's, or the session's Collect); the callers keep it to 10 a second.
+    void GsWalk(Reader& r, const std::vector<GsFound>& found) {
+        if (found.empty() && gs_items_.Empty()) {
+            return;
+        }
+        const auto read_word = [&r](std::uint64_t at) { return r.Get<u64>(at); };
+        std::unordered_set<u64> alive;
+        std::vector<GsCaller::Ask> asks;
+        for (const GsFound& f : found) {
+            alive.insert(f.actor);
+            CoopGsItem::Seen s;
+            s.address = f.actor;
+            s.name = f.name;
+            s.stamp = StampWords(f.stamp);
+            s.placement = f.stamp.placement ? r.Get<u64>(f.stamp.placement + kPlacementHash).value_or(0) : 0;
+            const auto member = CoopEventMember::ReadMember(read_word, f.actor);
+            const auto table = r.Ptr(f.actor + kActorComponents);
+            const auto life = table ? r.Ptr(*table + CoopGsItem::kLifeSlot) : std::nullopt;
+            const auto word = life ? r.Get<u32>(*life + CoopGsItem::kLifeWord) : std::nullopt;
+            const auto refuse = life ? r.Get<std::uint16_t>(*life + CoopGsItem::kLifeRefuse) : std::nullopt;
+            s.member_state = member.state;
+            s.life_word = word.value_or(0);
+            s.refuse = CoopGsItem::Refuses(refuse.value_or(0));
+            s.ready = member.member != 0 && word && refuse &&
+                      r.Get<u32>(f.actor + kActorState).value_or(0) == kStateAlive;
+            if (gs_items_.Step(s)) {
+                asks.push_back({f.actor, f.stamp});
+            }
+        }
+        gs_items_.Keep(alive);
+        for (const std::string& line : gs_items_.TakeLines()) {
+            LOG_INFO(Core, "coop: randomizer: {}", line);
+        }
+        if (!asks.empty()) {
+            static const bool registered = [] {
+                CoopSvc::AddCaller(CoopCallerOrders::kGsItem,
+                                   [](CoopPuppet::Guest& guest, bool, std::uint64_t, std::uint64_t) {
+                                       return TheGsCaller().Next(guest);
+                                   });
+                return true;
+            }();
+            (void)registered;
+            TheGsCaller().Want(main_, std::move(asks));
+        }
+    }
+    static constexpr u64 kGsAfterEventUs = 3'000'000;
+    CoopGsItem::Items gs_items_;  // kept over a session's start and end, and over a scene change (it hangs on Link)
+    CoopEvery::Every gs_every_{CoopGsItem::kWalkUs};
+    u64 gs_until_us_ = 0;
+    std::unordered_map<u64, std::pair<ActorStamp, std::string>> gs_names_;  // GsSolo's name cache
 
     // The play-test bridge's world list in solo play: with no session the sharing walk (Collect) does not run, so
     // this light walk lists the actors by name and place for PublishWorld and nothing else (no sharing state is read
@@ -7130,6 +7341,7 @@ private:
         std::vector<std::string> rally_balls;  // row 211: the boss balls a sword sends back, alive in this walk
         std::vector<std::string> rally_returned;  // rows 177/211: those our own Link sent back (RallyBallSentBackByUs)
         std::vector<u64> rally_returned_at;       // (their actors, for the log)
+        std::vector<GsFound> gs_found;  // a randomizer's Gold Skulltula items (GsWalk)
         const u64 world_frame = CoopWorldSnapshot::TheStore().Enabled() ? CoopWorldSnapshot::TheStore().Frame() : 0;
         CoopFrameTop::Here("objects-collect-head");  // fix-283: the part that just ran (coop_frame_top.h)
         for (const u64 a : actors) {
@@ -7170,6 +7382,9 @@ private:
             }
             if (const auto extra = extras_.HashOf(a, known.first)) {
                 known.second = *extra;  // difficulty: an extra enemy is shared by its own placement id
+            }
+            if (CoopGsItem::IsGsItem(known.first)) {
+                gs_found.push_back({a, known.first, stamp});
             }
             member_log(a, known.first);  // G1: the game's own event member test, for the log
             if (CoopEnemyShots::IsRallyBall(known.first)) {
@@ -7764,6 +7979,9 @@ private:
             names.emplace(a, std::move(known));
         }
         names_ = std::move(names);
+        if ((!gs_found.empty() || !gs_items_.Empty()) && gs_every_.Due(CoopEvery::NowUs())) {
+            GsWalk(r, gs_found);
+        }
         CoopHvSpiritGame::NoteActors(names_);  // Heroes vs Villains: a spirit's doors (coop_hv_spirit_game.h)
         NoteFallingRocks();  // row 234: Volvagia's rocks, per game
         if (CoopWorldSnapshot::TheStore().Enabled() &&  // the play-test bridge's world (off: this one atomic load)
@@ -11451,6 +11669,7 @@ Objects& Instance() {
             objects.platforms_.SetSpikes(EnvOnUnlessZero("LICHII_COOP_SPIKES"));
             const std::string share = EnvText("LICHII_COOP_SWITCH_SHARE");  // room-objects
             objects.switch_share_mode_ = share == "0" ? 0 : share == "probe" ? 2 : 1;
+            objects.torch_flame_on_ = EnvOnUnlessZero("LICHII_COOP_TORCH_FLAME");  // sync-holes p6
         }
         objects.scrubs_on_ = EnvOnUnlessZero("LICHII_COOP_SCRUBS");  // issue 149, on unless =0
         objects.door_seen_on_ = EnvText("LICHII_COOP_DOOR_SEEN") != "0";  // build-sync-world-0144 P1: on unless 0
@@ -11541,6 +11760,10 @@ std::optional<std::uint64_t> OurLinkGuardWords() {
 
 void ProbeLink(Core::System& system, std::uint64_t main, std::uint64_t* bsa, int* riding, std::string* why) {
     Instance().ProbeLink(system, main, bsa, riding, why);
+}
+
+void GsItemsSolo(Core::System& system, bool event_running) {
+    Instance().GsSolo(system, event_running);
 }
 
 std::uint64_t SoloLinkBsa() { return SoloLinkBsaAtomic().load(std::memory_order_acquire); }

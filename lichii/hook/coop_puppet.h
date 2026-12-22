@@ -82,6 +82,9 @@ inline constexpr std::uint64_t kCreate = 0x372a70;          // requestCreateActo
 inline constexpr std::uint64_t kActorManagerPtr = 0x4e91888;
 inline constexpr std::uint64_t kMalloc = 0x14c6c90;
 inline constexpr std::uint64_t kRequestDelete = 0xa6490;    // (actor, 0)
+// An actor's death by reason (4 PickedUp, 10 LifeDepleted, ...): (L = [component table + 0x1c0], reason, 0, 0), as the
+// game's pickup update calls it at main+0x2e89710 (coop_gs_item.h).
+inline constexpr std::uint64_t kRequestDeath = 0x3a8bb0;
 // What the create puts in the handle slot is a request: its low 16 bits at
 // +0 are its state, +8 the actor. SeqExecuteCreateActor's check (0x32bcb30)
 // waits for state 3, then takes the actor with 0x36fbd0(request, 1, 0),
@@ -1587,6 +1590,12 @@ public:
     static constexpr std::uint64_t kStrayDeleteMs = 1000;
     // ...at most this many times (half a minute), then let go with a log line.
     static constexpr int kStrayMaxDeletes = 30;
+    // fix-puppet-stray-storm-low-memory-0152 (row 2018: 56 creates of a PvP puppet timed out and were deleted): a slot's create that fails again in a row waits twice as long: kRetryMs, 10, 20, then kRetryMs << kRetryDoublings.
+    static constexpr std::uint64_t kRetryMs = 5000;
+    static constexpr int kRetryDoublings = 3;
+    // Low memory holds a slot's creates only after this many failures in a row: the give-ups (a real Player's, tunic's,
+    // carry's, stand-in's fallback body) come at the 2nd, so a slot held after one would never show its fallback.
+    static constexpr int kMemoryHoldFails = 2;
 
     // design-form-move P2 (4): any actor's playing animation for the forms caller (CoopEnemyFormsGame), by the same
     // readers the puppets use: its AS controller's slot-0 command (OwnCommand) and frame (Frame). None: unread.
@@ -1633,6 +1642,7 @@ private:
         std::uint64_t since_frame = 0;  // Director frame then (kCreateTimeoutFrames)
         bool made_wait_said = false;    // row 724: "made but not run ... kept and waited for" logged (kMadeWaitMs)
         std::uint64_t retry_ms = 0; // no new malloc or create before this
+        int fails_in_row = 0;       // fix-puppet-stray-storm-low-memory-0152: failed creates since its last made one or load
         std::uint64_t missing_ms = 0; // when its player left the plan; 0 wanted
         std::uint64_t lost_ms = 0;    // when the engine deleted it (a load, often)
         bool wait_said = false;       // "waiting for the game to draw" logged
@@ -2060,6 +2070,13 @@ private:
     // The one take of an actor as the slot's copy (a create that landed in time, or a late one adopted, LateTaken):
     // the slot holds it, and the actor counts as made (lift_taken_: a later drop is a load's; carry_made_).
     void TookActor(Slot& slot, std::uint64_t actor, std::uint64_t vtable);
+    // fix-puppet-stray-storm-low-memory-0152: counts a failed create of the slot; the wait before its next (FailedCreate),
+    // its end (a new scene or session); the PC's memory state, once a frame (low under CoopMemProbe::kLowMb free, until
+    // kRearmMb), and whether a slot whose create failed waits for it.
+    std::uint64_t FailedCreate(Slot& slot);
+    void EndBackOff(Slot& slot, std::uint64_t now_ms);
+    void MemoryState();
+    bool MemoryHold(const Slot& slot);
     // sword-3: once a frame, the game's state of one of the local Link's own
     // slots (CoopPuppetOwn::kSlots, in turn), for the sender (coop_puppet_own.h).
     std::optional<Call> OwnState(Guest& guest);
@@ -2400,6 +2417,8 @@ private:
     void NoCopyFrame(std::uint32_t live, std::uint64_t now_ms);
     std::atomic<std::uint32_t> no_copy_mask_{0};
     bool held_said_ = false;  // the 'bodies held' line said (once a run)
+    bool memory_low_ = false;  // fix-puppet-stray-storm-low-memory-0152: under kLowMb free, not yet back over kRearmMb
+    bool memory_hold_said_ = false;  // its one 'creates wait for memory' line said (per low spell)
     bool link_wait_said_ = false;  // fix-charsel-black-screen-0144: the 'creates wait for our Link' line said (per wait)
     std::array<std::uint64_t, 32> not_live_since_ms_{};
     std::array<int, 32> refused_streak_{};

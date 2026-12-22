@@ -365,6 +365,7 @@ class TriggerGuardsTest(unittest.TestCase):
                  '"DodongoCavern_NaviHelp_17_00"},  // Obj_DodongoCave_FireWall_A_01; asks FocusOnGimmick_Basic',
                  '    {"DodongoCavern", "Obj_StepSwitch_A_01", {-49.0f, 114.2f, -8.0f}, "OnState", ""},  // shutter',
                  '    {"Scene", "Obj_SwitchHit_A_01", {1.0f, 2.0f, 3.0f}, "OnState"},',
+                 '    {"Scene", "Obj_SwitchHit_A_03", {1.0f, 2.0f, 3.0f}, "OnState", "Room_Flag", "Room_Event"},',
                  '    {"Scene", "Obj_SwitchHit_A_02", {1.0f, 2.0f, 3.0f}, "OnState", "load:Room_Flag+Other_Flag"},']
         text = "\n".join(lines) + "\n"
         with tempfile.TemporaryDirectory() as tmp:
@@ -376,6 +377,7 @@ class TriggerGuardsTest(unittest.TestCase):
                          [((65.7, 121.8, -23.0), "OnState", "DodongoCavern_NaviHelp_17_00")])
         self.assertEqual(plugs[("DodongoCavern", "Obj_StepSwitch_A_01")], [((-49.0, 114.2, -8.0), "OnState", "")])
         self.assertEqual(plugs[("Scene", "Obj_SwitchHit_A_01")], [((1.0, 2.0, 3.0), "OnState", "")])
+        self.assertEqual(plugs[("Scene", "Obj_SwitchHit_A_03")], [((1.0, 2.0, 3.0), "OnState", "Room_Flag")])
         self.assertEqual(plugs[("Scene", "Obj_SwitchHit_A_02")][0][2], "load:Room_Flag+Other_Flag")
         _, proofs = self.guards([("actor", "Obj_EyeSwitch_A_05", 9, "OnState", False, 0, (65.7, 121.8, -23.0), ()),
                                  ("actor", "Obj_StepSwitch_A_01", 8, "OnState", False, 0, (-49.0, 114.2, -8.0), ())],

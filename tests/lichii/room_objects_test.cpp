@@ -156,6 +156,9 @@ TEST_CASE("room objects: a switch plug that also raises an event asker is held o
         // a step switch's OnState: Jabu-Jabu room 1's shutters (the trigger reads the flag negated)
         {"InsideJabuJabuBelly", "Obj_InsideJabu_Jabu_StepSwitch_A_03", {8.5f, 102.5f, -51.4f}, "OnState",
          "InsideJabuJabuBelly_Gimmick_Onswitch_first", "InsideJabuJabuBellyRoom01StepSwitch"},
+        // the same switch in Room 7: its gate's lock, through a flag that is each game's own (followers audit)
+        {"InsideJabuJabuBelly", "Obj_InsideJabu_Jabu_StepSwitch_A_03", {7.7f, 92.3f, -141.3f}, "OnState",
+         "Insidejabujabu_Gimmick_Room7Event", "InsideJabuJabuBellyRoom07StepSwitch"},
         // a step switch's OnState: the Deku Tree room D lifts (the flag deletes the asker, read only at the room's
         // load: a load guard, see below)
         {"InsideTheDekuTree", "Obj_StepSwitch_A_02", {-17.5f, 119.6f, -4.9f}, "OnState",
@@ -232,8 +235,8 @@ TEST_CASE("room objects: a switch plug that also raises an event asker is held o
     for (const SwitchPlug& s : SwitchPlugs()) {
         if (!s.guard.empty()) ++guarded;
     }
-    CHECK(guarded == 7);
-    CHECK(SwitchPlugs().size() == 16);
+    CHECK(guarded == 8);
+    CHECK(SwitchPlugs().size() == 17);
     CHECK(GuardFlags(SwitchPlug{"S", "N", {0.0f, 0.0f, 0.0f}, "OnState", "", ""}).empty());
     const auto two = GuardFlags(SwitchPlug{"S", "N", {0.0f, 0.0f, 0.0f}, "OnState", "A+B", ""});
     REQUIRE(two.size() == 2);

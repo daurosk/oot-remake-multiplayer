@@ -848,14 +848,15 @@ def one_way_flags(path):
 
 
 def switch_plugs(path):
-    """{(scene, switch name): [(place, plug, guard)]} of lichii/hook/coop_room_objects.cpp kSwitchPlugs. Both line
-    forms: {scene, name, {x, y, z}, plug} and g3-objects' {scene, name, {x, y, z}, plug, guard} (guard "" = none;
+    """{(scene, switch name): [(place, plug, guard)]} of lichii/hook/coop_room_objects.cpp kSwitchPlugs. The line
+    forms: {scene, name, {x, y, z}, plug}, g3-objects' {scene, name, {x, y, z}, plug, guard} and the same with the
+    asker's event after the guard, which is not returned (guard "" = none;
     flags joined by '+', "load:<flag>" allowed)."""
     out = {}
     if path and os.path.exists(path):
         with open(path, encoding="utf-8") as f:
             for scene, name, x, y, z, plug, guard in re.findall(
-                    r'\{"(\w+)", "(\w+)", \{([-\d.]+)f, ([-\d.]+)f, ([-\d.]+)f\}, "(\w+)"(?:, "([^"]*)")?\}', f.read()):
+                    r'\{"(\w+)", "(\w+)", \{([-\d.]+)f, ([-\d.]+)f, ([-\d.]+)f\}, "(\w+)"(?:, "([^"]*)"(?:, "[^"]*")?)?\}', f.read()):
                 out.setdefault((scene, name), []).append(((float(x), float(y), float(z)), plug, guard))
     return out
 

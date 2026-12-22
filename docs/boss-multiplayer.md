@@ -543,7 +543,7 @@ of the boss (`kCloseM`) takes the pick at once while the current pick is farther
 hitter and the hysteresis; the gate lets that new pick in mid-attack and within its 4 s dwell. Two players both close
 keep the one picked. A close player and a last hitter farther off do not trade the pick every frame
 (fix-boss-aim-close-player-0152, every steered boss): the later event has it. A hit takes it from a player already
-close, until 4 s after the last hit; a player who comes close after the hit takes it until the next hit. Close lasts
+close, until 4 s after the last hit; a player who comes close after the hit takes it (or keeps it, in a held attack) until the next hit. Close lasts
 until past 5 m (3 m and the 2 m hysteresis). When the game's own perception writes another body over our pick in slot 0 (it puts our own
 Link back), the gate sets our pick again on the next frame between attacks, at most once a second (`kReassertUs`; the
 old put-back fought it 4 times a second). Lines: `boss aim: <boss>: the game wrote ... over our pick: <who> set again

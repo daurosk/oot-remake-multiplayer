@@ -988,6 +988,16 @@ TEST_CASE("boss aim: a close player and a hitter farther off never trade the pic
         CHECK(pick->player == 1);
         CHECK(run(p, c, hit, 60) == Is{2, 1});
     }
+    SUBCASE("the kept player comes close in the held attack, after the hit: the close one keeps the pick") {
+        Policy p;
+        std::vector<Candidate> c{At(1, 10.0f), At(2, 12.0f)};
+        CHECK(run(p, c, none, 1) == Is{1, 1});
+        REQUIRE(p.Choose(kBoss, boss, c, hit, true));
+        c[0] = At(1, 2.0f);
+        REQUIRE(p.Choose(kBoss, boss, c, hit, true));
+        CHECK(run(p, c, hit, 60) == Is{1, 0});
+        CHECK(run(p, c, again, 60) == Is{2, 1});
+    }
     SUBCASE("through the gate: P2 shoots every 2 s at a boss P1 stands beside: slot 0 changes once") {
         using CoopBossAim::TargetGate;
         using V = TargetGate::Verdict;

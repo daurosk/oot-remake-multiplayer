@@ -319,8 +319,9 @@ std::optional<Pick> Policy::Choose(std::uint64_t boss, const proto::Vec3& boss_a
         return std::nullopt;
     }
     if (volley.who != nullptr) hitter = {};  // a volley's pick comes before the hitter
-    s.close = close;
     const auto is_close = [close](const Seen& p) { return p.who != nullptr && (close >> p.who->player & 1u) != 0; };
+    const bool kept_came = is_close(kept) && (s.close >> kept.who->player & 1u) == 0;
+    s.close = close;
     // A new hit leads until a player comes close after it; the same hit seen again changes nothing.
     if (!mood.hitter) {
         s.hit.reset();
@@ -329,6 +330,7 @@ std::optional<Pick> Policy::Choose(std::uint64_t boss, const proto::Vec3& boss_a
         s.hit = hit;
         s.hit_leads = true;
     }
+    if (kept_came) s.hit_leads = false;  // the kept one (an attack holds it) came close after the hit
     const Why why = mood.stunned ? Why::stunned : Why::nearest;
     // at_once: only the close rule's own pick (the gate lets it in at once); every other pick waits for the gate.
     const auto take = [&s](const Seen& p, Why w, bool at_once = false) {

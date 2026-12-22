@@ -18,6 +18,7 @@ Every `Obj_` actor pack with a `LifeRef` and a `DestructionRef` (checked: all 8,
 | Grass | `Obj_Plant_Grass_*`; by full name `Land_kokiri_Plant_A_02_DropFixed_03`, `Land_Kokiri_Plant_G_01`, `Land_Kokiri_Zenmai_A_02`, `Obj_Plant_DestructibleGrass_Base` (the packs with the life of `Obj_Plant_DestructibleGrass_Base`: a pot's life, 1, and no `DestructionRef`, so the first scan missed them) | |
 | Signs | `Obj_SignBoard_*`, `Obj_*_Signboard_*`, `Obj_GuidePost_*` | 100 of 100 |
 | Walls and floors | `Obj_*_CrackWall_*`, `Obj_*_CrackFloor_*` (bombable) | |
+| Palm fruit | `Obj_Gerudo_PalmFruit_*` (Desert Colossus, 40 placed; life 1) | |
 | Others | `Obj_BrokenIcePillar_*`, `Obj_Kokiri_Beehive_*`, `Obj_*_SpiderWeb_*` | Beehive 1 of 1 |
 
 Left out on purpose: the chest `Obj_TBox_A_04` (opening is a flag, [flags.md](flags.md)), shop targets and the moving obstacle (minigames), the horseback archery's pots (`Obj_Gerudo_HorsebackArcheryPot_*`: they stand only while a player's own round runs, so a kept break would empty another rider's course), icicles and hammer pillars (they fall or tilt; both are shared as *fallers* instead, table below), `Obj_Well_CandleStick_A_03`. `Land_*_Plants_*` are scenery with no life. The list is `lichii/hook/coop_world.cpp`.
@@ -31,6 +32,8 @@ The breakables ride on the enemy sharing (`coop_objects_sync.cpp`, [objects.md](
 - **Broken without a life read.** A thrown rock is removed from the actor list the moment it lands, and a crate 0.15 s after its life reaches 0, while the walks fail on the pieces it spawns; neither life 0 is seen by the sync (live, 2026-11-09). So a breakable that leaves the list near our own Link counts as broken here (`Sync::Flush`): within 8 m when it was moved first (lifted, carried, thrown: over 0.5 m from where it was first seen), within 3 m (sword reach) when not. The owner sends life 0, a copy sends its whole life as `DAMAGE` at once. One that leaves further away was unloaded and sends nothing. An object counts as gone only after two walks in a row miss it, and a breakable whose life can no longer be read (its life object freed after death) reads as 0.
 - **Gone before it was sent.** A break whose life 0 was read on the last walk before the actor went is still sent: the owner's life 0 as a last sample, a copy's hit as `DAMAGE` at once, not after the 100 ms sum.
 - The hook logs each shared object that leaves: `coop: objects: share gone <id> owner N life L moved M from Link D: broken here` (or `left`).
+
+**Palm fruit (0.15.2).** A fruit hangs from a bone of its palm. A hit on the palm lets it go, and it breaks where it lands; an arrow breaks it on the palm. The heart, nut or rupee is the fruit's: the palm has no drop of its own. Only the break is shared. The sway and the fall are never sent as moves (`IsHungFruit`), because the other games' fruit still hangs from its bone; there it breaks on the palm, and the owner's game rolls the one drop. Unit tests only: not seen in a game.
 
 No new message: `OBJECT_PRESENT`, `OBJECT_OWNER`, `OBJECT_SAMPLE` and `DAMAGE` as for enemies.
 

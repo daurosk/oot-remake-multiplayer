@@ -79,7 +79,8 @@ TEST_CASE("world: the breakables are shared, other world objects are not") {
                              "Obj_InsideGanonCastle_SpiderWeb_A_01", "Obj_Goron_BrokenRock_A_01",
                              // grass actors with no Obj_Plant_Grass_ name
                              "Land_kokiri_Plant_A_02_DropFixed_03", "Land_Kokiri_Plant_G_01",
-                             "Land_Kokiri_Zenmai_A_02", "Obj_Plant_DestructibleGrass_Base"}) {
+                             "Land_Kokiri_Zenmai_A_02", "Obj_Plant_DestructibleGrass_Base",
+                             "Obj_Gerudo_PalmFruit_A_01"}) {
         CAPTURE(name);
         CHECK(CoopWorld::IsBreakable(name));
         CHECK(CoopObjects::IsShared(name));
@@ -87,6 +88,7 @@ TEST_CASE("world: the breakables are shared, other world objects are not") {
     for (const char* name : {"Obj_TBox_A_04", "Obj_Kakariko_Door_A_01", "Obj_StepSwitch_A_01",
                              "Obj_Kakariko_CookingPot_A_01", "Obj_GoronCity_LargePot_A_01",
                              "Land_Graveyard_Plants_A_10", "Land_kokiri_Plant_A_01", "Item_Bomb", "Player_Child",
+                             "Obj_Gerudo_PalmTree_A_01",
                              "Obj_Pot"}) {
         CAPTURE(name);
         CHECK_FALSE(CoopWorld::IsBreakable(name));
@@ -2428,6 +2430,99 @@ TEST_CASE("world: sync-holes p5: an icicle's break is shared, its fall never") {
         CHECK(Sent<proto::WorldMove>(out).empty());
     }
     CHECK(b.Removes().empty());
+}
+
+// census-families-rest-0152 p12: a palm fruit is a breakable (one break, one roll) that is never moved: it hangs from
+// its palm's bone in every game, and its sway and fall are each game's own.
+TEST_CASE("world: census p12: a palm fruit's break is shared once, its fall never") {
+    const char* const kFruit = "Obj_Gerudo_PalmFruit_A_01";
+    CHECK(CoopWorld::IsHungFruit(kFruit));
+    CHECK_FALSE(CoopWorld::IsHungFruit("Obj_Gerudo_PalmTree_A_01"));
+    CHECK(CoopWorld::IsWorldObject(kFruit));
+    CHECK_FALSE(CoopWorld::IsFaller(kFruit));
+    CHECK_FALSE(CoopWorld::IsMovable(kFruit));
+
+    // Shot while it hangs: one break.
+    WorldSync a;
+    Walk(a, 1000 * kMs, {Thing(0x100, 0x11, 1, kFruit)});
+    REQUIRE(Sent<proto::WorldBreak>(Walk(a, 1100 * kMs, {Thing(0x100, 0x11, 0, kFruit)})).size() == 1);
+
+    // Our Link hit the palm: the fruit falls 4 m and goes where it lands. The fall sends nothing, its end is one break.
+    // A pot that moved so near our Link would be sent as moved.
+    WorldSync f;
+    std::size_t breaks = 0;
+    for (std::uint64_t t = 1000; t <= 1400; t += 100) {
+        const float y = 6.0f - static_cast<float>(t - 1000) / 100.0f;
+        const auto out = Walk(f, t * kMs, {Thing(0x200, 0x22, 1, kFruit, proto::Vec3{1.0f, y, 4.0f})});
+        CHECK(Sent<proto::WorldMove>(out).empty());
+        CHECK(Sent<proto::WorldPlace>(out).empty());
+        CHECK_FALSE(f.MovesHere(0x200));
+        breaks += Sent<proto::WorldBreak>(out).size();
+    }
+    for (std::uint64_t t = 1500; t < 6000; t += 100) {
+        const auto out = Walk(f, t * kMs, {});
+        CHECK(Sent<proto::WorldMove>(out).empty());
+        breaks += Sent<proto::WorldBreak>(out).size();
+    }
+    CHECK(breaks == 1);
+
+    // Another player's: life 0 written once, nothing sent back, nothing deleted when it breaks.
+    WorldSync b;
+    Walk(b, 1000 * kMs, {Thing(0x100, 0x11, 1, kFruit)});
+    Walk(b, 5000 * kMs, {Thing(0x100, 0x11, 1, kFruit)});
+    CHECK_FALSE(b.BreakWritten(0x100));
+    b.Receive(BreakOf(0x11));
+    auto out = Walk(b, 5100 * kMs, {Thing(0x100, 0x11, 1, kFruit)});
+    REQUIRE(out.lives.size() == 1);
+    CHECK(out.lives[0].address == 0x100);
+    CHECK(out.lives[0].life == 0);
+    CHECK(out.send.empty());
+    CHECK(b.BreakWritten(0x100));
+    out = Walk(b, 5200 * kMs, {Thing(0x100, 0x11, 0, kFruit)});
+    CHECK(out.lives.empty());
+    CHECK(out.send.empty());
+    CHECK(b.Removes().empty());
+
+    // A player who comes later: gone from the palm at once, no break and no drop of its own.
+    WorldSync c;
+    c.Receive(BreakOf(0x11));
+    out = Walk(c, 1000 * kMs, {Thing(0x100, 0x11, 1, kFruit)});
+    CHECK(out.lives.empty());
+    const auto gone = c.Removes();
+    CHECK(std::find(gone.begin(), gone.end(), 0x100) != gone.end());
+}
+
+// census-families-rest-0152 p12 review: a thrower's moves and its break in one walk of ours still name it the mover (its
+// game rolls the drop, not ours); a break in place, or one after the thing was put down, does not.
+TEST_CASE("world: census p12: a throw whose moves come with its break is still its mover's") {
+    const auto moved = [](bool moves, std::uint8_t mover, bool place) {
+        WorldSync w;
+        Walk(w, 1000 * kMs, {Thing(0x100, 0x11, 1, "Obj_Pot_A_01")});
+        Walk(w, 5000 * kMs, {Thing(0x100, 0x11, 1, "Obj_Pot_A_01")});
+        if (moves) {
+            w.Receive(MoveOf(0x11, 5010 * kMs, 1.2f, mover));
+            w.Receive(MoveOf(0x11, 5060 * kMs, 1.5f, mover));
+        }
+        if (place) {
+            proto::WorldPlace p;
+            p.scene = kScene;
+            p.hash = 0x11;
+            p.player_number = mover;
+            p.position = {1.5f, 2.0f, 3.0f};
+            w.Receive(p);
+        }
+        auto b = BreakOf(0x11);
+        b.player_number = 1;
+        w.Receive(b);
+        const auto out = Walk(w, 5100 * kMs, {Thing(0x100, 0x11, 1, "Obj_Pot_A_01")});
+        CHECK(out.lives.size() == 1);
+        CHECK(w.BreakWritten(0x100));
+        return w.MovedByOther(0x100, 5100 * kMs);
+    };
+    CHECK(moved(true, 1, false));
+    CHECK_FALSE(moved(false, 1, false));  // broken in place
+    CHECK_FALSE(moved(true, 2, false));   // someone else's old moves
+    CHECK_FALSE(moved(true, 1, true));    // put down first
 }
 
 // ------------------------------------------------- breakables-2

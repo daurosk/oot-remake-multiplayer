@@ -10,7 +10,7 @@ reads or sets, with what carries it to the other games or why it stays each play
 That list may only shrink: test_sync_census.py fails on a new hole and on a line that is no longer one.
 The phases of design-sync-holes-sweep-0152 close most of them; each fix deletes its lines.
 
-- Families: 566 (234 carried, 129 per player, 89 scenery, 75 derived, 39 undecided)
+- Families: 566 (235 carried, 129 per player, 90 scenery, 75 derived, 37 undecided)
 - Plugs read by room graphs: 382 (260 carried, 72 derived, 44 per player, 6 undecided)
 - Saved flags read or set by room graphs: 1621 (918 named by a shared list, 702 per player, 1 undecided)
 
@@ -266,8 +266,8 @@ on the way needs another object's state too.
 | `Gerudo_GlassTruth` | 3 | 0 | GerudoTrainingGround | scenery | no logic node, no life, no AI in its pack |
 | `Gerudo_HangingSign` | 8 | 0 | GerudoFortress, GerudoValley | scenery | It swings in the game of the player who hits it (scenery). |
 | `Gerudo_HorsebackArcheryPot` | 7 | 7 | GerudoFortress | per player | A minigame round is each player's own. |
-| `Gerudo_PalmFruit` | 40 | 0 | DesertColossus | undecided |  |
-| `Gerudo_PalmTree` | 26 | 0 | DesertColossus | undecided |  |
+| `Gerudo_PalmFruit` | 40 | 0 | DesertColossus | carried | world, take |
+| `Gerudo_PalmTree` | 26 | 0 | DesertColossus | scenery | It sways in the game of the player who hits it; the fruit it lets go is shared (scenery). |
 | `Gerudo_PotFurnace` | 1 | 0 | GerudoFortress | scenery | no logic node, no life, no AI in its pack |
 | `Gerudo_QuickSand` | 12 | 0 | HountedWasteland | scenery | no logic node, no life, no AI in its pack |
 | `Gerudo_RotateFloor` | 1 | 1 | GerudoTrainingGround | carried | platforms |

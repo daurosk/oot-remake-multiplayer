@@ -16,7 +16,7 @@ param([Parameter(Position = 0)][ValidateSet('on', 'off', 'send', 'nosend', 'note
 # was lost, faults the guard caught, crashes, and the exe's row 502 guard (patches-v4 0035: its draw slots H1/H2 verdict), its row 1149 guard and the
 # native NVN layer's own trouble lines (patches-v4 0059: 'nvn: ... is not a block', BeginRecording while recording, names slot). The words are whole words, as the module writes them (lower case), so a
 # scene's name (Lost Woods) or a note that only mentions a crash is not a problem. Matched case-sensitively (-cmatch).
-$script:ProblemLine = '(?i:warning|error): coop|coop: .*\b(?:fail\w*|could not|couldn''t|refus\w*|not taken|gave up|' +
+$script:ProblemLine = '(?i:warning|error): coop|coop: (?:link ended|rejoin try \d+ failed): |coop: .*\b(?:fail\w*|could not|couldn''t|refus\w*|not taken|gave up|' +
     'giving up|stuck|lost|timed out|not written|not sent|damaged|mismatch\w*|wrong)\b|coop: guard: a fault|\brow 502 guard\b|' +
     '\brow 1149 guard\b|\bnvn: (?:BeginRecording while recording|command buffer 0x[0-9a-f]+ names slot \d+|pool class \d+ link \S+ is not a block)|' +
     '\bCRASH\b|\bcrash record\b|\b(?i:fatal error|unhandled exception)\b|\bmem: commit of .* failed \(error \d+\)|\bmem: Windows is out of memory|\bstill refused after \d+ s at the commit limit|\bboss end: .*: missing |\bboss watch: .* end .*: drifts (?!anim=0 verb=0 life=0 parts=0)'
@@ -53,7 +53,9 @@ $script:ProblemRoutine = 'coop: mods: .+ \([^()\s]+ [^()]*\): (?:on|off)(?:, gam
 # CONTEXT lines (filter-13): a notice the player already reads in the game; never a report by itself, not counted, kept in
 # the text of a report sent for other lines. PAIR lines: a problem only when the same report has $ProblemPairNeeds (the
 # create's abandon line); alone they are routine. (as problem_report.py)
-$script:ProblemContext = 'coop: look: the \S+ wardrobe''s step failed \(bad allocation\): tried again at the next step|coop: look: the look worker''s pass failed \(bad allocation\): tried again at the next one|' +
+# fix-client-disconnect-why-0152: why each link to the host ended, and each failed rejoin try: kept with a report (its
+# "link keeps ending" warning, the same cause again and again, is the problem).
+$script:ProblemContext = 'coop: link ended: |coop: rejoin try \d+ failed: |coop: look: the \S+ wardrobe''s step failed \(bad allocation\): tried again at the next step|coop: look: the look worker''s pass failed \(bad allocation\): tried again at the next one|' +
     'warning: coop: the game was not started with Start Squadala|warning: coop: memory: low: |warning: coop: this game''s network thread ran \d+ ms late|warning: coop: host: the server''s thread ran \d+ ms late|' +
     'warning: coop: no packets from the server for \d+ ms|warning: coop: connection lost; reconnecting|coop: host: player \d+ left: .*\(timed out|' +
     '(?:server refused: |Multiplayer page says: Turned away: |the join was turned away \()(?:wrong join password|this host asks for its join password on its own network too)|' +
@@ -267,7 +269,8 @@ function Get-ProblemLogNames([string[]]$Logs, [System.Collections.Generic.HashSe
             $stream = Open-ProblemLog $log
             try {
                 $reader = New-Object System.IO.StreamReader($stream, (New-Object System.Text.UTF8Encoding $false), $true)
-                try { while ($null -ne ($line = $reader.ReadLine())) { Add-ProblemNames $line $Names } }
+                # (Add-ProblemNames' own test here first: a call for every line of a big log took minutes)
+                try { while ($null -ne ($line = $reader.ReadLine())) { if ($line.Contains('player ') -or $line.Contains("name '") -or $line.Contains('join_lan: joining ')) { Add-ProblemNames $line $Names } } }
                 finally { $reader.Dispose() }
             } finally { $stream.Dispose() }
         } catch { }
@@ -418,6 +421,15 @@ function Get-ProblemPackTail([string]$File, [string[]]$Shown, [hashtable]$Mask, 
     return $out
 }
 
+# The newest lines of logs\update-starts.txt (play.ps1 / start.sh: one 'update: checked|skipped|failed: <why>' line per
+# start, with its UTC time and the kit's release), at most $Max, each cut to 240 characters; none when there is no file.
+function Get-ProblemUpdateLines([string]$LogsDir, [int]$Max = 3) {
+    $file = Join-Path $LogsDir 'update-starts.txt'
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return @() }
+    try { $all = @([System.IO.File]::ReadAllLines($file) | Where-Object { $_.Trim() }) } catch { return @() }
+    return @($all | Select-Object -Last $Max | ForEach-Object { $t = $_.Trim(); if ($t.Length -gt 240) { $t.Substring(0, 240) } else { $t } })
+}
+
 function New-ProblemReport([string[]]$Logs, [hashtable]$State, [string]$OutDir, [string]$Version = '',
                            [string]$UserName = $env:USERNAME, [string]$PcName = $env:COMPUTERNAME,
                            [System.Collections.Generic.HashSet[string]]$Names = $null, $Installed = $null,
@@ -489,6 +501,11 @@ function New-ProblemReport([string[]]$Logs, [hashtable]$State, [string]$OutDir, 
         $lines = @($head,
             "Kit at send: $(Protect-LogText $Version $mask $UserName $PcName)",
             'Addresses, names, codes and passwords are masked (as collect-logs masks them). Send with /bugreport.', '')
+        # (rca-old-version-installs-0152: the update step of the newest starts, play.ps1 Write-KitUpdateLine, so a report
+        # from an old kit says why it was not updated)
+        $upd = @(Get-ProblemUpdateLines $OutDir)
+        foreach ($u in $upd) { $lines += "Update at start: $(Protect-LogText $u $mask $UserName $PcName)" }
+        if ($upd.Count) { $lines += '' }
         if ($older.Count) { $lines += "$($older.Count) older session(s) of an earlier kit not sent."; $lines += '' }
         # (the module that made each session: the kit's own version above is only the one at send time)
         for ($i = 0; $i -lt [Math]::Min($mods.Count, $script:ProblemSessionsListed); $i++) {
@@ -539,7 +556,10 @@ function Get-ProblemInstalled([string]$Kit) {
 # The game's finished sessions' logs, where collect-logs looks (Get-KitLogGameExes, Get-KitHookshotLogDirs; on v4 each
 # profile's run logs, Get-KitV4LogFiles: the game folder's log is rotated by every game started in it, the run log is
 # one game's whole output): the running session's own log is left for next time (it is still being written).
-function Get-ProblemLogs([string]$Kit) {
+# -All (fix-devlost-no-log-context-0152: only to look for a crashed run by its run_id, Get-ProblemCrashedRun): also the
+# running game's log (a second game still open, or the crashed game started again) and Longshot 4's own rotated logs of the
+# game folder (a game not started by the kit has no run log). $Running: tests.
+function Get-ProblemLogs([string]$Kit, [switch]$All, $Running = $null) {
     $files = @()
     foreach ($exe in @(Get-KitLogGameExes $Kit)) {
         foreach ($dir in @(Get-KitHookshotLogDirs $exe)) {
@@ -548,9 +568,10 @@ function Get-ProblemLogs([string]$Kit) {
     }
     $files += @(Get-KitCopiedGameLogs (Join-Path $Kit 'logs'))
     $v4 = Get-KitV4Install
-    if ($v4) { $files += @(Get-KitV4Layouts $v4 | ForEach-Object { Get-KitV4LogFiles $_ } | Where-Object { $_.Sub -eq 'run' } | ForEach-Object { $_.File }) }
-    $running = @(Get-Process longshot, hookshot, longshot-game -ErrorAction SilentlyContinue).Count -gt 0
-    @($files | Where-Object { -not ($running -and $_.Name -match '^((longshot|hookshot)_log\.txt|squadala-run\.log)$') } |
+    if ($v4) { $files += @(Get-KitV4Layouts $v4 | ForEach-Object { Get-KitV4LogFiles $_ } | Where-Object { $All -or $_.Sub -eq 'run' } | ForEach-Object { $_.File }) }
+    if ($null -eq $Running) { $Running = @(Get-Process longshot, hookshot, longshot-game -ErrorAction SilentlyContinue).Count -gt 0 }
+    if ($All) { $Running = $false }
+    @($files | Where-Object { -not ($Running -and $_.Name -match '^((longshot|hookshot)_log\.txt|squadala-run\.log)$') } |
         Sort-Object LastWriteTime | ForEach-Object { $_.FullName } | Select-Object -Unique)
 }
 

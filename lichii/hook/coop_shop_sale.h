@@ -211,6 +211,56 @@ inline constexpr std::array<GiftFlag, 22> kOnceGifts{{
     {0x8ffec767, "MiniGame_FrogTenors_InsectRepellent", "the frogs' bug game Heart Piece"},
 }};
 
+// audit-rando-coop-locations-0152: OOTRR's shuffled silver rupees (shuffle_silver_rupees, v0.9.1 slice/silver.rs
+// ROOMS spare). A room's five items lie in chests; each one opened sets the first of its room's four spare Bools
+// still 0, and with all four set the room's own flags, which open it (CoopDungeon shares those). The chests are
+// shared as opened and the four were not, so with three opened by one player and two by another no game ever
+// counted five: the room stayed shut for good. Shared by the pickup rule, and never held while our Link is in an
+// event: a count that waits would let our own chest set the same Bool again and lose one. Two chests of one room
+// opened within one round trip still count as one. Nothing in the base game sets them.
+inline constexpr std::array<GiftFlag, 20> kSilverCounts{{
+    {0x65a0d879, "HavePlayedEvent.Dm_StaffCredit_0021",
+     "a silver rupee item of the Ganon's Castle Forest Trial"},
+    {0x4e89ae34, "HavePlayedEvent.Test_Npc_Hylia_063_D_N",
+     "a silver rupee item of the Ganon's Castle Forest Trial"},
+    {0x2b218bbb, "HavePlayedEvent.Test_Npc_Zora_Ruto_Adult_003_D_T",
+     "a silver rupee item of the Ganon's Castle Forest Trial"},
+    {0x074a9cee, "HavePlayedEvent.Test_Npc_Zora_Ruto_Adult_003_D_N",
+     "a silver rupee item of the Ganon's Castle Forest Trial"},
+    {0x8d5d8145, "HavePlayedEvent.Test_Npc_Hylia_049_Adult_D_T",
+     "a silver rupee item of the Ganon's Castle Light Trial"},
+    {0x9eef84fc, "HavePlayedEvent.Test_DofCheck",
+     "a silver rupee item of the Ganon's Castle Light Trial"},
+    {0x1a94aec7, "HavePlayedEvent.Test_DofCheck2",
+     "a silver rupee item of the Ganon's Castle Light Trial"},
+    {0x8d54c040, "HavePlayedEvent.Test_GhostPicture",
+     "a silver rupee item of the Ganon's Castle Light Trial"},
+    {0x78218556, "HavePlayedEvent.Test_Weather",
+     "a silver rupee item of the Ice Cavern push block room"},
+    {0x1c772f1f, "HavePlayedEvent.Test_PlayOcarinaSequence",
+     "a silver rupee item of the Ice Cavern push block room"},
+    {0x8e8882eb, "HavePlayedEvent.Test_PhantomGanonEvent",
+     "a silver rupee item of the Ice Cavern push block room"},
+    {0x64a6afe6, "HavePlayedEvent.Test_Dm_FinalBattle_0000",
+     "a silver rupee item of the Ice Cavern push block room"},
+    {0x5cd59689, "HavePlayedEvent.Test_HidingHoleCoverDisappearStrom_Disappear",
+     "a silver rupee item of the Bottom of the Well basement"},
+    {0x8eee7ec1, "HavePlayedEvent.CuccoTest",
+     "a silver rupee item of the Bottom of the Well basement"},
+    {0xc6248e04, "HavePlayedEvent.EventAddTest",
+     "a silver rupee item of the Bottom of the Well basement"},
+    {0x9bb67ead, "HavePlayedEvent.EventWarpTest",
+     "a silver rupee item of the Bottom of the Well basement"},
+    {0xee6e56bf, "HavePlayedEvent.FlowchartTest",
+     "a silver rupee item of the Gerudo Training Ground slopes"},
+    {0x7c5cd9d9, "HavePlayedEvent.MovieTest",
+     "a silver rupee item of the Gerudo Training Ground slopes"},
+    {0x340ada77, "HavePlayedEvent.WellEventAdd",
+     "a silver rupee item of the Gerudo Training Ground slopes"},
+    {0x1fb85ca4, "HavePlayedEvent.Test_Npc_Hylia_063_D_T",
+     "a silver rupee item of the Gerudo Training Ground slopes"},
+}};
+
 inline const GiftFlag* FindGift(std::uint32_t hash) {
     for (const GiftFlag& f : kOnceGifts) {
         if (f.hash == hash) return &f;
@@ -220,12 +270,13 @@ inline const GiftFlag* FindGift(std::uint32_t hash) {
 
 inline bool IsGift(std::uint32_t hash) { return FindGift(hash) != nullptr; }
 
-// Adds the gift flags to the shared list; returns how many were new.
+// Adds the gift flags and the silver rupee counts to the shared list; returns how many were new.
 inline std::size_t MergeGifts(std::optional<coop::host::SharedFlags>& shared) {
     std::vector<coop::host::FlagKey> keys;
     if (shared) keys = shared->keys();
     const std::size_t before = shared ? shared->size() : 0;
     for (const GiftFlag& f : kOnceGifts) keys.push_back(coop::host::FlagKey(f.hash, std::uint16_t{0}));
+    for (const GiftFlag& f : kSilverCounts) keys.push_back(coop::host::FlagKey(f.hash, std::uint16_t{0}));
     shared = coop::host::SharedFlags(std::move(keys));
     return shared->size() - before;
 }

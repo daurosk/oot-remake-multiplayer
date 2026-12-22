@@ -44,8 +44,8 @@ in a game from start to end. A report with your log helps (Report a problem).
   on they are in the run, with the picks of the party's newest 5 levels. That wave was sized without them; the one after
   counts them. Again takes everyone in the game along, as Start run does.
 - A player who left (**Leave run**, or a lost connection) can pick **Rejoin run** on the Trial of Courage page. They
-  come in at the next wave too, with a fresh kit and their own picks, and pick only for the levels reached since (the
-  newest 5 at most). Closing the game loses the kept picks: they then get the picks of the party's newest 5 levels.
+  come in at the next wave with a fresh kit and their own picks, and pick only for the levels reached since (the newest 5 at most).
+  Closing the game loses the kept picks: they then get the picks of the party's newest 5 levels.
 - When the host's game closes and the session names a new host, that player's game carries the run on: same wave,
   same clock.
 - When the host is gone and nobody carries the run on (after 10 seconds without the host), or your own connection is

@@ -65,10 +65,6 @@ bool Turned(const std::optional<proto::Quat>& a, const std::optional<proto::Quat
     return std::fabs(dot) < 0.99995f;  // about 1 degree
 }
 
-proto::Vec3 Lerp(const proto::Vec3& a, const proto::Vec3& b, float t) {
-    return {a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t};
-}
-
 // Normalised linear blend, the short way round.
 proto::Quat Nlerp(const proto::Quat& a, proto::Quat b, float t) {
     float dot = 0.0f;
@@ -1581,6 +1577,13 @@ void Sync::Receive(const proto::Message& message) {
     if (const auto* p = std::get_if<proto::PlayerSample>(&message)) {
         if (p->player_number != proto::kPlayerSelf) {
             std::lock_guard lock(inbox_mutex_);
+            // design-sync-smoothness-0152 P2: PLAYER_SAMPLE comes order-free: a late one never sets back where
+            // the player is (older than the newest taken, proto::late_stamp).
+            proto::SampleTime& newest = newest_player_[p->player_number];
+            if (proto::late_stamp(p->time, newest)) {
+                return;
+            }
+            newest = p->time;
             if (p->scene) {
                 scenes_[p->player_number] = {*p->scene, p->time.server_time_us};
             }
@@ -3557,6 +3560,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         }
         o.own_stun = own_stun;
         o.animation = s.animation;
+        StunGuessNotes(o, s, self, now_us);
         if (o.picture_die_at == 0 && s.animation) {
             MarkOwnDeath(o, s.animation->name, now_us, self);
         } else if (s.animation && IsDeathAnimation(s.animation->name)) {
@@ -3904,6 +3908,19 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                     // fix-owner-boss-guest-stun-0152: and where it landed (a boss's or part's: Seen::hit_at, read
                     // by NewOwnHitAt for a hit that took no life too), so the owner's replay hits the weak point.
                     o.zero_hit_place = s.hit_at;
+                }
+            } else if (s.own_hit && !ours_hit && fell == 0 && held == 0 && IsBossOrPart(o.name) && !o.stun_due &&
+                       !(shot_hit_near_ && shot_hit_near_(s.position, now_us)) &&
+                       (o.not_ours_said_at == 0 || now_us - o.not_ours_said_at >= kStunEveryUs)) {
+                // fix-boss-stun-0152 (3.7): cause guess E (a bomb or boomerang of ours not read as ours). Not when
+                // another player's shot copy hit there (that hit is the thrower's) or this walk's own stun goes out.
+                const auto own = owners_.find(o.id);
+                if (own != owners_.end() && own->second.player != 0 && own->second.player != self) {
+                    o.not_ours_said_at = std::max<std::uint64_t>(now_us, 1);
+                    notes_.emplace_back("boss stun guess E: a hit on our copy of " + o.name +
+                                        " took no life and is not read as ours (no Link or shot of ours its "
+                                        "attacker): no stun said to its owner P" +
+                                        std::to_string(own->second.player));
                 }
             }
             o.life = life->life;
@@ -6123,7 +6140,7 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                 const std::uint64_t behind = BehindUs(owner->owner);
                 o->received.push_back({now_us > behind ? now_us - behind : 0, o->position,
                                        o->rotation ? std::optional(QuatOf(*o->rotation)) : std::nullopt,
-                                       std::nullopt, std::nullopt, {}, std::nullopt, std::nullopt, {}});
+                                       std::nullopt, std::nullopt, {}, std::nullopt, std::nullopt, {}, true});
                 o->owner_anim_since = 0;  // (no animation in it: the new owner's first sample starts its own)
                 o->received_seed = true;
             }
@@ -6173,8 +6190,14 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             }
             if (const auto h = held_.find(sample->id); h != held_.end()) {
                 h->second.heard_us = now_us;  // its owner still has it
-                if (sample->state.position && Finite(*sample->state.position)) {
+                // design-sync-smoothness-0152 P2: a late sample (order-free) never sets its place back.
+                const std::uint64_t sent = sample->state.time.server_time_us;
+                if (sample->state.position && Finite(*sample->state.position) &&
+                    !proto::late_stamp(sent, h->second.sent_us)) {
                     h->second.position = *sample->state.position;
+                    if (sent != 0) {
+                        h->second.sent_us = sent;
+                    }
                 }
             }
             Object* o = find(sample->id);
@@ -6276,7 +6299,7 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                                            sample->state.slots.value_or(
                                                std::vector<proto::SlotAnimation>{}),
                                            sample->state.look, sample->state.status,
-                                           sample->state.anim_plays.value_or(std::vector<std::uint8_t>{})});
+                                           sample->state.anim_plays.value_or(std::vector<std::uint8_t>{}), false});
                     while (o->received.size() > kKeepSamples) {
                         o->received.pop_front();
                     }
@@ -6518,6 +6541,19 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                 // nothing to replay.
                 if (scrub_hits_shared_ && IsScrubBrother(o->name)) {
                     continue;  // design-deku-scrubs-231-0144: its hit reached our manager as a WORLD_HIT already
+                }
+                if (damage->player_number != self && IsBossOrPart(o->name) &&
+                    !(damage->hit_record && o->reacts && o->life)) {
+                    // fix-boss-stun-0152 (3.7): cause guesses A and B, each its own line.
+                    const std::string who = "P" + std::to_string(damage->player_number);
+                    notes_.emplace_back(
+                        !damage->hit_record
+                            ? "boss stun guess A: " + who + "'s stun on its copy of our " + o->name +
+                                  " came with no hit record: nothing to replay, our boss is not stunned (its "
+                                  "weak-point hit there moved no hit id)"
+                            : "boss stun guess B: " + who + "'s stun on its copy of our " + o->name +
+                                  " has a hit record, but ours " + (o->life ? "takes no hits" : "has no life read") +
+                                  " here: not replayed, our boss is not stunned");
                 }
                 if (damage->player_number != self && damage->hit_record && o->reacts && o->life) {
                     o->stun_in_at = std::max<std::uint64_t>(now_us, 1);
@@ -6768,6 +6804,71 @@ void Sync::TakeTakeoverPlaces(std::uint64_t now_us, std::vector<PoseWrite>& out)
     }
 }
 
+std::string Sync::StunShownBy(const Object& o) const {
+    if (o.animation && IsStunFor(o.name, o.animation->name)) {
+        return o.animation->name;
+    }
+    const Object* boss = HeldByItsBoss(o);
+    return boss != nullptr && boss->animation && IsStunFor(boss->name, boss->animation->name) ? boss->animation->name
+                                                                                             : std::string();
+}
+
+void Sync::StunGuessNotes(Object& o, const Seen& s, std::uint8_t self, std::uint64_t now_us) {
+    // fix-boss-stun-0152 (3.7): a stun replayed on our boss, and whether our game then stunned it (guess D if not).
+    // Called with o.animation as this walk read it. Handed on or dead meanwhile: no word on the replay.
+    if (o.stun_watch_until != 0) {
+        const auto own = owners_.find(o.id);
+        const std::string who = "P" + std::to_string(o.stun_watch_from);
+        if (own == owners_.end() || own->second.player != self || o.dead_at != 0) {
+            o.stun_watch_until = 0;
+        } else if (const std::string shown = StunShownBy(o); !shown.empty()) {
+            notes_.emplace_back("boss stun: " + who + "'s replayed stun stunned our " + s.name + " here ('" + shown +
+                                "')");
+            o.stun_watch_until = 0;
+        } else if (now_us >= o.stun_watch_until) {
+            notes_.emplace_back("boss stun guess D: " + who + "'s replayed stun on our " + s.name +
+                                " was written, but our game played no stun in 1.5 s (now '" +
+                                (s.animation ? s.animation->name : std::string("?")) +
+                                "'): the replayed hit does not reach its weak-point interrupt");
+            o.stun_watch_until = 0;
+        }
+    }
+    // fix-boss-stun-0152 (3.8): a boss copy (not a part) off its owner's newest place or animation for a second
+    // (Gohma left hanging in the air at the fight's start): cause guess F, at most once per 10 s.
+    if (!(s.name.starts_with("Enemy_DungeonBoss_") || s.name.starts_with("Enemy_MiddleBoss_")) || IsBossPart(s.name)) {
+        return;
+    }
+    const auto owner = owners_.find(o.id);
+    if (owner == owners_.end() || owner->second.player == 0 || owner->second.player == self ||
+        o.received.empty() || o.own_stun || !Finite(s.position)) {
+        o.off_since = 0;
+        return;
+    }
+    const Received& r = o.received.back();
+    const float off = Distance(s.position, r.position);
+    const std::string_view ours = s.animation ? AnimationBase(s.animation->name) : std::string_view();
+    const std::string_view theirs = r.animation ? AnimationBase(r.animation->name) : std::string_view();
+    // (an animation not read here or not sent is unknown, no difference)
+    if (!(off > kOffPlaceM) && (ours.empty() || theirs.empty() || ours == theirs)) {
+        o.off_since = 0;
+        return;
+    }
+    if (o.off_since == 0) {
+        o.off_since = std::max<std::uint64_t>(now_us, 1);
+        return;
+    }
+    if (now_us - o.off_since < kOffSayAfterUs ||
+        (o.off_said_at != 0 && now_us - o.off_said_at < kOffSayEveryUs)) {
+        return;
+    }
+    o.off_said_at = std::max<std::uint64_t>(now_us, 1);
+    char buf[160];
+    std::snprintf(buf, sizeof buf, "%.1f m off its owner's newest place (height ours %.1f, P%u's %.1f)", off,
+                  s.position[1], static_cast<unsigned>(owner->second.player), r.position[1]);
+    notes_.emplace_back("boss copy guess F: our copy of " + s.name + " is " + buf + ", playing '" +
+                        std::string(ours) + "' while its owner plays '" + std::string(theirs) + "', for 1 s");
+}
+
 void Sync::ReplayStuns(std::uint8_t self, std::uint64_t now_us, std::vector<LifeWrite>& writes) {
     for (auto& [address, o] : objects_) {
         if (o.stun_in_at == 0 || now_us < o.stun_in_at || now_us - o.stun_in_at < kStunReplayUs) {
@@ -6791,6 +6892,14 @@ void Sync::ReplayStuns(std::uint8_t self, std::uint64_t now_us, std::vector<Life
             continue;
         }
         if (!record || !o.life || !hurt_ || !o.reacts || o.dead_at != 0 || *o.life <= 0) {
+            if (record && IsBossOrPart(o.name)) {
+                // fix-boss-stun-0152 (3.7): cause guess C.
+                notes_.emplace_back("boss stun guess C: " + who + "'s stun on its copy of our " + o.name +
+                                    " was not replayed here (" +
+                                    (!o.life ? "no life read" : !hurt_ ? "no hurt writer" : !o.reacts ? "takes no hits"
+                                                                                                       : "dead") +
+                                    "): our boss is not stunned");
+            }
             continue;
         }
         LifeWrite w;
@@ -6812,6 +6921,11 @@ void Sync::ReplayStuns(std::uint8_t self, std::uint64_t now_us, std::vector<Life
             if (place != places_.end() && (at <= now_us ? now_us - at : at - now_us) < kPlaceStaleUs) {
                 w.from = place->second.first;
             }
+        }
+        if (IsBossOrPart(o.name) && StunShownBy(o).empty()) {
+            // fix-boss-stun-0152: did our game stun it? (guess D; not told apart when it is in a stun already)
+            o.stun_watch_until = now_us + kStunWatchUs;
+            o.stun_watch_from = from;
         }
         writes.push_back(w);
         o.fight_until = now_us + kFightUs;
@@ -7204,17 +7318,26 @@ void Sync::Lower(Object& o, std::int32_t life, std::uint64_t now_us,
     o.hurt_until = now_us + kHurtWaitUs;
 }
 
-void Sync::Poses(std::uint64_t now_us, std::vector<PoseWrite>& out) const {
+void Sync::Poses(std::uint64_t now_us, std::vector<PoseWrite>& out, bool draws) const {
+    namespace bl = coop::presence::blend;
     for (const auto& [address, o] : objects_) {
+        bl::JumpBlend peek;  // !draws: a look at the places between two draws: the drawn copy's blend stays as it is
+        if (!draws) {
+            peek = o.blend;
+        }
+        bl::JumpBlend& blend = draws ? o.blend : peek;
         if (o.received.empty() || now_us < o.received.back().time ||
             now_us - o.received.back().time > kPoseStaleUs) {
+            blend.Reset();  // design-sync-smoothness-0152 P3: not placed: its next placement is a first one
             continue;
         }
         const auto owner = owners_.find(o.id);
         if (owner == owners_.end() || owner->second.player == 0 || owner->second.player == self_) {
+            blend.Reset();
             continue;
         }
         if (ActsInOurEvent(o)) {
+            blend.Reset();
             continue;  // our event places it; after it, eased to its owner's place (row 347)
         }
         // Shown as late as its owner's puppet (report 37: that owner's delay, coop_show_delay.h).
@@ -7235,21 +7358,24 @@ void Sync::Poses(std::uint64_t now_us, std::vector<PoseWrite>& out) const {
             w.starved = t > last.time;  // design-boss-copy-smooth-0151 S5
         }
         w.past_newest = t > last.time;
+        // design-sync-smoothness-0152 P3 (coop/presence/blend.hpp): the target is the curve through the owner's
+        // samples with their velocities (was a straight line: a kink at every 20/s sample), past the newest one an
+        // eased run-on that rests at kExtrapolateUs (was full speed, then a dead stop, then a snap back).
+        bl::Point at{};
+        bool moving = false;  // the target has a speed to give the game (unset: still)
+        float explained = 0.0f;  // how fast its owner says it moves here (JumpBlend: more is a jump)
+        const auto speed_of = [](const Received& r) {
+            return r.velocity && Finite(*r.velocity) ? bl::Length(*r.velocity) : 0.0f;
+        };
         if (t >= last.time) {
-            const float ahead =
-                static_cast<float>(std::min(t - last.time, kExtrapolateUs)) / 1e6f;
-            w.position = last.position;
-            if (last.velocity && Finite(*last.velocity)) {
-                for (std::size_t i = 0; i < 3; ++i) {
-                    w.position[i] += (*last.velocity)[i] * ahead;
-                }
-            }
-            if (last.velocity && Finite(*last.velocity) && t - last.time < kExtrapolateUs) {
-                w.velocity = *last.velocity;  // past the extrapolation it stands still
-            }
+            explained = speed_of(last);
+            const bool fresh = last.velocity && Finite(*last.velocity);
+            at = fresh ? bl::RunOn(last.position, *last.velocity, t - last.time, kExtrapolateUs)
+                       : bl::Point{last.position, {}};
+            moving = fresh && t - last.time < kExtrapolateUs;  // past the run-on it rests
             rotation = last.rotation;
         } else if (t <= o.received.front().time) {
-            w.position = o.received.front().position;
+            at.position = o.received.front().position;
             rotation = o.received.front().rotation;
         } else {
             std::size_t i = 1;
@@ -7258,15 +7384,19 @@ void Sync::Poses(std::uint64_t now_us, std::vector<PoseWrite>& out) const {
             }
             const Received& a = o.received[i - 1];
             const Received& b = o.received[i];
-            const float f = static_cast<float>(t - a.time) / static_cast<float>(b.time - a.time);
-            w.position = Lerp(a.position, b.position, f);
-            const float span_s = static_cast<float>(b.time - a.time) / 1e6f;
-            coop::protocol::Vec3 v{};
-            for (std::size_t k = 0; k < 3; ++k) {
-                v[k] = (b.position[k] - a.position[k]) / span_s;
-            }
-            if (Finite(v)) {
-                w.velocity = v;
+            const std::uint64_t span = b.time - a.time;
+            const float f = static_cast<float>(t - a.time) / static_cast<float>(span);
+            at = a.velocity && b.velocity
+                     ? bl::Hermite(a.position, b.position, *a.velocity, *b.velocity, f, span)
+                     : bl::Line(a.position, b.position, f, static_cast<float>(span) / 1e6f);
+            moving = Finite(at.velocity);
+            // Two real samples: their chord is real motion. A hand-over's stand-in (row 392, seed) is where our
+            // copy stood, not the new owner's: the way from it to the new owner's first sample is a jump.
+            explained = std::max(speed_of(a), speed_of(b));
+            if (!a.seed) {
+                const proto::Vec3 chord{b.position[0] - a.position[0], b.position[1] - a.position[1],
+                                        b.position[2] - a.position[2]};
+                explained = std::max(explained, bl::Length(chord) / (static_cast<float>(span) / 1e6f));
             }
             if (a.rotation && b.rotation) {
                 rotation = Nlerp(*a.rotation, *b.rotation, f);
@@ -7283,9 +7413,22 @@ void Sync::Poses(std::uint64_t now_us, std::vector<PoseWrite>& out) const {
             w.held_by = owner->second.player;
             w.held_strong = true;
         }
-        if (IsBoss(o.name) && w.position[1] < o.first_position[1] - kBossFallBelowStartM) {
+        if (IsBoss(o.name) && at.position[1] < o.first_position[1] - kBossFallBelowStartM) {
             ++boss_copies_kept_;
+            blend.Reset();
             continue;  // row 178: the owner's boss fell out of its room: ours stays in it
+        }
+        // P3: a jump of the target between two draws (a lost sample's return, an owner change: the new owner's
+        // copy was drawn BehindUs late) is taken up by an offset that halves every 60 ms; kBlendMaxM (a boss or
+        // part kBlendMaxBossM) or more is a real teleport, shown at once. A held copy follows its holder exactly.
+        if (w.still) {
+            blend.Reset();
+        }
+        bl::V3 shown_speed{};
+        w.position = blend.Draw(at.position, moving ? at.velocity : bl::V3{}, explained, now_us,
+                                  IsBossOrPart(o.name) ? bl::kBlendMaxBossM : bl::kBlendMaxM, &shown_speed);
+        if ((moving || blend.offset != bl::V3{}) && Finite(shown_speed)) {
+            w.velocity = shown_speed;  // the derivative actually shown
         }
         out.push_back(w);
     }

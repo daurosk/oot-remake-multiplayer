@@ -33,7 +33,9 @@ side: a few lines a session, and only problems not reported before.
 ## What is in the zip
 
 `problem-report.txt`: `Kit at send:` (the kit's version when the report was made, which is not the version that played the
-game), then one `Session N: module vX (protocol P)` line for each session read (the module's own start line, `coop: build vX,
+game), up to three `Update at start:` lines (the update step of the newest starts, from `logs/update-starts.txt`:
+`<UTC time> kit <release>: update: checked|skipped|failed: <why>`; why an old kit was not updated), then one
+`Session N: module vX (protocol P)` line for each session read (the module's own start line, `coop: build vX,
 protocol P`; `module version not in the log` when a log has none), then one line per new problem with how many times it came
 (`2x [hos Presentation Thread] coop: boss: could not move into the boss room ... giving up`). When a session ended in a crash (a
 `CRASH:` line in its log), a last part under the one heading `Before the crash (the last 30 coop: lines of each crashed run,
@@ -234,7 +236,12 @@ never the event's text. On Linux (0.15.0) it holds the kernel's GPU lines from 1
 after (`journalctl -k`, else `dmesg`; only amdgpu, drm, ring timeout, page fault, GPU reset, i915, xe, nouveau and
 NVIDIA's NVRM/Xid lines, at most 20, the nearest the record's time), each as its seconds from the record and its text,
 masked as the rest with its hex and PCI addresses as `<addr>`, under `The kernel's GPU lines: n`; when neither can be
-read (a user outside the systemd-journal group), `kernel log: not readable (journalctl/dmesg)`. Longshot's own
+read (a user outside the systemd-journal group), `kernel log: not readable (journalctl/dmesg)`. The run's log is the one
+with the record's own `run_id:` line, looked for in every log there is (0.15.2: also a game still running, Longshot 4's
+own rotated logs, and a game started again in the same log, of which only that run's lines go); another run's lines are
+never sent in its place (of a huge run only its first 5000 and last 100000 lines are looked at). When no log has it, the record says `The crashed run's log was not found (looked in n log
+file(s))` and the display events or kernel lines still go. Each such record also holds this PC's graphics cards (0.15.2,
+at most 4: name and driver version only). Longshot's own
 device-lost report is written whole (0.15.0, patch v4 0080: the log quiet stops at its first line) and names the present
 copy's steps (`present copy`, `present overlays`, `present copy end`).
 Quiet sessions send nothing. Whole logs are never sent (collect-logs stays the way to send those, by hand).

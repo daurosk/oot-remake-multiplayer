@@ -18,6 +18,8 @@ FetchContent_MakeAvailable(fmt)
 
 set(_coop_hook "${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook")
 file(STRINGS "${_coop_hook}/core.cmake" _coop_lines REGEX "coop_[a-z0-9_]+\\.cpp")
+# Read as text, so CMake does not track it: configure again when it changes, or a new hook file is not built.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_coop_hook}/core.cmake")
 set(_coop_sources)
 foreach(line IN LISTS _coop_lines)
   string(REGEX MATCH "coop_[a-z0-9_]+\\.cpp" name "${line}")

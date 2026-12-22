@@ -40,6 +40,7 @@ struct MainOffsets {
     std::uint64_t create_actor;        // kCreate
     std::uint64_t malloc;              // kMalloc
     std::uint64_t request_delete;      // kRequestDelete
+    std::uint64_t request_death;       // kRequestDeath
     std::uint64_t take_created;        // kTakeCreated
     std::uint64_t drop_create;         // kDropCreate
     std::uint64_t play_as;             // kPlayAs
@@ -87,6 +88,7 @@ inline constexpr std::array<Build, 1> kBuilds{{
          .create_actor = 0x372a70,
          .malloc = 0x14c6c90,
          .request_delete = 0xa6490,
+         .request_death = 0x3a8bb0,
          .take_created = 0x36fbd0,
          .drop_create = 0x36fde0,
          .play_as = 0x2022a0,

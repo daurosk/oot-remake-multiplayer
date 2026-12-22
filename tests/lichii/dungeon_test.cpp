@@ -78,6 +78,23 @@ TEST_CASE("dungeon: an enemy room's clear sets our asker's result, then its flag
     }
 }
 
+TEST_CASE("dungeon: a freed Goron and a Poe sister let out are shared, Amy's block puzzle state is not (flag census 0.15.2)") {
+    std::set<std::string> names;
+    for (const auto& f : CoopDungeon::Flags()) names.insert(std::string(f.name));
+    for (const char* n : {"001", "002", "003", "004", "005", "007", "008", "009", "010"}) {
+        const std::string goron = std::string("Npc_Goron_") + n;
+        CHECK_MESSAGE(names.contains(goron + "_ShutterisOpen"), goron);
+        CHECK_MESSAGE(names.contains(goron + "_Delete"), goron);
+        CHECK_MESSAGE(names.contains(goron + "_Adult_FireTemple_Delete"), goron);
+    }
+    for (const char* n : {"Second_Daughter_Appears", "Second_Daughter_Generate", "Third_Daughter_Appears",
+                          "Third_Daughter_Generate", "Eldest_Daughter_Generate"}) {
+        CHECK_MESSAGE(names.contains(n), n);
+    }
+    // Set and cleared again by the room (its solve, ForestTemple_AmyPuzzleBoxCleard, is shared).
+    CHECK_FALSE(names.contains("Fourth_daughter_Generate"));
+}
+
 TEST_CASE("dungeon: every room event whose asker drives a shutter's lock is class asker (row 336)") {
     // tools/puppet_pack/eye_switches.py LOCK_INPUTS: the enemy rooms of Fire, Forest, Ganon, Gerudo and Shadow too.
     for (const std::string_view event :
@@ -104,6 +121,10 @@ TEST_CASE("dungeon: the Water Temple's water level and switches are in the list"
     }
     CHECK(level);
     CHECK(shutter);
+    // The Shadow Temple statue's right direction: a random pick each game saves (sync-holes sweep p3).
+    CHECK(std::any_of(CoopDungeon::Flags().begin(), CoopDungeon::Flags().end(), [](const auto& f) {
+        return std::string_view(f.name) == "ShadowTemple_Statue_CorrectIndex" && f.is_int;
+    }));
 }
 
 TEST_CASE("dungeon: room state under another spelling or after Gimmick_ is shared (softlock audit)") {
@@ -179,8 +200,7 @@ TEST_CASE("dungeon: a room gimmick's played event is shared, story scenes and bo
     CHECK(names.count("HavePlayedEvent.ShadowTemple_Room06_SilverToken_Unlock") == 1);
     // One-way rides and camera shots that are no room's state stay out.
     for (const char* out :
-         {"HavePlayedEvent.ShadowTemple_Gimmick_Departure", "HavePlayedEvent.ForestTemple_Room11_ElevatorStart",
-          "HavePlayedEvent.ForestTemple_Room11_RoomSpin", "HavePlayedEvent.ForestTemple_Room22_RoomSpin",
+         {"HavePlayedEvent.ShadowTemple_Gimmick_Departure", "HavePlayedEvent.ForestTemple_Room11_RoomSpin", "HavePlayedEvent.ForestTemple_Room22_RoomSpin",
           "HavePlayedEvent.FocusOnGimmick_Basic", "HavePlayedEvent.FocusOnGimmick_NoSE",
           "HavePlayedEvent.TrapTreasureBoxOpen", "HavePlayedEvent.TreasureBoxAppear_Room04",
           "HavePlayedEvent.InsideGanonCastle_LookBarrierFromDoor_Fire",
@@ -264,8 +284,8 @@ TEST_CASE("dungeon: Merge adds to the list, makes one when there is none, or doe
 
     const std::size_t all =
         CoopDungeon::Flags().size() + CoopDungeon::LiveFlags().size() + CoopDungeon::AutogenFlags().size() +
-        CoopDungeon::LockDoorFlags().size() + CoopDungeon::SongOfTimeFlags().size() + CoopDungeon::Keys().size() +
-        CoopDungeon::WorldKeys().size();
+        CoopDungeon::LockDoorFlags().size() + CoopDungeon::SongOfTimeFlags().size() +
+        CoopDungeon::CapstanDirs().size() + CoopDungeon::Keys().size() + CoopDungeon::WorldKeys().size();
     const std::size_t n = CoopDungeon::Merge(none, true);
     REQUIRE(none.has_value());
     CHECK(n == all);
@@ -880,6 +900,76 @@ TEST_CASE("dungeon: the host answers a held write with the asked value") {
     CHECK(h.values[ladder].value == 1);
 }
 
+TEST_CASE("dungeon: both players get the same Forest Temple room 11 elevator, never under their feet (saved-flag census)") {
+    namespace proto = coop::protocol;
+    // The played event picks the elevator the room is made with; its switch's two flags were shared, it was not.
+    std::optional<host::SharedFlags> list;
+    CoopDungeon::Merge(list, true);
+    REQUIRE(list.has_value());
+    const host::FlagKey start(host::flag_hash("HavePlayedEvent.ForestTemple_Room11_ElevatorStart"), 0);
+    REQUIRE(list->contains(start));
+    for (const char* name : {"ForestTemple_SageOfForest_ElevatorSwitch_01", "ForestTemple_SageOfForest_ElevatorSwitch_02"}) {
+        CHECK(list->contains(host::FlagKey(host::flag_hash(name), 0)));
+    }
+    CHECK(CoopDungeon::HeldIn(start.hash) == std::string_view("ForestTemple"));
+    // Either player presses the switch; the other one is in the temple.
+    for (int presser = 0; presser < 2; ++presser) {
+        INFO(presser);
+        Game games[2];
+        games[0].set(start, 0);
+        games[1].set(start, 0);
+        bool link = true;
+        std::string scene = "ForestTemple";
+        Game& a = games[presser];
+        Game& b = games[1 - presser];
+        host::HoldFlagStore held(b, HoldIn(link, scene));
+        host::FlagWatcher wa(*list, host::FlagRole::player);
+        host::FlagWatcher wb(*list, host::FlagRole::player);
+        wa.frame(a);
+        wb.frame(held);
+        a.set(start, 1);
+        const auto out = wa.frame(a);
+        REQUIRE(out.size() == 1);
+        proto::Message m;
+        REQUIRE(proto::decode(out[0].bytes, m) == proto::Error::none);
+        const auto* set = std::get_if<proto::FlagSet>(&m);
+        REQUIRE(set);
+        REQUIRE(set->flags.size() == 1);
+        CHECK(set->flags[0].key == start);
+        wb.receive(proto::Message{proto::FlagState{1, set->flags}});
+        wb.frame(held);
+        CHECK(b.values[start].value == 0);  // the room is loaded: no lift goes away under this Link
+        scene = "SacredForestMeadow";
+        wb.frame(held);
+        CHECK(b.values[start].value == 1);  // the next load makes the same elevator
+    }
+    // A late join: the group's table gives it, and nothing goes back.
+    Game late;
+    late.set(start, 0);
+    host::FlagWatcher wl(*list, host::FlagRole::player);
+    wl.frame(late);
+    proto::FlagSnapshot snap;
+    snap.flags = {{start, proto::FlagKind::boolean, 1}};
+    wl.receive(proto::Message{snap});
+    wl.frame(late);
+    CHECK(late.values[start].value == 1);
+    CHECK(wl.frame(late).empty());
+}
+
+TEST_CASE("dungeon: one player's passage through Dark Link's rooms is not shared, his defeat is (saved-flag census)") {
+    std::set<std::string> names;
+    for (const auto& f : CoopDungeon::Flags()) names.insert(f.name);
+    for (const char* out : {"WaterTemple_Room22_CreateDome", "WaterTemple_SwitchDarkLinkDome",
+                            "WaterTemple_Room23_DeleteBackRoom", "WaterTemple_Room23_DeleteFrontRoom",
+                            "WaterTemple_Room23_ResetDeletedRoom", "WaterTemple_IsPlayerInDarkLinkRoom",
+                            "Gimmick_Insidejabujabu_Updown_MoveWaterSwitch"}) {
+        CHECK_MESSAGE(!names.contains(out), out);
+    }
+    // What puts the rooms back in every game, and Jabu-Jabu room 14's water.
+    CHECK(names.contains("WaterTemple_Room22_Cleared"));
+    CHECK(names.contains("Gimmick_Insidejabujabu_Updown_MoveWater"));
+}
+
 TEST_CASE("dungeon: which flags are held: class-asker gimmick events and the corridor, not switches or keys") {
     std::size_t held = 0;
     std::size_t live = 0;
@@ -1195,4 +1285,65 @@ TEST_CASE("dungeon: every Song of Time sign's saved state bool is shared (sot-bl
     }
     CHECK(seen.size() == 12);  // 13 signs; Spirit Temple room 22's keeps no saved state
     CHECK_FALSE(seen.contains(host::flag_hash("IsSongOfTimeSymbolChangeState.11723591217473557144")));
+}
+
+TEST_CASE("dungeon: a Spirit Temple mirror's saved direction is shared, the last turn wins (sync-holes sweep p3)") {
+    namespace proto = coop::protocol;
+    std::optional<host::SharedFlags> list;
+    CoopDungeon::Merge(list, true);
+    REQUIRE(list);
+    std::set<std::uint32_t> other;
+    for (const auto& f : CoopDungeon::Flags()) other.insert(f.hash);
+    for (const auto& f : CoopDungeon::LiveFlags()) other.insert(f.hash);
+    for (const auto& f : CoopDungeon::AutogenFlags()) other.insert(f.hash);
+    for (const auto& f : CoopDungeon::LockDoorFlags()) other.insert(f.hash);
+    for (const auto& f : CoopDungeon::SongOfTimeFlags()) other.insert(f.hash);
+    // Generated from the romfs (autogen_flags.py --capstans): the 3 placed mirrors = the 3 members of the struct.
+    std::set<std::uint32_t> seen;
+    for (const auto& f : CoopDungeon::CapstanDirs()) {
+        const std::string name = "CapstanMirrorDirIndex." + std::to_string(f.mirror);
+        CHECK_MESSAGE(host::flag_hash(name) == f.hash, name);
+        CHECK(seen.insert(f.hash).second);
+        CHECK_FALSE(other.contains(f.hash));
+        CHECK(list->contains(host::FlagKey(f.hash, std::uint16_t{0})));
+        CHECK_FALSE(CoopDungeon::HeldIn(f.hash).has_value());  // written at once: the mirror reads it at its room's load
+    }
+    CHECK(seen.size() == 3);
+
+    // A turns room 18's mirror to direction 2: B's saved direction is 2, so B's mirror points there after a reload.
+    const auto dir = host::FlagKey(host::flag_hash("CapstanMirrorDirIndex.4134211295195530777"), 0);
+    Game a;
+    Game b;
+    const auto turn = [&](Game& g, std::uint32_t to) { g.values[dir] = {dir, proto::FlagKind::int32, to}; };
+    for (Game* g : {&a, &b}) turn(*g, 0);
+    host::FlagWatcher wa(*list, host::FlagRole::player);
+    host::FlagWatcher wb(*list, host::FlagRole::player);
+    wa.frame(a);
+    wb.frame(b);
+    turn(a, 2);
+    const auto out = wa.frame(a);
+    REQUIRE(out.size() == 1);
+    proto::Message m;
+    REQUIRE(proto::decode(out[0].bytes, m) == proto::Error::none);
+    const auto* set = std::get_if<proto::FlagSet>(&m);
+    REQUIRE(set);
+    REQUIRE(set->flags.size() == 1);
+    CHECK(set->flags[0].key == dir);
+    CHECK(set->flags[0].kind == proto::FlagKind::int32);
+    CHECK(set->flags[0].value == 2);
+    wb.receive(proto::Message{proto::FlagState{1, set->flags}});
+    wb.frame(b);
+    CHECK(b.values[dir].value == 2);
+
+    // B turns it on round to 0: a lower direction is a turn too (no max rule), and it reaches A.
+    turn(b, 0);
+    const auto back = wb.frame(b);
+    REQUIRE(back.size() == 1);
+    REQUIRE(proto::decode(back[0].bytes, m) == proto::Error::none);
+    set = std::get_if<proto::FlagSet>(&m);
+    REQUIRE(set);
+    CHECK(set->flags[0].value == 0);
+    wa.receive(proto::Message{proto::FlagState{2, set->flags}});
+    wa.frame(a);
+    CHECK(a.values[dir].value == 0);
 }

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "coop_player_input.h"
+#include "coop_aim_stick.h"
 
 namespace {
 
@@ -475,6 +476,26 @@ std::array<float, 4> Sticks(const Regs& r) {
             CoopPlayerInput::SReg(r.v, 11)};
 }
 }  // namespace pad
+
+TEST_CASE("player input: aim with the left stick (design-n64-aim-stick-0152): the frame kept carries the swapped sticks") {
+    using namespace pad;
+    Memory m;
+    Wraps w;
+    m.Set(kLocalComp + addr::kComponentActor, kLocal);
+    w.SetLocal(kLocal);
+    // The game's read, then the swap the hookshot site makes before PadSite (AimStickSite), then site 21.
+    Regs r;
+    r.x[19] = kLocalComp;
+    std::array<float, 4> s{0.5f, -0.25f, 0.0f, 0.0f};
+    CoopAimStick::Swap(s, CoopAimStick::Mode::kOn);
+    for (int i = 0; i < 4; ++i) CoopPlayerInput::SetSReg(r.v, i == 0 ? 0 : i == 1 ? 1 : i == 2 ? 12 : 11, s[i]);
+    w.PadSite(CoopPlayerInput::kPadButtons, r.x.data(), r.v, m.Guest());
+    w.PadSite(CoopPlayerInput::kPadSticks, r.x.data(), r.v, m.Guest());
+    CHECK((Sticks(r) == std::array<float, 4>{0.0f, 0.0f, 0.5f, -0.25f}));   // (left as the swap made them)
+    auto local = w.TakeLocal();
+    REQUIRE(local.size() == 1);
+    CHECK((local[0].sticks == std::array<float, 4>{0.0f, 0.0f, 0.5f, -0.25f}));   // the others' copy stands
+}
 
 TEST_CASE("player input: at the real pad read a copy never gets our pad, only its player's move stick (rows 368/369)") {
     using namespace pad;

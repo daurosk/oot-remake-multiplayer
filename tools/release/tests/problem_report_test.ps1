@@ -482,6 +482,7 @@ foreach ($c in @(
     @{ l = '[hos host] coop: multiplayer tab: the pause menu''s Multiplayer page says: Turned away: wrong protocol version'; r = $true }
     @{ l = '[hos host] coop: multiplayer tab: the join was turned away (wrong protocol version): co-op stopped, the Join rows again'; r = $true }
     @{ l = '[gst guest] warning: coop: server refused: wrong protocol version: this game and the server are different releases; run Update.bat in every kit, the host''s too'; r = $true }
+    @{ l = '[gst guest] warning: coop: server refused: wrong protocol version: this game and the server are different releases; the player with the older one: close the game, start Squadala again and say yes to the update'; r = $true }
     @{ l = '[hos host] coop: save: our game''s gate refused the autosave ask (step 3, its cooldown after a save, +0x15c = 39.5): asked again every 250 ms for 6 s'; r = $true }
     @{ l = '[hos host] warning: coop: save: our game did not save within 6 s: sending our last save on disk at once'; r = $false }
 )) { Check ((Test-ProblemLine $c.l) -eq (-not $c.r)) "filter-19 routine=$($c.r): $($c.l)" }
@@ -536,6 +537,12 @@ foreach ($c in @(
     @{ l = '[hos host] warning: coop: host: the server''s thread ran 1184 ms late (a long load or a busy PC held it up)'; k = 'context' }
     @{ l = '[hos host] warning: coop: no packets from the server for 5003 ms (round trip 40 ms, loss 0%, datagram 1392 bytes): a firewall or VPN may be dropping them'; k = 'context' }
     @{ l = '[hos host] warning: coop: connection lost; reconnecting (nothing from the server for 10000 ms, round trip 40 ms)'; k = 'context' }
+    @{ l = '[hos host] coop: link ended: timeout (nothing came from the host''s server: its game closed or stood still, or the network dropped; up 754 s; last packet 30012 ms ago; path relay)'; k = 'context' }
+    @{ l = '[hos host] coop: link ended: kicked (you were kicked by the server (too many refused spawns or world changes); up 61 s; last packet 12 ms ago; path direct (LAN))'; k = 'context' }
+    @{ l = '[hos host] coop: link ended: left (this game stopped co-op: Leave, another Host or Join, or its exit; up 90 s; path relay)'; k = 'context' }
+    @{ l = '[hos host] coop: rejoin try 2 failed: no answer to the join (the host''s server did not answer the join in time; last packet 4000 ms ago; path direct (server))'; k = 'context' }
+    @{ l = '[hos host] coop: rejoin try 3 got back in'; k = '' }
+    @{ l = '[hos host] warning: coop: link keeps ending: timeout, 3 times in 5 min (the lines ''coop: link ended:'' above say more)'; k = 'problem' }
     @{ l = '[hos host] warning: coop: host: player 2 left: Ann (timed out: no packets for 10 s)'; k = 'context' }
     @{ l = '[hos Presentation Thread] coop: teleport: stopped: the connection was lost'; k = 'context' }
     @{ l = '[hos Presentation Thread] coop: dungeon: our game started the event SpritTemple_Room12_OpenShutter: not sent (reconnecting): kept until we are back'; k = 'context' }
@@ -551,6 +558,8 @@ foreach ($c in @(
 # filter-22 (0143): a joiner's wrong password and the router's UPnP remove answer are context; the near lines still count
 $ctx22 = @(
     '[gst guest] warning: coop: server refused: wrong join password: ask the host for it, then start Join.bat again and type it',
+    '[gst guest] warning: coop: server refused: wrong join password: ask the host for it, type it in the Password row and press Join again',
+    '[hos host] coop: multiplayer tab: the pause menu''s Multiplayer page says: Turned away: wrong join password Ask the host for it, type it in the Password row, then Join again.',
     '[gst guest] warning: coop: server refused: this host asks for its join password on its own network too: type the password the host sent you, then join again',
     '[hos host] coop: multiplayer tab: the join was turned away (wrong join password): co-op stopped, the Join rows again',
     '[hos host] coop: multiplayer tab: the pause menu''s Multiplayer page says: Turned away: wrong join password: ask the host for it',
@@ -913,6 +922,28 @@ foreach ($l in @(
 # filter-40 (0144): the designed Solo chat note is routine; other not-sent reasons count.
 foreach ($l in @('[hos host] coop: chat not sent (no session: Solo); the box stays open','[hos host] coop: chat not sent (co-op off: a code mod); the box stays open')) { Check ((Get-ProblemKind $l) -eq '') "filter-40 routine: $l" }
 foreach ($l in @('[hos host] coop: chat not sent (client reconnecting); the box stays open','[hos host] coop: chat not sent (the line was refused); the box stays open')) { Check ((Get-ProblemKind $l) -eq 'problem') "filter-40 problem: $l" }
+
+# rca-old-version-installs-0152: the newest 3 lines of logs\update-starts.txt (play.ps1 Write-KitUpdateLine) go in the
+# report as 'Update at start:' lines, masked as the rest; none without the file.
+$u0 = Join-Path $tmp 'upd'
+New-Item -ItemType Directory -Path $u0 -Force | Out-Null
+Check (@(Get-ProblemUpdateLines $u0).Count -eq 0) 'update lines: none without logs\update-starts.txt'
+[System.IO.File]::WriteAllLines((Join-Path $u0 'update-starts.txt'), [string[]]@(
+    '2026-12-20 10:00 UTC kit v0.14.3: update: checked: no newer release for this kit (v0.14.3)',
+    '2026-12-20 11:00 UTC kit v0.14.3: update: failed: the check: GitHub did not answer',
+    '', '2026-12-20 12:00 UTC kit v0.14.3: update: skipped: v0.15.0 is out; the player said no',
+    '2026-12-20 13:00 UTC kit v0.14.3: update: failed: the update to v0.15.0 ended 1: C:\Users\Testuser\Squadala is read-only'))
+$ul = @(Get-ProblemUpdateLines $u0)
+Check ($ul.Count -eq 3 -and $ul[0] -match 'failed: the check' -and $ul[2] -match 'ended 1') "update lines: the newest 3, blank lines left out [$($ul -join ' | ')]"
+$logU = New-Log 'upd_log.txt' 'abcdabcdabcdabcdabcdabcdabcd0152' @('[hos host] coop: boss: could not hand Gohma to Saria or Ruto')
+$repU = New-ProblemReport @($logU) @{ choice = 'on'; runs = @(); sent = [ordered]@{} } $u0 'kit: Squadala-v0.14.3 (release v0.14.3)' 'Testuser' 'TESTPC-01'
+$textU = ''
+if ($repU) {
+    $zU = [System.IO.Compression.ZipFile]::OpenRead($repU.Zip)
+    try { $rU = New-Object System.IO.StreamReader($zU.GetEntry('problem-report.txt').Open()); try { $textU = $rU.ReadToEnd() } finally { $rU.Dispose() } } finally { $zU.Dispose() }
+}
+Check (([regex]::Matches($textU, '(?m)^Update at start: ')).Count -eq 3) 'the report carries the 3 update lines'
+Check ($textU -match 'Update at start: .*the player said no' -and $textU -notmatch 'Testuser') 'the update lines are masked (no user name)'
 
 Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 if ($failed) { Write-Host "$failed check(s) failed"; exit 1 }

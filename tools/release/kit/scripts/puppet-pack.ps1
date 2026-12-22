@@ -43,8 +43,31 @@ function Read-SquadalaPackKeys([string]$Path) {
 # Longshot's repo is TOOLS.txt's repo= (fix-kit-pin-missing-no-pack-0144: the kit has no hookshot\PIN since the 0.13 build
 # left it, I6; a kit whose TOOLS.txt has no repo= still has PIN). A kit with neither says so: never a silent ''.
 # $script:SquadalaPackPython (tests): used as it is.
+# fix-pack-python-why-0152 (row 2179): every '' also keeps its reason in $script:SquadalaPackPythonWhy
+# (Stop-SquadalaPackPython), so the why line (and a problem report) names it, not a guess: the window's lines reach none.
 $script:SquadalaPackPython = ''
+$script:SquadalaPackPythonWhy = ''
+function Stop-SquadalaPackPython([string]$Line, [string]$Why) {
+    Write-Host "  $Line" -ForegroundColor Yellow
+    $script:SquadalaPackPythonWhy = $Why
+    return ''
+}
+# That reason as one line of at most $Max characters (the module says 240 of the whole why): the two folders named by
+# what they are (no user's paths), and a download's "host: reason; host: reason" cut host by host, so none is lost.
+function Get-SquadalaPackPythonWhy([string]$SqHome, [string]$Kit, [int]$Max = 200) {
+    $why = ("$($script:SquadalaPackPythonWhy)" -replace '\s+', ' ').Trim()
+    if (-not $why) { return 'no reason was given' }
+    foreach ($d in @(@($SqHome, '<Squadala home>'), @($Kit, '<kit>')) | Sort-Object { "$($_[0])".Length } -Descending) {
+        $dir = "$($d[0])".TrimEnd('\')
+        if ($dir) { $why = $why -replace [regex]::Escape($dir), $d[1] }
+    }
+    if ($why.Length -le $Max) { return $why }
+    $hosts = @($why -split '; (?=[^ ;]+: )')
+    $each = [int][math]::Floor(($Max - 2 * ($hosts.Count - 1)) / $hosts.Count)
+    return (@($hosts | ForEach-Object { if ($_.Length -gt $each) { $_.Substring(0, [math]::Max(0, $each - 3)) + '...' } else { $_ } }) -join '; ')
+}
 function Get-SquadalaPackPython([string]$Kit, [string]$SqHome) {
+    $script:SquadalaPackPythonWhy = ''
     if ($script:SquadalaPackPython) { return $script:SquadalaPackPython }
     foreach ($p in (Join-Path $SqHome 'python\python.exe'), (Join-Path $Kit 'hookshot\tools\python\python.exe')) {
         if (Test-Path -LiteralPath $p -PathType Leaf) { return $p }
@@ -58,15 +81,13 @@ function Get-SquadalaPackPython([string]$Kit, [string]$SqHome) {
         if (-not $tp.lock_sha256) { $miss += 'lock_sha256=' }
         if ($repo -notmatch '^https://') { $miss += 'repo=' }
         $miss = $miss -join ', '
-        Write-Host "  The puppet pack's Python cannot be downloaded: $(Join-Path $Kit 'hookshot\TOOLS.txt') has no $miss. Unzip the whole kit again." -ForegroundColor Yellow
-        return ''
+        return (Stop-SquadalaPackPython "The puppet pack's Python cannot be downloaded: $(Join-Path $Kit 'hookshot\TOOLS.txt') has no $miss. Unzip the whole kit again." "the kit's hookshot\TOOLS.txt has no $miss (unzip the whole kit again)")
     }
     # (fix-kit-download-part-race-0151: one window at a time fetches and unpacks it; a second one waits for it and then
     # takes the Python the first one put in place)
     $lock = Enter-SquadalaPackLock $SqHome 'Python' $script:SquadalaPythonWaitMs "  Another Squadala window is getting the puppet pack's Python: waiting for it ..."
     if (-not $lock) {
-        Write-Host "  The puppet pack's Python is still being got by another Squadala window: the next start uses it." -ForegroundColor Yellow
-        return ''
+        return (Stop-SquadalaPackPython "The puppet pack's Python is still being got by another Squadala window: the next start uses it." 'another Squadala window is still getting it: the next start uses it')
     }
     try {
         $p = Join-Path $SqHome 'python\python.exe'
@@ -85,7 +106,7 @@ function Install-SquadalaPackPython([string]$SqHome, $tp, [string]$repo) {
     Write-Host "  Getting the puppet pack's Python (once) ..."
     $lock = Join-Path $dl "tools-$($tp.release).lock"
     $why = Get-KitDownload @("$repo/releases/download/$($tp.release)/tools.lock") $lock $tp.lock_sha256 $(if ($mirror) { @("$mirror/tools.lock") } else { @() })
-    if ($why) { Write-Host "  The puppet pack's Python could not be downloaded: $why" -ForegroundColor Yellow; return '' }
+    if ($why) { return (Stop-SquadalaPackPython "The puppet pack's Python could not be downloaded: $why" "its tools.lock download failed: $why") }
     foreach ($line in Get-Content -LiteralPath $lock) {
         $f = $line.Trim() -split '\s+'
         if ($f[0] -ne 'tool' -or $f.Count -lt 9 -or $f[1] -ne 'python' -or $f[3] -ne 'windows-x64') { continue }
@@ -93,23 +114,23 @@ function Install-SquadalaPackPython([string]$SqHome, $tp, [string]$repo) {
         $urls = @($f[8..($f.Count - 1)] | Where-Object { $_ -match '^https://' })
         $zip = Join-Path $dl "python-$($sha.Substring(0, 12)).zip"
         $why = Get-KitDownload $urls $zip $sha $(if ($mirror) { @("$mirror/$sha-python.zip") } else { @() })
-        if ($why) { Write-Host "  The puppet pack's Python could not be downloaded: $why" -ForegroundColor Yellow; return '' }
+        if ($why) { return (Stop-SquadalaPackPython "The puppet pack's Python could not be downloaded: $why" "its download failed: $why") }
         $to = Join-Path $SqHome 'python'
         $tmp = "$to.new"
         $old = "$to.old"
         foreach ($d in $tmp, $old) { if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue } }
         if ((Test-Path -LiteralPath $tmp) -or (Test-Path -LiteralPath $old)) {
-            Write-Host "  The puppet pack's Python could not be put in place (a file in $tmp or $old is held open)." -ForegroundColor Yellow
-            return ''
+            $why = "a file in $tmp or $old is held open"
+            return (Stop-SquadalaPackPython "The puppet pack's Python could not be put in place ($why)." "it could not be put in place: $why")
         }
         New-Item -ItemType Directory -Force -Path $tmp | Out-Null
         # (kit-paths.ps1 Expand-KitZip, .NET only: a PC without System32\tar.exe got no pack, row 1790)
         $member = if ($f[7] -eq '-') { '' } else { $f[7].Trim('/') }
         $uz = Expand-KitZip $zip $tmp $member $(if ($member) { @($member -split '/').Count } else { 0 })
         if ($uz -or -not (Test-Path -LiteralPath (Join-Path $tmp 'python.exe'))) {
-            Write-Host "  The puppet pack's Python could not be unpacked ($(if ($uz) { $uz } else { 'no python.exe in it' })). Is the disk full?" -ForegroundColor Yellow
+            $why = if ($uz) { $uz } else { 'no python.exe in it' }
             Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
-            return ''
+            return (Stop-SquadalaPackPython "The puppet pack's Python could not be unpacked ($why). Is the disk full?" "it could not be unpacked: $why")
         }
         # The new folder REPLACES python (a python without python.exe is there after a half delete or an antivirus
         # quarantine: Move-Item onto it would put python.new INSIDE it, python\python.new\python.exe, and every start would
@@ -126,13 +147,13 @@ function Install-SquadalaPackPython([string]$SqHome, $tp, [string]$repo) {
         }
         if ($why) {
             Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
-            Write-Host "  The puppet pack's Python could not be put in place ($why)." -ForegroundColor Yellow
-            return ''
+            return (Stop-SquadalaPackPython "The puppet pack's Python could not be put in place ($why)." "it could not be put in place: $why")
         }
         Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue
         return (Join-Path $to 'python.exe')
     }
-    return ''
+    $why = "the tools.lock of Longshot $($tp.release) names no Python for windows-x64"
+    return (Stop-SquadalaPackPython "The puppet pack's Python cannot be downloaded: $why." $why)
 }
 
 # One pack make at a time per Squadala HOME (the pack, its voice cache, make.txt and python\ are the home's, not a kit's):
@@ -367,7 +388,7 @@ function Start-SquadalaPackMake([string]$Kit, [string]$SqHome, [string]$ProfileD
     $python = Get-SquadalaPackPython $Kit $SqHome
     if (-not $python) {
         Write-Host '  No puppet pack this time (no Python for the pack tool): the other players show as names only. The next start tries again.' -ForegroundColor Yellow
-        $script:SquadalaPackWhy = 'no Python for the pack tool (its download failed?)'
+        $script:SquadalaPackWhy = "no Python for the pack tool: $(Get-SquadalaPackPythonWhy $SqHome $Kit)"
         return $null
     }
     # (the voices the 0.13 kit made are kept: its cache moves to Squadala home once, row 490's ~20 min not paid again)

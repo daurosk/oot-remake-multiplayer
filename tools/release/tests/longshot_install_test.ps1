@@ -1401,6 +1401,28 @@ $m = Start-SquadalaPackMake $Kit $Sq $Prof $Game -Force
         $script:i6urls = @()
         $said = @(& { Get-SquadalaPackPython $okit (Join-Path $packRoot 'nhome') } 6>&1 | ForEach-Object { "$_" })
         Check (@($script:i6urls).Count -eq 0 -and $said[-1] -eq '' -and ($said -join '|') -match 'TOOLS\.txt has no repo=') "pin-missing: no repo= and no PIN -> '' and the line says why [$($said -join '|')]"
+        # fix-pack-python-why-0152: every '' keeps its reason for the why line.
+        $why = Get-SquadalaPackPythonWhy (Join-Path $packRoot 'nhome') $okit
+        Check ($why -match "TOOLS\.txt has no repo=" -and -not $why.Contains($okit)) "python-why: a kit without repo= [$why]"
+        $wkit = Join-Path $packRoot 'wkit'
+        $wh = Join-Path $packRoot 'whome'
+        Write-File (Join-Path $wkit 'hookshot\TOOLS.txt') "repo=https://example.invalid/longshot`nrelease=tools-test`nlock_sha256=$('a' * 64)`n"
+        function Get-KitDownload($Urls, [string]$Out, [string]$Sha, $Mirrors) { return "one.invalid: $('x' * 300); two.invalid: the connection was closed" }
+        $got = Get-SquadalaPackPython $wkit $wh 6>$null
+        $why = Get-SquadalaPackPythonWhy $wh $wkit
+        Check ($got -eq '' -and $why.Length -le 200 -and $why -match '^its tools\.lock download failed: one\.invalid: x+\.\.\.; two\.invalid: the connection') "python-why: a failed download, both hosts in one short line [$why]"
+        function Get-KitDownload($Urls, [string]$Out, [string]$Sha, $Mirrors) { Write-File $Out "tool python 3.12 linux-x86_64 $('b' * 64) x x - https://example.invalid/python.zip`n"; return '' }
+        $got = Get-SquadalaPackPython $wkit $wh 6>$null
+        $why = Get-SquadalaPackPythonWhy $wh $wkit
+        Check ($got -eq '' -and $why -match 'names no Python for windows-x64') "python-why: no line for this PC [$why]"
+        function Get-KitDownload($Urls, [string]$Out, [string]$Sha, $Mirrors) {
+            if ($Out -like '*.lock') { Write-File $Out "tool python 3.12 windows-x64 $('b' * 64) x x - https://example.invalid/python.zip`n" }
+            else { Copy-Item -LiteralPath $badZip -Destination $Out -Force }
+            return ''
+        }
+        $got = Get-SquadalaPackPython $wkit $wh 6>$null
+        $why = Get-SquadalaPackPythonWhy $wh $wkit
+        Check ($got -eq '' -and $why -match '^it could not be unpacked: .*not a readable zip' -and -not $why.Contains($wh)) "python-why: a failed unpack [$why]"
     } finally { ${function:Get-KitDownload} = $realDl }
 
     # Move-KitFolder never moves into a folder that is there (Move-Item would nest it; the copy fallback's clean-up

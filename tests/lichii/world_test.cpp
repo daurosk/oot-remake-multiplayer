@@ -2342,6 +2342,64 @@ TEST_CASE("world: hammer pillars fall for everyone and are never moved or delete
     CHECK(c.Removes().empty());
 }
 
+// sync-holes-sweep-0152 p5: the falling icicles are fallers. A break (a hit, or the shatter that ends a fall over our
+// Link) is sent once; the fall itself is never a move. Another game's break writes life 0 here, never a delete.
+TEST_CASE("world: sync-holes p5: an icicle's break is shared, its fall never") {
+    const char* const kIcicle = "Obj_FallingIcicle_A_01";
+    for (const char* name : {kIcicle, "Obj_FallingIcicle_A_02"}) {
+        CAPTURE(name);
+        CHECK(CoopWorld::IsFaller(name));
+        CHECK(CoopWorld::IsWorldObject(name));  // the walk hands it to WorldSync
+        CHECK_FALSE(CoopWorld::IsBreakable(name));  // no copy, no owner samples, no DAMAGE
+        CHECK_FALSE(CoopObjects::IsShared(name));
+        CHECK_FALSE(CoopWorld::IsMovable(name));
+        CHECK_FALSE(CoopWorld::IsShifter(name));
+    }
+    CHECK_FALSE(CoopWorld::IsFaller("Land_IceCave_Icicles_B_01"));  // scenery
+
+    // Ours, hit while hanging: one break, no move.
+    WorldSync a;
+    Walk(a, 1000 * kMs, {Thing(0x100, 0x11, 4, kIcicle)});
+    REQUIRE(Sent<proto::WorldBreak>(Walk(a, 1100 * kMs, {Thing(0x100, 0x11, 0, kIcicle)})).size() == 1);
+
+    // Ours, it fell over our Link and shattered there (gone from the walk 0.5 m over him): the fall sends nothing,
+    // its end is the break, once.
+    WorldSync f;
+    std::size_t breaks = 0;
+    for (std::uint64_t t = 1000; t <= 1400; t += 100) {
+        const float y = 6.0f - static_cast<float>(t - 1000) / 100.0f;  // 6 m -> 2 m
+        const auto out = Walk(f, t * kMs, {Thing(0x200, 0x22, 4, kIcicle, proto::Vec3{1.0f, y, 4.0f})});
+        CHECK(Sent<proto::WorldMove>(out).empty());
+        CHECK(Sent<proto::WorldPlace>(out).empty());
+        breaks += Sent<proto::WorldBreak>(out).size();
+    }
+    for (std::uint64_t t = 1500; t < 6000; t += 100) {
+        const auto out = Walk(f, t * kMs, {});
+        CHECK(Sent<proto::WorldMove>(out).empty());
+        breaks += Sent<proto::WorldBreak>(out).size();
+    }
+    CHECK(breaks == 1);
+    CHECK(f.Removes().empty());
+
+    // Another player's: life 0 written (its own break plays), again each second while it hangs, never deleted.
+    WorldSync b;
+    Walk(b, 1000 * kMs, {Thing(0x100, 0x11, 4, kIcicle)});
+    Walk(b, 5000 * kMs, {Thing(0x100, 0x11, 4, kIcicle)});
+    b.Receive(BreakOf(0x11));
+    auto out = Walk(b, 5100 * kMs, {Thing(0x100, 0x11, 4, kIcicle)});
+    REQUIRE(out.lives.size() == 1);
+    CHECK(out.lives[0].address == 0x100);
+    CHECK(out.lives[0].life == 0);
+    CHECK(out.send.empty());
+    CHECK(Walk(b, 6200 * kMs, {Thing(0x100, 0x11, 4, kIcicle)}).lives.size() == 1);  // again
+    for (std::uint64_t t = 6300; t < 9000; t += 100) {
+        out = Walk(b, t * kMs, {Thing(0x100, 0x11, 0, kIcicle)});  // broken
+        CHECK(out.lives.empty());
+        CHECK(Sent<proto::WorldMove>(out).empty());
+    }
+    CHECK(b.Removes().empty());
+}
+
 // ------------------------------------------------- breakables-2
 
 namespace {

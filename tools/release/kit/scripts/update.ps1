@@ -2340,6 +2340,8 @@ if (-not $NoRun) {
     } catch {
         if ($Check -or $Status -or $Tidy) { exit 0 }
         Write-Host "$(if ($Revert) { 'Going back failed' } else { 'Update failed' }): $(Get-KitErrorText $_)"
+        # (play.ps1's 'update: failed: ...' line in logs\update-starts.txt: rca-old-version-installs-0152)
+        if ($env:OOT_COOP_UPDATE_RESULT) { try { [System.IO.File]::WriteAllText($env:OOT_COOP_UPDATE_RESULT, (Get-KitErrorText $_)) } catch { } }
         foreach ($l in @($script:KitFailHint)) { if ($l) { Write-Host $l } }
         if (-not $Revert) { foreach ($l in Get-KitManualSteps $script:KitPage $script:KitNewTag) { Write-Host $l } }
         if ($script:KitUpdateLog -and -not $env:OOT_COOP_START_LOG) {

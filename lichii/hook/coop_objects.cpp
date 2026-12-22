@@ -261,13 +261,14 @@ int MadeLately(std::uint64_t window_ms) noexcept {
 }
 namespace {
 
-// design-trial-cool-abilities-0152 P1: the enemies our game owns at the last collect walk (Sync::Owned), for OwnsEnemy.
-struct OwnedEnemies {
+// design-trial-cool-abilities-0152 P1: the copies of other players' enemies at the last collect walk (Sync::Copies), for
+// IsAnothersEnemy.
+struct AnothersEnemies {
     std::mutex mutex;
     std::set<u64> actors;
 };
-OwnedEnemies& TheOwnedEnemies() {
-    static OwnedEnemies o;
+AnothersEnemies& TheAnothersEnemies() {
+    static AnothersEnemies o;
     return o;
 }
 
@@ -3694,12 +3695,11 @@ public:
         sync_.SetOurRoom(TheOurRoom().load(), server_now_us);
         const auto owned_now = sync_.Owned();
         NoteBosses(seen, owned_now, *scene);
-        {  // design-trial-cool-abilities-0152 P1: published for OwnsEnemy (the Runner's area condition, any thread)
-            std::set<u64> owned_set;
-            for (const auto& [address, name] : owned_now) owned_set.insert(address);
-            OwnedEnemies& oe = TheOwnedEnemies();
-            std::lock_guard lock(oe.mutex);
-            oe.actors = std::move(owned_set);
+        {  // design-trial-cool-abilities-0152 P1: published for IsAnothersEnemy (the Runner's area condition, any thread)
+            std::set<u64> copies = sync_.Copies(server_now_us);
+            AnothersEnemies& ae = TheAnothersEnemies();
+            std::lock_guard lock(ae.mutex);
+            ae.actors = std::move(copies);
         }
         {  // design-battle-stance-per-player-0142 P1 (coop_stance.h): the walk's enemies, whose they are and whether
            // they are on us, for our Link's answer to the game's "in battle" state.
@@ -3934,7 +3934,10 @@ public:
                 asks.swap(a.asks);
             }
             for (const AreaAsk& ask : asks) {
-                if (SteadyNowMs() - ask.at_ms <= kAreaAskKeepMs) sync_.SendAreaCond(ask.address, ask.type);
+                if (SteadyNowMs() - ask.at_ms <= kAreaAskKeepMs && !sync_.SendAreaCond(ask.address, ask.type)) {
+                    LOG_INFO(Core, "coop: rogue: area cond {} on {:#x} not asked: the enemy left the share since",
+                             ask.type, ask.address);
+                }
             }
         }
         CoopFrameTop::Here("objects-sync-prep");  // fix-onframe-map-key-0144: a throw in Tick names its step
@@ -5700,6 +5703,14 @@ public:
             if (const auto at = hash_at.find(address); at != hash_at.end()) {
                 owned.insert(at->second);
                 owned_seen_.insert(at->second);
+            }
+        }
+        // fix-area-ability-unshared-enemy-0152: one out of the share (another kind in its owner's game) is ours too: only
+        // our game decides its death, so while it lives no copy is the last one here and no kill is kept for it.
+        for (const Seen& s : seen) {
+            if (sync_.OtherKindHere(s)) {
+                owned.insert(s.hash);
+                owned_seen_.insert(s.hash);
             }
         }
         // fix-owner-dodongo-lizalfos-chest-0152 (log only): each enemy clear's kill actor as our walk shows it, one line
@@ -12390,11 +12401,11 @@ std::uint8_t PvpCopyOfLife(CoopPuppet::Guest& guest, std::uint64_t life) {
     return 0;
 }
 
-bool OwnsEnemy(std::uint64_t address) {
+bool IsAnothersEnemy(std::uint64_t address) {
     if (address == 0) return false;
-    OwnedEnemies& oe = TheOwnedEnemies();
-    std::lock_guard lock(oe.mutex);
-    return oe.actors.contains(address);
+    AnothersEnemies& ae = TheAnothersEnemies();
+    std::lock_guard lock(ae.mutex);
+    return ae.actors.contains(address);
 }
 
 bool AskAreaCond(std::uint64_t address, int type) {

@@ -2167,6 +2167,12 @@ public:
     // design-enemy-status-looks P0: whether the object at `address` is ours (true), another player's (false), or has
     // no owner / is not known (nullopt). Two map finds.
     std::optional<bool> Ours(std::uint64_t address) const;
+    // fix-area-ability-unshared-enemy-0152: the objects another player owns now, the ones that player's game can be asked
+    // about. Neither ours nor in here: nobody's (not listed: not shared, another kind here, not walked yet; or no owner
+    // known), so our own game's to act on. One handed to us, its owner news still to come, is ours already.
+    std::set<std::uint64_t> Copies(std::uint64_t now_us) const;
+    // fix-brain-root-null-c9a58-0152: a placed enemy whose owner's game has another kind there: not shared, our own game's.
+    bool OtherKindHere(const Seen& s) const;
     // design-enemy-health-display P2: each boss or boss part copy we hold (IsBossOrPart, owned by another player) with
     // its owner's last life (owner_life, from the owner's samples), by actor address. For OwnerLives (the walk).
     std::map<std::uint64_t, std::int32_t> BossCopyLives() const;
@@ -2753,7 +2759,6 @@ private:
         bool dead = false;
     };
     std::map<coop::protocol::ObjectId, OtherKind> other_kind_;
-    bool OtherKindHere(const Seen& s) const;
     // The owner's state says another kind than our `o`: no longer shared (true; `o` is gone from objects_).
     bool LeaveOtherKind(const Object& o, const coop::protocol::ObjectState& state, std::uint64_t now_us);
     std::map<coop::protocol::ObjectId, std::uint64_t> lost_ours_;  // K4: boss id -> the walk_ our ownership ended in

@@ -2405,6 +2405,18 @@ std::optional<bool> Sync::Ours(std::uint64_t address) const {
     return owner->second.player == self_;
 }
 
+std::set<std::uint64_t> Sync::Copies(std::uint64_t now_us) const {
+    std::set<std::uint64_t> out;
+    for (const auto& [address, o] : objects_) {
+        const auto owner = owners_.find(o.id);
+        if (owner != owners_.end() && owner->second.player != 0 && owner->second.player != self_ &&
+            now_us >= o.handed_until) {
+            out.insert(address);
+        }
+    }
+    return out;
+}
+
 std::map<std::uint64_t, std::int32_t> Sync::BossCopyLives() const {
     std::map<std::uint64_t, std::int32_t> out;
     for (const auto& [address, o] : objects_) {
@@ -3556,11 +3568,14 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                 }
             }
         }
-        if (!IsShared(s.name) || IsOwnInScene(s.name, scene_)) {
-            continue;  // (row 212: the fortress's carpenters are each game's own)
-        }
-        if (OtherKindHere(s)) {
-            continue;  // fix-brain-root-null-c9a58-0152: another enemy than its owner's here: our own game's
+        // Two reasons not to share it: row 212 (the fortress's carpenters are each game's own), and
+        // fix-brain-root-null-c9a58-0152 (another enemy than its owner's here: our own game's).
+        if (!IsShared(s.name) || IsOwnInScene(s.name, scene_) || OtherKindHere(s)) {
+            // fix-area-ability-unshared-enemy-0152: no other game has it, so our item hit's cond rows are rolled here.
+            if (s.own_hit && (s.hit_cause != 0 || !s.hit_of.empty())) {
+                CoopRogueItemsOwner::Note(self, s.hit_cause, s.address, true, s.hit_of);
+            }
+            continue;
         }
         now_seen[s.address] = &s;
         const auto it = objects_.find(s.address);

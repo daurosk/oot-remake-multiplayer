@@ -5,6 +5,8 @@
 #include <ostream>  // doctest prints string_view through it
 
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <iterator>
 #include <cstring>
 #include <algorithm>
@@ -32,6 +34,7 @@
 #include "coop_rogue_items_owner.h"
 #include "coop_sensor_claim.h"
 #include "coop_shop_sale.h"  // kTreasurePrizeChest
+#include "coop_test_paths.hpp"
 
 namespace proto = coop::protocol;
 using CoopObjects::LifeWrite;
@@ -15001,6 +15004,65 @@ TEST_CASE("fix-trial-p2-kills-count-0144: no run, no rogue id: an owner's life 0
     Tick(host, 15 * kMs, {Enemy(0x100, none, 3, 0.0f, kind)}, 1);
     CHECK(host.TakeRogueDeaths().empty());
     CHECK_FALSE(host.RogueDeathSaidAt(0x100));
+}
+
+TEST_CASE("objects: fix-area-ability-unshared-enemy-0152: an enemy out of the share is nobody else's: our conditions start here") {
+    namespace ro = CoopRogueItemsOwner;
+    const std::string skull = "Enemy_SkullKid";
+    const std::uint8_t boomerang = 9;
+    const auto hit = [&](const std::string& kind) {
+        Seen s = Enemy(0x200, 0x11, 10, 0.0f, kind);
+        s.own_hit = true;
+        s.hit_cause = boomerang;
+        return s;
+    };
+    Sync copy;
+    CHECK(copy.Copies(0).empty());
+    Tick(copy, 0, {Enemy(0x200, 0x11, 10, 0.0f, skull)}, 2);
+    const proto::ObjectId id = *copy.IdOf(0x200);
+    CHECK(copy.Copies(0).empty());   // listed, no owner known
+    Own(copy, id, 1);
+    Tick(copy, 10 * kMs, {Enemy(0x200, 0x11, 10, 0.0f, skull)}, 2);
+    CHECK(copy.Copies(10 * kMs) == std::set<std::uint64_t>{0x200});   // another player's: asked
+    ro::Clear();
+    Tick(copy, 20 * kMs, {hit(skull)}, 2);
+    CHECK_FALSE(ro::Pending());      // (its owner's game rolls our item's row)
+
+    // Its owner's game has another enemy there: out of the share.
+    proto::ObjectSample s = EnemySample(id, 100 * kMs, "SpikeDisappear", 1.0f);
+    s.player_number = 1;
+    s.state.actor = proto::ActorKind("Enemy_Spike");
+    copy.Receive(s);
+    Tick(copy, 110 * kMs, {Enemy(0x200, 0x11, 10, 0.0f, skull)}, 2);
+    REQUIRE_FALSE(copy.IdOf(0x200));
+    CHECK(copy.OtherKindHere(Enemy(0x200, 0x11, 10, 0.0f, skull)));   // (the room clears count it as ours)
+    CHECK_FALSE(copy.OtherKindHere(Enemy(0x300, 0x12, 10, 0.0f, skull)));
+    CHECK(copy.Owned().empty());     // not in our owned list,
+    CHECK(copy.Copies(110 * kMs).empty());   // and not another player's either
+    CHECK_FALSE(copy.SendAreaCond(0x200, 1));
+    Tick(copy, 120 * kMs, {hit(skull)}, 2);
+    const auto due = ro::Take(0);    // our item hit's row is rolled by our own game
+    REQUIRE(due.size() == 1);
+    CHECK(due[0].actor == 0x200);
+    CHECK(due[0].cause == boomerang);
+    CHECK(due[0].ours);
+
+    // Ours: rolled here once, as before.
+    Sync owner;
+    Tick(owner, 0, {Enemy(0x200, 0x11, 10, 0.0f, skull)}, 1);
+    Own(owner, id, 1);
+    Tick(owner, 10 * kMs, {Enemy(0x200, 0x11, 10, 0.0f, skull)}, 1);
+    CHECK(owner.Ours(0x200) == std::optional<bool>(true));
+    CHECK(owner.Copies(10 * kMs).empty());
+    Tick(owner, 20 * kMs, {hit(skull)}, 1);
+    CHECK(ro::Take(0).size() == 1);
+    ro::Clear();
+
+    // AreaStart asks only for another player's copy; everything else starts here.
+    std::ifstream f(std::filesystem::path(COOP_TEST_SOURCE_DIR) / ".." / "lichii" / "hook" / "coop_rogue_items_game.cpp",
+                    std::ios::binary);
+    const std::string src((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    CHECK(src.find("if (!s.solo && CoopObjects::IsAnothersEnemy(actor)) {") != std::string::npos);
 }
 
 TEST_CASE("objects: an area ability on a copy asks its owner's game for the condition, once (design-cool-abilities-owner-request-0152)") {

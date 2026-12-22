@@ -170,10 +170,11 @@ std::uint8_t PvpCopyOfLife(CoopPuppet::Guest& guest, std::uint64_t life);
 // `attacker_at` (the record's +0x2a0) is our game's own: our Link or a piece it holds, one of our shots (OwnShots), or,
 // as the walk's row 388 rule, no other player's body or piece and the place at our Link (CoopPvpNative::OursByPlace).
 bool OurHitOnCopy(CoopPuppet::Guest& guest, std::uint64_t attacker, const std::array<float, 3>& attacker_at);
-// design-trial-cool-abilities-0152 P1 (any thread): whether the enemy actor at `address` is one our game owns (the
-// objects walk's last Sync::Owned). In a session a Trial area condition is started only on those: the enemy owner's
-// game starts conditions (design-rogue-item-upgrades-0144 4.1); solo never asks.
-bool OwnsEnemy(std::uint64_t address);
+// design-trial-cool-abilities-0152 P1 (any thread): whether the enemy actor at `address` is a copy of one another player
+// owns (the objects walk's last Sync::Copies). In a session a Trial area condition is asked of the owner for those: the
+// enemy owner's game starts conditions (design-rogue-item-upgrades-0144 4.1); solo never asks.
+// fix-area-ability-unshared-enemy-0152: false is ours OR nobody's (an enemy the sync does not share): started here.
+bool IsAnothersEnemy(std::uint64_t address);
 // design-cool-abilities-owner-request-0152 (any thread): an area ability of ours reached the enemy at `address`, another
 // player's: its owner's game is asked, with the next walk, to start condition `type` (burning 0, frozen 1, stun 6) on the
 // real one (Sync::SendAreaCond: DAMAGE amount 0, area cause). False: not asked (no such type, or kMaxAreaAsks waiting).

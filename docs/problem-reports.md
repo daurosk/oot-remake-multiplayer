@@ -360,3 +360,5 @@ Filter-43 (0152) quiets routine lines of v0.15.1 reports: the setup page's `hv p
 Filter for row 2196 (0152): `coop: bosses: a boss copy's CCT move state has one writer, ...` says the gate is on, so it is routine (both filters).
 
 Rows 2232 and 2110 (0152): a puppet's refused gear put that is asked again (`... (returned 0): refused, ...; not worn, asked again in N ms (try i of K)`) is routine (both filters); `... not worn, given up after K tries` stays a problem.
+
+Row 2233 (0152): `host: refused a connection, reason 9: the host did not let <name> in` (the host's own choice, with or without ` (and keeps them out)`) is routine; `puppet: live use: P<n> family <f> off until the scene changes (...): their donor shows it` (a designed fallback) is context. Both filters.

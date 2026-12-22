@@ -2367,6 +2367,16 @@ class GearRetryLine(unittest.TestCase):
         self.assertTrue(pr.is_problem(said + "given up after 3 tries (asked anew after a park or when their gear changes)"))
 
 
+class DeniedJoinAndLiveUseLines(unittest.TestCase):
+    def test_denied_join_is_routine_live_use_off_is_context(self):
+        said = "[hos host] coop: host: refused a connection, reason 9: the host did not let Mido in"
+        for tail in ("", " (and keeps them out)"):
+            self.assertEqual(pr.line_kind(said + tail), "")
+        self.assertEqual(pr.line_kind(said + ": send failed"), "problem")
+        self.assertEqual(pr.line_kind("[hos sead::MainThread] coop: puppet: live use: P2 family bow off until the scene "
+                                      "changes (3 mismatches in 10 s): their donor shows it"), "context")
+
+
 class SteamLobbyRefusedLine(unittest.TestCase):
     def test_refused_lobby_is_context_other_steam_failures_count(self):
         why = "Steam did not let this game into that lobby (a wrong code, the host left, or not friends)"

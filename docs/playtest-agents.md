@@ -96,7 +96,7 @@ tool has no row here: add the row with the tool.
 | drop a player out, bring one back, stop the server, add a third player | `quit_game`, `relaunch`, `server`, `client` |
 | send one of Longshot's own control requests | `longshot` |
 
-Known faults: `push` has not moved a block in a game yet (no Grab prompt); `arrive`'s boss life step failed in its run
+Known faults: `push` (grab, pull, steps) is not yet run in a game, only against the fake one; `arrive`'s boss life step failed in its run
 (read the life with `look`); `compare` can fail with a dump error when a boss is in the room (use `look` on both); the
 game does not log the chat it receives, so `wait` cannot see it (take a picture); `preset` in `oot-pair` with no
 `player` failed (set one player at a time).

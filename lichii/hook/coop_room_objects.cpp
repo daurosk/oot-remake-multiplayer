@@ -63,7 +63,7 @@ constexpr Placement kPlacements[] = {
     {"ForestTemple", "Obj_ForestTemple_Elevator_A_01", {-77.2f, 120.0f, -1.0f}, "IsInPlayer+IsTargetFloor+RideOnPlayer"},
     {"ForestTemple", "Obj_ForestTemple_Elevator_A_01", {-77.2f, 125.5f, -1.0f}, "IsInPlayer+IsTargetFloor+RideOnPlayer"},
     {"ForestTemple", "Obj_ForestTemple_Elevator_A_01", {0.0f, 94.5f, -3.5f}, "RideOnPlayer"},
-    {"ForestTemple", "Obj_ForestTemple_Elevator_A_01", {0.0f, 100.0f, -3.5f}, "IsInPlayer+IsTargetFloor+RideOnPlayer"},
+    {"ForestTemple", "Obj_ForestTemple_Elevator_A_01", {0.0f, 100.0f, -3.5f}, "IsInPlayer+IsTargetFloor+PlayerSensor+RideOnPlayer"},
     {"GerudoFortress", "Land_GerudoValley_lift_A_01", {43.6f, 122.1f, -70.9f}, ""},
     {"GerudoTrainingGround", "GroundControlActor_ResidentMoveTo", {-2.0f, 103.8f, -105.0f}, ""},
     {"GerudoTrainingGround", "GroundControlActor_Rotate", {-2.2f, 107.9f, -82.1f}, "RotateAxisX"},
@@ -78,6 +78,10 @@ constexpr Placement kPlacements[] = {
     {"IceCavern", "Obj_MoveSpike_A_02", {15.2f, 103.2f, -58.8f}, ""},
     {"InsideGanonCastle", "GroundControlActor_ResidentMoveTo", {47.0f, 99.6f, 37.9f}, ""},
     {"InsideGanonCastle", "GroundControlActor_Rotate", {-39.4f, 103.0f, -61.7f}, ""},
+    {"InsideGanonCastle", "Obj_Fan_A_01", {25.9f, 104.2f, 34.8f}, ""},
+    {"InsideGanonCastle", "Obj_Fan_A_01", {34.6f, 104.2f, 29.9f}, ""},
+    {"InsideGanonCastle", "Obj_Fan_A_01", {40.2f, 104.2f, 59.6f}, ""},
+    {"InsideGanonCastle", "Obj_Fan_A_01", {49.0f, 104.2f, 54.6f}, ""},
     {"InsideGanonCastle", "Obj_InsideGanonCastle_ExtendingPlatform_A_01", {42.0f, 100.9f, 40.8f}, ""},
     {"InsideGanonCastle", "Obj_MoveSpike_A_01", {-29.6f, 103.9f, 20.3f}, ""},
     {"InsideGanonCastle", "Obj_MoveSpike_A_01", {-23.9f, 103.9f, 10.4f}, ""},
@@ -88,7 +92,7 @@ constexpr Placement kPlacements[] = {
     {"InsideJabuJabuBelly", "GroundControlActor_ResidentMoveTo", {45.7f, 83.9f, -56.6f}, ""},
     {"InsideJabuJabuBelly", "GroundControlActor_ResidentMoveTo", {46.1f, 83.9f, -51.7f}, ""},
     {"InsideJabuJabuBelly", "Obj_InsideJabu_Jabu_ElevatorLift_A_01", {-32.4f, 83.0f, -93.3f}, "IsTargetFloor+RideOnPlayer"},
-    {"InsideJabuJabuBelly", "Obj_InsideJabu_Jabu_ElevatorLift_A_02", {-32.4f, 81.8f, -93.3f}, "IsInPlayer+IsTargetFloor+RideOnPlayer"},
+    {"InsideJabuJabuBelly", "Obj_InsideJabu_Jabu_ElevatorLift_A_02", {-32.4f, 81.8f, -93.3f}, "IsInPlayer+IsTargetFloor+PlayerSensor+RideOnPlayer"},
     {"InsideJabuJabuBelly", "Obj_InsideJabu_Jabu_MoveFloor_A_01", {0.3f, 91.0f, -42.6f}, "IsInPlayer+IsTargetFloor+RideOnPlayer"},
     {"InsideTheDekuTree", "GroundControlActor_ResidentMoveTo", {-27.5f, 87.5f, 28.1f}, ""},
     {"InsideTheDekuTree", "GroundControlActor_ResidentMoveTo", {-0.6f, 52.0f, 58.2f}, ""},
@@ -106,6 +110,12 @@ constexpr Placement kPlacements[] = {
     {"KakarikoVillage", "GroundControlActor_ResidentMoveTo", {-30.6f, 119.5f, -13.6f}, ""},
     {"KakarikoVillage", "GroundControlActor_ResidentMoveTo", {-23.6f, 101.2f, 46.4f}, ""},
     {"Market", "GroundControlActor_SimpleMoveTo", {-43.1f, 102.2f, 1.4f}, "MoveToPosX"},
+    {"ShadowTemple", "Obj_Fan_A_01", {69.7f, 57.2f, 4.4f}, ""},
+    {"ShadowTemple", "Obj_Fan_A_01", {71.8f, 57.3f, 18.4f}, ""},
+    {"ShadowTemple", "Obj_Fan_A_01", {89.8f, 57.3f, 6.4f}, ""},
+    {"ShadowTemple", "Obj_Fan_A_01", {99.6f, 53.3f, 13.5f}, ""},
+    {"ShadowTemple", "Obj_Fan_A_01", {104.7f, 53.3f, -0.7f}, ""},
+    {"ShadowTemple", "Obj_Fan_A_01", {109.6f, 53.3f, 13.5f}, ""},
     {"ShadowTemple", "Obj_MoveSpike_A_01", {20.6f, 56.4f, 87.4f}, ""},
     {"ShadowTemple", "Obj_MoveSpike_A_01", {33.4f, 52.5f, 33.1f}, ""},
     {"ShadowTemple", "Obj_MoveSpike_A_01", {61.0f, 56.0f, 18.4f}, ""},
@@ -114,6 +124,11 @@ constexpr Placement kPlacements[] = {
     {"ShadowTemple", "Obj_MoveSpike_A_01", {112.1f, 52.0f, -21.9f}, ""},
     {"ShadowTemple", "Obj_MoveSpike_A_02", {49.8f, 56.4f, 80.0f}, ""},
     {"ShadowTemple", "Obj_MoveSpike_A_02", {53.4f, 56.4f, 80.0f}, ""},
+    {"ShadowTemple", "Obj_ShadowTemple_Guillotine_A_01", {94.4f, 61.4f, 84.7f}, ""},
+    {"ShadowTemple", "Obj_ShadowTemple_Guillotine_A_01", {94.4f, 65.4f, 63.2f}, ""},
+    {"ShadowTemple", "Obj_ShadowTemple_Guillotine_A_01", {94.4f, 65.4f, 72.7f}, ""},
+    {"ShadowTemple", "Obj_ShadowTemple_Guillotine_A_01", {106.4f, 75.4f, 17.9f}, ""},
+    {"ShadowTemple", "Obj_ShadowTemple_Guillotine_A_01", {106.4f, 75.4f, 34.1f}, ""},
     {"ShadowTemple", "Obj_ShadowTemple_MoveFloor_A_01", {56.9f, 51.0f, 57.9f}, ""},
     {"ShadowTemple", "Obj_ShadowTemple_MoveFloor_A_02", {71.2f, 58.2f, 81.2f}, ""},
     {"ShadowTemple", "Obj_ShadowTemple_MoveFloor_A_02", {71.2f, 59.1f, 92.3f}, ""},
@@ -124,6 +139,8 @@ constexpr Placement kPlacements[] = {
     {"ShadowTemple", "Obj_ShadowTemple_RotateBlade_A_01", {83.9f, 87.2f, -29.7f}, ""},
     {"ShadowTemple", "Obj_ShadowTemple_RotateBlade_GlassTruth_A_01", {145.4f, 61.4f, 96.7f}, ""},
     {"ShadowTemple", "Obj_ShadowTemple_RotateFloor_A_01", {-215.4f, 41.3f, -43.6f}, "IsOn"},
+    {"ShadowTemple", "Obj_ShadowTemple_SpikeBoard_A_01", {-186.7f, 41.3f, -66.8f}, "PlayerSensor+SyncIn+isActive+isStop"},
+    {"ShadowTemple", "Obj_ShadowTemple_SpikeBoard_A_01", {-176.7f, 41.3f, -66.8f}, "PlayerSensor+SyncIn+isActive+isStop"},
     {"SpiritTemple", "GroundControlActor_ResidentMoveTo", {-0.0f, 157.0f, -54.7f}, ""},
     {"SpiritTemple", "Land_SpiritTemple_ElevatorMirror_A_01", {0.0f, 157.0f, -56.7f}, ""},
     {"SpiritTemple", "Land_SpiritTemple_ElevatorPit_A_01", {0.0f, 153.1f, -54.7f}, ""},
@@ -394,7 +411,8 @@ bool Driven(std::string_view scene, std::string_view name, const std::array<floa
 
 bool PlayerDriven(std::string_view why) {
     for (const std::string_view input : {std::string_view("RideOnPlayer"), std::string_view("RideOnCharacter"),
-                                         std::string_view("IsInPlayer"), std::string_view("IsTargetFloor")}) {
+                                         std::string_view("IsInPlayer"), std::string_view("IsTargetFloor"),
+                                         std::string_view("PlayerSensor")}) {
         if (why.find(input) != std::string_view::npos) {
             return true;
         }

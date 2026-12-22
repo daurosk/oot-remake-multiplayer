@@ -32,6 +32,29 @@ class RoomObjectsTest(unittest.TestCase):
         self.assertTrue(ro.is_driver("Obj_WaterTemple_FloatFloor_HookShot_A_02"))
         self.assertFalse(ro.is_driver("Obj_WaterTemple_FloatFloor_A_01"))
 
+    def test_paused_hazards_placed_but_no_clock_driver(self):
+        # design-sync-holes-sweep-0152 phase 4: placed for CoopCounters, left out of CoopPlatforms::IsDriver.
+        for name in ("Obj_ShadowTemple_Guillotine_A_01", "Obj_ShadowTemple_SpikeBoard_A_01", "Obj_Fan_A_01"):
+            self.assertTrue(ro.is_placed(name), name)
+            self.assertFalse(ro.is_driver(name), name)
+        self.assertTrue(ro.is_placed("Obj_DodongoCave_MoveFloor_A_01"))
+        self.assertFalse(ro.is_placed("Land_ShadowTemple_GuillotineStand_A_01"))
+        self.assertFalse(ro.is_placed("Npc_Fan_A_01"))
+
+    def test_player_sensed_input(self):
+        area = node()
+        area["type"], area["imm"] = "ActorLogicAreaActor", {"Layer": "Player"}
+        observer = node()
+        observer["type"] = OBSERVER = ro.OBSERVER
+        observer["in"] = dict(observer["in"], udt=[("SensorHitInfoMulti", 0, 0)])
+        wall = node(isActive=1, isStop=-1)
+        self.assertTrue(ro.player_sensed([area, observer, wall], wall))
+        other = node()
+        other["type"], other["imm"] = "ActorLogicAreaActor", {"Layer": "Enemy"}
+        self.assertFalse(ro.player_sensed([other, observer, wall], wall))
+        self.assertFalse(ro.player_sensed([area, observer, node(Logic_Delete=1)], node(Logic_Delete=1)))
+        self.assertEqual(OBSERVER, "HoldActorObserverBySensorHitInfo")
+
     def test_wired_inputs_leave_out_constants_and_resets(self):
         n = node(IsOn=4, Logic_Create=2, RespawnTrigger=3, ForceWarp=5, IisForceWarp=6, Move=-1)
         self.assertEqual(ro.wired_inputs(n), {"IsOn"})

@@ -285,6 +285,7 @@ class HookRulesTest(unittest.TestCase):
         c = sc.Carriers()
         self.assertIn("OnState", c.switch_plugs.get("Obj_StepSwitch_A_01", set()))
         self.assertTrue(c.eye_plugs and c.riders and c.groups and c.event_plugs)
+        self.assertEqual(c.paused, {"Obj_Fan_A_01", "Obj_ShadowTemple_Guillotine_A_01"})  # not the driven spike walls
         self.assertIn("DodongoCavern_CandleStick", c.flags)
         self.assertIn("InsideTheDekuTree_BossArea_ShutIn", c.not_shared)
         self.assertTrue({"InsideTheDekuTree_Gimmick_FallingLadder", "ForestTemple_Room11_RoomSpin"} <= c.events)

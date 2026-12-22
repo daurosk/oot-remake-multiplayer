@@ -37,6 +37,10 @@
 // the event is its own completion, never a replay; a game whose player lit nothing holds nothing and gets the result
 // as before. Log: "sync: torch from P<n>: <name> Burning at <place> (held|not held)".
 //
+// sync-holes p6: a held torch also burns (coop_torch_flame.h; TakeFlames gives it the held fire lines). A fire that
+// began under a hold is never our player's: until the plug has read 0 once it is neither sent nor counted as a torch of
+// ours (State::lit_for_other), else two games would light each other's torch for ever.
+//
 // sync-holes p2 (phase 2): and the Spirit Temple's big mirror (LightHit), which raises no asker: held like a timed
 // switch, so the beam it throws (Obj_SpiritTemple_RayShaft_A_06) is there in every game while one game's light falls on
 // it. Log: "sync: light from P<n>: ...".
@@ -62,6 +66,7 @@
 #include "coop/protocol/messages/world.hpp"
 #include "coop_puppet.h"
 #include "coop_room_objects.h"
+#include "coop_torch_flame.h"
 
 namespace CoopSwitchShare {
 
@@ -129,6 +134,8 @@ public:
     // Any thread: the re-pulses Tick queued since the last call (only while SetsPlugs(true): the share sets plugs).
     std::vector<Repulse> TakeRepulses();
     void SetsPlugs(bool on);
+    // Present thread, after Tick: the fire lines it holds, whatever their plug reads (sync-holes p6).
+    std::vector<CoopTorchFlame::Torch> TakeFlames();
 
     void Clear();
 
@@ -155,6 +162,7 @@ private:
         bool asker_seen = false;         // issue 194: our asker was in the room at a walk since that sight
         bool told_gone = false;          // issue 194: "our asker is gone" logged
         bool remote_was_on = false;      // issue 194: another player's press was on at the last walk (a new one rises)
+        bool lit_for_other = false;      // sync-holes p6: this fire began under a hold (header)
         bool own = false;                // sync-holes p1: an own-guarded torch our own player lit (Tick: own_events)
         std::uint64_t seen_tick = 0;     // the last Tick that saw this line
         std::uint64_t held_since_ms = 0;  // for the log: how long we held it, how long our press lasted
@@ -167,6 +175,7 @@ private:
     std::uint64_t tick_ = 0;
     std::map<const CoopRoomObjects::SwitchPlug*, State> states_;
     std::vector<Repulse> repulses_;
+    std::vector<CoopTorchFlame::Torch> flames_;
     bool sets_plugs_ = true;
 };
 

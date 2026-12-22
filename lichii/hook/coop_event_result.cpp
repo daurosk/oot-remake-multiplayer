@@ -964,6 +964,37 @@ std::optional<std::string> ClearFoeLine(const ClearFoeSeen& now, std::optional<C
     return std::nullopt;
 }
 
+std::set<std::string> ClearsAllDead(const std::vector<ClearFoeSeen>& foes, const std::set<std::uint64_t>& died_here) {
+    std::map<std::string_view, bool> of;  // event -> every enemy of it died here
+    for (const auto& f : foes) {
+        const bool died = f.state == ClearFoe::dead || (f.state == ClearFoe::absent && died_here.contains(f.hash));
+        const auto [it, fresh] = of.try_emplace(f.event, died);
+        if (!fresh) it->second = it->second && died;
+    }
+    std::set<std::string> out;
+    for (const auto& [event, all] : of) {
+        if (all) out.emplace(event);
+    }
+    return out;
+}
+
+namespace {
+std::mutex g_all_dead_mutex;
+std::string g_all_dead_scene;
+std::set<std::string> g_all_dead;
+}  // namespace
+
+void SetAllDead(const std::string& scene, std::set<std::string> events) {
+    std::lock_guard lock(g_all_dead_mutex);
+    g_all_dead_scene = scene;
+    g_all_dead = std::move(events);
+}
+
+std::set<std::string> AllDead(const std::string& scene) {
+    std::lock_guard lock(g_all_dead_mutex);
+    return scene == g_all_dead_scene ? g_all_dead : std::set<std::string>{};
+}
+
 std::set<std::uint64_t> KillsToRedo(std::string_view scene, const std::set<std::uint64_t>& dead,
                                     const std::set<std::uint64_t>& kept,
                                     const std::function<bool(const std::string&)>& played) {
@@ -1032,6 +1063,23 @@ std::set<std::uint64_t> FollowKeepers(std::string_view scene, const std::functio
         }
     }
     for (const auto& [group, hash] : largest) out.insert(hash);
+    return out;
+}
+
+std::map<std::uint64_t, std::array<float, 3>> FollowSpots(std::string_view scene) {
+    std::map<std::uint64_t, std::array<float, 3>> out;
+    for (const auto& t : kTriggers) {
+        if (t.kind != Trigger::follow || t.scene != scene) continue;
+        for (const auto& s : CoopEyeSwitch::Switches()) {
+            if (s.event != t.event || s.scene != scene) continue;
+            if (s.actor.find("StepSwitch") == std::string_view::npos &&
+                s.actor.find("Stepswitch") == std::string_view::npos) {
+                continue;
+            }
+            out.emplace(t.id, s.at);
+            break;
+        }
+    }
     return out;
 }
 
@@ -1144,6 +1192,10 @@ void Setter::Leave() {
     swaps_.clear();
     held_since_.clear();
     given_up_.clear();
+    clear_held_first_.clear();
+    clear_postponed_said_.clear();
+    clear_replayed_.clear();  // a replay dropped below is asked anew (else its flags would wait for good)
+    all_dead_since_.clear();
     // The front may be mid-set on the calc thread: it ends there (Frame), counted nowhere; the rest go now.
     if (wanted_.size() > 1) wanted_.erase(wanted_.begin() + 1, wanted_.end());
     if (!wanted_.empty()) {
@@ -1163,6 +1215,8 @@ void Setter::Visit(const std::string& scene, const std::function<bool(const std:
         given_up_.clear();
         clear_held_first_.clear();
         clear_postponed_said_.clear();
+        clear_replayed_.clear();
+        all_dead_since_.clear();
     }
     // The front may be mid-set on the calc thread: it ends there (Frame sees the scene or the played flag) so its
     // execute's after-call stays paired; only the ones behind it are dropped here.
@@ -1185,7 +1239,15 @@ std::set<std::string> Setter::Applied() {
     return applied_;
 }
 
-std::set<std::string> Setter::GivenUp(const std::vector<std::string>& held, std::uint64_t now_ms, bool in_event) {
+std::vector<std::string> Setter::Wanted() {
+    std::lock_guard lock(mutex_);
+    std::vector<std::string> out;
+    for (const auto& t : wanted_) out.push_back(t.event);
+    return out;
+}
+
+std::set<std::string> Setter::GivenUp(const std::vector<std::string>& held, std::uint64_t now_ms, bool in_event,
+                                      const std::set<std::string>& all_dead, std::optional<std::array<float, 3>> link) {
     std::lock_guard lock(mutex_);
     const auto give_up = [&](const std::string& event, const char* why) {
         if (given_up_.insert(event).second) {
@@ -1193,8 +1255,33 @@ std::set<std::string> Setter::GivenUp(const std::vector<std::string>& held, std:
                              ": its flags land now, as a class-live event's (row 336 fallback)");
         }
     };
+    // fix-lockroom-clear-0152 (3.5): another player cleared a lock room and ours did not play its own clear. Each
+    // reason is its own line, so the next log says which guess was right.
+    const auto replay = [&](const std::string& event, const std::string& why) {
+        if (!clear_replayed_.insert(event).second) return;
+        if (AskerLines(event, scene_).empty()) {
+            give_up(event, "no asker output of ours to set");
+            return;
+        }
+        notes_.push_back("result: " + event + ": " + why +
+                         ": setting our asker's result here (the room clear replays for everyone: door, chest)");
+        Try t;
+        t.event = event;
+        t.scene = scene_;
+        t.link = link;
+        wanted_.push_back(std::move(t));
+    };
+    for (auto it = all_dead_since_.begin(); it != all_dead_since_.end();) {
+        it = all_dead.contains(it->first) ? std::next(it) : all_dead_since_.erase(it);  // one came alive again
+    }
+    for (const auto& event : all_dead) {
+        const auto [since, fresh] = all_dead_since_.try_emplace(event, now_ms);
+        // While our Link is in an event our room's own clear waits behind it (or is that event): its time starts after.
+        if (!fresh && in_event) since->second = now_ms;
+    }
     for (const auto& event : ended_) {
-        if (IsLockOnly(event)) give_up(event, "not set here");
+        // fix-lockroom-clear-0152: a replayed clear whose set ended without landing: its flags land, as before.
+        if (IsLockOnly(event) || (IsEnemyClear(event) && clear_replayed_.contains(event))) give_up(event, "not set here");
     }
     for (const auto& event : held) {
         if (!(IsLockOnly(event) || IsEnemyClear(event)) || applied_.contains(event)) continue;  // B1: own clears too
@@ -1210,8 +1297,20 @@ std::set<std::string> Setter::GivenUp(const std::vector<std::string>& held, std:
                                      " s after another player's played flag came: our Link is in an event, so its "
                                      "fallback waits (its clock starts again after the event)");
                 }
+            } else if (clear_replayed_.contains(event)) {
+                // being set: given up above only if that set ends without landing (ended_)
+            } else if (const auto dead = all_dead_since_.find(event);
+                       dead != all_dead_since_.end() && now_ms >= dead->second &&
+                       now_ms - dead->second >= kClearReplayMs) {
+                replay(event, "every enemy of the room is dead in our walk, and our room did not play its own clear "
+                              "within " + std::to_string(kClearReplayMs / 1000) +
+                              " s (guess: our game did not count a death it was shown)");
             } else if (!fresh && now_ms >= it->second && now_ms - it->second >= kClearFallbackMs) {
-                give_up(event, "our room did not play its own clear within 30 s of another player's played flag");
+                replay(event, std::string("our room did not play its own clear within 30 s of another player's "
+                                          "played flag (guess: ") +
+                                  (all_dead.contains(event) ? "our game did not count a death it was shown)"
+                                                            : "an enemy of it never died in our walk, or our Link "
+                                                              "is not in its room)"));
             }
             continue;
         }

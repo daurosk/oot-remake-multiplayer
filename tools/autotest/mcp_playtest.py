@@ -42,18 +42,18 @@ SCRIPT_HELP = (
     "holding buttons), `stick LX LY FRAMES`, `wait FRAMES`. Buttons: `press A 8`, `hold ZL+B 30` (A B X Y L R ZL ZR "
     "PLUS MINUS UP DOWN LEFT RIGHT). Co-op test commands (need LICHII_COOP_CHEATS=1): `warp SCENE` (e.g. "
     "ForestTemple, SacredForestMeadow_Adult), `place X Y Z`, `give ITEM`, `setflag NAME VALUE`, "
-    "`settime TIME` (20:00, or night, dawn, day, dusk), `kill ACTOR`, `hit ACTOR N`, `hurt N`, `chat TEXT`, `mark NAME`. No `face` line: a written yaw is not play "
+    "`settime TIME` (20:00, or night, dawn, day, dusk), `kill ACTOR`, `hit ACTOR N`, `hurt N`, `chat TEXT`, `mark NAME`. No `face` or `guard` line: a written yaw is not play "
     "(turn Link with the `face` tool, which uses the stick, or set him up with `place` and a facing).")
 
-FACE_REFUSED = ("`face` is refused in act: no player can set Link's yaw. Turn him with the `face` tool (the stick) "
+FACE_REFUSED = ("`face` (and `guard`, which turns him the same way) is refused in act: no player can set Link's yaw. Turn him with the `face` tool (the stick) "
                 "or put him there with `place` and a facing (set-up).")
 
 
 def refuse_face(script):
-    """Raises ValueError when a line of the act script is the test `face X Z` line (a written yaw)."""
+    """Raises ValueError when a line of the act script is the test `face X Z` or `guard NAME` line (a written yaw)."""
     for line in str(script).replace(";", "\n").split("\n"):
         w = line.split("#", 1)[0].split()
-        if w and w[0].lower() == "face":
+        if w and w[0].lower() in ("face", "guard"):
             raise ValueError(FACE_REFUSED)
 
 TOOLS = [

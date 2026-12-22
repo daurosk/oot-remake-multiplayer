@@ -23,6 +23,11 @@ constexpr int LongshotTabs(const Now& now, int tabs) {
     return !now.minus_tabs || !now.minus_now || now.tab_shown ? tabs : 0;
 }
 
+// How many of co-op's tabs the Squadala window (Longshot v4) shows. It is co-op's own window with its own key, so the
+// rule above does not apply: in free play it opened with no tab and no row. `longshot`: hos_coop_menu_tabs, which also
+// answers for the original game (its one tab) while co-op is off.
+constexpr int WindowTabs(bool coop_on, int longshot, int tabs) { return coop_on ? tabs : longshot; }
+
 enum class F1 {
     kLongshot,          // F1 left to Longshot: it opens or closes its own menu (a pack without our - tabs, as before;
                         // or one of co-op's tabs shows: F1 closes the menu, as Longshot's F1 does)

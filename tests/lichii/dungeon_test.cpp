@@ -285,7 +285,8 @@ TEST_CASE("dungeon: Merge adds to the list, makes one when there is none, or doe
     const std::size_t all =
         CoopDungeon::Flags().size() + CoopDungeon::LiveFlags().size() + CoopDungeon::AutogenFlags().size() +
         CoopDungeon::LockDoorFlags().size() + CoopDungeon::SongOfTimeFlags().size() +
-        CoopDungeon::CapstanDirs().size() + CoopDungeon::Keys().size() + CoopDungeon::WorldKeys().size();
+        CoopDungeon::CapstanDirs().size() + CoopDungeon::OpenHoles().size() + CoopDungeon::LiveKeys().size() +
+        CoopDungeon::Keys().size() + CoopDungeon::WorldKeys().size();
     const std::size_t n = CoopDungeon::Merge(none, true);
     REQUIRE(none.has_value());
     CHECK(n == all);
@@ -1468,4 +1469,105 @@ TEST_CASE("dungeon: a Spirit Temple mirror's saved direction is shared, the last
     wa.receive(proto::Message{proto::FlagState{2, set->flags}});
     wa.frame(a);
     CHECK(a.values[dir].value == 0);
+}
+
+namespace {
+// What a player's game sent this frame, given to the other game as the host's answer. -> entries sent.
+std::size_t Relay(host::FlagWatcher& from, Game& game, host::FlagWatcher& to, Game& other) {
+    std::size_t sent = 0;
+    for (const auto& out : from.frame(game)) {
+        coop::protocol::Message m;
+        REQUIRE(coop::protocol::decode(out.bytes, m) == coop::protocol::Error::none);
+        const auto* set = std::get_if<coop::protocol::FlagSet>(&m);
+        REQUIRE(set);
+        sent += set->flags.size();
+        to.receive(coop::protocol::Message{coop::protocol::FlagState{1, set->flags}});
+    }
+    to.frame(other);
+    return sent;
+}
+} // namespace
+
+TEST_CASE("dungeon: a hole of Jabu-Jabu's floor that opened stays open for all, each way (census p11)") {
+    namespace proto = coop::protocol;
+    std::optional<host::SharedFlags> list;
+    CoopDungeon::Merge(list, true);
+    REQUIRE(list);
+    std::set<std::uint32_t> seen;
+    for (const auto& f : CoopDungeon::OpenHoles()) {
+        const std::string name = "IsOpenHole." + std::to_string(f.hole);
+        CHECK_MESSAGE(host::flag_hash(name) == f.hash, name);
+        CHECK(seen.insert(f.hash).second);
+        CHECK(list->contains(host::FlagKey(f.hash, std::uint16_t{0})));
+        CHECK_FALSE(CoopDungeon::HeldIn(f.hash).has_value());  // the hole reads it when it is made
+    }
+    CHECK(seen.size() == 4);
+
+    Game a;
+    Game b;
+    host::FlagWatcher wa(*list, host::FlagRole::player);
+    host::FlagWatcher wb(*list, host::FlagRole::player);
+    const auto first = host::FlagKey(CoopDungeon::OpenHoles()[0].hash, std::uint16_t{0});
+    const auto second = host::FlagKey(CoopDungeon::OpenHoles()[1].hash, std::uint16_t{0});
+    for (Game* g : {&a, &b}) {
+        for (const auto& k : {first, second}) g->values[k] = {k, proto::FlagKind::boolean, 0};
+    }
+    wa.frame(a);
+    wb.frame(b);
+    a.values[first].value = 1;
+    CHECK(Relay(wa, a, wb, b) == 1);
+    CHECK(b.values[first].value == 1);
+    b.values[second].value = 1;
+    CHECK(Relay(wb, b, wa, a) == 1);
+    CHECK(a.values[second].value == 1);
+}
+
+TEST_CASE("dungeon: a cow bone's rupee is had once a visit for all, and the bone stays (census p11)") {
+    namespace proto = coop::protocol;
+    std::optional<host::SharedFlags> list;
+    CoopDungeon::Merge(list, true);
+    REQUIRE(list);
+    std::set<std::uint64_t> pickups;
+    for (const auto& k : CoopDungeon::Keys()) pickups.insert(k.key);
+    for (const auto& k : CoopDungeon::WorldKeys()) pickups.insert(k.key);
+    std::set<std::uint64_t> seen;
+    for (const auto& k : CoopDungeon::LiveKeys()) {
+        CHECK(std::string_view(k.actor).starts_with("Obj_Gerudo_CowBoneDecoration_"));
+        CHECK(std::string_view(k.dungeon) != "DreamWorld");
+        CHECK(seen.insert(k.key).second);
+        CHECK_FALSE(pickups.contains(k.key));  // never a one-time key: the game resets it
+        CHECK(list->contains(host::FlagKey::key64_flag(k.key)));
+    }
+    CHECK(seen.size() == 13);
+
+    const auto bone = host::FlagKey::key64_flag(CoopDungeon::LiveKeys()[0].key);
+    Game a;
+    Game b;
+    for (Game* g : {&a, &b}) g->values[bone] = {bone, proto::FlagKind::boolean, 0};
+    host::FlagWatcher wa(*list, host::FlagRole::player);
+    host::FlagWatcher wb(*list, host::FlagRole::player);
+    CHECK(wa.share_one_way(bone));
+    CHECK(wb.share_one_way(bone));
+    CHECK_FALSE(wb.share_one_way(bone));
+    wa.frame(a);
+    wb.frame(b);
+
+    // A hits it: B's bone has given its rupee too, and nothing in B's room is taken away for it.
+    a.values[bone].value = 1;
+    CHECK(Relay(wa, a, wb, b) == 1);
+    CHECK(b.values[bone].value == 1);
+    CHECK(wb.take_written_for_others().empty());
+
+    // A leaves and its game resets the key: B's stays, and nothing puts A's back.
+    a.values[bone].value = 0;
+    CHECK(Relay(wa, a, wb, b) == 0);
+    CHECK(a.values[bone].value == 0);
+    CHECK(b.values[bone].value == 1);
+
+    // The next visit gives it again: B, reset too, hits first this time.
+    b.values[bone].value = 0;
+    CHECK(Relay(wb, b, wa, a) == 0);
+    b.values[bone].value = 1;
+    CHECK(Relay(wb, b, wa, a) == 1);
+    CHECK(a.values[bone].value == 1);
 }

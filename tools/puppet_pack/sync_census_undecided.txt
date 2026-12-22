@@ -16,12 +16,10 @@ family GanonCastle_BrokenRubble
 family GanonCastle_FireWall
 family GanonCastle_FireWallCircle
 family GanonCastle_MasterSword
-family Gerudo_CowBoneDecoration
 family Goron_Carpet
 family Graveyard_DiggingHoleSoil
 family Graveyard_Monument
 family HorseJumpEvent_GerudoValley
-family InsideJabu_Jabu_Hole
 family InsideJabu_Jabu_Stone_Water
 family Kakariko_Area
 family LakeHrl_Aquarium

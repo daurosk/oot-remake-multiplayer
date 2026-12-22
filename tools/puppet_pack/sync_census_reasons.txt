@@ -386,7 +386,6 @@ flag Get_StoneOfWater_MeetImpa A moment of a story scene in this game; the quest
 flag Get_StoneOfWater_TalkWithImpa_AiScheduleControl A moment of a story scene in this game; the quest step and the scene's lasting result are shared.
 flag HavePlayedEvent.Get_StoneOfWater_MeetRuto A moment of a story scene in this game; the quest step and the scene's lasting result are shared.
 flag HavePlayedEvent.Get_StoneOfWater_RutoGetStone A moment of a story scene in this game; the quest step and the scene's lasting result are shared.
-flag HavePlayedEvent.HyruleCastle_Goto_HyruleCastle_MeetZelda A moment of a story scene in this game; the quest step and the scene's lasting result are shared.
 flag HavePlayedEvent.Npc_GuidePoe_Adult_Appearance A moment of a story scene in this game; the quest step and the scene's lasting result are shared.
 flag HaveReadHrlField_Note12_3 A moment of a story scene in this game; the quest step and the scene's lasting result are shared.
 flag LiftUp_Ruto A moment of a story scene in this game; the quest step and the scene's lasting result are shared.

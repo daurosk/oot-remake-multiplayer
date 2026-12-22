@@ -670,6 +670,8 @@ class Carriers:
         dungeon_h = _read(repo, os.path.join(HOOK, "coop_dungeon.h"))
         self.song_signs = "Obj_SongOfTimeSign_A_01" in dungeon_h and "kSongOfTimeFlags" in _read(
             repo, os.path.join(HOOK, "coop_dungeon.cpp"))
+        self.holes = "Obj_InsideJabu_Jabu_Hole_A_01" in dungeon_h and "kOpenHoles" in _read(
+            repo, os.path.join(HOOK, "coop_dungeon.cpp"))
         self.flags = set()
         for root in (HOOK, os.path.join("coop", "host")):
             for dp, _, files in os.walk(os.path.join(repo, root)):
@@ -724,6 +726,8 @@ class Carriers:
             out.append(("song of time signs", ALL))  # coop_dungeon.cpp kSongOfTimeFlags
         if self.boss_tiles and "Obj_InsideGanonCastle_BrokenFloor_A_01" in names:
             out.append(("boss orders", ALL))  # coop_boss_orders.h kTileReceive: Ganondorf's marks and falls of a tile
+        if self.holes and any(n == "Obj_InsideJabu_Jabu_Hole_A_01" for n in names):
+            out.append(("open holes", ALL))  # coop_dungeon.cpp kOpenHoles
         for label, lits in self.tables:
             if any(_named(names, l) for l in lits):
                 out.append((label, ALL))
@@ -1014,6 +1018,7 @@ def markdown(doc, carriers, reasons, undecided):
            "Item_ of the same name, pause counter = kPlacements' free hazards (coop_counters.cpp AlignPause),",
            "bean spots = coop_bean_spots.h, song of time signs = kSongOfTimeFlags,",
            "boss orders = coop_boss_orders.h kTileReceive (Ganondorf's floor tiles),",
+           "open holes = coop_dungeon.cpp kOpenHoles.",
            "bomb fruit = CoopSpawn's thrown bomb (coop_spawn.cpp IsBombFlower).",
            "**derived** = each game computes it from state that is shared: made and removed by its room's logic only (no",
            "plug of it read, no input but create, delete, reset, no life and no AI of its own), or every input that",

@@ -101,6 +101,14 @@ namespace {
 //   Lake Hylia (Logic/HyruleField_LakeHylia_Common_Prefab_6a9d): the gate to the
 //   Water Temple opens from its played flag and the crystal stays lit by it.
 //   Its other half, WaterTemple_EmitGatePillar, was shared already.
+//   The event of the meeting with Zelda itself (design-census-families-rest
+//   phase 11), HavePlayedEvent.HyruleCastle_Goto_HyruleCastle_MeetZelda: its
+//   scenes Dm_HrlCastle_0030 to _0060 are shared and the quest catches up, so a
+//   player who was not there never plays the event, and every bed asks for its
+//   flag AND Market_Adult_GetLightPrelude before it gives the dream world
+//   (Logic/Common_LinkBedSet_dd50, Land_Kokiri_House_A_Prefab_9406, flow
+//   LinkSleepInBed): it never came for that player. Nothing else in the romfs
+//   reads it, so it takes no scene and no gift from anyone.
 // talk: a talk Alex's play-test asked to be shared (2026-11-12): the Kokiri
 //   Shop keeper's first talk and her Deku Shield talk. Other talks stay each
 //   player's own.
@@ -345,6 +353,7 @@ constexpr std::array kFlags = std::to_array<Flag>({
     {0xe2e01efdu, Kind::scene, "HavePlayedEvent.Dm_LostWood_0000_GoronCity"},
     {0xe36744cfu, Kind::scene, "HavePlayedEvent.Dm_FairyFountain_Wisdom"},
     {0xe389ac83u, Kind::owl, "HaveTalked_Special.Npc_Kaepora_DeathMountainTrail_Talk_Event46"},
+    {0xe4938d0eu, Kind::scene, "HavePlayedEvent.HyruleCastle_Goto_HyruleCastle_MeetZelda"},  // the beds' dream world, above
     {0xe54e7505u, Kind::scene, "HavePlayedEvent.Dm_DeathMtTrail_0030"},
     {0xe563c15bu, Kind::scene, "HavePlayedEvent.Dm_LostWood_0040"},
     {0xe5dc5674u, Kind::world, "KokiriForest_Npc_Kokiri_007_Child_Blocker_00"},
@@ -556,6 +565,10 @@ std::span<const OneWay> OneWays() {
 
 std::span<const Mend, kMends> Mends() {
     return kMendList;
+}
+
+bool ZeldaMetMend(std::optional<bool> last_scene, std::optional<bool> met) {
+    return last_scene == true && met == false;
 }
 
 namespace {

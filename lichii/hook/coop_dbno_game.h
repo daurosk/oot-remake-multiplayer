@@ -123,6 +123,13 @@ void NoteBottledFairy(bool held);
 // camera is shifted by it (hos_coop_view), so it follows them as it follows
 // Link. Nothing otherwise. Any thread.
 std::optional<Vec3> SpectateOffset();
+// The same with both places (feet, metres, one frame's reading): the view hook places the view against the watched
+// player's own ground (coop_spectate_view.h). Any thread.
+struct SpectateFeet {
+    Vec3 ours{};
+    Vec3 watched{};
+};
+std::optional<SpectateFeet> SpectatePlaces();
 
 // --- Split-screen seats in a run (coop_dbno_seats_game.cpp; design-trial-seats-0145 S1) ---
 

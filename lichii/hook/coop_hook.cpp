@@ -5958,6 +5958,7 @@ void LocalFrameOff(Core::System& system, bool writes) {
             mend_since_us.NewLoad();  // the title or a load: nothing to read yet
         }
     }
+    CoopObjects::GsItemsSolo(system, solo_running);  // a randomizer's Gold Skulltula items (coop_gs_item.h)
     // map-icons-255-4: the play-test bridge's map change warps (an entrance, a boss stage, the other age) with no
     // session: CoopTeleport::MapChange only stores the ask, and only CoopTeleport::Frame carries it out (and keeps the
     // arrival's starter and the event window), which the session's frame calls. Called here while it has one under

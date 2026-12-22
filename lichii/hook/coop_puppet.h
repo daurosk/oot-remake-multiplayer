@@ -82,6 +82,9 @@ inline constexpr std::uint64_t kCreate = 0x372a70;          // requestCreateActo
 inline constexpr std::uint64_t kActorManagerPtr = 0x4e91888;
 inline constexpr std::uint64_t kMalloc = 0x14c6c90;
 inline constexpr std::uint64_t kRequestDelete = 0xa6490;    // (actor, 0)
+// An actor's death by reason (4 PickedUp, 10 LifeDepleted, ...): (L = [component table + 0x1c0], reason, 0, 0), as the
+// game's pickup update calls it at main+0x2e89710 (coop_gs_item.h).
+inline constexpr std::uint64_t kRequestDeath = 0x3a8bb0;
 // What the create puts in the handle slot is a request: its low 16 bits at
 // +0 are its state, +8 the actor. SeqExecuteCreateActor's check (0x32bcb30)
 // waits for state 3, then takes the actor with 0x36fbd0(request, 1, 0),

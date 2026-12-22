@@ -92,6 +92,7 @@ add_executable(coop_tests
   lichii/manifest_cache_test.cpp
   lichii/background_scan_test.cpp
   lichii/player_input_test.cpp
+  lichii/aim_stick_test.cpp
   lichii/native_guard_test.cpp
   lichii/cloth_test.cpp
   lichii/callers_test.cpp

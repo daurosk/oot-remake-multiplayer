@@ -57,7 +57,7 @@ struct PackSkin {
     bool own_skeleton = false;
     // design-model-folder-weapons-0152: its swords ("gear": {item: [<item>_Skin_<id>_W1, ...]}): a copy a wearer in view
     // (CopySlots), as a sword's blade values live with its model resource, which two wearers must not share.
-    std::vector<std::pair<std::string, std::vector<std::string>>> swords;
+    std::vector<std::pair<std::string, std::vector<std::string>>> swords{};
     bool operator==(const PackSkin&) const = default;
 };
 

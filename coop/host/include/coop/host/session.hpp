@@ -288,7 +288,12 @@ class Session {
   // FlagWatcher::share_pickup_named (a named Bool, the pickup rule).
   bool share_pickup_named(FlagKey key) { return watcher_ && watcher_->share_pickup_named(key); }
   // Emulator thread only: FlagWatcher::share_containers (row 218, heart containers add up).
-  bool share_containers(FlagKey key) { return watcher_ && watcher_->share_containers(key); }
+  bool share_containers(FlagKey key) {
+    if (!watcher_ || !watcher_->share_containers(key)) return false;
+    std::lock_guard lock(net_mutex_);
+    client_.set_max_count(key);
+    return true;
+  }
   // Emulator thread only: FlagWatcher::group_int (row 218: the group's maximum life as we know it).
   std::optional<std::int32_t> group_int(FlagKey key) const {
     return watcher_ ? watcher_->group_int(key) : std::nullopt;

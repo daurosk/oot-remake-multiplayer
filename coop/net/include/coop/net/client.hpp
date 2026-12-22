@@ -64,9 +64,9 @@
 //   once. One change of a count at a time; later ones wait and add up. A drop
 //   does not lose them: set_flags() takes them also while not connected.
 //   What is owed is added to every total handed to our game (FLAG_STATE, the
-//   snapshot, the ack), whose own count has it already; flags() has the
-//   host's totals as they came. The host's save load (FLAG_RESET) and another
-//   room end what is owed.
+//   snapshot, the ack), whose own count has it already (heart containers
+//   excepted, set_max_count()); flags() has the host's totals as they came.
+//   The host's save load (FLAG_RESET) and another room end what is owed.
 // - As host, a player's FLAG_DELTA goes to our game once as a `message` event;
 //   its watcher adds it and sends the FLAG_DELTA_ACK with the new total. One
 //   made before our own last save load of that count is answered here, not
@@ -108,6 +108,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -592,6 +593,9 @@ class Client {
   // changes" above); 0 for none. counts_owed(): how many counts have some.
   std::int32_t count_owed(const FlagKey& key) const;
   std::size_t counts_owed() const { return owed_.size(); }
+  // A max-rule int whose rises are sent as changes (heart containers): what is owed is not added to its totals. A game
+  // never lowers it for a total, so one that already had our change (its ack lost in a drop) would count it twice.
+  void set_max_count(const FlagKey& key) { max_counts_.insert(key); }
   static constexpr std::uint32_t kCountResendMs = 2000;
 
   // Asks to warp to `player`'s scene. The request id, or nothing when not
@@ -858,6 +862,7 @@ class Client {
     std::deque<Later> later{};  // made since; one for each save load of the host they were made after
   };
   std::map<FlagKey, OwedCount> owed_;
+  std::set<FlagKey> max_counts_{};  // set_max_count
   std::uint64_t count_stream_ = 0;  // ours (FlagDelta::stream), drawn at the first change
   std::uint32_t count_seq_ = 0;
   std::uint32_t count_room_ = 0;  // the room (FLAG_LOAD) what is owed belongs to

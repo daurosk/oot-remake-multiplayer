@@ -1238,6 +1238,8 @@ void Client::on_connected_message(proto::Message message, std::uint8_t channel) 
       return;
     }
   }
+  // The watcher takes the join snapshot from here, not from the flag_snapshot event: the same totals in both.
+  if (auto* part = std::get_if<proto::FlagSnapshot>(&message)) add_owed(part->flags);
   Event event;
   event.kind = EventKind::message;
   event.message = std::move(message);
@@ -1788,7 +1790,7 @@ std::int32_t Client::count_owed(const FlagKey& key) const {
 void Client::add_owed(std::vector<proto::FlagEntry>& flags) const {
   if (owed_.empty()) return;
   for (proto::FlagEntry& flag : flags) {
-    if (flag.kind != proto::FlagKind::int32) continue;
+    if (flag.kind != proto::FlagKind::int32 || max_counts_.contains(key_of(flag))) continue;
     flag.value = add_delta(flag.value, static_cast<std::uint32_t>(count_owed(key_of(flag))));
   }
 }
@@ -2070,9 +2072,9 @@ bool Client::apply_shared(const proto::Message& message, std::uint8_t channel,
     settle_pending(flags);
     if (state->player_number == player_number_) {
       // The server's value over our table's: a player's change our game had added is gone with ours, so it is taken
-      // again when it comes again.
+      // again when it comes again. One our game has not added yet still waits there: not taken twice.
       for (const proto::FlagEntry& flag : flags) {
-        std::erase_if(taken_, [&](const auto& t) { return t.first.second == key_of(flag); });
+        std::erase_if(taken_, [&](const auto& t) { return t.second.added && t.first.second == key_of(flag); });
       }
     }
     add_owed(flags);

@@ -606,29 +606,43 @@ TEST_CASE("session: a long hold of the network lock is kept with its caller's li
 
 namespace {
 constexpr FlagKey kKeys{0x5000u, 0};
+constexpr FlagKey kHearts{0xfbe01da1u, 0};  // PlayerStatus.MaxLife: a max rule whose rises add up (share_containers)
 
 class CountStore : public FakeStore {
  public:
-  CountStore() { keys(0); }
+  CountStore() {
+    keys(0);
+    hearts(12);
+  }
   bool is_count(FlagKey key) override { return key == kKeys; }
+  bool is_max(FlagKey key) override { return key == kHearts; }
+  bool write_exact(const proto::FlagEntry& e) override { return FakeStore::write(e); }
   bool write(const proto::FlagEntry& e) override {
+    if (key_of(e) == kHearts) {
+      const int value = static_cast<int>(e.value);
+      hearts(e.kind == proto::FlagKind::count_delta ? hearts() + value : std::max(hearts(), value));
+      return true;
+    }
     if (e.kind != proto::FlagKind::count_delta) return FakeStore::write(e);
     keys(std::max(0, keys() + static_cast<int>(e.value)));
     return true;
   }
   void keys(int n) { values[kKeys] = proto::FlagEntry{kKeys, proto::FlagKind::int32, static_cast<std::uint32_t>(n)}; }
   int keys() const { return static_cast<int>(values.at(kKeys).value); }
+  void hearts(int n) { values[kHearts] = proto::FlagEntry{kHearts, proto::FlagKind::int32, static_cast<std::uint32_t>(n)}; }
+  int hearts() const { return static_cast<int>(values.at(kHearts).value); }
 };
 
 struct CountPeer {
   static SessionSettings settings() {
     SessionSettings s;
-    s.shared = SharedFlags({kChest, kDoor, kKey, kKeys});
+    s.shared = SharedFlags({kChest, kDoor, kKey, kKeys, kHearts});
     return s;
   }
   CountPeer(std::uint16_t port, const std::string& name)
       : client(config_for(port, name, 300)), session(client, settings()) {
     test::make_game(memory);
+    session.share_containers(kHearts);
     REQUIRE(client.start());
   }
   void step() {
@@ -654,7 +668,7 @@ struct CountGame {
     for (int i = 0; i < players; ++i) {
       peers.push_back(std::make_unique<CountPeer>(server.port(), "P" + std::to_string(i + 1)));
       REQUIRE(until([&] { return peers.back()->up(); }));
-      if (i == 0) REQUIRE(until([&] { return peers[0]->last.hosting && server.session().flag_count() == 4; }));
+      if (i == 0) REQUIRE(until([&] { return peers[0]->last.hosting && server.session().flag_count() == 5; }));
     }
   }
   bool until(const std::function<bool()>& done, int ms = 6000) {
@@ -794,4 +808,39 @@ TEST_CASE("session counts: many drops with changes on all sides lose nothing and
     play();
   }
   CHECK(g.settled(total));
+}
+
+TEST_CASE("session counts: a heart container whose answer was lost in a drop is there once, for its finder too") {
+  CountGame g(2);
+  REQUIRE(g.settled(0));
+  CountStore& guest = g.peers[1]->store;
+  guest.hearts(16);
+  g.cut(1);
+  CHECK(g.settled(0));
+  CHECK(g.server.session().stats().count_repeats >= 1);
+  CHECK(g.peers[0]->store.hearts() == 16);
+  CHECK(guest.hearts() == 16);  // was 20: the owed rise on top of the total that had it, and a max rule never lowers
+  // Two at once still give two.
+  g.peers[0]->store.hearts(20);
+  guest.hearts(20);
+  CHECK(g.until([&] { return g.peers[0]->store.hearts() == 24 && guest.hearts() == 24; }));
+  CHECK(g.settled(0));
+  CHECK(guest.hearts() == 24);
+}
+
+TEST_CASE("session counts: a rejoined finder keeps its key while the host's answer waits (the host's game loads)") {
+  CountGame g(2);
+  g.find(0, 2);
+  REQUIRE(g.settled(2));
+  CountPeer& guest = *g.peers[1];
+  g.peers[0]->no_link = true;
+  g.until([] { return false; }, 100);
+  g.find(1);
+  g.cut(1);
+  REQUIRE(g.until([&] { return guest.up() && g.peers[0]->up(); }));
+  // Was 2 here: the join snapshot took the key back until the host's load was over.
+  CHECK_FALSE(g.until([&] { return g.keys(1) != 3; }, 400));
+  CHECK(guest.client.counts_owed() == 1);
+  g.peers[0]->no_link = false;
+  CHECK(g.settled(3));
 }

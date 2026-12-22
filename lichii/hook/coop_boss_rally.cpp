@@ -2,35 +2,37 @@
 // design-boss-rally-0151 P-C (header).
 #include "coop_boss_rally.h"
 #include <algorithm>
-#include <cmath>
 #include <utility>
 
 namespace CoopBossRally {
 
-namespace {
-float Distance(const coop::protocol::Vec3& a, const coop::protocol::Vec3& b) {
-    float d2 = 0.0f;
-    for (std::size_t i = 0; i < 3; ++i) {
-        d2 += (a[i] - b[i]) * (a[i] - b[i]);
-    }
-    return std::sqrt(d2);
+std::uint8_t NextPick(std::span<const std::uint8_t> fit, std::uint8_t returner, std::uint32_t random) {
+    return fit.empty() ? returner : fit[random % fit.size()];
 }
-}  // namespace
 
-std::uint8_t NextPick(const coop::protocol::Vec3& boss, std::span<const Fit> fit, std::uint8_t returner) {
-    std::optional<std::uint8_t> best;
-    float best_m = kPickM;
-    for (const Fit& f : fit) {
-        const float m = Distance(f.at, boss);
-        if (f.player == returner || !std::isfinite(m) || m > kFarM || m > best_m) {
-            continue;
-        }
-        if (!best || m < best_m || (m == best_m && f.player < *best)) {
-            best = f.player;
-            best_m = m;
-        }
+bool HasRally(std::string_view boss) {
+    return boss == "Enemy_DungeonBoss_PhantomGanon" || boss == "Enemy_DungeonBoss_Ganondorf";
+}
+
+void FirstPick::Ball(std::uint64_t boss) { state_[boss] = {}; }
+
+std::optional<std::uint8_t> FirstPick::Of(std::uint64_t boss, std::span<const std::uint8_t> fit,
+                                          std::optional<bool> attacking, std::uint32_t random) {
+    State& s = state_[boss];
+    const bool ended = s.attacked && attacking == false;
+    if (attacking) {
+        s.attacked = *attacking;
     }
-    return best.value_or(returner);
+    if (ended || !s.player || std::find(fit.begin(), fit.end(), *s.player) == fit.end()) {
+        s.player = fit.empty() ? std::nullopt : std::optional(fit[random % fit.size()]);
+    }
+    return s.player;
+}
+
+void FirstPick::Keep(std::span<const std::uint64_t> bosses) {
+    std::erase_if(state_, [bosses](const auto& e) {
+        return std::find(bosses.begin(), bosses.end(), e.first) == bosses.end();
+    });
 }
 
 bool Rally::Locked(const State& s, std::uint64_t now_ms) {

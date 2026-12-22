@@ -151,7 +151,7 @@ except the split shots below.
 - **Stage 2, the ball rally:** **one shared ball** (design-boss-rally-0151 P-A; it was a split shot, two balls at
   two Links): every copy's Shooter makes the owner's shot (one native ball per screen from the same call); a
   return goes to the owner, whose Ganon answers it (volley, knockdown), and comes back to every game as a reflect.
-  Who the ball goes to next (every player in turn) is P-C.
+  Every ball goes to a random player in the room who is not down, the one who sent it back too (P-C).
 - **Stage 2, the goal (asked for, the hardest):** he does not go down until **half of the players** have sent
   their ball back into him. Each game reports its return to the server (a new message, or a DAMAGE 0 with the
   rally's round), the server counts the players of that round, and the knockdown is held in every game (the
@@ -197,7 +197,7 @@ except the split shots below.
 
 ### Ganondorf (Ganon's Tower)
 - **Energy ball rally, multi-ball, light arrows:** the same as Phantom Ganon's stage 2 (asked for): one shared ball
-  (design-boss-rally-0151 P-A: `IsRallyBall` names are never split; his other `Ganondorf_Bullet_*` shots stay split), and he goes down only when half of the players have sent theirs back into him; a
+  (design-boss-rally-0151 P-A: `IsRallyBall` names are never split; his other `Ganondorf_Bullet_*` shots stay split) that goes to a random player in the room who is not down each time (P-C), and he goes down only when half of the players have sent theirs back into him; a
   light arrow from any player stuns him for all.
 - **Row 211 (a ball sent back by a player who does not own him):** the ball is a split shot, so the hitter's own
   ball goes back natively in the hitter's game, into that game's copy Ganondorf. Its hit there is his own

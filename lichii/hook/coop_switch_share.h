@@ -41,6 +41,10 @@
 // switch, so the beam it throws (Obj_SpiritTemple_RayShaft_A_06) is there in every game while one game's light falls on
 // it. Log: "sync: light from P<n>: ...".
 //
+// census-families-rest p10: and the four eyes of the Gerudo Training Ground's statue (IsOn_*), with the guard "own"
+// as a room's torches: two players who each hit some of them finish it in both games. The statue's AI writes each plug
+// every frame from its own eye state, so a hold that is let go reads 0 again. Log: "sync: eye from P<n>: ...".
+//
 // Solo: no other player in the scene, nothing is sent; no SWITCH_STATE received, nothing is held. Reads only.
 // LICHII_COOP_SWITCH_SHARE=0 turns it off; =probe sends and logs but never sets. No emulator code
 // (tests/lichii/switch_share_test.cpp).

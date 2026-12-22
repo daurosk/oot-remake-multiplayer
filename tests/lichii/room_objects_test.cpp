@@ -230,7 +230,7 @@ TEST_CASE("room objects: a switch plug that also raises an event asker is held o
     // Every guarded switch line is one of the seven above; the timed switches keep no guard. The fire plugs (sync-holes
     // p1) have the guard "own" exactly when they raise an asker, and never a flag guard.
     // The light plug (p2: the Spirit Temple's big mirror) raises no asker and has no guard.
-    std::size_t guarded = 0, switches = 0, fire = 0, light = 0;
+    std::size_t guarded = 0, switches = 0, fire = 0, light = 0, eyes = 0;
     for (const SwitchPlug& s : SwitchPlugs()) {
         if (FireLine(s)) {
             ++fire;
@@ -238,6 +238,13 @@ TEST_CASE("room objects: a switch plug that also raises an event asker is held o
             CAPTURE(s.place[0]);
             CHECK(OwnGuarded(s) == !s.asks.empty());
             CHECK(GuardFlags(s).empty());
+            continue;
+        }
+        if (EyeLine(s)) {  // census-families-rest p10: the statue's four eyes, all of one event
+            ++eyes;
+            CHECK(OwnGuarded(s));
+            CHECK(GuardFlags(s).empty());
+            CHECK(s.asks == "GerudoTrainingGround_Room04_StoneGimmick");
             continue;
         }
         CHECK_FALSE(OwnGuarded(s));
@@ -254,6 +261,7 @@ TEST_CASE("room objects: a switch plug that also raises an event asker is held o
     CHECK(switches == 16);
     CHECK(fire == 55);
     CHECK(light == 1);
+    CHECK(eyes == 4);
     CHECK(GuardFlags(SwitchPlug{"S", "N", {0.0f, 0.0f, 0.0f}, "OnState", "", ""}).empty());
     const auto two = GuardFlags(SwitchPlug{"S", "N", {0.0f, 0.0f, 0.0f}, "OnState", "A+B", ""});
     REQUIRE(two.size() == 2);

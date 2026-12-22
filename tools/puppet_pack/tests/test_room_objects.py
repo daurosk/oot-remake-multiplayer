@@ -105,6 +105,18 @@ class RoomObjectsTest(unittest.TestCase):
         self.assertEqual(len(ro.light_lines(via)[0]), 1)
         self.assertEqual(ro.light_lines(via, by_flag={("SpiritTemple", "Lit"): {"Ev3"}})[0], [])
 
+    def test_statue_eyes_are_four_guarded_lines(self):
+        statue, at = "Obj_Gerudo_StoneStatue_B_01", (-2.3, 92.0, -82.4)
+        eyes = ("IsOn_Xm", "IsOn_Xp", "IsOn_Zm", "IsOn_Zp")
+        for plug in eyes:
+            self.assertTrue(ro.is_eye(statue, plug), plug)
+        self.assertFalse(ro.is_eye(statue, "isDownEnd"))
+        self.assertFalse(ro.is_eye("Obj_Well_StoneStatue_A_01", "IsOn_Xm"))
+        got = ro.fire_lines({("GerudoTrainingGround", statue, at, p): {"readers": {"OperateAND"}, "asks": {"Ev"}} for p in eyes})
+        self.assertEqual(len(got), 4)  # one place, four plugs: no twins
+        for line, plug in zip(got, eyes):
+            self.assertIn(f'"{plug}", "own", "Ev"}},', line)
+
     def test_a_torch_whose_flag_asks_an_event_is_guarded_too(self):
         torch = "Obj_CandleStick_TimeExtinguish_A_01"
         askers = {("Chest", "ZoraDomain", (0, 0, 0)): {"trigger": [("flag", "Lit", 0, "Bool", False, 0, (), ())]},

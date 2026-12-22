@@ -760,8 +760,15 @@ Plugs that also raise an event asker (g3-objects; owner 07:40 UTC 2026-11-17: a 
 - Another player's Mirror Shield light is not drawn; what it lights still opens for everyone.
 - `room_objects.py` (`LIGHT_PLUGS`, `light_lines`) prints the line and each plug that is not held.
 
+**The statue's eyes (census-families-rest p10).** The Gerudo Training Ground's statue (`Obj_Gerudo_StoneStatue_B_01`) sinks when all four eyes are lit (`IsOn_Xm`, `IsOn_Xp`, `IsOn_Zm`, `IsOn_Zp`), and one game had to see all four. The four plugs are lines of the same table:
+- Guard `own`, as a room's torches: another player's eyes are held only while an eye our own player hit is lit. Two players who hit two eyes each finish the statue in both games. A game whose player hit none gets the result by the shared flags, with no replay.
+- When the statue goes down unfinished, its AI clears its own eyes and each game lets the others go.
+- The other player's eye counts as lit; its glow is not drawn.
+- `room_objects.py` (`EYE_PLUGS`) prints the lines. It also lists two switch plugs with no line yet (`OPEN_PLUGS`).
+- Tests: `switch_share_test.cpp`, `room_objects_test.cpp`, `test_room_objects.py` (census-families-rest p10).
+
 Logs:
-- `coop: sync: torch from P<n>: <torch> <plug> at x y z (held)` / `(not held)`; `sync: light from P<n>` for a light plug
+- `coop: sync: torch from P<n>: <torch> <plug> at x y z (held)` / `(not held)`; `sync: light from P<n>` for a light plug, `sync: eye from P<n>` for a statue's eye
 - `coop: switch share: <switch> <plug> at x y z: our player's press: sent`
 - `...: room loaded with its load guard on: our asker is gone` / `...off: our asker stays, not held this visit`
 - `...: another player's is on: ours held on, its own logic runs`

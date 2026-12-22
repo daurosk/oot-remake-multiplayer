@@ -2359,6 +2359,14 @@ class CutsceneTheirsLine(unittest.TestCase):
         self.assertTrue(pr.is_problem(said + ", which player 2 started here earlier: theirs, not sent"))
 
 
+class GearRetryLine(unittest.TestCase):
+    def test_retry_is_routine_give_up_counts(self):
+        said = ("[hos host] coop: puppet: P2 wears ocarina holder 'ItemOcarina' (returned 0): refused, "
+                "its slot holds nothing; not worn, ")
+        self.assertFalse(pr.is_problem(said + "asked again in 500 ms (try 1 of 3)"))
+        self.assertTrue(pr.is_problem(said + "given up after 3 tries (asked anew after a park or when their gear changes)"))
+
+
 class SteamLobbyRefusedLine(unittest.TestCase):
     def test_refused_lobby_is_context_other_steam_failures_count(self):
         why = "Steam did not let this game into that lobby (a wrong code, the host left, or not friends)"

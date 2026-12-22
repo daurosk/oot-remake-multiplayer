@@ -5462,6 +5462,21 @@ TEST_CASE("object samples carry the owner's boss guard, component 38 (design-bos
   CHECK_FALSE(std::get<ObjectSample>(back).state.guard);
 }
 
+TEST_CASE("object samples carry who has returned a ball in a boss's final volley, component 43") {
+  CHECK(static_cast<int>(ObjectComponent::rally_done) == 43);
+  ObjectSample s{0, test::kPlacedId, 3, {}};
+  s.state.time = {100, 1};
+  const Bytes plain = must_encode(s);
+  s.state.rally_done = std::uint16_t{0x8001};  // players 1 and 16
+  const Bytes wire = must_encode(s);
+  CHECK(wire.size() == plain.size() + 6);
+  Message back;
+  REQUIRE(decode(wire, back) == Error::none);
+  CHECK(std::get<ObjectSample>(back) == s);
+  REQUIRE(decode(plain, back) == Error::none);
+  CHECK_FALSE(std::get<ObjectSample>(back).state.rally_done);
+}
+
 TEST_CASE("mirror body: type 670, samples channel (off on the session one too), both ways (design-boss-darklink-morpha-0144 B2)") {
   CHECK(static_cast<std::uint16_t>(MessageType::mirror_body) == 670);
   CHECK(type_name(670) == "MIRROR_BODY");

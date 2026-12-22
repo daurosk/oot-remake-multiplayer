@@ -93,6 +93,9 @@ enum class ObjectComponent : std::uint16_t {
   // record's kind words (as `strike`). Sent only with `aim`; a hit without an entry has no kind (its game's plain
   // hurt). Older builds skip it by its length.
   aim_kinds = 42,
+  // A boss's final rally volley: who has sent a ball back (ObjectState::rally_done). Older builds skip it by its
+  // length (no version change).
+  rally_done = 43,
 };
 
 struct ObjectLife {
@@ -524,6 +527,7 @@ struct ObjectState {
   std::optional<ObjectSlot> slot{};                 // design-child-ids-0142 P1: a made child's maker slot (37)
   std::optional<std::uint8_t> guard{};              // design-boss-owner-model-0144 P2: object_guard bits (38)
   std::optional<BossShooterBodies> shooter_body{};  // design-ganon-copy-shots-0144: the shooter calls' bodies (39)
+  std::optional<std::uint16_t> rally_done{};        // the final rally volley: bit n - 1 player n returned a ball (43)
   std::optional<std::uint8_t> shot_look{};          // design-trial-weapon-looks-0144 P5: its Trial look bits (40)
   std::optional<std::vector<std::uint8_t>> anim_plays{};  // design-boss-copy-smooth-0151 S1: play count per slot (41)
   bool operator==(const ObjectState&) const = default;

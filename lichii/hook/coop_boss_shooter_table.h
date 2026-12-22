@@ -144,6 +144,7 @@ struct Counts {
     std::uint64_t returns_sent = 0;      // a copy: our Link sent the ball back, said to the owner
     std::uint64_t returns_unsent = 0;    // a copy: not said (the ball was reflected by the owner's call, a repeat, unknown)
     std::uint64_t returns_applied = 0;   // the owner: a return made (another player's, or our own Link's listed)
+    std::uint64_t returns_held = 0;      // the owner: of those, the ball ended before the boss (the final volley)
     std::uint64_t returns_refused = 0;   // the owner: a return refused (repeat, too soon, too far, stale)
 };
 
@@ -221,15 +222,19 @@ public:
     // The owner: another player's return (DAMAGE cause rally_return). `target`: the player the boss aims at now
     // (nothing: not known, any player counts). The first return of the owner's shoot seq wins; made by our caller
     // with RequestChangeStateReflected, then listed as a reflect for the copies.
+    // `hold` (the final volley, CoopBossRally::Rally::Hold): the return is taken, but the ball ends here with the
+    // game's sleep in place of the reflect, so it never reaches the boss; listed as a sleep, so every copy's ends too.
     Verdict ApplyReturn(std::uint64_t actor, const coop::protocol::RallyReturn& r, std::uint8_t from,
-                        std::optional<std::uint8_t> target, std::uint64_t now_ms);
+                        std::optional<std::uint8_t> target, std::uint64_t now_ms, bool hold = false);
     // R2: the next pick of `actor`'s rally is in its target slot 0 (CoopBossRally, Steer): its waiting reflects go.
     void Picked(std::uint64_t actor);
     // Our Link sent back `ball` (the walk: its Shootable state went to Reflected, or our Link's hit is in its lists).
     // Its record is looked up in each part's shooter (CoopShotReflect::FindRecord). The owner: the game did it,
     // listed as a reflect (once per shoot). A copy: said to the owner (TakeReturns), with the owner's record and
     // seq; never for a ball our caller reflected for the owner. True: listed or said.
-    bool OurReturn(CoopPuppet::Guest& guest, std::uint64_t ball, float link_distance, std::uint64_t now_ms);
+    // `hold` (the owner only): as ApplyReturn's; the ball our game sent back is put to sleep on its way to the boss.
+    bool OurReturn(CoopPuppet::Guest& guest, std::uint64_t ball, float link_distance, std::uint64_t now_ms,
+                   bool hold = false);
     struct Return {
         std::uint64_t actor = 0;
         coop::protocol::RallyReturn rally;
@@ -252,6 +257,7 @@ private:
         std::uint64_t since_ms = 0;  // waiting for a template since (0: not yet)
         bool by_body = false;        // our caller's call was built from the owner's body
         bool end = false;            // a copy: our sleep of a reflected ball that reached its boss (local)
+                                     // the owner: our sleep of a held return
         std::uint64_t wait_until = 0;  // R2: the owner's reflect waits for Picked until then (0: goes now)
     };
     struct Reflected {

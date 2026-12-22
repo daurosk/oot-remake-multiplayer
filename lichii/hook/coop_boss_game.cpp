@@ -1476,7 +1476,8 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
         // call (the shooter table holds that call until Picked, at most kPickWaitMs).
         const std::uint64_t now_ms = now_us / 1000;
         // Whom a rally ball may go at: every player in the room who is not down, our Link too, at any distance.
-        const auto rally_fit = [&candidates] {
+        // In his final volley: those of them who have not returned a ball yet (Rally::StillToReturn).
+        const auto up_and_here = [&candidates] {
             const bool we_are_up = CoopDbno::OurState() == CoopDbno::State::up;
             std::vector<std::uint8_t> fit;
             for (const auto& c : candidates) {
@@ -1484,7 +1485,13 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
             }
             return fit;
         };
-        if (const auto rally = CoopBossRally::TheRally().See(r.actor, now_ms); rally.locked) {
+        const auto rally_fit = [&up_and_here, &r] {
+            return CoopBossRally::TheRally().StillToReturn(r.actor, up_and_here());
+        };
+        if (CoopBossAim::TheBoard().MoodOf(r.key, now_us).stunned) CoopBossRally::TheRally().Down(r.actor);
+        const auto rally = CoopBossRally::TheRally().See(r.actor, now_ms);
+        CoopBossRally::TheRally().Fit(r.actor, up_and_here());
+        if (rally.locked) {
             static std::uint32_t rally_said = 0;
             TheFirstPick().Ball(r.key);
             if (rally.returner) {

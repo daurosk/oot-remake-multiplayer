@@ -1510,6 +1510,39 @@ TEST_CASE("boss rally P-C R2: with no next pick the owner's reflect goes after k
     CHECK(call->function == kMain + CoopShotReflect::addr::kRequestChangeStateReflected);
 }
 
+TEST_CASE("boss rally: a held return ends the ball on the owner and every copy, no reflect") {
+    // Another player's return, then our own Link's: the same end.
+    for (const bool ours : {false, true}) {
+        CAPTURE(ours);
+        Table t;
+        t.SetOn(true);
+        FakeGuest g;
+        OwnerShot(t, g);
+        MapRecord(g, kLightBall, 2, kBall);
+        if (ours) {
+            CHECK(t.OurReturn(g, kBall, 0.0f, 2000, true));
+        } else {
+            CHECK(t.ApplyReturn(kBoss, {kLightBall, 2, 2, 1.0f}, 3, 3, 2000, true) == Table::Verdict::applied);
+        }
+        const auto call = t.Step(g, false, 0, kMain, 2001);  // at once: no wait for the next pick
+        REQUIRE(call);
+        CHECK(call->function == kMain + addr::kSleep);
+        CHECK(call->x[1] == kLightBall);
+        CHECK(call->x[2] == 2);
+        CHECK_FALSE(t.Step(g, true, 1, kMain, 2001));
+        CHECK(t.GetCounts().returns_held == 1);
+        CHECK(t.GetCounts().reflect_made == 0);
+        CHECK_FALSE(t.OurReturn(g, kBall, 0.0f, 2010));  // (the same shoot: taken once)
+        const auto shots = t.OwnerShots(kBoss, 2020);
+        REQUIRE(shots);
+        REQUIRE_FALSE(shots->recent.empty());
+        CHECK(shots->recent.back().kind == Kind::sleep);
+        CHECK(shots->recent.back().asked == 2);
+        CHECK(std::none_of(shots->recent.begin(), shots->recent.end(),
+                           [](const Shot& s) { return s.kind == Kind::reflect; }));
+    }
+}
+
 TEST_CASE("boss rally P-A: a copy says its Link's return with the owner's record and seq, once") {
     Table t;
     t.SetOn(true);

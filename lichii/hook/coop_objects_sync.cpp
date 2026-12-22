@@ -2204,6 +2204,20 @@ std::vector<std::pair<std::uint64_t, proto::BossShooterCalls>> Sync::BossShooter
     return out;
 }
 
+std::vector<std::pair<std::uint64_t, std::uint16_t>> Sync::RallyDoneIn() const {
+    std::vector<std::pair<std::uint64_t, std::uint16_t>> out;
+    for (const auto& [address, o] : objects_) {
+        if (!o.rally_done_in) {
+            continue;
+        }
+        const auto owner = owners_.find(o.id);
+        if (owner != owners_.end() && owner->second.player != 0 && owner->second.player != self_) {
+            out.emplace_back(address, *o.rally_done_in);
+        }
+    }
+    return out;
+}
+
 const proto::BossShooterBodies* Sync::BossShooterBodiesIn(std::uint64_t address) const {
     const auto o = objects_.find(address);
     return o != objects_.end() && o->second.shooter_body_in ? &*o->second.shooter_body_in : nullptr;
@@ -2778,6 +2792,9 @@ proto::ObjectState Sync::StateOf(Object& o, std::uint64_t now_us) {
     }
     if (o.look) {
         state.look = o.look;  // row 344: its model's stun look (an older build skips it)
+    }
+    if (o.rally_done) {
+        state.rally_done = o.rally_done;  // the final rally volley (component 43)
     }
     if (o.no_hit) {
         // design-boss-owner-model-0144 P2: closed and open both (a copy opens with its owner; an older build skips it)
@@ -3591,6 +3608,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         o.shooter_body = s.shooter_body;
         o.look = s.look;  // row 344
         o.status = s.status;  // design-enemy-status-looks P1
+        o.rally_done = s.rally_done;
         o.no_hit = s.guard;  // design-boss-owner-model-0144 P2
         if (s.guard) {
             NoteOwnGuard(o.own_guard, now_us, (*s.guard & coop::protocol::object_guard::takes_no_hit) != 0);  // B-OPEN
@@ -4183,6 +4201,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         o.shooter_body = s->shooter_body;
         o.look = s->look;  // row 344
         o.status = s->status;  // design-enemy-status-looks P1
+        o.rally_done = s->rally_done;
         o.no_hit = s->guard;  // design-boss-owner-model-0144 P2
         if (s->guard) {
             NoteOwnGuard(o.own_guard, now_us, (*s->guard & coop::protocol::object_guard::takes_no_hit) != 0);  // B-OPEN
@@ -6151,6 +6170,7 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             o->part_orders_in.reset();  // S4
             o->shooter_in.reset();
             o->shooter_body_in.reset();
+            o->rally_done_in.reset();
             o->shots_in.reset();
             o->newest_sample = {};  // (the new owner, and a forgotten object, start anew)
             // design-copy-most-life-0142 P0: a difference was with the old owner's most; the new owner's (or ours)
@@ -6251,6 +6271,7 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                     have.erase(have.begin(), have.end() - 2 * static_cast<std::ptrdiff_t>(proto::kMaxBossShooterCalls));
                 }
             }
+            o->rally_done_in = sample->state.rally_done.value_or(0);  // (not in it: nobody has)
             if (sample->state.brain) {
                 // Row 149: the owner's blackboard move state (a full list replaces ours, a delta changes it).
                 std::size_t dropped = 0;

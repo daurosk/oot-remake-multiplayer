@@ -152,12 +152,22 @@ except the split shots below.
   two Links): every copy's Shooter makes the owner's shot (one native ball per screen from the same call); a
   return goes to the owner, whose Ganon answers it (volley, knockdown), and comes back to every game as a reflect.
   Every ball goes to a random player in the room who is not down, the one who sent it back too (P-C).
-- **Stage 2, the goal (asked for, the hardest):** he does not go down until **half of the players** have sent
-  their ball back into him. Each game reports its return to the server (a new message, or a DAMAGE 0 with the
-  rally's round), the server counts the players of that round, and the knockdown is held in every game (the
-  owner's too: its own stun reaction waits) until the count reaches half (2 of 2 or 3, 2 of 4); then everyone sees
-  him fall at once and the one who made the last return owns him. Needs: a way to hold the game's own knockdown on
-  the owner's Ganon (patch 0007's Life step hold is for life, not for the reaction), and a round count per rally.
+- **Stage 2, the final volley (asked for):** when he is almost dead, the volley goes to **every player in the room who
+  is not down**, and he goes down only when all of them have sent theirs back. Every volley before it is one ball at
+  random players.
+  - **Which volley:** "almost dead" is a quarter of his full life or less (`kFinalLifePart`; the damage of his down
+    state is not known). If he lives through it, the next volley is a final one too.
+  - **How he is held:** his own knockdown is not touched. He goes down only when a returned ball reaches him, so his
+    owner's game counts each return and, while another player who is up has not sent one back, ends that ball with the
+    game's sleep before it reaches him (`Rally::Hold`), on every screen. The last missing player's return goes through,
+    and the game's own rally decides from there (it may still parry that one).
+  - **One ball after another**, not one for each player at the same moment: each next ball goes at a random player who
+    has not sent one back, his owner's own Link last (that game sends its own Link's ball back at once, before our code
+    sees it). A ball for everyone at once needs a look at whether his Shooter and AI take several.
+  - **Who is waited for:** the players in the room who are up. Down, gone or disconnected: not waited for from that
+    frame; up again, they count again. A miss keeps the count, his down state clears it, a new owner goes on with it
+    (component 43 `rally_done`). Alone: nothing is held.
+  - Not proven in game: what his AI does after a ball that ends before it reaches him.
 
 ### Volvagia (Fire Temple, adult)
 - **Holes / head out:** the hammer player hits the head; **flight + fire breath:** at one player; **falling rocks:**
@@ -197,8 +207,8 @@ except the split shots below.
 
 ### Ganondorf (Ganon's Tower)
 - **Energy ball rally, multi-ball, light arrows:** the same as Phantom Ganon's stage 2 (asked for): one shared ball
-  (design-boss-rally-0151 P-A: `IsRallyBall` names are never split; his other `Ganondorf_Bullet_*` shots stay split) that goes to a random player in the room who is not down each time (P-C), and he goes down only when half of the players have sent theirs back into him; a
-  light arrow from any player stuns him for all.
+  (design-boss-rally-0151 P-A: `IsRallyBall` names are never split; his other `Ganondorf_Bullet_*` shots stay split) that goes to a random player in the room who is not down each time (P-C), with the same final volley to every
+  player when he is almost dead; a light arrow from any player stuns him for all.
 - **Row 211 (a ball sent back by a player who does not own him):** the ball is a split shot, so the hitter's own
   ball goes back natively in the hitter's game, into that game's copy Ganondorf. Its hit there is his own
   weak-point interrupt (interruptweakpointhit, `DownTimeAtLightBallHit` / `DownTimeChargeLightBallHitArray`), and

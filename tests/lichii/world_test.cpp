@@ -77,6 +77,7 @@ TEST_CASE("world: the breakables are shared, other world objects are not") {
                              "Obj_DodongoCave_CrackWall_A_01", "Obj_ShadowTemple_SkullPot_A_01",
                              "Obj_Kokiri_Beehive_A_01", "Obj_GuidePost_A_02",
                              "Obj_InsideGanonCastle_SpiderWeb_A_01", "Obj_Goron_BrokenRock_A_01",
+                             "Obj_GanonCastle_BrokenRubble_A_01", "Obj_GanonCastle_BrokenRubble_A_05",
                              // grass actors with no Obj_Plant_Grass_ name
                              "Land_kokiri_Plant_A_02_DropFixed_03", "Land_Kokiri_Plant_G_01",
                              "Land_Kokiri_Zenmai_A_02", "Obj_Plant_DestructibleGrass_Base",
@@ -87,6 +88,8 @@ TEST_CASE("world: the breakables are shared, other world objects are not") {
     }
     for (const char* name : {"Obj_TBox_A_04", "Obj_Kakariko_Door_A_01", "Obj_StepSwitch_A_01",
                              "Obj_Kakariko_CookingPot_A_01", "Obj_GoronCity_LargePot_A_01",
+                             // the escape's falling tower and the last field's scenery: each game's own
+                             "Obj_CrumblingGanonCastle_CrumblingRubble_A_01", "Obj_GanonCastle_Rubble_A_01",
                              "Land_Graveyard_Plants_A_10", "Land_kokiri_Plant_A_01", "Item_Bomb", "Player_Child",
                              "Obj_Gerudo_PalmTree_A_01",
                              "Obj_Pot"}) {
@@ -1227,6 +1230,27 @@ TEST_CASE("world: a crate whose life can no longer be read was broken") {
     Walk(w, 1000 * kMs, {Thing(0x100, 0x11, 5, "Obj_BrokenBox_A_01")});
     const auto out = Walk(w, 1100 * kMs, {Thing(0x100, 0x11, std::nullopt, "Obj_BrokenBox_A_01")});
     CHECK(Sent<proto::WorldBreak>(out).size() == 1);
+}
+
+TEST_CASE("world: the last field's rubble breaks for everyone, and a retry's new rubble is whole for everyone") {
+    const char* kRubble = "Obj_GanonCastle_BrokenRubble_A_01";
+    WorldSync a;
+    Walk(a, 1000 * kMs, {Thing(0x100, 0x11, 6, kRubble)});
+    const auto broke = Sent<proto::WorldBreak>(Walk(a, 1100 * kMs, {Thing(0x100, 0x11, 0, kRubble)}));
+    REQUIRE(broke.size() == 1);
+    CHECK(broke[0].flags == 0);
+    WorldSync b;
+    Walk(b, 1000 * kMs, {Thing(0x200, 0x11, 6, kRubble)});
+    Walk(b, 5000 * kMs, {Thing(0x200, 0x11, 6, kRubble)});
+    b.Receive(BreakOf(0x11));
+    const auto out = Walk(b, 5100 * kMs, {Thing(0x200, 0x11, 6, kRubble)});
+    REQUIRE(out.lives.size() == 1);
+    CHECK(out.lives[0].life == 0);  // it breaks by itself, its drop spawner runs
+    // The field made again in the first game: the break is taken back.
+    for (std::uint64_t t = 1200; t < 6000; t += 100) Walk(a, t * kMs, {});
+    const auto again = Sent<proto::WorldBreak>(Walk(a, 6000 * kMs, {Thing(0x300, 0x11, 6, kRubble)}));
+    REQUIRE(again.size() == 1);
+    CHECK(again[0].flags == proto::world_break::restored);
 }
 
 TEST_CASE("world: another player's break takes our copy's life, then the copy if it stays") {

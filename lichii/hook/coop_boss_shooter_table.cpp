@@ -240,6 +240,90 @@ void Table::TakeOrphans(Entry& e, std::uint64_t now_ms) {
     }
 }
 
+bool Table::AskAgain(Entry& e, Todo t, std::uint64_t now_ms, bool front_in_flight) {
+    if (t.refused_ms == 0) {
+        t.refused_ms = std::max<std::uint64_t>(now_ms, 1);
+        ++counts_.asked_again;
+    } else if (now_ms - t.refused_ms >= kRetryMs) {
+        return false;
+    }
+    std::size_t at = std::min<std::size_t>(front_in_flight ? 1 : 0, e.queue.size());
+    for (; at < e.queue.size(); ++at) {
+        const Todo& q = e.queue[at];
+        if (q.put_back || q.end || q.shot.key != t.shot.key) {
+            continue;
+        }
+        const std::int32_t record = q.shot.kind == Kind::prepare ? q.shot.index : q.shot.asked;
+        if (record >= 0 && record != t.shot.index) {
+            continue;
+        }
+        if (q.shot.kind == Kind::sleep && record == t.shot.index) {
+            ++counts_.prepare_over;
+            return true;  // the owner put it back unshot: nothing to make any more
+        }
+        break;
+    }
+    e.queue.insert(e.queue.begin() + static_cast<std::ptrdiff_t>(at), std::move(t));
+    return true;
+}
+
+void Table::Follow(CoopPuppet::Guest& guest, Entry& e, std::uint64_t now_ms) {
+    const bool ours = e.member.role == Role::owner;
+    if (e.leftover || (ours ? e.own_open.empty() : e.member.role != Role::copy || e.held.empty())) {
+        return;
+    }
+    std::uint64_t components = 0, shooter = 0, maker = 0;
+    if (!guest.Read(e.member.actor + addr::kActorComponents, &components, sizeof components) || components == 0 ||
+        !guest.Read(components + addr::kComponentShooter, &shooter, sizeof shooter) || shooter == 0 ||
+        !guest.Read(shooter + addr::kShooterOwner, &maker, sizeof maker) || maker != e.member.actor) {
+        return;
+    }
+    const auto asleep = [&](std::uint32_t key, std::int32_t local) {
+        const auto state = CoopShotReflect::RecordState(guest, shooter, key, local);
+        return state && *state == 0;
+    };
+    if (ours) {
+        for (auto o = e.own_open.begin(); o != e.own_open.end();) {
+            if (!asleep(o->first, o->second)) {
+                ++o;
+                continue;
+            }
+            Add(e.mine, Kind::sleep, o->first, o->second, o->second, nullptr, 0);
+            e.mine_at.push_back(now_ms);
+            while (e.mine_at.size() > e.mine.recent.size()) {
+                e.mine_at.pop_front();
+            }
+            if (++counts_.owner_put_back == 1) {
+                Note(e.member.name + ": shots: our game put record " + std::to_string(o->second) + " of key " +
+                     Hex(o->first) + " back with its attack: sent as a sleep");
+            }
+            o = e.own_open.erase(o);
+        }
+        return;
+    }
+    std::vector<std::pair<RecordKey, Held>> gone;
+    for (const auto& [record, h] : e.held) {
+        if (asleep(record.first, h.local)) {
+            gone.emplace_back(record, h);
+        }
+    }
+    for (const auto& [record, h] : gone) {
+        EraseHeld(e, record);
+        e.records.Slept(record.first, record.second);
+        if (h.remade || e.queue.size() >= kMaxQueued) {
+            continue;  // (once: a boss whose game keeps putting it back)
+        }
+        if (++counts_.remade == 1) {
+            Note(e.member.name + ": shots: our game put back record " + std::to_string(h.local) + " of key " +
+                 Hex(record.first) + ", which the owner still holds: prepared again");
+        }
+        Todo t;
+        t.shot = h.prepare;
+        t.remade = true;
+        (void)AskAgain(e, std::move(t), now_ms, false);
+    }
+}
+
 void Table::EraseHeld(Entry& e, RecordKey record) {
     // A shoot or sleep that asked < 0 ("the first prepared one") ends the key's lowest record, as IndexMap::Local.
     auto h = record.second >= 0 ? e.held.find(record) : e.held.lower_bound({record.first, 0});
@@ -463,6 +547,8 @@ Answer Table::OnCall(const Reader& read, Kind kind, std::uint64_t x0, std::uint6
                 write(x1 + addr::kPrepareTail, f.shot.tail.data(), kPrepareTailSize)) {
                 s.carry = true;
                 s.owner = f.shot;
+                s.refused_ms = f.refused_ms;
+                s.remade = f.remade;
                 s.valid = true;
                 e.queue.pop_front();
                 *seen = s;
@@ -549,7 +635,14 @@ void Table::OnDone(const Seen& seen, std::uint64_t x0, std::uint64_t now_ms) {
             // Our own AI's prepare that carried the owner's: the node holds the answer (given), and the owner's
             // shoot of that record maps to it.
             if (!Took(Kind::prepare, x0)) {
-                ++counts_.refused;
+                Todo t;
+                t.shot = seen.owner;
+                t.refused_ms = seen.refused_ms;
+                t.remade = seen.remade;
+                if (!AskAgain(e, std::move(t), now_ms, pending_ == Pending::call && pending_actor_ == seen.actor)) {
+                    ++counts_.refused;
+                    e.records.Slept(seen.owner.key, seen.owner.index);
+                }
                 return;
             }
             const auto local = static_cast<std::int32_t>(x0);
@@ -559,8 +652,17 @@ void Table::OnDone(const Seen& seen, std::uint64_t x0, std::uint64_t now_ms) {
                      ", owner seq " + std::to_string(seen.owner.seq) + ", our record " + std::to_string(local) + ")");
             }
             const RecordKey record{seen.owner.key, seen.owner.index};
+            if (const auto old = e.held.find(record); old != e.held.end() && old->second.local != local) {
+                // The owner freed it unsaid; our node asked again, so it holds the old one no more: it goes back.
+                Orphan o;
+                o.key = record.first;
+                o.local = old->second.local;
+                ++counts_.reclaimed;
+                EraseHeld(e, record);
+                PutBackOrphan(e, o);
+            }
             e.records.Took(record.first, record.second, local);
-            e.held[record] = Held{local, seen.owner};
+            e.held[record] = Held{local, seen.owner, seen.remade};
             e.given.insert(local);
             return;
         }
@@ -992,6 +1094,9 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                     }
                 } else if (t.put_back) {
                     ++counts_.put_back;
+                } else if (!took && t.shot.kind == Kind::prepare && e.member.role == Role::copy &&
+                           AskAgain(e, [&t] { Todo again = t; again.asked_now = true; return again; }(), now_ms, false)) {
+                    // Refused: asked again next frame, as the game's own Prepare node does (row 2207).
                 } else {
                     ++(took ? counts_.made : counts_.refused);
                     if (took && t.by_body && ++counts_.body_made == 1) {
@@ -1003,9 +1108,11 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                     if (t.shot.kind == Kind::prepare) {
                         if (took && t.shot.index >= 0) {
                             e.records.Took(record.first, record.second, static_cast<std::int32_t>(result));
-                            e.held[record] = Held{static_cast<std::int32_t>(result), t.shot};
+                            e.held[record] = Held{static_cast<std::int32_t>(result), t.shot, t.remade};
                             e.reflected.erase(record);
                             e.ended.erase(record);
+                        } else if (!took) {
+                            e.records.Slept(record.first, record.second);  // (its shoot is not another bullet's)
                         }
                     } else {
                         EraseHeld(e, record);
@@ -1034,12 +1141,29 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                         };
                         const auto orphans = std::count_if(e.orphans.begin(), e.orphans.end(),
                                                            [&t](const Orphan& o) { return o.key == t.shot.key; });
+                        // Each record's state in the game (0 asleep, 1 prepared, 2 shot, 4 reflected).
+                        const auto states = [&] {
+                            std::string out;
+                            std::uint64_t components = 0, shooter = 0;
+                            if (guest.Read(pending_actor_ + addr::kActorComponents, &components, sizeof components) &&
+                                components != 0 &&
+                                guest.Read(components + addr::kComponentShooter, &shooter, sizeof shooter)) {
+                                for (std::int32_t i = 0; i < 8; ++i) {
+                                    const auto s = CoopShotReflect::RecordState(guest, shooter, t.shot.key, i);
+                                    if (!s) {
+                                        break;
+                                    }
+                                    out += " " + std::to_string(*s);
+                                }
+                            }
+                            return out.empty() ? std::string(" not read") : out;
+                        };
                         Note(e.member.name + ": shots: the game refused our " + Name(t.shot.kind) + " of key " +
                              Hex(t.shot.key) + " (owner seq " + std::to_string(t.shot.seq) + "; asked " +
                              std::to_string(t.shot.kind == Kind::prepare ? t.shot.asked : t.local) + ", answer " +
                              std::to_string(static_cast<std::int32_t>(result)) + "; of that key: " +
                              std::to_string(of_key(e.held)) + " held for the owner, " + std::to_string(orphans) +
-                             " kept for our own AI)");
+                             " kept for our own AI; record states" + states() + ")");
                     }
                 }
             }
@@ -1055,6 +1179,14 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
     });
     if (!on_ || main_base == 0) {
         return std::nullopt;
+    }
+    if (!after_call) {
+        for (auto& [actor, e] : entries_) {
+            for (Todo& t : e.queue) {
+                t.asked_now = false;
+            }
+            Follow(guest, e, now_ms);
+        }
     }
     for (auto& [actor, e] : entries_) {
         // A parked shoot our own AI's Shoot node did not carry in kKeepMs: missed (nothing is guessed).
@@ -1149,6 +1281,33 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
             if (kind == Kind::sleep && e.ended.erase({t.shot.key, t.shot.asked}) != 0) {
                 e.queue.pop_front();  // the owner's sleep of a ball we ended at our boss: done already
                 continue;
+            }
+            if (kind == Kind::prepare) {
+                if (t.asked_now) {
+                    continue;  // refused this frame
+                }
+                if (const auto h = e.held.find({t.shot.key, t.shot.index}); h != e.held.end()) {
+                    // The owner's game freed it unsaid and prepares it again (row 2207). Our node waits with it: it
+                    // goes on with it as this prepare's; else it goes back, then this prepare is made.
+                    if (++counts_.reclaimed == 1) {
+                        Note(e.member.name + ": shots: the owner prepares its record " + std::to_string(t.shot.index) +
+                             " of key " + Hex(t.shot.key) + " again, ours (" + std::to_string(h->second.local) +
+                             ") was still held for it");
+                    }
+                    if (e.given.contains(h->second.local)) {
+                        h->second.prepare = t.shot;
+                        e.queue.pop_front();
+                        continue;
+                    }
+                    Todo back;
+                    back.shot.kind = Kind::sleep;
+                    back.shot.key = t.shot.key;
+                    back.put_back = true;
+                    back.local = h->second.local;
+                    EraseHeld(e, h->first);
+                    e.queue.push_front(back);
+                    continue;  // (made from the next frame on)
+                }
             }
             std::optional<std::int32_t> local;
             if (kind != Kind::prepare) {

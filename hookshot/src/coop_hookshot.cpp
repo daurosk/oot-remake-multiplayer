@@ -1024,7 +1024,8 @@ void LogBossShooter() {
         c.kept_given == said.kept_given && c.own_put_back == said.own_put_back && c.open_made == said.open_made &&
         c.kept_sent == said.kept_sent && c.prepare_carried == said.prepare_carried && c.parked == said.parked &&
         c.orphan_kept == said.orphan_kept && c.orphan_taken == said.orphan_taken &&
-        c.orphan_put_back == said.orphan_put_back) {
+        c.orphan_put_back == said.orphan_put_back && c.asked_again == said.asked_again &&
+        c.owner_put_back == said.owner_put_back && c.remade == said.remade && c.reclaimed == said.reclaimed) {
         return;
     }
     said_ms = now;
@@ -1036,11 +1037,14 @@ void LogBossShooter() {
                    "AI, {} of our own AI's open records put back, {} kept prepares sent; started again with {} of "
                    "the owner's open prepares; {} own prepares carried the owner's, {} shoots waited for our own AI's; "
                    "records our own AI held at a copy change: {} kept awake, {} taken by the owner's prepare, {} put "
-                   "back; {} made from the owner's body, {} carried with it",
+                   "back; {} made from the owner's body, {} carried with it; prepares refused at first: {} asked "
+                   "again, {} over meanwhile; records put back by the game itself: {} of ours sent, {} of a copy's "
+                   "prepared again, {} the owner freed unsaid",
              c.owner_kept, c.owner_refused, c.copy_skipped, c.copy_own_ran, c.made, c.refused, c.no_template,
              c.not_prepared, c.dropped, c.restarts, c.put_back, c.own_given, c.own_carried, c.own_shot, c.kept_given,
              c.own_put_back, c.kept_sent, c.open_made, c.prepare_carried, c.parked, c.orphan_kept, c.orphan_taken,
-             c.orphan_put_back, c.body_made, c.body_carried);
+             c.orphan_put_back, c.body_made, c.body_carried, c.asked_again, c.prepare_over, c.owner_put_back, c.remade,
+             c.reclaimed);
 }
 
 // Row 222: how many plugs of the action-verb wrap read as a name (the owner's variations), and how many did not.

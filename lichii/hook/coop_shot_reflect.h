@@ -73,6 +73,11 @@ inline constexpr std::uint64_t kEntryCount = 0x8;
 inline constexpr std::uint64_t kEntryRecords = 0x10;
 inline constexpr std::uint64_t kRecordSize = 0xf8;
 inline constexpr std::uint64_t kRecordShot = 0x20;
+// A record's state (main+0x3036470 asks one, main+0x2eb2760 the sleep): 0 asleep, 1 prepared, 2 shot, 4 reflected;
+// the one asked for and not taken over yet, and whether there is one.
+inline constexpr std::uint64_t kRecordState = 0xde;     // u8
+inline constexpr std::uint64_t kRecordAsked = 0xdf;     // u8
+inline constexpr std::uint64_t kRecordHasAsked = 0xe0;  // u8, 1: kRecordAsked counts
 inline constexpr std::uint64_t kRequestChangeStateReflected = 0x2eb3bd0;  // (shooter, u32 key, s32 index) -> bool
 }  // namespace addr
 
@@ -103,6 +108,9 @@ CoopPuppet::Call ReflectCall(std::uint64_t main_base, const Record& record);
 // The other way: the shot of record `index` of `key` in `shooter`'s map (design-boss-rally-0151 P-A, a copy's
 // reflected ball). 0: no such key or record, or no shot in it.
 std::uint64_t RecordShot(CoopPuppet::Guest& guest, std::uint64_t shooter, std::uint32_t key, std::int32_t index);
+// That record's state, the asked one when one is asked (kRecordState). Nothing: no such key or record, or not read.
+std::optional<std::uint8_t> RecordState(CoopPuppet::Guest& guest, std::uint64_t shooter, std::uint32_t key,
+                                        std::int32_t index);
 
 // The owner's side: shots another player sent back, each asked once on the calc thread.
 class Queue {

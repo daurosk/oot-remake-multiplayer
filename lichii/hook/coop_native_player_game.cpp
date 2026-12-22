@@ -188,14 +188,16 @@ void OnEvent(const coop::net::Event& event) {
 void SoloFrame(const std::function<std::uint64_t()>& link) {
     Glue& g = TheGlue();
     if (!g.solo_due) return;
-    // A create still under way or landing late may put a copy in the game that no slot lists yet.
+    // A create still under way or landing late may put a copy in the game that no slot lists yet; one given up on (a
+    // late create no longer watched, a stray the game kept) may stay in it with no list at all.
     bool left = false;
     ListCopies(g, false, left);
     for (const auto& slot : CoopPuppet::TheDirector().Slots()) {
         left = left || (slot.number >= 1 && slot.number <= CoopPlayerInput::Wraps::kMaxPlayers &&
                         slot.phase == CoopPuppet::Phase::creating);
     }
-    left = left || CoopBodyCount::Read().late != 0;
+    const CoopBodyCount::Counts bodies = CoopBodyCount::Read();
+    left = left || bodies.late != 0 || bodies.Leaked() != 0;
     g.input.SetLocalSolo(left, left ? link() : 0);
     g.solo_due = left;
 }

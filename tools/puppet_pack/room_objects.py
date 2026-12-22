@@ -53,6 +53,11 @@ from .eye_switches import SWITCH, _int, _place, _prefix, load_guard, read_graph,
 PARTS = ("ElevatorLift", "_Elevator_", "MoveFloor", "RotateFloor", "RotateBlade", "MoveSpike",
          "ExtendingPlatform", "_lift_", "ElevatorMirror", "ElevatorPit", "UpDown",
          "FloatFloor_HookShot")
+# design-sync-holes-sweep-0152 phase 4: hazards whose loop is timed by a pause counter (ExecuteGenericCounter in their
+# pack's root AI: the Shadow Temple guillotines' top and bottom waits, the spike boards' wait, the fans' on/off). They are
+# no clock driver (CoopPlatforms::IsDriver leaves them out); they get a placement so CoopCounters knows which wait a pause
+# is and lines it up pause by pause (AlignPause), and their wired inputs say whether their own player drives them.
+PAUSE_PARTS = ("ShadowTemple_Guillotine_", "ShadowTemple_SpikeBoard_", "Obj_Fan_")
 NOT_DRIVING = {"Logic_Create", "Logic_Delete", "RespawnTrigger", "ForceWarp", "IisForceWarp"}
 RIDER_PLUG = "RideOnPlayer"
 # sync-holes p1 (design-sync-holes-sweep-0152, phase 1): the fire plugs a player's own action sets. Each family's AI
@@ -82,6 +87,16 @@ def is_driver(name):
     return any(p in name for p in PARTS)
 
 
+def is_paused_hazard(name):
+    """A hazard placed for CoopCounters only (PAUSE_PARTS); not a CoopPlatforms::IsDriver name."""
+    return name.startswith("Obj_") and any(p in name for p in PAUSE_PARTS)
+
+
+def is_placed(name):
+    """A name kPlacements lists: a platform driver or a paused hazard."""
+    return is_driver(name) or is_paused_hazard(name)
+
+
 def wired_inputs(node):
     """The input names of a logic node that the graph feeds (not a constant, not reset-only)."""
     out = set()
@@ -90,6 +105,23 @@ def wired_inputs(node):
             if name not in NOT_DRIVING and (src >= 0 or src <= -100):
                 out.add(name)
     return out
+
+
+PLAYER_SENSOR = "PlayerSensor"
+OBSERVER = "HoldActorObserverBySensorHitInfo"
+
+
+def player_sensed(nodes, node):
+    """An input of `node` fed by a sensor of the local player: an OBSERVER of an area whose Layer is Player (the
+    Shadow Temple spike walls' isActive). That game's own Link starts it, like a rider or IsInPlayer: never lined up."""
+    for t in ("bool", "int", "float", "vec3"):
+        for name, src, _ in node["in"][t]:
+            if name in NOT_DRIVING or not 0 <= src < len(nodes) or nodes[src]["type"] != OBSERVER:
+                continue
+            for _, area, _ in nodes[src]["in"].get("udt", []) + nodes[src]["in"].get("bool", []):
+                if 0 <= area < len(nodes) and nodes[area]["imm"].get("Layer") == "Player":
+                    return True
+    return False
 
 
 def is_rider(node, name):
@@ -172,7 +204,7 @@ def room_objects(romfs, dicts=None):
         why = {}
         for a in actors:
             name = str(a.get("Gyaml", ""))
-            if is_driver(name) and "Hash" in a:
+            if is_placed(name) and "Hash" in a:
                 why.setdefault(_int(a["Hash"]), set())
         by_hash = {_int(a["Hash"]): a for a in actors if "Hash" in a}
         for g in groups:
@@ -194,6 +226,8 @@ def room_objects(romfs, dicts=None):
                     if h not in why:
                         continue
                     why[h] |= wired_inputs(node)
+                    if player_sensed(g_[0], node):
+                        why[h].add(PLAYER_SENSOR)
                     if rider:
                         why[h].add(RIDER_PLUG)
         # A part with no logic of its own placed where a driven one is (the Deku Tree's ElevatorLiftLim_A_0n on its

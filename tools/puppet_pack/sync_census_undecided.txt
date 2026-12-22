@@ -6,7 +6,6 @@ family CrumblingGanonCastle_CrumblingBackground
 family CrumblingGanonCastle_CrumblingRubble
 family DesertColossus_RockPlace
 family DodongoCave_FireWall
-family Fan
 family Fire
 family FireTemple_Fire
 family FireTemple_FireWallTrap
@@ -44,7 +43,6 @@ family Plant_MagicBeanBud
 family Plant_MagicBeanLeaf
 family ShadowTemple_CandleStick
 family ShadowTemple_FallingCeiling
-family ShadowTemple_Guillotine
 family ShadowTemple_PaddleShip
 family SongOfTimeBlock
 family SpiritTemple_GoddessStatueFace
@@ -640,7 +638,6 @@ plug Gerudo_StoneStatue.IsOn_Xp
 plug Gerudo_StoneStatue.IsOn_Zm
 plug Gerudo_StoneStatue.IsOn_Zp
 plug InsideGanonCastle_Core.Dead
-plug ShadowTemple_Guillotine.isFalling
 plug ShadowTemple_PaddleShip.IsStop
 plug SpiritTemple_GoddessStatueFace.isLightMax
 plug SpiritTemple_Mirror.LightHit

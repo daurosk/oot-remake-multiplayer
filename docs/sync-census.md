@@ -10,8 +10,8 @@ reads or sets, with what carries it to the other games or why it stays each play
 That list may only shrink: test_sync_census.py fails on a new hole and on a line that is no longer one.
 The phases of design-sync-holes-sweep-0152 close most of them; each fix deletes its lines.
 
-- Families: 566 (226 carried, 122 per player, 89 scenery, 71 derived, 58 undecided)
-- Plugs read by room graphs: 382 (254 carried, 71 derived, 42 per player, 15 undecided)
+- Families: 566 (228 carried, 122 per player, 89 scenery, 71 derived, 56 undecided)
+- Plugs read by room graphs: 382 (255 carried, 71 derived, 42 per player, 14 undecided)
 - Saved flags read or set by room graphs: 1621 (866 named by a shared list, 182 per player, 573 undecided)
 
 Carriers: world = CoopWorld (coop_world.cpp IsWorldObject), take = the objects sync's taken rule
@@ -22,7 +22,8 @@ A carrier delivers only its own plugs: world and take the life (Dead, Logic_Aliv
 moved object's place and turn, a switch its state; a table that names the actor delivers all of them.
 Also: switch flags = eye_switches.py's switch name rules (their saved flags, coop_dungeon.cpp kFlags),
 event result = the object.plug a coop_event_result.cpp trigger line names, story item = coop_story.cpp's
-Item_ of the same name, bean spots = coop_bean_spots.h, song of time signs = kSongOfTimeFlags.
+Item_ of the same name, pause counter = kPlacements' free hazards (coop_counters.cpp AlignPause),
+bean spots = coop_bean_spots.h, song of time signs = kSongOfTimeFlags.
 bomb fruit = CoopSpawn's thrown bomb (coop_spawn.cpp IsBombFlower).
 **derived** = each game computes it from state that is shared: made and removed by its room's logic only (no
 plug of it read, no input but create, delete, reset, no life and no AI of its own), or every input that
@@ -157,7 +158,7 @@ on the way needs another object's state too.
 | `Fairy_HidingHole_FairyFountain` | 56 | 56 | HyruleField, InsideGanonCastle, SacredForestMeadow, ZoraRiver | per player | A fairy heals the player who catches it; a fountain refills each time you enter. |
 | `FallingIcicle` | 43 | 43 | IceCavern, InsideGanonCastle | carried | world |
 | `FallingRockManager` | 16 | 16 | DeathMountainTrail, DreamWorld, FireTemple | per player | They fall under the player who walks there. A path never closes for a player who has not used it. |
-| `Fan` | 10 | 0 | InsideGanonCastle, ShadowTemple | undecided |  |
+| `Fan` | 10 | 0 | InsideGanonCastle, ShadowTemple | carried | pause counter |
 | `Fire` | 7 | 7 | FireTemple, InsideGanonCastle | undecided |  |
 | `FireTemple_CandleStick` | 103 | 0 | DeathMountainCrater, DreamWorld, FireTemple | scenery | no logic node, no life, no AI in its pack |
 | `FireTemple_CrackFloor` | 1 | 1 | FireTemple | carried | world, take, keys |
@@ -443,7 +444,7 @@ on the way needs another object's state too.
 | `ShadowTemple_FallingFloor` | 2 | 2 | ShadowTemple | carried | world, keys |
 | `ShadowTemple_GimmickFloor` | 1 | 1 | ShadowTemple | derived | follows ShadowTemple_Room_01_GimmickClear, ShadowTemple_Statue.InCorrect |
 | `ShadowTemple_GlassTruth` | 33 | 0 | ShadowTemple | scenery | no logic node, no life, no AI in its pack |
-| `ShadowTemple_Guillotine` | 5 | 1 | ShadowTemple | undecided |  |
+| `ShadowTemple_Guillotine` | 5 | 1 | ShadowTemple | carried | pause counter |
 | `ShadowTemple_HookShotDecoration` | 14 | 0 | ShadowTemple | scenery | no logic node, no life, no AI in its pack |
 | `ShadowTemple_InteractiveSpiderWebParts` | 1 | 0 | ShadowTemple | carried | take, keys |
 | `ShadowTemple_MoveFloor` | 8 | 2 | DreamWorld, ShadowTemple | carried | platforms |
@@ -863,7 +864,7 @@ on the way needs another object's state too.
 | `ShadowTemple_Door.IsPushPlusZ` | 10 | carried | doors |
 | `ShadowTemple_Door.OpenKey` | 18 | carried | doors |
 | `ShadowTemple_GimmickFloor.OffState` | 1 | derived | only drives ShadowTemple_Statue.IsSendAttention |
-| `ShadowTemple_Guillotine.isFalling` | 1 | undecided |  |
+| `ShadowTemple_Guillotine.isFalling` | 1 | carried | pause counter |
 | `ShadowTemple_MoveFloor.IsCrushPlayer` | 2 | per player | A lift that crushes you resets your own boat ride. |
 | `ShadowTemple_PaddleShip.IsStop` | 3 | undecided |  |
 | `ShadowTemple_SkullPot.Dead` | 9 | carried | world, take, event result, keys |

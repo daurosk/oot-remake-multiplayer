@@ -12,7 +12,9 @@
 // (no wired control input, no rider plug): the Deku Tree's water-room wave, the loops.
 //
 // The table is generated from the romfs: tools/puppet_pack/room_objects.py. Each placement of a platform name
-// (CoopPlatforms::IsDriver) with why it is driven (the wired inputs, RideOnPlayer, or "with <name>": a part placed on
+// (CoopPlatforms::IsDriver), and of a hazard whose loop is a pause counter (room_objects.py PAUSE_PARTS: the Shadow
+// Temple guillotines and spike boards, the fans; design-sync-holes-sweep-0152 phase 4: CoopCounters reads its wait from
+// the placement and lines it up pause by pause), with why it is driven (the wired inputs, RideOnPlayer, or "with <name>": a part placed on
 // a driven one), or "" when free. A live actor is the placement of its name nearest to it in its scene; a name or
 // scene not in the table is free.
 //
@@ -42,7 +44,8 @@ const Placement* Nearest(std::string_view scene, std::string_view name, const st
 bool Driven(std::string_view scene, std::string_view name, const std::array<float, 3>& at);
 
 // Row 164: a `why` with an input one game's own player sets (RideOnPlayer, IsInPlayer, IsTargetFloor: a rider's lift,
-// a player sensor): that game's mover runs on its own player, so no other game's timing applies to it. The other
+// a player sensor; PlayerSensor: an input the room graph feeds from an area of the player's layer, as the Shadow Temple
+// spike walls' isActive): that game's mover runs on its own player, so no other game's timing applies to it. The other
 // inputs (IsShortCutMove, IsOn, MoveToPosX, ...) come from a switch or an event whose state every game shares, so the
 // mover runs the same logic in every game (Dodongo's Cavern's shortcut lift loops like its two neighbours).
 bool PlayerDriven(std::string_view why);

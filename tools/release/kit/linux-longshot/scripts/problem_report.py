@@ -112,10 +112,10 @@ PROBLEM_ROUTINE = re.compile(
     r"coop: bosses: a boss copy's CCT move state has one writer, |"
     # tooling-problem-filter-gear-retry-0152 (rows 2232, 2110): a refused gear put that is asked again; the give-up counts
     r"coop: (?:puppet: )?P\d+ wears [a-z ]+ '[^']*' \(returned 0\): refused, .*; not worn, asked again in \d+ ms \(try \d+ of \d+\)\s*$|"
-    # fix-linux-child-env-steam-0152 (row 2098): the loader's notice of Steam's 32-bit overlay in a helper's LD_PRELOAD (a
-    # v0.15.0 module said it as the merge's "ERROR: ld.so: ..."; later ones as "ld.so note (not an error): ...")
     # tooling-problem-filter-denied-liveuse-0152 (row 2233): the host said no to a player; the host's own choice
     r"coop: host: refused a connection, reason 9: the host did not let .* in(?: \(and keeps them out\))?\s*$|"
+    # fix-linux-child-env-steam-0152 (row 2098): the loader's notice of Steam's 32-bit overlay in a helper's LD_PRELOAD (a
+    # v0.15.0 module said it as the merge's "ERROR: ld.so: ..."; later ones as "ld.so note (not an error): ...")
     r"coop: merge: (?:ERROR: ld\.so|ld\.so note \(not an error\)): object .* from LD_PRELOAD cannot be preloaded .*: ignored\.?\s*$", re.I)
 # CONTEXT lines (filter-13): a notice the player already reads in the game. Never a report by itself and not counted, but
 # kept in the text of a report sent for other lines (it explains stale-pack lines). PAIR lines: a problem only when the

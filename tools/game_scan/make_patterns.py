@@ -32,7 +32,7 @@ MAX_WORDS = 24
 PATCHED = ('svc_hook_rare', 'svc_hook_frame', 'hold_hook')
 # Placed by rule from where rodata starts, not by a pattern.
 DERIVED = ('svc_cave', 'cave_end', 'hold_cave', 'hold_table')
-FUNCTIONS = ('create_actor', 'malloc', 'request_delete', 'take_created', 'drop_create', 'play_as',
+FUNCTIONS = ('create_actor', 'malloc', 'request_delete', 'request_death', 'take_created', 'drop_create', 'play_as',
              'set_as_frame', 'sync_as_slot', 'equip', 'equip_change_state', 'unequip_armor',
              'set_matrix', 'set_time', 'cut_foliage', 'frame_step')
 GLOBALS = ('actor_manager_ptr', 'game_flags_ptr', 'game_ui_module_ptr', 'scene_module_ptr',

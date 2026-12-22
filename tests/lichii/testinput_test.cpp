@@ -633,6 +633,31 @@ TEST_CASE("testinput: kill hands the hook an actor name as written, then the scr
     CHECK(r.Done());
 }
 
+TEST_CASE("testinput: guard turns to an actor by name, then holds ZL") {
+    // kit-shield-aim: the Mirror Shield up at a boss beam (lock-on and shield are ZL).
+    std::string error;
+    CHECK_FALSE(Parse("guard\n", error));
+    CHECK_FALSE(Parse("guard 4096 10\n", error));
+    CHECK_FALSE(Parse("guard Enemy_DungeonBoss_Kotake x\n", error));
+    CHECK_FALSE(Parse("guard Enemy_DungeonBoss_Kotake 10 20\n", error));
+    const auto script = Must("guard Enemy_DungeonBoss_Kotake 300\nguard Enemy_DungeonBoss_Koume\n");
+    REQUIRE(script.steps.size() == 3);
+    CHECK(script.steps[0].kind == Kind::face);
+    CHECK(script.steps[0].mark == "Enemy_DungeonBoss_Kotake");
+    CHECK(script.steps[1].kind == Kind::timed);
+    CHECK(script.steps[1].buttons == kZL);
+    CHECK(script.steps[1].ticks == 300);
+    CHECK(script.steps[2].kind == Kind::face);
+    CHECK(script.steps[2].mark == "Enemy_DungeonBoss_Koume");
+    Runner r(Must("guard Enemy_DungeonBoss_Kotake 300\n"));
+    std::vector<std::string> said;
+    r.Advance(0.0, std::nullopt, said);
+    const auto asked = r.TakeRequests();
+    REQUIRE(asked.size() == 1);
+    CHECK(asked[0].kind == Kind::face);
+    CHECK(asked[0].name == "Enemy_DungeonBoss_Kotake");
+}
+
 TEST_CASE("testinput: hit and stun hand the hook an actor name (and an amount), then the script goes on") {
     std::string error;
     CHECK_FALSE(Parse("hit Enemy_DungeonBoss_Gohma\n", error));

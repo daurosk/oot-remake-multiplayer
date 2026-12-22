@@ -1,5 +1,6 @@
 #include "nat_codes.hpp"
 
+#include "coop/net/how_to_update.hpp"
 #include "coop/protocol/os_random.hpp"
 
 #include <algorithm>
@@ -284,6 +285,16 @@ std::string explain(CodeError error) {
   return "unknown";
 }
 
+std::string explain_invite(CodeError error) {
+  if (error == CodeError::kWrongKind) {
+    return "this is an answer code, not an invite code: ask your friend for the code on their Host page";
+  }
+  if (error == CodeError::kNewerCode) {
+    return "the code is from a newer co-op version: " + std::string(net::how_to_update());
+  }
+  return explain(error);
+}
+
 std::optional<std::string> make_invite(const Invite& invite) {
   if (!password_ok(invite.password) || invite.host.port == 0) return std::nullopt;
   std::vector<std::uint8_t> bytes;
@@ -419,7 +430,7 @@ std::string explain_answer(CodeError error) {
       return "A letter of that answer code is wrong or missing: ask your friend to copy and send it again.";
     case CodeError::kWrongKind:
       return "That is an invite code, not an answer code: copy the code your friend's game shows them.";
-    case CodeError::kNewerCode: return "Your friend's co-op is newer than yours: both of you run Update.bat.";
+    case CodeError::kNewerCode: return "Your friend's co-op is newer than yours: " + std::string(net::how_to_update()) + ".";
     case CodeError::kMalformed: return "That answer code does not make sense: ask your friend for a new one.";
     case CodeError::kBadSignature:
       return "That answer code was made for another invite code (an old one?): send your friend your code again.";

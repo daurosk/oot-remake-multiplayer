@@ -142,7 +142,7 @@ class RealPage(unittest.TestCase):
         self.assertEqual(win("Item_Dungeon_Map")[0], "Item_Dungeon_*")
         self.assertEqual(win("Item_Other")[0], "Item_*")
         self.assertEqual(win("Obj_Rupee_Silver"), ("Obj_Rupee_Silver", "not proven", ["Silver rupees"]))
-        self.assertEqual(win("Obj_CandleStick_TimeExtinguish")[:2], ("Obj_CandleStick_TimeExtinguish", "not shared"))
+        self.assertEqual(win("Obj_CandleStick_TimeExtinguish")[:2], ("Obj_CandleStick_TimeExtinguish", "live"))
         self.assertEqual(win("Obj_CandleStick_A")[0], "Obj_CandleStick_*")
         self.assertEqual(win("Obj_WaterTemple_WaterPlane")[0], "Obj_WaterTemple_WaterPlane*")
         self.assertEqual(win("Obj_Foo_WaterPlane2")[0], "Obj_*_WaterPlane*")
@@ -177,8 +177,17 @@ class RealPage(unittest.TestCase):
     def test_row_83_is_split(self):
         self.assertEqual(sr.match(self.rows, "Obj_SolarSwitch_A")["rows"][0]["name"], "Sun switches")
         self.assertEqual(sr.match(self.rows, "Obj_SolarSwitch_A")["label"], "not proven")
-        self.assertEqual(sr.match(self.rows, "Obj_SpiritTemple_Mirror")["label"], "not shared")
-        self.assertEqual(sr.match(self.rows, "Obj_SpiritTemple_RayShaft_A")["label"], "not shared")
+        self.assertEqual(sr.match(self.rows, "Obj_SpiritTemple_Mirror")["label"], "not proven")
+        self.assertEqual(sr.match(self.rows, "Obj_SpiritTemple_RayShaft_A")["label"], "not proven")
+
+    def test_row_110_is_split(self):
+        def row(n):
+            return sr.match(self.rows, n)["rows"][0]["name"].split(",")[0]
+        self.assertEqual(row("Obj_ShadowTemple_HookShotTarget_A_01"), "Hookshot targets")
+        self.assertEqual(row("Obj_FallingIcicle_A_01"), "Collapse platform")
+        self.assertEqual(row("Obj_ShadowTemple_Guillotine_A_01"), "Guillotines")
+        self.assertEqual(row("Obj_GerudoTrainingGround_FireWall_A_01"), "Fire walls")
+        self.assertEqual(sr.match(self.rows, "Obj_FallingIcicle_A_01")["label"], "not shared")
 
 
 class World(unittest.TestCase):

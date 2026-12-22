@@ -36,6 +36,10 @@ the plain arrival at ZoraFountain_FromInsideJabuJabuBelly and GoronCity_LostWood
 whose doors ask their own, never began and the picture stayed black). Where the game's doors
 to one start disagree and one of them asks the plain event, the plain one is kept (the game
 itself pairs it with that starter).
+
+FLOW_ARRIVALS adds the scene changes no door makes but an event flow does (its EventReserveBancChange:
+NextBanc, NextStartPos, BootEventName): Ganondorf's death into the castle's escape, which co-op asks for
+the players who were not in that event (coop_end_stage.h).
 """
 import argparse
 import glob
@@ -48,7 +52,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     __package__ = "puppet_pack"  # noqa: A001
 
-from . import byml, zs  # noqa: E402
+from . import byml, evfl, zs  # noqa: E402
 
 SPECIAL = re.compile(
     r"SubEvent|Defeat|Sage|Stone|Bolero|Prelude|Nocturne|Serenade|Minuet|Requiem|_Air|Return|Warp|"
@@ -101,6 +105,35 @@ def door_arrivals(romfs):
                 scene = str(dyn.get(key, "") or "")
                 if scene:
                     out.setdefault((scene, start), set()).add(event)
+    return out
+
+
+# (flow, entry, the scene it goes to): Defeat_Ganon's Ganondorf death setting.
+FLOW_ARRIVALS = (("Defeat_Ganon", "InsideGanonCastle_Dungeon_BossDie_1", "CrumblingGanonCastle"),)
+
+
+def reserved(actions, scene):
+    """{(scene, start): {event}} of the EventReserveBancChange actions that go to `scene` (evfl.actions_of's list)."""
+    out = {}
+    for _actor, action, params in actions:
+        if action == "EventReserveBancChange" and params.get("NextBanc") == scene:
+            start, event = params.get("NextStartPos") or "", params.get("BootEventName") or ""
+            if start and event:
+                out.setdefault((scene, start), set()).add(event)
+    return out
+
+
+def flow_arrivals(romfs):
+    """FLOW_ARRIVALS' starts and arrival events, read from the game's event flows."""
+    dicts = zs.Dicts.from_romfs(romfs)
+    out = {}
+    for flow, entry, scene in FLOW_ARRIVALS:
+        with open(os.path.join(romfs, "Event", "EventFlow", flow + ".bfevfl.zs"), "rb") as f:
+            flows = {flow: evfl.parse(dicts.decompress(f.read()))}
+        found = reserved(evfl.actions_of(flows, flow, entry), scene)
+        if not found:
+            raise SystemExit(f"{flow}:{entry} reserves no scene change to {scene}")
+        out.update(found)
     return out
 
 
@@ -164,7 +197,10 @@ def main(argv=None):
         f.write("// entrance actor: the scene has a FieldAndDungeonEntranceEventRequestActor of the start's name.\n")
         f.writelines(rows)
     print(f"{len(rows)} start points written to {args.out}")
-    arrivals = arrival_rows(door_arrivals(args.romfs))
+    doors = door_arrivals(args.romfs)
+    for key, events in flow_arrivals(args.romfs).items():
+        doors.setdefault(key, set()).update(events)
+    arrivals = arrival_rows(doors)
     with open(arrivals_out, "w", newline="\n") as f:
         f.write("// Written by tools/puppet_pack/start_points.py from the game's scene files; do not edit.\n")
         f.write("// {scene, start point name, arrival event}: the arrival event the game's own doors ask at that start\n")

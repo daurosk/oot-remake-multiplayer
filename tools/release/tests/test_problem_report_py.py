@@ -288,6 +288,7 @@ class Masking(unittest.TestCase):
                 ("[hos host] coop: multiplayer tab: the pause menu's Multiplayer page says: Turned away: wrong protocol version", True),
                 ("[hos host] coop: multiplayer tab: the join was turned away (wrong protocol version): co-op stopped, the Join rows again", True),
                 ("[gst guest] warning: coop: server refused: wrong protocol version: this game and the server are different releases; run Update.bat in every kit, the host's too", True),
+                ("[gst guest] warning: coop: server refused: wrong protocol version: this game and the server are different releases; the player with the older one: close the game, start Squadala again and say yes to the update", True),
                 ("[hos host] coop: save: our game's gate refused the autosave ask (step 3, its cooldown after a save, +0x15c = 39.5): asked again every 250 ms for 6 s", True),
                 ("[hos host] warning: coop: save: our game did not save within 6 s: sending our last save on disk at once", False),]:
             self.assertEqual(pr.is_problem(line), not routine, line)
@@ -627,6 +628,9 @@ class Kit(unittest.TestCase):
         self.real_kernel_lines_read = pr.kernel_lines_read
         self.addCleanup(setattr, pr, "kernel_lines_read", pr.kernel_lines_read)
         pr.kernel_lines_read = lambda t0, t1: None
+        self.real_cards_read = pr.cards_read
+        self.addCleanup(setattr, pr, "cards_read", pr.cards_read)
+        pr.cards_read = lambda: ["NVIDIA Test 9000, driver nvidia (570.86.16)"]   # (never this PC's own)
 
     def tearDown(self):
         self._td.cleanup()
@@ -1191,6 +1195,12 @@ class Kit(unittest.TestCase):
                 ("[hos host] warning: coop: host: the server's thread ran 1184 ms late (a long load or a busy PC held it up)", "context"),
                 ("[hos host] warning: coop: no packets from the server for 5003 ms (round trip 40 ms, loss 0%, datagram 1392 bytes): a firewall or VPN may be dropping them", "context"),
                 ("[hos host] warning: coop: connection lost; reconnecting (nothing from the server for 10000 ms, round trip 40 ms)", "context"),
+                ("[hos host] coop: link ended: timeout (nothing came from the host's server: its game closed or stood still, or the network dropped; up 754 s; last packet 30012 ms ago; path relay)", "context"),
+                ("[hos host] coop: link ended: kicked (you were kicked by the server (too many refused spawns or world changes); up 61 s; last packet 12 ms ago; path direct (LAN))", "context"),
+                ("[hos host] coop: link ended: left (this game stopped co-op: Leave, another Host or Join, or its exit; up 90 s; path relay)", "context"),
+                ("[hos host] coop: rejoin try 2 failed: no answer to the join (the host's server did not answer the join in time; last packet 4000 ms ago; path direct (server))", "context"),
+                ("[hos host] coop: rejoin try 3 got back in", ""),
+                ("[hos host] warning: coop: link keeps ending: timeout, 3 times in 5 min (the lines 'coop: link ended:' above say more)", "problem"),
                 ("[hos host] warning: coop: host: player 2 left: Ann (timed out: no packets for 10 s)", "context"),
                 ("[hos Presentation Thread] coop: dungeon: our game started the event SpritTemple_Room12_OpenShutter: not sent (reconnecting): kept until we are back", "context"),
                 ("[hos Presentation Thread] coop: dungeon: our event SpritTemple_Room12_OpenShutter begun while not connected: not sent (its event is over)", "context"),
@@ -1203,6 +1213,8 @@ class Kit(unittest.TestCase):
     def test_filter22_joiners_password_and_upnp_remove(self):
         lines = [
             "[gst guest] warning: coop: server refused: wrong join password: ask the host for it, then start Join.bat again and type it",
+            "[gst guest] warning: coop: server refused: wrong join password: ask the host for it, type it in the Password row and press Join again",
+            "[hos host] coop: multiplayer tab: the pause menu's Multiplayer page says: Turned away: wrong join password Ask the host for it, type it in the Password row, then Join again.",
             "[gst guest] warning: coop: server refused: this host asks for its join password on its own network too: type the password the host sent you, then join again",
             "[hos host] coop: multiplayer tab: the join was turned away (wrong join password): co-op stopped, the Join rows again",
             "[hos host] coop: multiplayer tab: the pause menu's Multiplayer page says: Turned away: wrong join password: ask the host for it",
@@ -1701,6 +1713,62 @@ class Kit(unittest.TestCase):
         self.assertNotIn("address was left out", dl.split("The kernel's GPU lines")[1])   # (the record's 'when:' line is, as before)
         self.assertNotIn("kernel", other)
         self.assertEqual(pr.check_zip(z, USER, PC), "")
+
+    def test_devlost_run_found_in_shared_log(self):
+        # fix-devlost-no-log-context-0152 (rows 2169 2172), as problem-send.ps1: a run that started again in the same log
+        a, b, c = "a1" * 16, "b2" * 16, "c3" * 16
+        log = self.log("longshot_log.txt", a, ["[hos host] GPU: First Card"] + [f"[hos host] first run {i} " + "x" * 200 for i in range(500)]
+                       + ["[hos host] error: VK_ERROR_DEVICE_LOST first", f"[hos host] run_id: {b}", "[hos host] GPU: Second Card",
+                          "[hos host] second run", f"[hos host] coop: the last crash was run_id: {c}", "[hos host] error: VK_ERROR_DEVICE_LOST second",
+                          f"[hos host] run_id: {'d4' * 16}", "[hos host] error: VK_ERROR_DEVICE_LOST third"])
+        rec = self.krec()
+        rec.write_text(f"reason: device lost\nrun_id: {b}\nlog: longshot_log.txt\n")
+        tail, gpu = pr.devlost_lines(rec, [log])
+        self.assertEqual(len(tail), 5)
+        self.assertIn("LOST second", tail[-1])
+        self.assertEqual(gpu, ["[hos host] GPU: Second Card"])
+        self.assertEqual(len([l for l in pr.crashed_run(a, "", [log]) if l.strip()]), 503)
+        self.assertIsNone(pr.crashed_run(c, "longshot_log.txt", [log]))   # (another run's log by its name, or a quoted id: no)
+        self.assertIsNone(pr.crashed_run("", "longshot_log.txt", [log]))
+
+    def test_crashed_run_of_a_huge_log(self):
+        # review-fix-devlost-no-log-context-0152: only a huge run's first and last lines are kept; a log that is gone is passed over
+        log = self.log("longshot_log.txt", "a1" * 16, [f"[hos host] line {i}" for i in range(300)])
+        for k, v in (("RUN_HEAD", 10), ("RUN_TAIL", 100)):
+            self.addCleanup(setattr, pr, k, getattr(pr, k))
+            setattr(pr, k, v)
+        got = [l for l in pr.crashed_run("a1" * 16, "", [str(log) + ".gone", log])]
+        self.assertEqual(len(got), 110)
+        self.assertIn("a1" * 16, got[0])
+        self.assertIn("line 299", [l for l in got if l][-1])
+
+    def test_devlost_record_without_its_log(self):
+        # fix-devlost-no-log-context-0152: no log of the run: the record says so, the kernel's lines and the cards still go
+        pr.set_choice(self.kit, True)
+        log = self.log("longshot_log.txt", "8" * 32, ["[hos host] other run line", "[hos host] error: VK_ERROR_DEVICE_LOST other"])
+        self.krec()
+        pr.kernel_lines_read = lambda t0, t1: self.KLINES
+        z = self.add([log])
+        dl = zip_text(z)["crash-record-1.txt"]
+        self.assertIn("The crashed run's log was not found (looked in 1 log file(s))", dl)
+        self.assertIn("This PC's graphics cards: 1", dl)
+        self.assertIn("NVIDIA Test 9000, driver nvidia (570.86.16)", dl)
+        self.assertIn("The kernel's GPU lines: 4", dl)
+        self.assertNotIn("other run line", dl)
+        self.assertNotIn("The log's ", dl)
+        self.assertEqual(pr.check_zip(z, USER, PC), "")
+
+    def test_devlost_run_found_in_running_games_log(self):
+        # fix-devlost-no-log-context-0152: another game still open: the reports leave longshot_log.txt out, a crashed run is found in it
+        pr.set_choice(self.kit, True)
+        self.kit.logs.mkdir(parents=True, exist_ok=True)
+        (self.kit.logs / "longshot_log.txt").write_text(f"[hos host] run_id: {'9' * 32}\n[hos host] frame\n[hos Presentation Thread] error: VK_ERROR_DEVICE_LOST\n")
+        self.krec()
+        old = pr.game_running
+        self.addCleanup(setattr, pr, "game_running", old)
+        pr.game_running = lambda: True
+        z = pr.add_report(self.kit, "kit: test", None, [self.game], USER, PC)
+        self.assertIn("up to the 'device lost' line", zip_text(z)["crash-record-1.txt"])
 
     def test_devlost_record_kernel_not_readable(self):
         pr.set_choice(self.kit, True)

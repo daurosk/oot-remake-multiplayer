@@ -212,6 +212,12 @@ std::optional<std::uint32_t> Read(const GameIo& io, std::uint32_t hash);
 // One of Check's writes: an Enum write (`is_enum`) through the Enum setter, a Bool through the store.
 bool WriteTo(const GameIo& io, const Write& w);
 
+// design-final-castle-escape-0152 phase 2: `room`'s whole beaten set as writes, now, whatever the scene (what a flag
+// already holds is left out; the quest only from a step before the death's). For the one who follows the party out of
+// Ganondorf's castle (coop_end_stage.h): KeptScene keeps the set out of that scene for everyone else, and this game
+// leaves it with the very next map change, as his death setting sets the step and then reserves the escape.
+std::vector<Write> GiveNow(std::uint8_t room, const std::function<std::optional<std::uint32_t>(std::uint32_t)>& read);
+
 // U14 (Discord 532: a player could not take the warp after a temple): what an area wait holds on (Apply::Check's
 // `why`), and whether it ends by itself (an event playing in our game: the death cutscene) or may hold for ever
 // (unread state, the boss director's own state, an outro_start never taken).

@@ -112,6 +112,18 @@ class ArrivalTest(unittest.TestCase):
                            ("InsideGanonCastle", "Entrance"): "Dm_SY_BancChangeArrive_InsideGanonCastle_01"}.items():
             self.assertEqual(table[key], event, key)
 
+    def test_ganondorfs_death_reserves_the_escape_with_its_own_arrival(self):
+        actions = [("S", "EventReserveBancChange", {"NextBanc": "CrumblingGanonCastle", "NextStartPos": "Start",
+                                                    "BootEventName": "Arrive"}),
+                   ("S", "EventReserveBancChange", {"NextBanc": "EnemyMuseum", "NextStartPos": "M",
+                                                    "BootEventName": "X"}),
+                   ("S", "EventReserveBancChange", {"NextBanc": "CrumblingGanonCastle"}),
+                   ("S", "EventWait", {})]
+        self.assertEqual(sp.reserved(actions, "CrumblingGanonCastle"),
+                         {("CrumblingGanonCastle", "Start"): {"Arrive"}})
+        self.assertEqual(arrival_rows()[("CrumblingGanonCastle", "CrumblingGanonCastle_StartPos")],
+                         "CrumblingGanonCastle_Arrive")
+
     def test_no_boss_stage_has_an_arrival_of_its_own(self):
         # Their arrival is the plain one with the starter '' (issue 289): no door row may change that.
         for (scene, _start) in arrival_rows():

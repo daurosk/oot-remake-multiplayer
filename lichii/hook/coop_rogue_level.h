@@ -204,6 +204,9 @@ Me MeOf(const Picks& p, std::uint8_t age, bool hearts_low,
 inline constexpr int kJoinMostPicks = 5;
 class Ledger {
 public:
+    Ledger() = default;
+    // A rejoin with my picks kept (Kept): the levels up to `answered` are done, only later ones are owed (the same cap).
+    explicit Ledger(int answered) : queued_(answered > 1 ? answered : 1) {}
     // The levels newly due at `party_level`, oldest first, each once.
     std::vector<int> Due(int party_level);
     int Dropped() const { return dropped_; }
@@ -214,6 +217,26 @@ private:
     bool seen_ = false;
     int dropped_ = 0;
 };
+
+// design-trial-midrun-players-0152 phase 4: a guest who left a run (Leave run, a lost link) keeps his picks for a Rejoin
+// of that same run (this game's memory only; another run id: nothing kept).
+struct Kept {
+    std::uint32_t run_id = 0;   // 0: nothing kept
+    Picks picks;
+    int rerolls_left = 0;
+    bool For(std::uint32_t run) const { return run_id != 0 && run_id == run; }
+    // Run `run` begins for me: true = a rejoin of the run kept (the keep stays: this trip can still be given up);
+    // another run drops it.
+    bool Began(std::uint32_t run) {
+        if (For(run)) return true;
+        *this = Kept{};
+        return false;
+    }
+};
+// The gifts my picks stand for, given again into a fresh kit: each grant row's levels from 1 up (a Heart Container
+// level is one more heart), in the order first taken; the ice_arrow row's Ice Arrows item. Arsenal rows are armed at
+// their level by the glue, not given.
+std::vector<std::pair<std::uint8_t, int>> GiftsOf(const Picks& p);
 
 // Design 4.4 Shield: while my pick screen is open my Link takes 0 of an enemy's hit; a player's hit (PvP) and a heal
 // pass as they are.

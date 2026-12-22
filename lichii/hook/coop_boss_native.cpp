@@ -441,10 +441,12 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                 // first, late: our game's own reaction (the stun, its chance time) runs now. Its AI decided those, so
                 // no re-choice or restart of the old owner's move cuts them (row 169: King Dodongo in 'Down').
                 bool from_hit = false;
+                e.takeover_plan = TakeoverPlan::none;  // (design-boss-takeover-stuck-0153 P0: named below, for the line)
                 if (e.role == Role::copy && b.role == Role::owner && e.wanted && !OwnTime(e) && e.own_hit_last &&
                     steps_ - *e.own_hit_last <= kHitLateSteps) {
                     MakeLateSince(e, e.own_hit_first.value_or(*e.own_hit_last));
                     from_hit = true;
+                    e.takeover_plan = TakeoverPlan::hit;
                     ++counts_.made_ours_late;
                     Note(b.name + ": made ours " + std::to_string(steps_ - *e.own_hit_last) +
                          " steps after our own hit or stun on it: " + std::to_string(e.own_late.size()) +
@@ -490,6 +492,7 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                     // Row 361: its old owner left, loaded or was handed past mid-roll: the roll goes on here to the
                     // place it was heading for (carried, put in first), nothing chosen again or started over.
                     ++counts_.made_ours_mid_roll;
+                    e.takeover_plan = TakeoverPlan::roll_on;
                     // Its brain is in the roll only if its own AI's last ask in that slot was the roll; else (another
                     // move, skipped and answered as taken, or none) it may wait for a move its body never ran (row
                     // 149's cause): it chooses again at the roll's end, from the wall.
@@ -504,6 +507,7 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                     !(turns_ && b.attacking.has_value() && !*b.attacking)) {
                     // Twinrova hand-over (NEXT49 A 9588): its own AI had left the owner's move: it goes on.
                     ++counts_.made_ours_own_other;
+                    e.takeover_plan = TakeoverPlan::resume;
                     Note(b.name + ": made ours mid-move (verb " + std::to_string(e.put_action->verb) +
                          "), its own AI already in verb " + std::to_string(*own_other_verb) +
                          ": its AI goes on, nothing started over");
@@ -514,6 +518,7 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                     // wake): going on left it there for good. Its AI chooses again from its body (row 149's call).
                     e.rechoose = true;
                     ++counts_.made_ours_brain_elsewhere;
+                    e.takeover_plan = TakeoverPlan::rechoose;
                     Note(b.name + ": made ours between moves (verb " + std::to_string(e.put_action->verb) +
                          "), its own brain asked phase " + std::to_string(*e.own_brain_want) + " as a copy (the owner's " +
                          std::to_string(e.wanted->brain_verb) + "): its AI chooses again, nothing goes on from a phase "
@@ -525,8 +530,10 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                     Note(b.name + ": made ours between moves (verb " + std::to_string(e.put_action->verb) +
                          ", no attack): its own AI goes on, nothing started over (boss turns)");
                     fly_arm = IsTwinrovaSister(b.name);  // (R3: B:12909)
+                    e.takeover_plan = TakeoverPlan::resume;
                     e.resumed_at = steps_;  // (row 149: its AI chooses again if the old owner's move state differs)
                 } else if (e.role == Role::copy && b.role == Role::owner && e.wanted && !OwnTime(e) && !from_hit) {
+                    e.takeover_plan = in_stun ? TakeoverPlan::stun : TakeoverPlan::rechoose;  // (or restart, below)
                     if (in_stun) {
                         // fix-kd-down-stall-0144: its old owner's stun (its chance time) ran in that game's AI only.
                         e.rechoose = true;
@@ -550,6 +557,7 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                         // Row 178: made ours in the middle of the owner's move (Phantom Ganon handed over mid
                         // RushAttack when his owner went down): that move starts over as ours (SetRestart).
                         SetRestart(e);
+                        e.takeover_plan = TakeoverPlan::restart;
                         Note(b.name + ": made ours mid-move: its move (slot " + std::to_string(e.put_action->slot) +
                              " verb " + std::to_string(e.put_action->verb) + ") starts over as ours (row 178)");
                     } else if (in_ride && turns_ && e.put_action && b.attacking.has_value() && !*b.attacking) {
@@ -583,6 +591,7 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                 if (e.role == Role::copy && b.role == Role::owner && e.wanted && !e.mirror && !e.dying &&
                     (e.event_held || steps_ < e.event_until)) {
                     e.event_plan = true;
+                    e.takeover_plan = TakeoverPlan::event;
                     if (!e.event_held) {
                         Note(b.name + ": made ours right after our own event: its own AI still runs it, nothing "
                                       "taken over now (planned when that time is over, if the event was short)");
@@ -600,6 +609,17 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                 e.stall_rechoices = 0;  // (another game's turn since: judged anew)
                 // build-sync-enemies-0144 P1: a plain enemy is watched for a stall for a while after it became ours.
                 e.made_ours_at = b.role == Role::owner && e.role == Role::copy ? steps_ : 0;
+                if (e.made_ours_at != 0) {
+                    // design-boss-takeover-stuck-0153 P0: the hand-over as the 'take-over stuck' line says it.
+                    e.takeover_late = from_hit ? e.own_late.size() : 0;
+                    e.takeover_animation = b.animation;
+                    e.takeover_brain_own = e.own_brain_last;
+                    e.takeover_brain_owner =
+                        e.wanted ? std::optional<std::int32_t>(e.wanted->brain_verb) : std::nullopt;
+                }
+                if (b.role == Role::owner) {
+                    e.own_brain_last.reset();  // (an ask as a copy only)
+                }
                 e.still_since = 0;  // (design-boss-owner-model-0144 P1c: its take-over watch starts anew)
                 e.takeover_rechoices = 0;
                 e.takeover_alive = false;
@@ -934,6 +954,16 @@ void Table::ThroneWatch(Entry& e, const Boss& b) {
          ", " + std::to_string(e.stand_tries) + " of " + std::to_string(kMaxThroneStands) + ")");
 }
 
+std::string Table::TakeoverProof(const Entry& e, const Boss& b, std::uint64_t held_since) const {
+    const auto verb = [](const std::optional<std::int32_t>& v) { return v ? std::to_string(*v) : std::string("?"); };
+    const std::uint64_t after = held_since > e.made_ours_at ? held_since - e.made_ours_at : 0;
+    return std::string("; plan ") + TakeoverPlanName(e.takeover_plan) + ", " + std::to_string(e.takeover_late) +
+           " late, handed in " +
+           (e.takeover_animation == b.animation ? std::string("same") : "'" + e.takeover_animation + "'") +
+           ", held from " + std::to_string(after / 60) + " s, brain " + verb(e.takeover_brain_own) + " owner " +
+           verb(e.takeover_brain_owner) + ", attacking " + (b.attacking ? (*b.attacking ? "1" : "0") : "?");
+}
+
 void Table::StillWatch(Entry& e, const Boss& b, bool member_waits) {
     // fix-twinrova-watch-cuts-beam-0144: only the state it was taken over in; an attack of its own AI since ends it.
     const bool takeover =
@@ -964,14 +994,14 @@ void Table::StillWatch(Entry& e, const Boss& b, bool member_waits) {
     if (steps_ - e.still_since < (takeover ? kTakeoverStillSteps : kIdleStillSteps)) {
         return;
     }
-    e.still_since = steps_;
+    const std::uint64_t held_since = std::exchange(e.still_since, steps_);
     e.rechoose = true;
     if (takeover) {
         ++e.takeover_rechoices;
         ++counts_.takeover_stuck;
         Note(b.name + ": take-over stuck: restarted ('" + b.animation + "' " + std::to_string(kTakeoverStillSteps) +
              " frames in one place with no hit, " + std::to_string((steps_ - e.made_ours_at) / 60) +
-             " s after it was made ours): its AI chooses again from its root (" +
+             " s after it was made ours" + TakeoverProof(e, b, held_since) + "): its AI chooses again from its root (" +
              std::to_string(e.takeover_rechoices) + " of " + std::to_string(kMaxTakeoverRechoices) + ")");
         return;
     }
@@ -1036,7 +1066,7 @@ void Table::CopiedMoveWatch(Entry& e, const Boss& b) {
         }
         return;
     }
-    e.copied_since = steps_;
+    const std::uint64_t held_since = std::exchange(e.copied_since, steps_);
     ++e.takeover_rechoices;
     ++counts_.takeover_stuck;
     e.rechoose = true;
@@ -1057,7 +1087,7 @@ void Table::CopiedMoveWatch(Entry& e, const Boss& b) {
     }
     Note(b.name + ": take-over stuck: restarted ('" + b.animation + "' held " + std::to_string(kTakeoverStillSteps) +
          " frames since it was made ours mid-attack, no attack of her own, " +
-         std::to_string((steps_ - e.made_ours_at) / 60) + " s after it was made ours): " +
+         std::to_string((steps_ - e.made_ours_at) / 60) + " s after it was made ours" + TakeoverProof(e, b, held_since) + "): " +
          (sister ? "lock cleared, its after-attack verb " + std::to_string(kSisterAfterAttackVerb) + " goes in first, "
                  : std::string{}) +
          "its AI chooses again (" + std::to_string(e.takeover_rechoices) + " of " +
@@ -1290,6 +1320,7 @@ bool Table::OnBrainVerb(std::uint64_t bsa, std::int32_t verb, bool force, bool o
         return false;
     }
     Keep(*e, BossBrain{verb, force});
+    e->own_brain_last = verb;  // (design-boss-takeover-stuck-0153 P0: for the stuck line only)
     ++counts_.copy_skipped;
     ++e->own_skipped;
     if (e->plain) {

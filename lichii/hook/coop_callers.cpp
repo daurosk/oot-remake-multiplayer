@@ -105,6 +105,13 @@ int CurrentOrder() {
     return c.current == 0 || c.current > c.list.size() ? 0 : c.list[c.current - 1].first;
 }
 
+namespace {
+std::uint64_t g_result_place = 0;  // (the calc thread only)
+}  // namespace
+
+void SetResultPlace(std::uint64_t at) { g_result_place = at; }
+std::uint64_t ResultPlace() { return g_result_place; }
+
 void ResetForTest(Caller first) {
     Callers& c = The();
     std::lock_guard lock(c.mutex);

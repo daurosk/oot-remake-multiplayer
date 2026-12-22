@@ -1486,6 +1486,12 @@ void RunCalls(void* ctx) {
     if (CoopEnemyFormsGame::TakeHeldRefusal()) {
         if (CoopRando::Rando* r = CoopModsRuntime::Rando(); r != nullptr) r->SayHeld();
     }
+    {   // design-element-fx-0152 P2: call()'s x8 is (sp - 0xb0) & ~0xf and scratch()'s place (sp - 0x1c0) & ~0xf of the
+        // hook's sp (patch 0004, v4 0002: bridge_call, bridge_scratch), so always 0x110 further on.
+        const bool has = g_api->size >= offsetof(HosCoopApi, scratch) + sizeof(g_api->scratch) && g_api->scratch != nullptr;
+        const std::uint64_t at = has ? g_api->scratch(ctx, nullptr, 0) : 0;
+        CoopCallers::SetResultPlace(at != 0 ? at + 0x110 : 0);
+    }
     CoopCallers::RunFrame(guest, SteadyMs(), CoopSvc::kCallsPerFrame, [ctx, &guest](const CoopPuppet::Call& c) {
         if (Refused(c)) {
             return std::optional<std::uint64_t>(0);  // as the game refusing it: asked again later

@@ -66,6 +66,8 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(torch["plugs"]["Burning"]["reads"], 2)  # both through the AND's multi-input list
         self.assertEqual(torch["inputs"], {"Burn"})  # Logic_Create of t1 is unwired (-1): not kept
         self.assertEqual(f["TBox"]["inputs"], {"Logic_Create"})
+        self.assertEqual([f[n]["undriven"] for n in ("CandleStick_TimeExtinguish", "TBox", "Tree")],
+                         [{}, {"Logic_Create": {"Scene"}}, {"": {"Scene"}}])
         self.assertEqual((f["Tree"]["placed"], f["Tree"]["nodes"], f["Tree"]["plugs"]), (1, 0, {}))
         self.assertEqual(doc["flags"]["Room_Torches"], {"read": {"Scene"}, "set": {"Scene"},
                                                         "from": {"plug:CandleStick_TimeExtinguish.Burning"}})
@@ -164,10 +166,11 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual(holes, ["family Block", "family Pillar", "family Torch", "flag Lone_Flag", "plug Pot.Wobble",
                                  "plug Torch.Burning"])
 
-    def follow(self, plugs=None, pack=("AIInfoRef",), flags=("Lone_Flag",), visit=None, **sources):
+    def follow(self, plugs=None, pack=("AIInfoRef",), flags=("Lone_Flag",), visit=None, undriven=None,
+               **sources):
         """Verdict and detail of a family "Lamp" with these input sources and plug readers."""
         row = {"names": ["Obj_Lamp_A_01"], "placed": 1, "nodes": 1, "scenes": ["S"], "inputs": sorted(sources),
-               "from": sources, "pack": list(pack),
+               "from": sources, "pack": list(pack), "undriven": undriven or {},
                "plugs": {p: {"reads": 1, "scenes": ["S"], "to": to} for p, to in (plugs or {}).items()}}
         doc = {"families": {"Lamp": row, "TBox": fake_doc()["families"]["TBox"]}, "visit": visit or {},
                "exps": {"Good_Exp": ["Shared_Flag", f"#{sc.murmur3('Shared_Flag'):08x}"], "Step_Exp": ["enum"]},
@@ -187,6 +190,20 @@ class ClassifyTest(unittest.TestCase):
         # an own Link's sensor may reset the object, not drive it; create and delete alone prove nothing with an AI
         self.assertEqual(verdict(IsOn=["flag:Shared_Flag"], RespawnTrigger=["link"]), "derived")
         self.assertEqual(verdict(Logic_Create=["flag:Shared_Flag"]), "HOLE")
+
+    def test_every_placement_is_driven(self):
+        """A placement without a driving input (no node, or only create and delete) is not vouched for by the others."""
+        def one(undriven, plugs=None, **kw):
+            doc_from = kw.pop("sources", {"IsOn": ["flag:Shared_Flag"]})
+            return self.follow(plugs, undriven=undriven, **kw, **doc_from)[0][0]
+        self.assertEqual(one({}), "derived")
+        self.assertEqual(one({"": ["DreamWorld"]}), "derived")  # one player's own battle
+        for undriven in ({"": ["S"]}, {"Logic_Delete": ["DreamWorld", "S"]}):
+            self.assertEqual(one(undriven), "HOLE", undriven)
+        broken = {"plugs": {"Dead": ["set:Shared_Flag"]}, "pack": ["LifeRef"],
+                  "sources": {"Logic_Delete": ["flag:Shared_Flag"]}}
+        self.assertEqual(one({"Logic_Delete": ["S"], "": ["DreamWorld"]}, **broken), "derived")
+        self.assertEqual(one({"Logic_Delete": ["S"], "": ["S"]}, **broken), "HOLE")
 
     def test_unshared_flag_is_named(self):
         for sources in ({"IsOn": ["flag:Lone_Flag"]}, {"IsOn": ["flag:Shared_Flag"], "Logic_Delete": ["flag:Lone_Flag"]}):

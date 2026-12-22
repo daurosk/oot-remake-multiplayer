@@ -15,6 +15,7 @@ family Fire
 family FireTemple_Fire
 family FireTemple_FireWallTrap
 family FireTemple_SinkFloor
+family FireWall
 family FireWallPlane
 family FireWallTrap
 family ForestTemple_FallingCeiling
@@ -39,11 +40,13 @@ family InsideGanonCastle_Core
 family InsideGanonCastle_GlassTruth
 family InsideGanonCastle_RayShaft
 family InsideGanonCastle_SinkFloor
+family InsideJabu_Jabu_Hole
 family InsideJabu_Jabu_Stone_Water
 family Kakariko_Area
 family LakeHrl_Aquarium
 family Plant_MagicBeanBud
 family Plant_MagicBeanLeaf
+family ShadowTemple_CandleStick
 family ShadowTemple_FallingCeiling
 family ShadowTemple_Guillotine
 family ShadowTemple_PaddleShip

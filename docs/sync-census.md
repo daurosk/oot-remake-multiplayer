@@ -10,7 +10,7 @@ reads or sets, with what carries it to the other games or why it stays each play
 That list may only shrink: test_sync_census.py fails on a new hole and on a line that is no longer one.
 The phases of design-sync-holes-sweep-0152 close most of them; each fix deletes its lines.
 
-- Families: 566 (221 carried, 122 per player, 89 scenery, 74 derived, 60 undecided)
+- Families: 566 (221 carried, 122 per player, 89 scenery, 71 derived, 63 undecided)
 - Plugs read by room graphs: 382 (250 carried, 71 derived, 42 per player, 19 undecided)
 - Saved flags read or set by room graphs: 1621 (858 named by a shared list, 77 per player, 686 undecided)
 
@@ -26,8 +26,8 @@ Item_ of the same name, bean spots = coop_bean_spots.h, song of time signs = kSo
 bomb fruit = CoopSpawn's thrown bomb (coop_spawn.cpp IsBombFlower).
 **derived** = each game computes it from state that is shared: made and removed by its room's logic only (no
 plug of it read, no input but create, delete, reset, no life and no AI of its own), or every input that
-drives it comes from a shared flag, a carried or derived plug, an event the other games hear of or the boss
-(sync_census.py Follow; a sensor of the player's own Link does not count), or a reasons line says so.
+drives it (each placement has one) comes from a shared flag, a carried or derived plug, an event the other
+games hear of or the boss (sync_census.py Follow; a sensor of the player's own Link does not count), or a reasons line says so.
 A plug is derived when all it drives is a shared flag, a decided object, an area or such an event, and no gate
 on the way needs another object's state too.
 
@@ -182,7 +182,7 @@ on the way needs another object's state too.
 | `FireTemple_SpiralStaircase` | 1 | 1 | FireTemple | derived | follows Dm_FireTemple_0025.EventBool, FireTemple_GetHammer |
 | `FireTemple_SwitchShutter` | 10 | 10 | DreamWorld, FireTemple | carried | boss door |
 | `FireTemple_ThreeFaceFire` | 4 | 0 | FireTemple | scenery | no logic node, no life, no AI in its pack |
-| `FireWall` | 5 | 5 | DreamWorld, FireTemple, GerudoTrainingGround, SpiritTemple | derived | follows SpritTemple_Room30_StepSwitch.EventBool, HavePlayedEvent.SpritTemple_Room30_StepSwitch, StepSwitch.FirstOn |
+| `FireWall` | 5 | 5 | DreamWorld, FireTemple, GerudoTrainingGround, SpiritTemple | undecided |  |
 | `FireWallPlane` | 14 | 14 | FireTemple, GerudoTrainingGround | undecided |  |
 | `FireWallTrap` | 3 | 0 | GerudoTrainingGround | undecided |  |
 | `FireWall_AnubisGimmick` | 2 | 2 | SpiritTemple | derived | follows SpritTemple_Room22_StepSwitch.EventBool, SpiritTemple_Room04_FireSet, SpiritTemple_Room22_FireSet |
@@ -347,7 +347,7 @@ on the way needs another object's state too.
 | `InsideGanonCastle_SpiderWeb` | 1 | 1 | InsideGanonCastle | carried | world, take, keys |
 | `InsideGanonCastle_SwitchShutter` | 33 | 33 | DreamWorld, InsideGanonCastle | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
 | `InsideJabu_Jabu_ElevatorLift` | 3 | 3 | DreamWorld, InsideJabuJabuBelly | carried | platforms, lift ride |
-| `InsideJabu_Jabu_Hole` | 6 | 6 | InsideJabuJabuBelly | derived | follows InsideJabuJabuBelly_HoleOpend_01, InsideJabuJabuBelly_HoleOpend_02, InsideJabuJabuBelly_HoleOpend_03 |
+| `InsideJabu_Jabu_Hole` | 6 | 6 | InsideJabuJabuBelly | undecided |  |
 | `InsideJabu_Jabu_HoleFloorFrame` | 5 | 0 | InsideJabuJabuBelly | scenery | no logic node, no life, no AI in its pack |
 | `InsideJabu_Jabu_MoveFloor` | 1 | 1 | InsideJabuJabuBelly | carried | platforms, lift ride |
 | `InsideJabu_Jabu_RoofBlackFade` | 1 | 0 | InsideJabuJabuBelly | scenery | no logic node, no life, no AI in its pack |
@@ -434,7 +434,7 @@ on the way needs another object's state too.
 | `SacredForest_SwitchShutter` | 3 | 0 | DreamWorld, SacredForestMeadow | derived | Opens in each game from the shared flags, keys and switches it reads (derived per game). |
 | `ScarecrowMarker` | 18 | 18 | DeathMountainCrater, DodongoCavern, FireTemple, ForestTemple +8 | per player | Your own song calls your own scarecrow. |
 | `ShadowTemple_AreaStart` | 3 | 0 | ShadowTemple | per player | A sign, tablet or statue is read by the player who checks it. |
-| `ShadowTemple_CandleStick` | 15 | 10 | ShadowTemple | derived | follows ShadowTemple_01_BeakStatue_Clear.EventBool, ShadowTemple_Level_Room_01_Clear_A, ShadowTemple_Statue.CorrectDirIndex |
+| `ShadowTemple_CandleStick` | 15 | 10 | ShadowTemple | undecided |  |
 | `ShadowTemple_CrackWall` | 2 | 1 | ShadowTemple | carried | world, take, keys |
 | `ShadowTemple_Door` | 10 | 10 | ShadowTemple | carried | doors |
 | `ShadowTemple_DrumField` | 2 | 2 | DreamWorld, ShadowTemple | derived | follows Enemy_DungeonBoss_BongoBongo_LeftHand.IsBeatDrum, Enemy_DungeonBoss_BongoBongo_RightHand.IsBeatDrum |

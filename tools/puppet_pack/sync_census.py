@@ -288,16 +288,17 @@ def scan_graphs(scenes, graph):
 
     scenes: {scene: (actors, groups)}, the Banc documents' Actors and AiGroups lists.
     graph:  logic path -> read_graph() result or None.
+    A family's "undriven": the scenes of its placements that no input drives, by what is wired ("" = nothing).
     -> {"families": {...}, "flags": {name: {"read": [scenes], "set": [scenes], "from": sources of its setters}}}"""
     from .eye_switches import _int, _prefix
     fams, flags = {}, {}
 
     def fam(name):
         return fams.setdefault(family(name), {"names": set(), "placed": 0, "nodes": 0, "scenes": set(),
-                                              "inputs": set(), "from": {}, "plugs": {}})
+                                              "inputs": set(), "from": {}, "undriven": {}, "plugs": {}})
 
     for scene, (actors, groups) in sorted(scenes.items()):
-        by_hash = {}
+        by_hash, wired = {}, {}  # wired: id of a placed actor -> its wired inputs
         for a in actors:
             if "Hash" in a:
                 by_hash[_int(a["Hash"])] = a
@@ -326,6 +327,7 @@ def scan_graphs(scenes, graph):
                     a = by_id.get((pre, inst)) if inst else None
                     if a is not None and is_placed(a.get("Gyaml")):
                         actor_of[i] = a["Gyaml"]
+                        wired.setdefault(id(a), set()).update(w[0] for w in room.wired(gr, node, ("bool",)))
                         f = fam(a["Gyaml"])
                         f["nodes"] += 1
                         f["inputs"].update(n for n, src, _ in node["in"]["bool"] if src != -1)
@@ -357,6 +359,9 @@ def scan_graphs(scenes, graph):
                                     read.add((pre, src, out))
                                     p["to"] |= room.readers(pre, gr, src, out)
                                 p["scenes"].add(scene)
+        for a in actors:
+            if is_placed(a.get("Gyaml")) and wired.get(id(a), set()) <= NOT_DRIVING:
+                fam(a["Gyaml"])["undriven"].setdefault("+".join(sorted(wired.get(id(a), ()))), set()).add(scene)
     return {"families": fams, "flags": flags}
 
 
@@ -401,6 +406,7 @@ def scan(romfs, log=print):
     for fname, f in sorted(census["families"].items()):
         row = {"names": sorted(f["names"]), "placed": f["placed"], "nodes": f["nodes"], "scenes": sorted(f["scenes"]),
                "inputs": sorted(f["inputs"]), "from": {i: sorted(s) for i, s in sorted(f["from"].items())},
+               "undriven": {i: sorted(s) for i, s in sorted(f["undriven"].items())} if f["nodes"] else {},
                "plugs": {p: {"reads": v["reads"], "scenes": sorted(v["scenes"]), "to": sorted(v["to"])}
                          for p, v in sorted(f["plugs"].items())}}
         keys = set()
@@ -461,6 +467,8 @@ SWITCH = re.compile(r"^Obj_(?:[A-Za-z]+_)*(?:EyeSwitch|StepSwitch|SwitchHit|Hamm
 PRESS_SWITCH = re.compile(r"^Obj_(?:[A-Za-z_]+_)?(?:StepSwitch|Stepswitch)(?:_|$)")
 # Inputs that only make, remove or reset an actor (room_objects.NOT_DRIVING)
 NOT_DRIVING = frozenset({"Logic_Create", "Logic_Delete", "RespawnTrigger", "ForceWarp", "IisForceWarp"})
+# The dream battles are one player's own (sync_census_reasons.txt): nothing there has to follow another game
+OWN_SCENES = frozenset({"DreamWorld"})
 
 
 def _read(repo, rel):
@@ -762,6 +770,8 @@ class Follow:
     shared (shared()), no source of any input is a saved flag nobody shares, and every plug of it that a graph reads
     follows too: a torch lit by a player has shared inputs as well, but its Burning asks an event. An own Link's sensor
     on a driving input does not follow: it starts the object in one game only (a falling ceiling, a climb wall).
+    One placement that no input drives keeps the whole family out (undriven(); the dream battles aside): the others'
+    wiring says nothing about it.
     A family with a life and no AI (a chair an Iron Knuckle breaks) follows when its Dead sets the shared flag that
     deletes it.
 
@@ -832,8 +842,16 @@ class Follow:
         names = {w[5:].split("@")[0] for words in row.get("from", {}).values() for w in words if w.startswith("flag:")}
         return sorted(n for n in names if n in self.doc["flags"] and not self.flag(n))
 
+    @staticmethod
+    def undriven(row):
+        """What is wired to the placements no input drives, as a set of "A+B" input names."""
+        return {i for i, scenes in row.get("undriven", {}).items() if set(scenes) - OWN_SCENES}
+
     def driven(self, row):
-        """The sources of the inputs that drive a family; empty when there are none or one is not shared."""
+        """The sources of the inputs that drive a family; empty when there are none, one is not shared or a placement
+        has none."""
+        if self.undriven(row):
+            return []
         words = {w for i, ws in row.get("from", {}).items() if i not in NOT_DRIVING for w in ws}
         return sorted(words) if words and all(self.shared(w) for w in words) and not self.blocked(row) else []
 
@@ -845,7 +863,8 @@ class Follow:
             return "follows " + self.say(words)
         dead = {w[4:] for w in row["plugs"].get("Dead", {}).get("to", ()) if w.startswith("set:")}
         gone = {w[5:] for w in row.get("from", {}).get("Logic_Delete", ()) if w.startswith("flag:")}
-        if dead and dead == gone and set(row["from"]) == {"Logic_Delete"} and "AIInfoRef" not in row.get("pack", ()) \
+        if dead and dead == gone and set(row["from"]) == {"Logic_Delete"} \
+                and self.undriven(row) <= {"Logic_Delete"} and "AIInfoRef" not in row.get("pack", ()) \
                 and all(self.flag(n) for n in dead):
             return "broken in one game, its flag removes it in the others: " + self.say(sorted("flag:" + n for n in gone))
         return None
@@ -982,8 +1001,8 @@ def markdown(doc, carriers, reasons, undecided):
            "bomb fruit = CoopSpawn's thrown bomb (coop_spawn.cpp IsBombFlower).",
            "**derived** = each game computes it from state that is shared: made and removed by its room's logic only (no",
            "plug of it read, no input but create, delete, reset, no life and no AI of its own), or every input that",
-           "drives it comes from a shared flag, a carried or derived plug, an event the other games hear of or the boss",
-           "(sync_census.py Follow; a sensor of the player's own Link does not count), or a reasons line says so.",
+           "drives it (each placement has one) comes from a shared flag, a carried or derived plug, an event the other",
+           "games hear of or the boss (sync_census.py Follow; a sensor of the player's own Link does not count), or a reasons line says so.",
            "A plug is derived when all it drives is a shared flag, a decided object, an area or such an event, and no gate",
            "on the way needs another object's state too.",
            "",

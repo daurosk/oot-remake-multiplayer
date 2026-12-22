@@ -7628,6 +7628,8 @@ bool Session::spawn_allowed(Connection& c, const ObjectSpawn& spawn, protocol::s
   // design-rogue-bosses B0: a Trial boss wave's mini-boss is a made boss only while the host's run is on; in story
   // play (or on the official game) it is refused as any other boss body.
   if (kind == guard::Kind::trial_boss && !trial_run_on()) kind = guard::Kind::refused;
+  // fix-dmt-rocks-spawn-guard-0152: the trail's rocks only from a player on the trail.
+  if (kind == guard::Kind::trail_rock && !guard::IsTrailRockScene(c.scene)) kind = guard::Kind::refused;
   std::size_t live = 0;
   if (kind != guard::Kind::refused) {
     for (const auto& [oid, o] : objects_) {

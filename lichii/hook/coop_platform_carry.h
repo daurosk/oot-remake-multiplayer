@@ -16,12 +16,15 @@
 // it stood on when the sample was made, never by one that has since come up under it.
 //
 // The lifts are the ones the objects walk already finds for #65 (CoopLiftRide::IsRideLift: ElevatorLift_ and
-// MoveFloor_ actors); they move without turning, so the record keeps no yaw (Pose::yaw 0: a pure carry).
+// MoveFloor_ actors); they move without turning, so they are fed no yaw (Pose::yaw 0: a pure carry). The Shadow
+// Temple ship (coop_ride_start.h) is carried too, with its yaw and a footprint of its own: its origin is far under
+// its deck and the deck is 45 m long.
 // LICHII_COOP_PUPPET_CARRY=0 turns it off (the objects walk then feeds nothing).
 //
 // No emulator code: tested in tests/lichii/puppet_body_test.cpp.
 #pragma once
 
+#include <cmath>
 #include <cstdint>
 #include <iterator>
 #include <map>
@@ -45,16 +48,45 @@ inline constexpr std::uint64_t kGoneMs = 500;
 // a reset): nothing is carried. The fastest lift moves ~2 m/s; a show delay over 1 s is a broken link.
 inline constexpr float kMaxCarryM = 2.0f;
 
+// Where a player stands on a platform, around its actor position: a circle, or a box in the platform's own axes
+// (turned with it) for a floor too long for one.
+struct Footprint {
+    float below = kBelowM;
+    float above = kAboveM;
+    float radius = kRadiusM;  // 0: the box
+    float min_x = 0.0f;
+    float max_x = 0.0f;
+    float min_z = 0.0f;
+    float max_z = 0.0f;
+};
+inline constexpr Footprint kLiftFootprint{};
+// The Shadow Temple ship (design-census-ship-0152): its hull's box, and its deck about 6.4 to 7 m over its origin
+// (the hull's side and the water under the deck are not on it).
+inline constexpr Footprint kShipFootprint{-5.0f, 12.0f, 0.0f, -24.1f, 21.1f, -12.1f, 12.0f};
+
 struct Lift {
     std::uint64_t address = 0;
     Vec3 at{};
+    float yaw = 0.0f;
+    Footprint footprint{};
 };
 
-inline bool Stands(const Vec3& place, const Vec3& lift) {
-    const float dx = place[0] - lift[0];
-    const float dz = place[2] - lift[2];
-    const float dy = place[1] - lift[1];
-    return dx * dx + dz * dz <= kRadiusM * kRadiusM && dy >= -kBelowM && dy <= kAboveM;
+inline bool Stands(const Vec3& place, const CoopPuppetBody::Pose& lift, const Footprint& f = kLiftFootprint) {
+    const float dx = place[0] - lift.at[0];
+    const float dz = place[2] - lift.at[2];
+    const float dy = place[1] - lift.at[1];
+    if (dy < -f.below || dy > f.above) {
+        return false;
+    }
+    if (f.radius > 0.0f) {
+        return dx * dx + dz * dz <= f.radius * f.radius;
+    }
+    // Into the platform's axes: the turn of CoopPuppetBody::Carry, back.
+    const float c = std::cos(lift.yaw);
+    const float s = std::sin(lift.yaw);
+    const float x = dx * c - dz * s;
+    const float z = dx * s + dz * c;
+    return x >= f.min_x && x <= f.max_x && z >= f.min_z && z <= f.max_z;
 }
 
 class Store {
@@ -64,7 +96,8 @@ public:
         std::lock_guard lock(mutex_);
         for (const Lift& l : lifts) {
             Kept& k = kept_[l.address];
-            k.history.Push(now_ms, CoopPuppetBody::Pose{l.at, 0.0f});
+            k.history.Push(now_ms, CoopPuppetBody::Pose{l.at, l.yaw});
+            k.footprint = l.footprint;
             k.seen_ms = now_ms;
         }
         for (auto it = kept_.begin(); it != kept_.end();) {
@@ -81,7 +114,7 @@ public:
         for (const auto& [address, k] : kept_) {
             const auto then = k.history.At(now_ms - delay_ms);
             const auto at = k.history.At(now_ms);
-            if (now_ms > k.seen_ms + kGoneMs || !then || !at || !Stands(place, then->at)) {
+            if (now_ms > k.seen_ms + kGoneMs || !then || !at || !Stands(place, *then, k.footprint)) {
                 continue;
             }
             const Vec3 out = CoopPuppetBody::Carry(*then, *at, place);
@@ -101,6 +134,7 @@ private:
     struct Kept {
         CoopPuppetBody::PoseHistory<> history;
         std::uint64_t seen_ms = 0;
+        Footprint footprint{};
     };
     mutable std::mutex mutex_;
     std::map<std::uint64_t, Kept> kept_;

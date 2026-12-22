@@ -356,6 +356,35 @@ TEST_CASE("platform carry: the lift the copy stood on THEN decides, and a gone l
     CHECK_FALSE(s.Carried({0.0f, 10.0f, 0.0f}, 100, 1150).has_value());
 }
 
+TEST_CASE("platform carry: the Shadow Temple ship carries whoever stands on its deck, a lift keeps its circle") {
+    using CoopPlatformCarry::kShipFootprint;
+    CoopPlatformCarry::Store s;
+    // 3.5 m/s along -x; the copy is shown 200 ms late.
+    for (std::uint64_t t = 1000; t <= 1330; t += 66) {
+        const float x = 100.0f - 3.5f * static_cast<float>(t - 1000) / 1000.0f;
+        s.Feed({{0xc0, {x, 39.26f, -62.2f}, 0.0f, kShipFootprint}}, t);
+    }
+    const auto c = s.Carried({80.0f, 46.0f, -60.0f}, 200, 1330);  // 20 m along the deck
+    REQUIRE(c.has_value());
+    CHECK((*c)[0] == doctest::Approx(80.0f - 0.7f).epsilon(0.001));
+    CHECK((*c)[1] == doctest::Approx(46.0f));
+    CHECK_FALSE(s.Carried({99.0f, 41.3f, -62.0f}, 200, 1330).has_value());  // the hull's side, under the deck
+    CHECK_FALSE(s.Carried({99.0f, 46.0f, -45.0f}, 200, 1330).has_value());  // beside it
+    CHECK_FALSE(s.Carried({130.0f, 46.0f, -62.0f}, 200, 1330).has_value());  // still on the dock
+    // The same place over a lift is off it.
+    CoopPlatformCarry::Store lift;
+    lift.Feed({{0xa0, {100.0f, 39.26f, -62.2f}}}, 1000);
+    lift.Feed({{0xa0, {99.3f, 39.26f, -62.2f}}}, 1200);
+    CHECK_FALSE(lift.Carried({80.0f, 46.0f, -60.0f}, 200, 1200).has_value());
+    // Its box turns with it, as Carry turns the rider: a quarter turn puts the bow's far end along z.
+    const CoopPuppetBody::Pose at{{0.0f, 0.0f, 0.0f}, 0.0f};
+    const CoopPuppetBody::Pose turned{{0.0f, 0.0f, 0.0f}, 1.5707963f};
+    const Vec3 bow{-23.0f, 7.0f, 0.0f};
+    CHECK(CoopPlatformCarry::Stands(bow, at, kShipFootprint));
+    CHECK_FALSE(CoopPlatformCarry::Stands(bow, turned, kShipFootprint));
+    CHECK(CoopPlatformCarry::Stands(CoopPuppetBody::Carry(at, turned, bow), turned, kShipFootprint));
+}
+
 TEST_CASE("platform carry: the footprint is CoopLiftRide's rider footprint") {
     CHECK(CoopPlatformCarry::kRadiusM == 1.8f);
     CHECK(CoopPlatformCarry::kBelowM == 0.5f);

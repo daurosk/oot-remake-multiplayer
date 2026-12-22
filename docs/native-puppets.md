@@ -1206,7 +1206,7 @@ game's lift is now (coop_platforms.h keeps them in step). On a lift moving v m/s
 (the Jabu-Jabu lift, ~2 m/s: 0.2 m inside it going up; a copy with a body was then pushed out or warped each frame).
 Every copy, body or not, standing on one of our lifts is now carried by what that lift moved over the delay
 (`Carry(lift then, lift now, place)`). "Stands on" is CoopLiftRide's rider footprint (1.8 m around, 0.5 m under,
-2.5 m over the lift's actor place) asked of the lift's place THEN, so only the lift it stood on carries it. The
+2.5 m over the lift's actor place; the Shadow Temple's ship has a box of its own, turned with it) asked of the lift's place THEN, so only the lift it stood on carries it. The
 lifts are #65's (`IsRideLift`: ElevatorLift_ and MoveFloor_), recorded by the objects walk (every two frames); they
 do not turn, so no yaw is kept. A carry over 2 m (a lift record that jumped) and a lift unseen for 500 ms carry
 nothing; race mode carries nothing (its lifts are not in step). The log says `P<n> lift carry: on our lift, carried

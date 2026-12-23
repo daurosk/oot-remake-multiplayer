@@ -13605,6 +13605,29 @@ TEST_CASE("objects: fix-phantom-ganon-rally-0152: another player's returned ball
     }
 }
 
+// fix-rally-ball-dies-on-copy-0152: another player's applied return whose ball ended here before it reached him.
+TEST_CASE("objects: fix-rally-ball-dies-on-copy-0152: a lost returned ball asks his knock-down, once, only when he is up") {
+    enum class Case { up, down, not_ours, no_rally };
+    for (const Case k : {Case::up, Case::down, Case::not_ours, Case::no_rally}) {
+        CAPTURE(static_cast<int>(k));
+        Sync owner;
+        owner.SetHurt(true);
+        Seen boss = Enemy(0x100, 0x11, 2, 0.0f,
+                          k == Case::no_rally ? "Enemy_DungeonBoss_Gohma" : "Enemy_DungeonBoss_PhantomGanon");
+        if (k == Case::down) {
+            boss.animation = proto::Animation{"DownTimeReaction_Start", 0.0f, 1.0f};
+        }
+        Tick(owner, 0, {boss}, 1);
+        Own(owner, *owner.IdOf(0x100), k == Case::not_ours ? 2 : 1, 4);
+        Tick(owner, 50 * kMs, {boss});
+        owner.BallLost(0x100, 2, 1, 60 * kMs);
+        owner.BallLost(0x100, 2, 1, 70 * kMs);  // (one asked and watched: not twice)
+        CHECK(owner.TakeKnockDowns().size() == (k == Case::up ? 1 : 0));
+        Tick(owner, 2'500 * kMs, {boss});
+        CHECK(owner.TakeKnockDowns().empty());
+    }
+}
+
 // review-fix-boss-guest-hit-kd-0151: our hit on a boss copy held at 1 (its Life step cut it: no fall shows) took
 // life: it goes whole as its DAMAGE (OwedHeld), never as a DAMAGE 0 too (the owner would replay its record twice).
 TEST_CASE("objects: fix-boss-guest-hit-kd-0151: a held hit on a boss copy is its DAMAGE, no stun too") {

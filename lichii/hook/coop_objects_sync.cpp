@@ -7448,6 +7448,30 @@ void Sync::StunGuessNotes(Object& o, const Seen& s, std::uint8_t self, std::uint
                         std::string(ours) + "' while its owner plays '" + std::string(theirs) + "', for 1 s");
 }
 
+void Sync::BallLost(std::uint64_t address, std::uint8_t from, std::uint8_t self, std::uint64_t now_us) {
+    const auto it = objects_.find(address);
+    if (it == objects_.end() || !CoopBossRally::HasRally(it->second.name)) {
+        return;
+    }
+    Object& o = it->second;
+    const std::string who = "P" + std::to_string(from) + "'s returned ball";
+    const auto owner = owners_.find(o.id);
+    const std::string shown = StunShownBy(o);
+    if (owner == owners_.end() || owner->second.player != self || o.dead_at != 0 || (o.life && *o.life <= 0)) {
+        notes_.emplace_back(who + ": " + o.name + " is not ours or dead by now: no knock-down asked");
+    } else if (!shown.empty()) {
+        notes_.emplace_back(who + ": " + o.name + " is down already ('" + shown + "'): no knock-down asked");
+    } else if (o.stun_in_at != 0 || o.stun_watch_until != 0) {
+        notes_.emplace_back(who + ": a stun of " + o.name + " is on its way: no knock-down asked");
+    } else {
+        notes_.emplace_back(who + " was lost here: " + o.name + "'s own knock-down move is asked");
+        knock_downs_.push_back(o.address);
+        o.stun_watch_until = now_us + kStunWatchUs;  // (says whether he fell: StunGuessNotes)
+        o.stun_watch_ball = false;
+        o.stun_watch_from = from;
+    }
+}
+
 void Sync::ReplayStuns(std::uint8_t self, std::uint64_t now_us, std::vector<LifeWrite>& writes) {
     for (auto& [address, o] : objects_) {
         if (o.stun_in_at == 0 || now_us < o.stun_in_at || now_us - o.stun_in_at < kStunReplayUs) {

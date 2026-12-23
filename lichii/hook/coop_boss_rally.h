@@ -12,13 +12,16 @@
 #ifndef COOP_BOSS_RALLY_H
 #define COOP_BOSS_RALLY_H
 
+#include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace CoopBossRally {
@@ -64,6 +67,68 @@ private:
 inline bool HasRally(std::string_view boss) {
     return boss == "Enemy_DungeonBoss_PhantomGanon" || boss == "Enemy_DungeonBoss_Ganondorf";
 }
+
+// fix-rally-ball-dies-on-copy-0152: a rally ball in our game must not end on another player's body here: whether it hits
+// them is judged in their own game, and their return comes a trip later. The owner's ball burst on the returner's copy
+// about when the return arrived, so nothing was left to fly back. So those bodies take no contact while a ball flies
+// (CoopBossGuard's no-hit request). Presentation thread only.
+class BallPass {
+public:
+    static constexpr std::uint64_t kKeepMs = 300;    // no ball seen by the walk this long: let go
+    static constexpr std::uint64_t kListMs = 1'500;  // and this long: the let-go bodies are not listed any more
+    void Ball(std::uint64_t now_ms) { ball_ms_ = now_ms; }  // the walk saw one
+    // The other players' bodies as they are shown now -> each body to hold (true) or let go (false). A held body not
+    // shown any more is still listed, to be let go. `known`: the last walk saw that actor (never one that is gone).
+    std::vector<std::pair<std::uint64_t, bool>> Bodies(std::span<const std::uint64_t> shown,
+                                                       const std::function<bool(std::uint64_t)>& known,
+                                                       std::uint64_t now_ms);
+    void Forget();
+
+private:
+    std::uint64_t ball_ms_ = 0;  // (0: never)
+    std::vector<std::uint64_t> held_;
+};
+
+// fix-rally-ball-dies-on-copy-0152: what our boss's ball did after another player's applied return. It flies on to him
+// (the game's own parry or fall), or it is gone (it ended before the return came: the floor, a wall, lag): then that
+// return must still count, so his own knock-down move is asked when the ball would have reached him. Only an applied
+// return starts one, never an arrow or a sword. Presentation thread only.
+class ReturnWatch {
+public:
+    static constexpr float kReachM = 7.0f;             // this near to him, and nearer than it was: the game's own from here
+    static constexpr float kCloserM = 1.0f;
+    static constexpr std::uint64_t kFlightMs = 1000;   // from the return to him (10 to 15 m)
+    static constexpr std::uint64_t kGiveUpMs = 5000;
+    struct Ball {
+        std::uint64_t actor = 0;
+        std::array<float, 3> at{};
+    };
+    struct Lost {
+        std::uint64_t boss = 0;
+        std::uint8_t from = 0;
+    };
+    // `ball`: the actor of the returned record (0: none, gone already).
+    void Applied(std::uint64_t boss, std::uint8_t from, std::uint64_t ball, std::uint64_t now_ms);
+    // Each walk: the rally balls alive, and where a boss is (nullopt: gone). The returns whose fall is due now.
+    std::vector<Lost> See(std::span<const Ball> balls,
+                          const std::function<std::optional<std::array<float, 3>>(std::uint64_t)>& place,
+                          std::uint64_t now_ms);
+    std::vector<std::string> TakeNotes() { return std::exchange(notes_, {}); }
+    void Forget() { open_.clear(); }
+
+private:
+    struct Open {
+        std::uint64_t boss = 0;
+        std::uint8_t from = 0;
+        std::uint64_t ball = 0;
+        std::uint64_t at_ms = 0;
+        float first = -1.0f;  // its distance to him when first seen after the return (< 0: not seen)
+        float last = -1.0f;
+        bool lost = false;
+    };
+    std::vector<Open> open_;
+    std::vector<std::string> notes_;
+};
 
 // Whom a boss with a rally goes at between its balls, so a volley's first ball goes at a random player too. The pick is
 // kept (the ball flies at whoever slot 0 holds when it is shot) and made anew when a ball of it has ended, when an

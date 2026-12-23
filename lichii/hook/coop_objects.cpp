@@ -4753,6 +4753,14 @@ public:
                         (boss.empty() || !rally.Returned(boss, in.from, SteadyNowMs()))) {
                         shooter.Picked(in.address);  // not steered: no next pick comes, the reflect goes now
                     }
+                    if (verdict == CoopBossShooter::Table::Verdict::applied && !hold &&
+                        CoopBossRally::HasRally(boss)) {  // fix-rally-ball-dies-on-copy-0152
+                        ReaderGuest guest(r);
+                        return_watch_.Applied(in.address, in.from,
+                                              CoopBossShooter::Table::BallOf(guest, in.address, in.rally.key,
+                                                                             in.rally.index),
+                                              SteadyNowMs());
+                    }
                 }
                 for (const CoopBossShooter::Table::Return& out : shooter.TakeReturns()) {
                     sync_.SendRallyReturn(out.actor, out.rally);
@@ -7868,6 +7876,7 @@ private:
         }
         const u64 now_ms = SteadyNowMs();
         std::vector<std::string> rally_balls;  // row 211: the boss balls a sword sends back, alive in this walk
+        std::vector<CoopBossRally::ReturnWatch::Ball> rally_at;  // fix-rally-ball-dies-on-copy-0152: where they are
         std::vector<std::string> rally_returned;  // rows 177/211: those our own Link sent back (RallyBallSentBackByUs)
         std::vector<u64> rally_returned_at;       // (their actors, for the log)
         std::vector<GsFound> gs_found;  // a randomizer's Gold Skulltula items (GsWalk)
@@ -7918,6 +7927,7 @@ private:
             member_log(a, known.first);  // G1: the game's own event member test, for the log
             if (CoopEnemyShots::IsRallyBall(known.first)) {
                 rally_balls.push_back(known.first);  // (no shared object: never in Seen)
+                rally_at.push_back({a, r.Get<std::array<float, 3>>(a + kActorPosition).value_or(std::array<float, 3>{})});
                 if (RallyBallSentBackByUs(r, a, TheLinkActor().load())) {
                     rally_returned.push_back(known.first);
                     rally_returned_at.push_back(a);
@@ -8622,6 +8632,24 @@ private:
         const std::vector<std::string_view> rally_makers = RallyMakers(rally_balls);
         CoopBossRally::TheRally().Balls(rally_makers, SteadyNowMs());  // design-boss-rally-0151 P-C: PC-1's lock
         sync_.SetRallyMakers(rally_makers);  // row 211: for this walk's Tick (AttackWithRally)
+        // fix-rally-ball-dies-on-copy-0152: other players' bodies let the ball pass (Place), and a returned ball that
+        // never reached our boss still counts.
+        if (!rally_at.empty()) {
+            ball_pass_.Ball(SteadyNowMs());
+        }
+        for (const auto& lost : return_watch_.See(
+                 rally_at,
+                 [&](u64 boss) {
+                     return std::find(actors.begin(), actors.end(), boss) != actors.end()
+                                ? r.Get<std::array<float, 3>>(boss + kActorPosition)
+                                : std::nullopt;
+                 },
+                 SteadyNowMs())) {
+            sync_.BallLost(lost.boss, lost.from, sync_.Self(), share_now_us_);
+        }
+        for (const std::string& note : return_watch_.TakeNotes()) {
+            LOG_INFO(Core, "coop: bosses: rally: {}", note);
+        }
         // Rows 177/211, design-boss-rally-0151 P-A: a rally ball is one shared ball (never a split shot), so the one
         // our Link sent back is the owner's: in the owner's game its boss's own AI answers it; in a copy's game the
         // swing goes to the owner as DAMAGE rally_return (cause 15, with the owner's shot index and seq and our Link's
@@ -11523,6 +11551,20 @@ private:
             for (const auto& w : guards) {
                 wants.push_back({w.address, w.closed});
             }
+            // fix-rally-ball-dies-on-copy-0152: a rally ball passes through the other players' bodies here.
+            std::vector<u64> others;
+            const auto& director = CoopPuppet::TheDirector();
+            for (u8 n = 1; n <= coop::protocol::kMaxPlayers; ++n) {
+                if (n == sync_.Self()) continue;
+                for (const u64 body : {director.NativeDressedActor(n), director.LivePvpActor(n),
+                                       director.LivePvpParkedActor(n), director.LiveSeenActor(n)}) {
+                    if (body != 0) others.push_back(body);
+                }
+            }
+            for (const auto& [body, hold] : ball_pass_.Bodies(
+                     others, [this](u64 a) { return names_.contains(a); }, SteadyNowMs())) {
+                wants.push_back({body, hold, true});
+            }
             CoopBossGuard::TheTable().Set(std::move(wants));
             for (std::string& line : CoopBossGuard::TheTable().TakeNotes()) {
                 LOG_INFO(Core, "coop: bosses: guard: {}", line);
@@ -12501,6 +12543,8 @@ private:
     CoopRogueSpawn::PullCheck rogue_pull_;
     bool rogue_field_said_ = false;
     CoopBossRally::OurReturns our_returns_;  // fix-phantom-ganon-rally-0152
+    CoopBossRally::BallPass ball_pass_;      // fix-rally-ball-dies-on-copy-0152
+    CoopBossRally::ReturnWatch return_watch_;
     std::vector<u64> rally_said_;    // rows 177/211: the rally balls sent back by our Link in the last walk (said once)
     u64 share_now_us_ = 0;  // this Share's server time (WriteLife)
     // The scene the save's Gold Skulltula keys were fed for (issue 89, Share's

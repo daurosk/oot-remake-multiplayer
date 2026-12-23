@@ -101,8 +101,10 @@ void Table::Frame(CoopPuppet::Guest& guest, std::uint64_t main_base) {
             if (!closed_[w.actor] && !marked.empty()) {
                 closed_[w.actor] = true;
                 ++counts_.closes;
-                notes_.push_back("copy " + Hex(w.actor) + ": its owner's boss takes no hit now: held "
-                                 "unhittable (" + std::to_string(marked.size()) + " bodies)");
+                notes_.push_back((w.player ? "another player's body " + Hex(w.actor) + ": a rally ball flies: it passes "
+                                             "through ("
+                                           : "copy " + Hex(w.actor) + ": its owner's boss takes no hit now: held "
+                                             "unhittable (") + std::to_string(marked.size()) + " bodies)");
             }
             continue;
         }
@@ -121,7 +123,8 @@ void Table::Frame(CoopPuppet::Guest& guest, std::uint64_t main_base) {
         }
         if (closed_[w.actor]) {
             ++counts_.opens;
-            notes_.push_back("copy " + Hex(w.actor) + ": its owner's boss takes hits again: let go");
+            notes_.push_back(w.player ? "another player's body " + Hex(w.actor) + ": no rally ball any more: let go"
+                                      : "copy " + Hex(w.actor) + ": its owner's boss takes hits again: let go");
         }
         closed_.erase(w.actor);
         ours_.erase(mine);

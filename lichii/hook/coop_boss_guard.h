@@ -56,6 +56,9 @@ public:
     struct Want {
         std::uint64_t actor = 0;
         bool closed = false;  // its owner's boss takes no hit now (shown as late as its pose)
+        // fix-rally-ball-dies-on-copy-0152: another player's body here (not a boss copy), closed while a rally ball
+        // flies in our game (CoopBossRally::BallPass).
+        bool player = false;
     };
     struct Counts {
         std::uint64_t closes = 0;  // a copy held unhittable with its owner's

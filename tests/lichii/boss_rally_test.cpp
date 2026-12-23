@@ -2,9 +2,12 @@
 // design-boss-rally-0151 P-C: the rally ball goes to every player (coop_boss_rally.h).
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <array>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "coop_boss_aim.h"
@@ -359,4 +362,73 @@ TEST_CASE("boss rally: the final volley is off, so no ball is held") {
     r.Fit(kBoss, {0, 1});
     r.Returned(kBoss, 1, 1000);
     CHECK_FALSE(r.Hold(kBoss, 1, 1000));
+}
+
+// fix-rally-ball-dies-on-copy-0152: the owner's ball burst on the returner's copy before the return could send it back.
+TEST_CASE("boss rally: other players' bodies let a flying ball pass, and take hits again after it") {
+    using CoopBossRally::BallPass;
+    using Bodies = std::vector<std::pair<std::uint64_t, bool>>;
+    BallPass pass;
+    const std::vector<std::uint64_t> shown{0x10, 0x20, 0x10, 0};
+    std::vector<std::uint64_t> gone;
+    const auto known = [&gone](std::uint64_t a) { return std::find(gone.begin(), gone.end(), a) == gone.end(); };
+    CHECK(pass.Bodies(shown, known, 1000) == Bodies{{0x10, false}, {0x20, false}});  // no ball
+    pass.Ball(1000);
+    CHECK(pass.Bodies(shown, known, 1010) == Bodies{{0x10, true}, {0x20, true}});
+    // One is no longer shown while it is held: let go, not forgotten.
+    const std::vector<std::uint64_t> one{0x10};
+    CHECK(pass.Bodies(one, known, 1020) == Bodies{{0x10, true}, {0x20, false}});
+    // The ball is over: all let go; one whose actor is gone is never named again.
+    gone = {0x20};
+    CHECK(pass.Bodies(one, known, 1000 + BallPass::kKeepMs + 1) == Bodies{{0x10, false}});
+    CHECK(pass.Bodies({}, known, 1000 + BallPass::kListMs + 1) == Bodies{{0x10, false}});
+    CHECK(pass.Bodies({}, known, 1000 + BallPass::kListMs + 2).empty());
+}
+
+TEST_CASE("boss rally: a returned ball that never reaches him still counts, one that does is the game's own") {
+    using CoopBossRally::ReturnWatch;
+    constexpr std::uint64_t kHim = 0x1000, kBall = 0x2000;
+    bool here = true;
+    const auto place = [&here](std::uint64_t) {
+        return here ? std::optional(std::array<float, 3>{0.0f, 0.0f, 0.0f}) : std::nullopt;
+    };
+    const auto at = [](float metres) { return std::vector<ReturnWatch::Ball>{{kBall, {metres, 0.0f, 0.0f}}}; };
+    const std::vector<ReturnWatch::Ball> none;
+    ReturnWatch w;
+    CHECK(w.See(at(12.0f), place, 1000).empty());  // no return: a ball alone never makes him fall
+    CHECK(w.See(none, place, 9000).empty());
+    SUBCASE("it reaches him: nothing asked") {
+        w.Applied(kHim, 2, kBall, 1000);
+        CHECK(w.See(at(12.0f), place, 1050).empty());
+        CHECK(w.See(at(6.5f), place, 1500).empty());
+        CHECK(w.See(none, place, 3000).empty());
+        CHECK(w.TakeNotes().size() == 1);
+    }
+    SUBCASE("gone before the return came (lag), or its record empty: due once, when it would have reached him") {
+        for (const std::uint64_t ball : {kBall, std::uint64_t{0}}) {
+            w.Applied(kHim, 2, ball, 1000);
+            CHECK(w.See(none, place, 1250).empty());
+            CHECK(w.See(at(3.0f), place, 1500).empty());  // (his next ball: not this one)
+            const auto due = w.See(none, place, 1000 + ReturnWatch::kFlightMs);
+            REQUIRE(due.size() == 1);
+            CHECK(due[0].boss == kHim);
+            CHECK(due[0].from == 2);
+            CHECK(w.See(none, place, 4000).empty());
+        }
+    }
+    SUBCASE("it ended on the way, or near him without having flown at him") {
+        for (const float metres : {11.0f, 5.0f}) {
+            w.Applied(kHim, 3, kBall, 1000);
+            CHECK(w.See(at(metres), place, 1050).empty());
+            CHECK(w.See(none, place, 1100).empty());
+            CHECK(w.See(none, place, 2100).size() == 1);
+        }
+    }
+    SUBCASE("he is gone: nothing") {
+        w.Applied(kHim, 2, kBall, 1000);
+        here = false;
+        CHECK(w.See(none, place, 1100).empty());
+        here = true;
+        CHECK(w.See(none, place, 3000).empty());
+    }
 }

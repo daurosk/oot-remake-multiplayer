@@ -2,6 +2,8 @@
 // design-boss-rally-0151 P-C (header).
 #include "coop_boss_rally.h"
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <utility>
 
@@ -30,6 +32,98 @@ bool OurReturns::Hit(std::uint64_t boss, std::uint64_t attacker, std::uint64_t n
     return std::any_of(balls_.begin(), balls_.end(), [&](const auto& b) {
         return now_ms - b.second <= kKeepMs && (attacker == 0 || attacker == boss || attacker == b.first);
     });
+}
+
+std::vector<std::pair<std::uint64_t, bool>> BallPass::Bodies(std::span<const std::uint64_t> shown,
+                                                            const std::function<bool(std::uint64_t)>& known,
+                                                            std::uint64_t now_ms) {
+    const bool flies = ball_ms_ != 0 && now_ms - ball_ms_ <= kKeepMs;
+    std::erase_if(held_, [&known](std::uint64_t a) { return !known(a); });
+    std::vector<std::pair<std::uint64_t, bool>> out;
+    const auto add = [&out](std::uint64_t a, bool hold) {
+        if (std::none_of(out.begin(), out.end(), [a](const auto& o) { return o.first == a; })) {
+            out.emplace_back(a, hold);
+        }
+    };
+    for (const std::uint64_t a : shown) {
+        if (a != 0 && known(a)) {
+            add(a, flies);
+        }
+    }
+    for (const std::uint64_t a : held_) {
+        add(a, false);  // (held once, shown no more: let go)
+    }
+    if (flies) {
+        held_.clear();
+        for (const auto& entry : out) {
+            held_.push_back(entry.first);
+        }
+    } else if (now_ms - ball_ms_ > kListMs) {
+        held_.clear();  // (let go long ago)
+    }
+    return out;
+}
+
+void BallPass::Forget() {
+    ball_ms_ = 0;
+    held_.clear();
+}
+
+void ReturnWatch::Applied(std::uint64_t boss, std::uint8_t from, std::uint64_t ball, std::uint64_t now_ms) {
+    std::erase_if(open_, [boss](const Open& o) { return o.boss == boss; });  // (one ball, its newest return)
+    Open o;
+    o.boss = boss;
+    o.from = from;
+    o.ball = ball;
+    o.at_ms = now_ms;
+    open_.push_back(o);
+}
+
+std::vector<ReturnWatch::Lost> ReturnWatch::See(
+    std::span<const Ball> balls, const std::function<std::optional<std::array<float, 3>>(std::uint64_t)>& place,
+    std::uint64_t now_ms) {
+    std::vector<Lost> due;
+    std::erase_if(open_, [&](Open& o) {
+        const auto say = [&](const std::string& what) {
+            char m[96];
+            std::snprintf(m, sizeof m, "%llu ms after it, first %.1f m, last %.1f m from him",
+                          static_cast<unsigned long long>(now_ms - o.at_ms), static_cast<double>(o.first),
+                          static_cast<double>(o.last));
+            notes_.push_back("P" + std::to_string(o.from) + "'s return: " + what + " (" + m + ")");
+        };
+        const auto him = place(o.boss);
+        if (!him) {
+            return true;
+        }
+        if (!o.lost) {
+            const auto ball = std::find_if(balls.begin(), balls.end(),
+                                           [&o](const Ball& b) { return o.ball != 0 && b.actor == o.ball; });
+            if (ball != balls.end()) {
+                o.last = std::hypot(ball->at[0] - (*him)[0], ball->at[1] - (*him)[1], ball->at[2] - (*him)[2]);
+                if (o.first < 0.0f) {
+                    o.first = o.last;
+                }
+                if (o.last <= kReachM && o.last <= o.first - kCloserM) {
+                    say("the ball reached him: his own parry or fall");
+                    return true;
+                }
+                if (now_ms - o.at_ms > kGiveUpMs) {
+                    say("the ball still flies, not watched on");
+                    return true;
+                }
+                return false;
+            }
+            say(o.first < 0.0f ? "the ball was gone already when it came: his fall is asked when it would reach him"
+                               : "the ball ended before it reached him: his fall is asked when it would reach him");
+            o.lost = true;
+        }
+        if (now_ms - o.at_ms < kFlightMs) {
+            return false;
+        }
+        due.push_back({o.boss, o.from});
+        return true;
+    });
+    return due;
 }
 
 bool Rally::BallHit(std::string_view boss, float metres, std::uint64_t now_ms) const {

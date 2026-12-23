@@ -269,6 +269,8 @@ public:
     // fix-phantom-ganon-rally-0152: a copy's ball that flies back because its owner's reflect was made here (not our
     // Link's return). False for a ball of no copy.
     bool SentBackByOwner(CoopPuppet::Guest& guest, std::uint64_t ball) const;
+    // fix-rally-ball-dies-on-copy-0152: the shot actor in record `index` of `key` of our boss `actor` (0: none).
+    static std::uint64_t BallOf(CoopPuppet::Guest& guest, std::uint64_t actor, std::uint32_t key, std::int32_t index);
     // Our Link sent back `ball` (the walk: its Shootable state went to Reflected, or our Link's hit is in its lists).
     // Its record is looked up in each part's shooter (CoopShotReflect::FindRecord). The owner: the game did it,
     // listed as a reflect (once per shoot). A copy: said to the owner (TakeReturns), with the owner's record and

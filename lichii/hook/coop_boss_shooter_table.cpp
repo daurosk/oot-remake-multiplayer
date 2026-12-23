@@ -1137,6 +1137,14 @@ bool Table::OurReturn(CoopPuppet::Guest& guest, std::uint64_t ball, float link_d
     return false;
 }
 
+std::uint64_t Table::BallOf(CoopPuppet::Guest& guest, std::uint64_t actor, std::uint32_t key, std::int32_t index) {
+    std::uint64_t components = 0, shooter = 0;
+    return actor != 0 && guest.Read(actor + addr::kActorComponents, &components, sizeof components) &&
+                   components != 0 && guest.Read(components + addr::kComponentShooter, &shooter, sizeof shooter)
+               ? CoopShotReflect::RecordShot(guest, shooter, key, index)
+               : 0;
+}
+
 bool Table::SentBackByOwner(CoopPuppet::Guest& guest, std::uint64_t ball) const {
     std::lock_guard lock(mutex_);
     for (const auto& [actor, e] : entries_) {

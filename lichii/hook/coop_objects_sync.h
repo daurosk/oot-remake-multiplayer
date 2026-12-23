@@ -2096,6 +2096,9 @@ public:
     };
     std::vector<RallyIn> TakeRallyIn() { return std::exchange(rally_in_, {}); }
     // fix-phantom-ganon-rally-0152: our bosses (addresses) a player's returned ball hit but did not put down.
+    // fix-rally-ball-dies-on-copy-0152: player `from`'s applied return whose ball ended before it reached our boss: his
+    // own knock-down move is asked (TakeKnockDowns), unless he is down already or that player's stun is on its way.
+    void BallLost(std::uint64_t address, std::uint8_t from, std::uint8_t self, std::uint64_t now_us);
     std::vector<std::uint64_t> TakeKnockDowns() { return std::exchange(knock_downs_, {}); }
     // Row 63 (Gold Skulltulas Shared): placed Gold Skulltulas whose owner said they died, since the last
     // call, with where our copy was: the world sync owes this game their tokens (WorldSync::OweToken).

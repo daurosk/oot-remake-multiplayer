@@ -12,6 +12,7 @@
 #include <variant>
 #include <vector>
 
+#include "coop_native_ui.h"
 #include "coop/protocol/codec.hpp"
 #include "coop/protocol/scene_place.hpp"
 #include "coop_dbno.h"
@@ -2649,7 +2650,7 @@ TEST_CASE("dbno boss spectate: no enemy near the one watched mid-fight: still wa
     CHECK_FALSE(g.Saw(Event::respawned));
     CHECK(std::count(g.events.begin(), g.events.end(), Event::boss_watch) == 1);
     CHECK(CoopDbno::OwnLine(Event::boss_watch, "Saria") ==
-          "The boss fight goes on: you watch Saria until the boss falls");
+          "The boss fight goes on: you watch Saria");
     // The boss falls (its outro over): the quiet rule, then up beside them.
     g.boss_fight = false;
     g.boss_spectate = false;
@@ -2904,6 +2905,28 @@ TEST_CASE("owner-trial-pick-while-downed-0152: a B pressed under a run's page is
     CHECK_FALSE(b.Step(true, false));
     CHECK_FALSE(b.Step(false, false));
     CHECK(b.Step(true, false));
+}
+
+TEST_CASE("dbno banner: every line with a 16-letter name is one page of the widened banner") {
+    const std::string name(16, 'M');
+    std::vector<std::string> lines;
+    for (const Event e : {Event::went_down, Event::revived, Event::bled_out, Event::respawned, Event::wiped,
+                          Event::got_up, Event::gave_up, Event::back, Event::boss_watch}) {
+        if (const auto line = CoopDbno::OwnLine(e, name)) lines.push_back(*line);
+        if (const auto line = CoopDbno::OwnLine(e, "")) lines.push_back(*line);
+    }
+    const proto::DbnoStatus up{2, State::up, 0, 0, 0}, down{2, State::downed, 450, 0, 0}, held{2, State::downed, 450, 3, 200};
+    const proto::DbnoStatus out{2, State::out, 0, 0, 0}, watching{2, State::spectating, 0, 0, 0};
+    lines.push_back(CoopDbno::TheirLine(up, down, name, "").value_or(""));
+    lines.push_back(CoopDbno::TheirLine(up, out, name, "").value_or(""));
+    lines.push_back(CoopDbno::TheirLine(down, watching, name, "").value_or(""));
+    lines.push_back(CoopDbno::TheirLine(held, up, name, name).value_or(""));
+    lines.push_back(CoopDbno::TheirLine(down, up, name, "").value_or(""));
+    for (const std::string& line : lines) {
+        CAPTURE(line);
+        CHECK_FALSE(line.empty());
+        CHECK(CoopNativeUi::BannerPages(line, CoopNativeUi::kBannerWideWidth).size() == 1);
+    }
 }
 
 // fix-revive-b-in-menu-0153: beside a downed teammate B never reached the game's - / + menu (no back, no close) and

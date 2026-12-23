@@ -53,6 +53,7 @@
 #include <mutex>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <utility>
 #include <variant>
@@ -70,6 +71,7 @@
 #include "coop_dungeon.h"  // build-boss-rooms-0144: LockDoorFlags (a boss door's lock)
 #include "coop_flags.h"
 #include "coop_puppet.h"
+#include "coop_save.h"  // SaveLoadStarts
 #include "coop_svc.h"
 #include "coop_frame_top.h"
 #include "coop_event_result.h"  // boss-door-2: PlayedHash
@@ -106,6 +108,8 @@ std::atomic<std::uint32_t> g_in_water{0};
 // B-GRAB: the players who run one of Morpha's tentacles in their own game (bit n: player n; own_owner parts, ours and
 // copies, as of the last walk); read by Steer (calc thread). LICHII_COOP_BOSS_GRAB_ANY=0: not used (our Link only).
 std::atomic<std::uint32_t> g_tentacle_runners{0};
+// boss-start-ask: Watch's last read: rows whose boss is ours and waits for its own start / fights (Local::own_waits).
+std::atomic<std::uint16_t> g_own_waits{0}, g_own_begun{0};
 
 std::string Env(const char* name) {
 #ifdef _WIN32
@@ -707,6 +711,10 @@ bool Glue::Scenes(Core::System& system, std::uint64_t main, const Local& local, 
         LOG_INFO(Core, "coop: boss: intros and deaths are shared with the boss's area (our game's event requests "
                        "are seen by name)");
     }
+    // gohma-start-2: before the requests below: a start taken after the load is the new boss's.
+    const std::uint64_t loads = CoopPuppet::NativeSceneLoads() + CoopSave::SaveLoadStarts();
+    static std::uint64_t loads_seen = loads;
+    if (std::exchange(loads_seen, loads) != loads) CoopBossAsk::TheBook().Reloaded();
     std::vector<CoopBossScenes::Request> ours;
     for (const auto& r : requests.Since(requests_cursor)) {
         if (debug) {
@@ -718,6 +726,7 @@ bool Glue::Scenes(Core::System& system, std::uint64_t main, const Local& local, 
             }
         }
         ours.push_back({r.name, r.taken});
+        if (r.taken) CoopBossAsk::TheBook().StartTaken(r.name, CoopEvery::NowUs());  // gohma-start-2
     }
     {
         std::lock_guard lock(searched_mutex);
@@ -836,6 +845,14 @@ bool Glue::Scenes(Core::System& system, std::uint64_t main, const Local& local, 
             here.others_at.push_back({r.number, r.scene, Vec{r.position[0], r.position[1], r.position[2]}});
         }
     }
+    // boss-start-ask: our copies' own starts the gate holds, and our own boss that still waits for its start.
+    if (session != nullptr && CoopBossAsk::On()) {
+        if (event) CoopBossAsk::TheBook().Busy(CoopEvery::NowUs());  // gohma-start-2
+        here.ask_owner = CoopBossAsk::TheBook().AskOwner(CoopEvery::NowUs());
+        here.own_waits = g_own_waits.load(std::memory_order_relaxed);
+        here.own_begun = g_own_begun.load(std::memory_order_relaxed);
+    }
+    here.loads = loads;
     if (here.others) {
         // boss-door-2: read as the requester's drop reads it (coop_hook.cpp, Requester::Expire).
         CoopHook::EmulatorMemory memory(system.ApplicationMemory(), main);
@@ -897,6 +914,15 @@ bool Glue::Scenes(Core::System& system, std::uint64_t main, const Local& local, 
                      *a.merge_flag);
         }
     }
+    // boss-start-ask: our own boss's start for a player whose copy found them first: its own AI asks it.
+    if (a.start_flag) {
+        const auto key = CoopBossAsk::TheBook().OursNamed(*a.start_flag);
+        const bool set = key && CoopBrainState::TheTable().ForceAsk(*key);
+        LOG_INFO(Core, "coop: boss: {}: {}", *a.start_flag,
+                 set ? "its IsRequestEvent is set (start asked by another player)"
+                     : "its ask flag was not found: its performer is next");
+    }
+    if (a.mark_again) CoopBossAsk::TheBook().MarkAgain(*a.mark_again, CoopEvery::NowUs());  // gohma-start-2
     // fix-twinrova-merge-0144 P2: the merge through our own sister's performer (never dropped as played).
     if (a.body_ask) {
         CoopBossAsk::TheBook().Allow(a.body_ask->first, CoopEvery::NowUs());
@@ -1004,6 +1030,8 @@ std::vector<std::pair<std::uint64_t, std::string>> aim_copies;  // phase 1: (act
 std::map<std::uint64_t, std::uint64_t> aim_signs;
 // fix-boss-owner-fight-0151: each boss of ours, its own attack sequence (CoopBossWatch::Read::attacking; TargetGate).
 std::map<std::uint64_t, std::optional<bool>> aim_attacks;
+// fix-boss-idle-handover: our bosses and the copies whose fight has not begun (CoopBossAim::FightNotBegun).
+std::set<std::uint64_t> aim_not_begun;
 std::atomic<bool> aim_forget{false};  // ForgetFights (present thread) asks Steer (calc thread) to forget its picks
 bool aim_event = false;  // design-boss-twinrova-ganondorf-0144 G1: an event runs (no refill in it)
 CoopBossWatch::AimWatch& TheAimWatch() {
@@ -1105,8 +1133,14 @@ void Watch(bool event_running, const std::optional<std::string>& scene) {
         std::vector<std::pair<std::uint64_t, std::string>> ours, theirs;
         std::map<std::uint64_t, std::uint64_t> signs;
         std::map<std::uint64_t, std::optional<bool>> attacks;
+        std::set<std::uint64_t> not_begun;
         std::uint32_t runners = 0;
+        std::uint16_t own_waits = 0, own_begun = 0;  // boss-start-ask
         for (const auto& r : walk->reads) {
+            if (!r.dead && CoopBossAim::FightNotBegun(r.copy, r.anim_ours, r.anim_owner)) not_begun.insert(r.key);
+            if (const auto row = CoopBossScenes::OwnAppearRow(r.actor); row && !r.copy && !r.dead && r.anim_ours) {
+                (not_begun.contains(r.key) ? own_waits : own_begun) |= static_cast<std::uint16_t>(1u << *row);
+            }
             if (r.actor == CoopBossAim::kMorphaTentacle && !r.dead && r.owner != 0 && r.owner < 32) {
                 runners |= 1u << r.owner;
             }
@@ -1121,11 +1155,14 @@ void Watch(bool event_running, const std::optional<std::string>& scene) {
             if (r.copy && !r.dead) theirs.emplace_back(r.key, r.actor);  // phase 1: copies face the owner's pick
         }
         g_tentacle_runners.store(runners, std::memory_order_relaxed);
+        g_own_waits.store(own_waits, std::memory_order_relaxed);
+        g_own_begun.store(own_begun, std::memory_order_relaxed);
         std::lock_guard aim_lock(aim_mutex);
         aim_bosses = std::move(ours);
         aim_copies = std::move(theirs);
         aim_signs = std::move(signs);
         aim_attacks = std::move(attacks);
+        aim_not_begun = std::move(not_begun);
         aim_event = event_running;  // G1
     }
     if (CoopBossAsk::On()) {
@@ -1183,6 +1220,20 @@ void Asks(bool session) {
             const bool set = CoopBrainState::TheTable().ForceAsk(b.key);
             LOG_INFO(Core, "coop: boss ask: {} (copy): its owner asked 1.5 s ago and it did not: {}", b.actor,
                      set ? "its IsRequestEvent is set" : "no ask key found (not set)");
+        }
+        // boss-start-ask: the flag brought no ask of a boss that still waits for its start: through its performer.
+        for (const auto& b : CoopBossAsk::TheBook().Late(now_us)) {
+            const auto row = CoopBossScenes::OwnAppearRow(b.actor);
+            const bool waits = [&] {
+                std::lock_guard aim_lock(aim_mutex);
+                return aim_not_begun.contains(b.key);
+            }();
+            if (!row || !waits) continue;
+            const std::string setting(CoopBossScenes::OwnAppearSetting(*row));
+            LOG_INFO(Core, "coop: boss ask: {} (copy): its flag brought no ask: {} through its performer", b.actor,
+                     setting);
+            CoopBossAsk::TheBook().Allow(setting, now_us);
+            TheGlue().body_asks.emplace_back(setting, b.actor);
         }
         for (const auto& line : CoopBossAsk::TheBook().TakeLines()) {
             LOG_INFO(Core, "coop: {}", line);
@@ -1420,9 +1471,11 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
     std::optional<CoopPuppet::Call> call;
     std::vector<std::uint64_t> steered;
     bool event = false;
+    std::set<std::uint64_t> not_begun;  // fix-boss-idle-handover: slot 0 is the game's own there
     {
         std::lock_guard lock(aim_mutex);
         event = aim_event;
+        not_begun = aim_not_begun;
     }
     const auto want_set = [&](const CoopBossWatch::AimRead& r, std::uint64_t want, std::string_view whom,
                               bool force = false, bool close = false, bool drop = false) {
@@ -1439,8 +1492,17 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
         gf.force = force;
         gf.own_target = CoopBossAim::KeepsOwnTarget(r.actor);
         gf.close = close;  // fix-boss-target-t1b-0151: a new close pick goes in at once
+        gf.not_begun = not_begun.contains(r.key);
         gf.drop = drop;    // bongo-poison-idle: slot 0's player is off the stage, the pick is on it
         const auto verdict = TheAimGate().Judge(r.key, now_us, gf);
+        if (verdict == CoopBossAim::TargetGate::Verdict::held_not_begun) {
+            static std::uint32_t wait_said = 0;
+            if (++wait_said <= 16 || wait_said % 500 == 0) {
+                LOG_INFO(Core, "coop: boss aim: {} not set at {} ({}): its own AI finds its Link first ({} so far)",
+                         r.actor, whom, CoopBossAim::VerdictName(verdict), wait_said);
+            }
+            return;
+        }
         if (verdict == CoopBossAim::TargetGate::Verdict::held_attack ||
             verdict == CoopBossAim::TargetGate::Verdict::held_dwell) {
             static std::uint32_t held_said = 0;
@@ -1720,7 +1782,7 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
                 const std::uint8_t next = CoopBossRally::NextPick(rally_fit(), *rally.returner, RallyRandom());
                 const std::uint64_t want = next == 0 ? link : copy_of(next);
                 const auto l = slot_links.find(r.key);
-                if (!call && (main_base == 0 || want == 0 || l == slot_links.end() ||
+                if (!call && (main_base == 0 || want == 0 || l == slot_links.end() || not_begun.contains(r.key) ||
                               r.kind != CoopBossWatch::aim_addr::kKindActor)) {
                     // Slot 0 cannot be set now: the ball stays at the one who returned it, the reflect goes at once.
                     CoopBossRally::TheRally().Aimed(r.actor, *rally.returner, now_ms);
@@ -1766,6 +1828,7 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
             seen.kind = r.kind;
             seen.at = *boss_at;
             seen.quiet = event || mood.stunned;  // G1: no refill in an event or its stun
+            seen.not_begun = not_begun.contains(r.key);
             const auto said = TheAimKeeper().See(r.key, now_us, seen);
             const auto name = [](std::optional<std::uint8_t> p) {
                 return !p ? std::string("nobody") : *p == 0 ? std::string("our Link") : "P" + std::to_string(*p);
@@ -2190,6 +2253,7 @@ void ForgetFights(bool guest) {
         std::lock_guard lock(aim_mutex);
         aim_bosses.clear();
         aim_copies.clear();
+        aim_not_begun.clear();
         TheAimWatch().Forget();  // design-boss-target-steer-0142 phase 0: no end lines for a forgotten fight
         aim_forget.store(true, std::memory_order_release);  // the calc thread's own (Steer): policy, first pick, ...
         g_forget_refill.store(true);  // fix-crash-gohma-fight-update-0152: G1's ask of the old save's boss

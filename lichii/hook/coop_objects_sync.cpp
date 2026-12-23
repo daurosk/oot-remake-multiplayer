@@ -15,6 +15,7 @@
 #include "coop_bomb_share.h"
 #include "coop_boss.h"
 #include "coop_dungeon.h"
+#include "coop_every.h"  // gohma-start-2: the boss book and board keep our game's clock
 #include "coop_enemy_base.h"  // design-enhanced-enemies-shared 5: a custom enemy by its base
 #include "coop_enemy_forms_unlock.h"
 #include "coop_enemy_shots.h"
@@ -4161,7 +4162,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                 }
             }
             if (s.own_hit && s.hit_ours && *s.hit_ours) {
-                CoopBossAim::TheBoard().HitBy(o.address, 0, now_us);  // design-boss-target-steer-0142 P2: our Link
+                CoopBossAim::TheBoard().HitBy(o.address, 0, CoopEvery::NowUs());  // design-boss-target-steer-0142 P2: our Link
             }
             const bool ours_hit = (s.hit_ours && *s.hit_ours) || (s.boss_hit_ours && *s.boss_hit_ours);
             if (s.own_hit && ours_hit && fell == 0 && stepped.value_or(0) == 0 && held == 0 && o.zero_hit_at == 0) {
@@ -5216,12 +5217,14 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                 slots += std::to_string(s.slot) + ":" + s.animation.name + ";";
             }
             // design-boss-target-steer-0142 P1: a steered boss's pick and hits (CoopBossAim::Board), a new one at once.
+            // gohma-start-2: the board and the ask book keep our game's own clock (CoopEvery::NowUs: the glue and the
+            // event wrap stamp them with it). now_us here is the server's (0 at its start): with it no mark went out.
             CoopBossAim::TheBoard().SetSelf(self);
             bool aim_fresh = false;
-            const auto aim = CoopBossAim::TheBoard().Out(address, now_us, &aim_fresh);
+            const auto aim = CoopBossAim::TheBoard().Out(address, CoopEvery::NowUs(), &aim_fresh);
             // design-boss-event-flag-0142 P1: our boss asked for a scene of its own: its copies may play it.
             bool ask_fresh = false;
-            const auto ask = CoopBossAsk::On() ? CoopBossAsk::TheBook().OutFor(address, now_us, &ask_fresh)
+            const auto ask = CoopBossAsk::On() ? CoopBossAsk::TheBook().OutFor(address, CoopEvery::NowUs(), &ask_fresh)
                                                : std::nullopt;
             // gohma-drop-copy: an enemy that stopped is said at once. Its place is the one last sent, so only the 1 s still
             // sample said it, and until then the copies rested where the last speed ran them on to.
@@ -6801,7 +6804,7 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             if (sample->state.ask && CoopBossAsk::On()) {
                 // design-boss-event-flag-0142 P1: its owner's boss asked for a scene (samples only: a spawn's or a
                 // hand-over's kept mark is an old ask, never a new one).
-                CoopBossAsk::TheBook().MarkIn(o->address, sample->state.ask->seq, now_us,
+                CoopBossAsk::TheBook().MarkIn(o->address, sample->state.ask->seq, CoopEvery::NowUs(),
                                               own != owners_.end() ? own->second.player : 0);
             }
             if (sample->state.aim) {  // design-boss-target-steer-0142 P1: the owner's pick; its hits on our Link
@@ -7129,7 +7132,7 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             const std::int32_t have = o->hurt_until != 0 ? o->hurt_target : *o->life;
             Lower(*o, std::max(0, have - amount), now_us, writes, damage->player_number, damage->hit_at,
                   damage->hit_record);
-            CoopBossAim::TheBoard().HitBy(o->address, damage->player_number, now_us);  // steer P2: last hitter
+            CoopBossAim::TheBoard().HitBy(o->address, damage->player_number, CoopEvery::NowUs());  // steer P2: last hitter
             o->fight_until = now_us + kFightUs;
             if (have > 0 && have - amount <= 0) {
                 CreditKill(*o, damage->player_number, self, send);  // row 342 P3: their hit killed it here
@@ -7402,7 +7405,7 @@ void Sync::ReplayStuns(std::uint8_t self, std::uint64_t now_us, std::vector<Life
         // (King Dodongo's mouth, Gohma's eye, Barinade's body, Big Octo's back) misses: no stun here, so only the
         // stunner's copy showed one and only the stunner could hit (owner 12-21, bubba000).
         w.hit_at = place;
-        CoopBossAim::TheBoard().HitBy(o.address, from, now_us);  // design-boss-target-steer-0142 P2: last hitter
+        CoopBossAim::TheBoard().HitBy(o.address, from, CoopEvery::NowUs());  // design-boss-target-steer-0142 P2: last hitter
         {
             std::lock_guard lock(inbox_mutex_);
             const auto place = places_.find(from);

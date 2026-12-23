@@ -401,6 +401,26 @@ TEST_CASE("boss: our intro is skipped once another player's intro is over") {
     CHECK_FALSE(s.Tick(At("ForestTemple", Forest().arrive, true, 2), 13 * kS).skip_intro);
 }
 
+TEST_CASE("gohma-start-2: our shut-in intro of a boss with her own start after it is not skipped, its end frees us") {
+    const CoopBoss::Room& deku = *CoopBoss::RoomOfScene("InsideTheDekuTree");
+    const auto at = [&](bool event) {
+        Local l = At("InsideTheDekuTree", deku.arrive, event, 2);
+        l.shut_in = true;
+        return l;
+    };
+    Sync s;
+    s.Tick(at(false), 1 * kS);
+    s.Tick(at(true), 2 * kS);
+    REQUIRE(s.phase() == Sync::Phase::intro);
+    s.Receive(From(1, deku, proto::BossState::intro_start));
+    s.Receive(From(1, deku, proto::BossState::intro_end));
+    CHECK_FALSE(s.Tick(at(true), 4 * kS).skip_intro);
+    CHECK_FALSE(s.Tick(at(true), 5 * kS).skip_intro);
+    CHECK(Has(s.Tick(at(false), 9 * kS), proto::BossState::intro_end));
+    CHECK(s.phase() == Sync::Phase::fight);
+    CHECK(s.OwnIntroPlayed());
+}
+
 TEST_CASE("boss: a pulled player who arrives in an event treats it as the intro") {
     Sync s;
     s.Receive(From(1, Forest(), proto::BossState::intro_end));

@@ -180,6 +180,14 @@ struct Local {
     // trip to the server (nothing: unknown).
     bool others = false;
     std::optional<std::uint32_t> rtt_ms;
+    // boss-start-ask: the boss-asked starts (Appear) our copies ask now and the gate holds (CoopBossAsk::Book::AskOwner).
+    std::vector<std::string> ask_owner;
+    // boss-start-ask: bit b: our game owns row b's living boss (whatever the scene, a stage too) and it still waits for
+    // its fight / its fight has begun (CoopBossAim::FightNotBegun); neither bit: not ours, or its animation unread.
+    std::uint16_t own_waits = 0;
+    std::uint16_t own_begun = 0;
+    // gohma-start-2: our game's scene loads and save loads so far: a change means every boss is a new one.
+    std::uint64_t loads = 0;
     // boss-fight-reset: where the other players' Links are, as presence last told (no scene: not known, a load).
     struct Place {
         std::uint8_t player = 0;
@@ -234,8 +242,8 @@ struct Actions {
     std::uint32_t refuse_deaths = 0;
     // build-boss-rally-pd: the asks to hold at the event request (HeldAsks' layout).
     std::uint32_t hold = 0;
-    // fix-boss-end-hold-0144: the boss-asked settings (CoopBossWatch::kAskScenes: its Die, or Appear) of a fight whose
-    // death (or intro) another game started and our game has not played yet, while we are in its area: the glue lets
+    // fix-boss-end-hold-0144: the boss-asked settings (CoopBossWatch::kAskScenes: its Die) of a fight whose
+    // death another game started and our game has not played yet, while we are in its area: the glue lets
     // them through the boss ask gate (CoopBossAsk::Book::Allow), so our copy's own ask ends it here at once.
     std::vector<std::string> let_ask;
     // fix-twinrova-merge-0144 P1: set this sister's own merge flag (CoopBrainState::Table::ForceMerge): her own AI
@@ -243,6 +251,12 @@ struct Actions {
     // (the requester's WantByBody, not dropped as played).
     std::optional<std::string> merge_flag;
     std::optional<std::pair<std::string, std::string>> body_ask;
+    // boss-start-ask: set our own boss's ask flag (CoopBrainState::Table::ForceAsk of the actor of this name): its own
+    // AI starts its fight. The performer (body_ask) follows when that brought no ask.
+    std::optional<std::string> start_flag;
+    // gohma-start-2: a copy asks the start our game played moments ago: our boss of this name is marked again
+    // (CoopBossAsk::Book::MarkAgain), so that game plays it too.
+    std::optional<std::string> mark_again;
 };
 static_assert(kBossCount <= 16);
 
@@ -273,6 +287,9 @@ private:
 // GetMasterSword -> Enemy_DungeonBoss_Ganon; BossDie_2 and BossBind0 -> Enemy_DungeonBoss_Ganon_SecondHalfBattle.
 // Empty: any other setting, asked as before.
 std::string_view StarterBody(std::string_view setting);
+// boss-start-ask: the row of the boss of this name that asks its own start (Appear: Queen Gohma only).
+std::optional<std::uint8_t> OwnAppearRow(std::string_view actor);
+std::string_view OwnAppearSetting(std::uint8_t row);  // (empty: none)
 
 class Director {
 public:
@@ -280,6 +297,14 @@ public:
     static constexpr std::uint64_t kStagesWaitUs = 10'000'000;  // fix-twinrova-wipe-catch-up-0153: StagesAsk
     static constexpr std::uint64_t kIntroMaxUs = 90'000'000;  // no intro end heard: nobody waits
     static constexpr std::uint64_t kSkipEveryUs = 500'000;
+    // boss-start-ask: a copy's game asked our boss's own start: remembered this long since its last ask; its flag first,
+    // the performer after kStartFlagUs with no ask of our game, then each kStartAgainUs, kStartTries in all.
+    static constexpr std::uint64_t kStartAskUs = 90'000'000;
+    static constexpr std::uint64_t kStartFlagUs = 1'500'000;
+    static constexpr std::uint64_t kStartAgainUs = 5'000'000;
+    static constexpr std::uint32_t kStartTries = 6;
+    static constexpr std::uint32_t kStartWhyLines = 8;
+    static constexpr std::uint64_t kOwnStartUs = 60'000'000;  // our own start runs: asks of it mean nothing this long
     static constexpr std::uint64_t kIntroUnmadeUs = 1'000'000;  // no boss read this long: gone, not a missed walk
     static constexpr std::uint64_t kSkipForUs = 6'000'000;
     static constexpr std::uint64_t kMoveEveryUs = 3'000'000;
@@ -459,6 +484,21 @@ private:
         std::uint64_t own_wait_since = 0;
         bool flow_fallback = false;
         std::uint32_t not_taken = 0;
+        // boss-start-ask (a boss that asks its own start): a copy's game asked for it (0: not), who, where; our tries;
+        // our game's own ask of it seen (not taken yet), and taken (0: not, or its fight has begun since).
+        std::uint64_t start_asked_at = 0;
+        std::uint8_t start_asked_by = 0;
+        std::string start_scene;
+        Vec start_from{};
+        std::uint32_t start_tries = 0;
+        std::uint64_t start_tried_at = 0;
+        std::uint64_t own_start_seen = 0;
+        std::uint64_t own_start_at = 0;
+        // gohma-start-2: why the ask kept waits (said when it changes, kStartWhyLines at most), and the players whose
+        // late ask was answered with a line (bit: player number).
+        std::string start_why;
+        std::uint32_t start_why_lines = 0;
+        std::uint32_t start_late_said = 0;
         bool death_due = false;  // design-final-intro-late-0153 phase 2 (Boss::own_intro only): DeathDue
         std::vector<std::uint8_t> death_done_by;  // ... whose games played that death: their next intro is a new fight
     };
@@ -470,6 +510,7 @@ private:
         // Our game asked it as the boss's own setting (Gohma's InsideTheDekuTree_BossAppear), not the flow:
         // the fight's own start in our game, never skipped (boss-fix, player report #30).
         bool own_setting = false;
+        bool own_start = false;  // gohma-start-2: the boss's own start (Appear), another scene than the row's intro
         bool kept_said = false;  // logged once that it is not skipped
         std::uint64_t started_at = 0;  // the design, C3: when our game took it
         std::uint64_t skip_since = 0, skip_at = 0;
@@ -522,6 +563,7 @@ private:
     void DropDueForNewFight(std::uint8_t b, std::uint8_t player, const Local& local, std::uint64_t now_us, Actions& out);
     // fix-twinrova-merge-0144: the sisters' merge when both died with no hit read (MergeStep, once a Tick).
     void MergeStep(const Local& local, std::uint64_t now_us, Actions& out);
+    void StartStep(std::uint8_t b, const Local& local, std::uint64_t now_us, Actions& out);  // boss-start-ask
     struct MergeWait {
         std::uint64_t dead_since = 0;  // both sisters read dead since (0: not)
         std::uint32_t sets = 0;        // merge flags set this fight (kMergeSets at most)
@@ -561,11 +603,13 @@ private:
     bool event_ = false;
     std::optional<std::int32_t> max_life_;  // last tick's
     std::uint64_t last_now_ = 0;
+    std::uint64_t loads_ = 0;  // Local::loads at the last tick
     bool door_entry_ = false;
     bool room_ask_ = false;
     std::string door_starter_ = "link";
     bool holds_on_ = true;  // build-boss-rally-pd: off for the session once a held ask was not taken
     std::uint32_t last_hold_ = 0;
+    std::array<std::uint64_t, kBossCount> own_played_at_{};  // gohma-start-2: ... and when the boss's own start did
     std::array<std::array<std::uint64_t, 2>, kBossCount> played_at_{};  // C4: when our game's intro / death ended  // ... and the asks the last Tick held (a refused ask of one of them is ours to start)
 
     mutable std::mutex inbox_mutex_;

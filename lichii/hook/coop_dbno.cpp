@@ -1048,8 +1048,8 @@ std::optional<std::string> OwnLine(Event event, std::string_view by_name) {
     case Event::revived:
         return std::string(by_name.empty() ? "A teammate" : by_name) + " revived you";
     case Event::bled_out:
-        return "Nobody reached you in time: you watch " + std::string(by_name.empty() ? "a teammate" : by_name) +
-               " and come back once no enemy is near (A: watch the next player)";
+        // (one banner page with a long name: a second page waits behind the held line and is never seen)
+        return "Nobody reached you in time: you watch " + std::string(by_name.empty() ? "a teammate" : by_name);
     case Event::respawned:
         if (by_name.empty()) {
             return std::string("No teammate is near: you are back at the entrance");
@@ -1063,15 +1063,14 @@ std::optional<std::string> OwnLine(Event event, std::string_view by_name) {
         if (by_name.empty()) {
             return std::string("You gave up");
         }
-        return "You gave up: you watch " + std::string(by_name) + " and come back beside them once no enemy is near";
+        return "You gave up: you watch " + std::string(by_name);
     case Event::back:
         if (!by_name.empty()) {
             return "You are back: you go to " + std::string(by_name);  // row 330: not left at the last save
         }
         break;
     case Event::boss_watch:
-        return "The boss fight goes on: you watch " + std::string(by_name.empty() ? "a teammate" : by_name) +
-               " until the boss falls";
+        return "The boss fight goes on: you watch " + std::string(by_name.empty() ? "a teammate" : by_name);
     case Event::died:
     case Event::alone:  // the respawned line that follows says it
         break;

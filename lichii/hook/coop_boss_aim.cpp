@@ -2,6 +2,7 @@
 // design-boss-target-steer-0142 phase 1: the boss aim rules (coop_boss_aim.h).
 #include "coop_boss_aim.h"
 
+#include "coop/protocol/animation_words.hpp"
 #include "coop_core_switches.h"
 #include "coop_enemy_base.h"
 
@@ -48,6 +49,14 @@ Keeper::Said Keeper::See(std::uint64_t boss, std::uint64_t now_us, const Seen& s
     if (seen.aimed != s.aimed) {
         s.aimed = seen.aimed;
         s.aimed_at = now_us;
+    }
+    if (seen.not_begun) {  // fix-boss-idle-handover: a wait for its fight is neither idle nor a loss
+        s.sign = seen.sign;
+        s.active_at = now_us;
+        s.lost_at = 0;
+        s.force = false;
+        if (seen.at) s.moved_from = seen.at;
+        return said;
     }
     // G1: an act (not a walk) at the player of the last idle, once slot 0 has named them kAimSettledUs.
     if (!fresh && (seen.sign != s.sign || seen.hit) && s.idle_at && seen.aimed == s.idle_at &&
@@ -121,6 +130,13 @@ void Keeper::Keep(std::span<const std::uint64_t> bosses) {
     std::erase_if(state_, [&](const auto& e) { return std::find(bosses.begin(), bosses.end(), e.first) == bosses.end(); });
 }
 
+bool FightNotBegun(bool copy, const std::optional<std::string>& ours, const std::optional<std::string>& owner) {
+    const auto waits = [](const std::optional<std::string>& a) {
+        return a && (proto::anim::IsPreBattle(*a) || proto::anim::IsEvent(*a));
+    };
+    return waits(ours) || (copy && waits(owner));
+}
+
 TargetGate::Verdict TargetGate::Judge(std::uint64_t boss, std::uint64_t now_us, const Frame& f) {
     auto [it, fresh] = state_.try_emplace(boss);
     State& s = it->second;
@@ -137,6 +153,7 @@ TargetGate::Verdict TargetGate::Judge(std::uint64_t boss, std::uint64_t now_us, 
     s.seen = f.current;
     if (f.own_target) return Verdict::none;  // fix-morpha-stuck-0153
     if (f.want == 0 || (f.want == f.current && !f.force)) return Verdict::none;
+    if (f.not_begun) return Verdict::held_not_begun;  // fix-boss-idle-handover: before every way past the holds
     // bongo-poison-idle: at once, but not again while our own Set of it may still be on its way to slot 0.
     if (f.drop && (f.want != s.put || now_us - s.changed_at >= kReassertUs)) return Verdict::set;
     if (f.want == s.ours && s.overwritten) {
@@ -179,6 +196,7 @@ std::string_view VerdictName(TargetGate::Verdict v) {
         case TargetGate::Verdict::held_attack: return "held: it attacks";
         case TargetGate::Verdict::held_dwell: return "held: slot 0 changed lately";
         case TargetGate::Verdict::reassert: return "reassert: the game wrote over our pick";
+        case TargetGate::Verdict::held_not_begun: return "held: its fight has not begun";
     }
     return "?";
 }

@@ -349,6 +349,13 @@ inline constexpr std::array kAskScenes{
     AskScene{"Enemy_MiddleBoss_GerudoThief", "Death", "GerudoFortress_MiddleBossDefeat_Dream"},
     AskScene{"Enemy_MiddleBoss_IronKnuckle_Nabooru", "Die", "SageOfSpirit_MiddleBossEnd"},
 };
+// gohma-start-2: whether this boss asks a start scene of its own ("Appear": only Queen Gohma) after the shut-in intro.
+constexpr bool HasOwnStart(std::string_view actor) {
+    for (const AskScene& s : kAskScenes) {
+        if (s.key == "Appear" && s.actor == actor) return true;
+    }
+    return false;
+}
 // A request name's setting: the part after its last '/' up to its first '.' ("Work/Event/EventSetting/X.engine__..." and
 // "X" both give "X").
 std::string_view SettingOf(std::string_view request);

@@ -4,6 +4,7 @@
 // docs/dungeons-boss.md). No emulator code.
 
 #include "coop_boss.h"
+#include "coop_boss_watch.h"  // HasOwnStart
 #include "coop_dungeon.h"
 #include "coop_live_events.h"  // BossDoorOf (StillInside)
 
@@ -907,7 +908,9 @@ Actions Sync::Step(const Local& local, std::uint64_t now_us) {
     if (here_ != nullptr) {
         // Leave the intro with the others: skip ours once another player in
         // this room has finished theirs.
-        if (phase_ == Phase::intro && local.event && OtherFinishedIntro(*here_, now_us)) {
+        // gohma-start-2: never for a boss that asks her own start after the intro (Director::Skip has the same rule).
+        if (phase_ == Phase::intro && local.event && !CoopBossWatch::HasOwnStart(here_->boss) &&
+            OtherFinishedIntro(*here_, now_us)) {
             if (!skip_asked_) {
                 skip_asked_ = true;
                 skip_since_ = now_us;

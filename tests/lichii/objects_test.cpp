@@ -25,7 +25,10 @@
 #include "coop_bomb_share.h"
 #include "coop_copy_gate.h"
 #include "coop_enemy_shots.h"
+#include "coop_every.h"
 #include "coop_boss.h"
+#include "coop_boss_aim.h"
+#include "coop_boss_ask.h"
 #include "coop_boss_native.h"  // (row 178: Table::kFallBelowStart)
 #include "coop_gold_mode.h"
 #include "coop_guard.h"
@@ -373,6 +376,73 @@ TEST_CASE("objects: a boss copy's hit place goes with its DAMAGE, and the owner'
     CHECK(step.writes[0].direct);
     CHECK(step.writes[0].hurt == 1);
     CHECK(owner.BossHitsStepped() == 1);
+}
+
+TEST_CASE("objects: a boss's scene mark and hits cross with the server's clock far from our game's (gohma-start-2)") {
+    // The event wrap and the glue stamp the ask book and the aim board with our game's steady clock; the walk runs on
+    // the server's, which starts at 0 with the server (5 s here).
+    struct Clean {
+        Clean() { Do(); }
+        ~Clean() { Do(); }
+        static void Do() {
+            CoopBossAsk::TheBook().Forget();
+            CoopBossAim::TheBoard().Forget();
+        }
+    } clean;
+    constexpr std::uint64_t kServer = 5'000 * kMs;
+    const std::uint64_t local = CoopEvery::NowUs();
+    REQUIRE(local > kServer + 60'000 * kMs);  // (the machine is up longer than that)
+    using CoopBossAsk::Verdict;
+    struct Case {
+        std::string boss;
+        const char* scene;
+        bool dead;
+    };
+    for (const Case& c : {Case{"Enemy_DungeonBoss_Gohma", "InsideTheDekuTree_BossAppear", false},
+                          Case{"Enemy_DungeonBoss_Gohma", "InsideTheDekuTree_BossDie", true},
+                          Case{"Enemy_DungeonBoss_Koume", "SageOfSpirit_BossChange", false}}) {
+        CAPTURE(c.scene);
+        Clean::Do();
+        // The owner's game (player 1): its boss asks, the mark rides its next sample.
+        Sync owner;
+        Tick(owner, kServer, {Enemy(0x200, 0x11, 9, 0.0f, c.boss)});
+        const proto::ObjectId id = *owner.IdOf(0x200);
+        Own(owner, id, 1);
+        CoopBossAsk::TheBook().Publish(std::vector<CoopBossAsk::Boss>{{0x200, c.boss, false, c.dead}});
+        CHECK(CoopBossAsk::TheBook().Gate(c.scene, CoopEvery::NowUs()) == Verdict::pass);
+        CoopBossAim::TheBoard().Hit(0x200, 2, 4, {}, CoopEvery::NowUs() - 2'000 * kMs);  // over: not sent any more
+        const auto samples = All<proto::ObjectSample>(Tick(owner, kServer + 200 * kMs, {Enemy(0x200, 0x11, 9, 0.0f, c.boss)}));
+        REQUIRE(samples.size() == 1);
+        CHECK(samples[0].state.ask.has_value());
+        CHECK_FALSE(samples[0].state.aim.has_value());
+        // The other game (player 2): held until the owner's sample came.
+        CoopBossAsk::TheBook().Forget();
+        Sync copy;
+        Tick(copy, kServer, {Enemy(0x100, 0x11, 9, 0.0f, c.boss)}, 2);
+        REQUIRE(*copy.IdOf(0x100) == id);
+        Own(copy, id, 1);
+        CoopBossAsk::TheBook().Publish(std::vector<CoopBossAsk::Boss>{{0x100, c.boss, true, c.dead}});
+        CHECK(CoopBossAsk::TheBook().Gate(c.scene, CoopEvery::NowUs()) == Verdict::hold);
+        proto::ObjectSample in = samples[0];
+        in.state.ask = proto::BossAskMark{1};
+        copy.Receive(in);
+        Tick(copy, kServer + 300 * kMs, {Enemy(0x100, 0x11, 9, 0.0f, c.boss)}, 2);
+        CHECK(CoopBossAsk::TheBook().Gate(c.scene, CoopEvery::NowUs()) == Verdict::owner_asked);
+    }
+    // Another player's hit on our boss: the last hitter, by the glue's clock.
+    const std::string kBoss = "Enemy_DungeonBoss_Gohma";
+    Sync owner;
+    owner.SetHurt(true);
+    Tick(owner, kServer, {Enemy(0x200, 0x11, 9, 0.0f, kBoss)});
+    const proto::ObjectId id = *owner.IdOf(0x200);
+    Own(owner, id, 1);
+    proto::Damage d;
+    d.id = id;
+    d.player_number = 2;
+    d.amount = 1;
+    owner.Receive(d);
+    Tick(owner, kServer + 100 * kMs, {Enemy(0x200, 0x11, 9, 0.0f, kBoss)});
+    CHECK(CoopBossAim::TheBoard().MoodOf(0x200, CoopEvery::NowUs()).hitter == std::optional<std::uint8_t>(2));
 }
 
 TEST_CASE("objects: another player's hit our boss refused as a replay goes to its own Life step (boss-hits)") {

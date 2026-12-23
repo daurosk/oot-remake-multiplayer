@@ -938,6 +938,74 @@ TEST_CASE("boss aim C1: the pick is kept through an attack, chosen anew between 
     CHECK_FALSE(hold.Held(kBoss, t + 2, kSwarm));  // fresh again: a boundary
 }
 
+// fix-boss-idle-handover: Queen Gohma on the ceiling took our write for a Link she had found and never fought.
+TEST_CASE("boss aim gate: slot 0 is not written before the fight begins, then the pick goes in") {
+    using CoopBossAim::TargetGate;
+    using V = TargetGate::Verdict;
+    constexpr std::uint64_t kLink = 0xA0, kP2 = 0xB0;
+    TargetGate gate;
+    std::uint64_t t = 1'000'000;
+    TargetGate::Frame f{kP2, kLink, false, false};
+    f.not_begun = true;
+    CHECK(gate.Judge(kBoss, t, f) == V::held_not_begun);
+    f.close = true;  // a close pick goes past an attack and the dwell, not past this
+    CHECK(gate.Judge(kBoss, t += 16'000, f) == V::held_not_begun);
+    f.close = false;
+    f.drop = true;  // nor a player off the boss's stage (bongo-poison-idle)
+    CHECK(gate.Judge(kBoss, t += 16'000, f) == V::held_not_begun);
+    f.drop = false;
+    f.want = kLink;  // the keeper's same target again
+    f.force = true;
+    CHECK(gate.Judge(kBoss, t += 16'000, f) == V::held_not_begun);
+    // Our pick of an earlier fight, written over by the game: not put back in the wait either.
+    gate.Did(kBoss, kP2, t);
+    f = {kP2, kP2, false, false};
+    CHECK(gate.Judge(kBoss, t += 16'000, f) == V::none);
+    f = {kP2, kLink, false, false};
+    f.not_begun = true;
+    CHECK(gate.Judge(kBoss, t += 16'000, f) == V::held_not_begun);
+    f.not_begun = false;
+    CHECK(gate.Judge(kBoss, t += 16'000, f) == V::reassert);
+}
+
+TEST_CASE("boss aim keeper: the wait before the fight is no idle and no loss, the idle clock starts with the fight") {
+    CoopBossAim::Keeper keeper;
+    CoopBossAim::Keeper::Seen seen;
+    seen.sign = 7;
+    seen.actor_target = true;
+    seen.aimed = 0;
+    seen.not_begun = true;
+    std::uint64_t t = 1'000'000;
+    for (int i = 0; i < 4; ++i) {
+        CHECK_FALSE(keeper.See(kBoss, t += CoopBossAim::kIdleUs, seen).idle);
+        CHECK_FALSE(keeper.TakeForce(kBoss));
+    }
+    seen.actor_target = false;
+    for (int i = 0; i < 4; ++i) CHECK_FALSE(keeper.See(kBoss, t += CoopBossAim::kLostUs, seen).refill);
+    seen.actor_target = true;
+    seen.not_begun = false;
+    CHECK_FALSE(keeper.See(kBoss, t += CoopBossAim::kIdleUs - 1, seen).idle);
+    CHECK(keeper.See(kBoss, t += 1, seen).idle);
+}
+
+TEST_CASE("boss aim: a fight has not begun in the ceiling wait and the intro, through owner changes too") {
+    using CoopBossAim::FightNotBegun;
+    const std::optional<std::string> wait = "Pre_Battle_Ceiling_Wait", intro = "C01-Enemy_DungeonBoss_Gohma",
+                                     walk = "Walk", none;
+    CHECK(FightNotBegun(false, wait, none));
+    CHECK(FightNotBegun(false, intro, none));
+    CHECK_FALSE(FightNotBegun(false, walk, none));
+    CHECK_FALSE(FightNotBegun(false, none, none));
+    // A copy waits while either side does.
+    CHECK(FightNotBegun(true, walk, wait));
+    CHECK(FightNotBegun(true, wait, walk));
+    // Her owner dies in the wait: ours now, still waiting here. In the fight: ours, whatever the last owner sent.
+    CHECK(FightNotBegun(false, wait, walk));
+    CHECK_FALSE(FightNotBegun(false, walk, wait));
+    // The first owner comes back mid-fight: their game's boss is a copy of ours, and is steered.
+    CHECK_FALSE(FightNotBegun(true, walk, walk));
+}
+
 // fix-boss-owner-fight-0151: the leader's real boss is re-targeted only between its own moves.
 TEST_CASE("boss aim gate: no new target mid-attack, none against the game's own choice, at most one per dwell") {
     using CoopBossAim::TargetGate;

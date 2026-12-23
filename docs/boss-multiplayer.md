@@ -129,6 +129,56 @@ except the split shots below.
   part copy follows the same way (not Dark Link's mirror): with one owner per fight a non-leader's boss is never made
   ours, so its body kept its appear state (King Dodongo inside the floor, a Twinrova sister and Phantom Ganon unseen).
 - **Her look-up start in every game (fix-gohma-start-0144):** her fight starts when a Link looks up at her on the ceiling, from anywhere in the room. Her brain perceives only the Link of the game it runs in, and a copy's own asks are skipped at the wrap, so before this only her owner's look started it (row 303 claimed her only for a Link right under her, 4 m across). Now a boss copy's own AI asking another brain verb than the owner's, or starting another move, is told (`Table::TakeOwnFinds`), and while the owner's copy still waits on the ceiling (`WaitsOnCeilingForLink`) the Sync flags her targeting for 3 s (`Sync::NoteOwnFind`, `kCeilingFindKeepUs`). The server's row-303 rule gives her to that player (`chased_by`, never an unready game), whose game plays her find and intro; every other game's copy follows its verbs. Log: `bosses: Enemy_DungeonBoss_Gohma: our game's own AI found our Link while its owner's waits on the ceiling: claimed for our game, its fight starts here (fix-gohma-start-0144)`.
+- **The first player who finds her starts her for everyone (boss-start-ask, 2026-12-22):** with one owner per fight
+  the claim above no longer makes her the finder's, and the ask gate (`CoopBossAsk::Book::Gate`) held the finder's own
+  `InsideTheDekuTree_BossAppear` for 90 s and told nobody: the owner never had the intro. Now a held start of a living
+  copy is told to the other games at once and every 3 s while it is held (`Book::AskOwner`), as the `BOSS_SCENE`
+  `intro_start` with `kBossSceneAskOwner` that exists already, whatever phase the row is in (her shut-in intro is the
+  same row). The game that owns her keeps the ask (up to 90 s, also when the asker left) and starts her once she is its
+  own, still waits, no event runs and its Link is in her area (`Director::StartStep`): her ask flag first, then her own
+  performer when that brought no ask within 1.5 s. Its ask is the mark every copy waits for, so the asker, a third
+  player and one who joined play it too. A fight that runs is never started again. An older owner does not answer: the
+  90 s stay. Only Gohma asks her own start; the deaths and stage changes the gate holds follow the owner's life.
+  Tests: "boss-start-ask" in `boss_ask_test.cpp` and `boss_scenes_test.cpp`. Not yet seen in a game.
+- **Her start is not the shut-in intro (gohma-start-2, 2026-12-23):** the shut-in intro (`Dm_Deku_BossIn`) and her own
+  `InsideTheDekuTree_BossAppear` share one row but are two scenes. In a lane run a player saw her 2 s after the shut-in
+  and only that player got the drop. Causes: `Director::LetAsk` let a copy's own Appear through for 30 s because another
+  game had started the row's intro, so it played with no word to her owner; `Director::Ours` took it for a replay of the
+  shut-in; and the asks of the other game came to a game made her owner after the drop, which dropped them silently.
+  Now nothing but her owner's mark (or the 90 s) lets a copy's start through. Her start has its own replay time. A game
+  that played it as a copy without the mark tells her owner once (`Book::StartTaken`), and marks her itself when she is
+  made its own within 10 s (`Book::OutFor`). An owner that played it and is asked again within 60 s marks her again
+  (`Book::MarkAgain`): the asker plays it, everybody who has played it skips it for 90 s. A mark that comes while an
+  event runs here waits for its end (`Book::Busy`, 90 s at most). A scene or save load (`Local::loads`,
+  `Book::Reloaded`) makes every boss a new one, so after a wipe an ask is for her new start. Every ask that is kept, dropped or held has a log line
+  with its reason. No other boss has this: theirs is one intro that their room asks (`intro_asks`), and a stage change
+  has a row of its own. No message changed. Tests: "gohma-start-2" in the same two files. Not yet seen in a game.
+- **The owner's mark never left its game (gohma-start-2, 2026-12-23):** in two lane runs only her owner saw the drop:
+  the other game's ask was held until she walked. The event wrap and the glue stamp the ask book with our game's steady
+  clock (`CoopEvery::NowUs`), but the object walk read it (`Book::OutFor`, `Book::MarkIn`) with the server's, which is 0
+  when the server starts: every mark looked as if it came from later, and was not sent. So no boss's mark (Gohma's start,
+  every boss's death, the sisters' merge, Ganon's bind) ever reached a copy; those waited out the hold or came with the
+  scene glue's own ask. The aim board had the same mix: a last hitter never counted for the pick, and a hit on a copy's
+  Link stayed on the samples past its 1.5 s. The walk now gives both our game's clock. Log: `boss ask: our boss's mark N
+  goes out on its samples`, `boss ask: mark N came from player P, the boss's owner`. Test: "gohma-start-2" in
+  `objects_test.cpp` (two clocks). Now that marks arrive: a death or stage change our game took (our glue asked it) up to
+  10 s before the mark is not set again, and the flag's rise within 1 s of the request's own mark makes no second mark.
+  Not yet seen in a game.
+- **Her shut-in intro is skipped for nobody (gohma-start-2, 2026-12-23):** for the other bosses the end of one player's
+  intro force skips everybody else's. In a lane run that skip hit the game that owned her: still inside the shut-in
+  event she went from the wait on the ceiling to her walk, and her start was asked in no game. That the skip is the
+  cause is read from that order, not proven. Now `Dm_Deku_BossIn` plays to its own end in every game, also for a late
+  arrival and a replay (`Director::Skip` and the skip in `CoopBoss::Sync`, both by `CoopBossWatch::HasOwnStart`: only
+  a boss with an `Appear` entry in `kAskScenes`). The event ends by its own flow, as in solo; nobody waits for another
+  player's. Tests: "gohma-start-2" in `boss_test.cpp` and `boss_scenes_test.cpp`. Not yet seen in a game.
+- **No steering before her fight (fix-boss-idle-handover, 2026-12-22):** with two players in her room the boss aim
+  wrote the other player's copy into her target slot 0 while she still waited on the ceiling (`Pre_Battle_Ceiling_*`).
+  In the logs her AI then reported a found Link within frames, and in one fight she went from the wait to her battle
+  verb with no `Pre_Battle_Ceiling_Find` and no intro, kept her ceiling move state (2) and stood in one `CeilingMove`.
+  That the write is what her brain takes for a find is read from that order, not yet shown in a game. Now slot 0 is the
+  game's own while a boss waits for its fight or plays its event (`CoopBossAim::FightNotBegun`), in the owner's game
+  and in every copy; the keeper counts no idle and no lost target there. A game that becomes her owner judges by its own
+  animation. Log: `boss aim: ... not set at ... (held: its fight has not begun)`. Test: `tests/lichii/boss_aim_test.cpp`.
 - **No split shot (from the game's files):** Queen Gohma has no spit or other shot. Her pack's `ActorHolderParam` holds one made actor, `Enemy_DungeonBoss_Gohma_Egg` (her eggs, made by `DungeonBossGohma.action.spawn` through `OneShotActorHolderTryRequestCreateActor`, from the boss owner only, #178), and no `*_Bullet_*` actor of the game is hers. Her attacks are the claw (`action.basicattack`) and the jump off the ceiling, both on her own body.
 
 ### King Dodongo (Dodongo's Cavern, child)
@@ -476,7 +526,7 @@ ExecuteOnce=True). "Row?" says what phase 4 may add; an empty cell = nothing pro
 | Big Octo (Jabu) | Shabom_BigOctoChild (max 24, kSummoned), _Attention (in PartRules) | Shabom made by ExecuteBigOcto*ShabomShoot (minions, not Shooter) | RotateFrontCount s32 (interruptboomerang[35], action.root[7]); IsSpinAttackStun (interruptboomerang[6]/[36], action.root[11], spin[8]); IsWarpRequest (interruptboomerang[47], LandBattle actionseq[16]); IsLogicRotate / IsLogicReverseRotate (run[18]-[22], read utility.root: the way round) | death event in its own event.root; flags InsideJabuJabuBelly_MiddleBoss_BigOcto_NormalRotation, Get_StoneOfWater_BigOctoDefeat (coop_dungeon) | no kKeys row: RotateFrontCount NOT proven (only constant Sets, no AI reader; node check below). IsLogicRotate / IsLogicReverseRotate dropped (node check below) |
 | Dark Link (Water) | EffectLocater (Shooter, max 1, in PartRules) | InterruptSmash ExecuteShooterPrepare[2]/OneShotShooterShoot[3]; appearpreberserk sleep[52] | IsPlayedBerserkStartAnim /Once (action.root[76], utility.root[7]); IsEnabledArmor (action.root[108], brain.root[53]); IsAllowRideJump /Once (ridejump[12], utility.root[34]/[39]/[40]); CurrentAttackStickInputType (Charge[9], action.root[103], brain.root[12]). Player* keys mirror ITS game's Link (per game, never carried) | WaterTemple_DarkLink_* flags + kill trigger IsDeathEventPlay (coop_event_result) | kKeys: IsPlayedBerserkStartAnim (IsEnabledArmor dropped, node check below); shooter-table row for the EffectLocater shot NOT proven (no copy log) |
 | Flare Dancer (Fire) | FireBody (in PartRules) | FireBody's ExecuteFlareDancerShootFireBall: FlareDancer_Bullet_ (kShots + kSplit already) | RideOffLife s32 /Once (utility.root[25], read interruptsmallhit, Escape actionseq: life the phase began at, as Gohma GroundModeEnterLife); IsAfterRideOffSetUp (action.root[31], utility.root[32]/Once, fall[16], interruptstruggle[8]/Once); IsBeganRun (RideFireBody run[7]/Once, LandBattle actionseq[12]). FireBody ColorType / CurrentBattlePhase: no writer in its AI | FireTemple_Room03/24_FlareDancerisDead | kKeys: RideOffLife, IsAfterRideOffSetUp |
-| Gerudo thief (Fortress, 4 packs, same AI) | none | none | IsRequestSpinAttack /Once (utility.root[5], LandBattle actionseq[28]); IsRequestArrestEvent /Once (LargeAttack[3], read brain.root) | EventStartParameters: Arrest = GerudoFortress_MiddleBossLose, Death = GerudoFortress_MiddleBossDefeat_01 (_Dream); InterruptDie OneShotSetNonStructGameDataBool[1] writes the placement's BoolGameDataRecordingDeath. Neither event name is in our code | kKeys: IsRequestSpinAttack. Arrest (a loss event of ONE Link) = per player: no row, needs its own design |
+| Gerudo thief (Fortress, 4 packs, same AI) | none | none | IsRequestSpinAttack /Once (utility.root[5], LandBattle actionseq[28]); IsRequestArrestEvent /Once (LargeAttack[3], read brain.root) | EventStartParameters: Arrest = GerudoFortress_MiddleBossLose, Death = GerudoFortress_MiddleBossDefeat_01 (_Dream); InterruptDie OneShotSetNonStructGameDataBool[1] writes the placement's BoolGameDataRecordingDeath. Neither event name is in our code | kKeys: IsRequestSpinAttack. Arrest (a loss event of ONE Link) = per player: no row; the ask gate never holds or shares it |
 | Iron Knuckle (Nabooru) | none | none | HasArmor (Enemy_IronKnuckle InterruptSmallHit[10], read LandBattle actionseq) | Die = SageOfSpirit_MiddleBossEnd (coop_quest, coop_dungeon know it) | kKeys: HasArmor |
 | Lizalfos (Dodongo, a pair) | none | none | BasicAttackNotHitCount s32 /Once (BasicAttack[14]/[25], Jump[18], read InterruptRepelled). Pair: Lizalfos.action.CoopSwitch sends OneShotSendEnemyCoopWriteBlackboardBoolMessage ([4],[7],[38],[53]) that writes the PARTNER's IsReceivedCoopAttackMessage / IsReceivedCoopStandbyMessage (no writer in its own AI) | kill triggers DodongoCavern_Gimmick_DefeatLizalfos01/02 | kKeys: BasicAttackNotHitCount + the pair's 2 keys copied (IsReceivedCoopAttackMessage, IsReceivedCoopStandbyMessage, owner -> copy): one owner for both (`MiddleBossPair`, one group at any distance), so the call is written in the one game that runs both halves; a call not yet taken when the whole pair turns goes on in the new owner's game (design-boss-sync-complete "Lizalfos pair"; test brain_state_test "the Lizalfos pair's partner call pending at a whole-pair turn"). Not seen in a game yet |
 | Meg (Forest) | Poe_Meg_Dummy (in PartRules, MinionMaker) | none | PoeSisters_ComboAttackNum s32 /Once (action.root[78], read InterruptRepelled); PoeMeg_IsCried /Once (action.root[38], read ReturnFromEventAI); PoeMeg_IsBattleDisabledUntilAppear (LandBattle actionseq[70], ReturnFromEventAI[0]/Once) | EventStartParameters empty; EventMiddleBossMegDummyRequestDeath; ForestTemple_SageOfForest_Appearance_Enemy_MiddleBoss_Poe_Meg | kKeys: PoeSisters_ComboAttackNum, PoeMeg_IsCried |
@@ -553,6 +603,8 @@ shock); a hit with no kind words, or with zero attack words, keeps the plain Hur
 `boss aim: our boss hit P<n>'s real-Player copy: sent as hit <seq> (<q> quarters, kind [<words>])`, the hurt
 player's `... we take <q> quarters (HurtOurLinkNative)`.
 `LICHII_COOP_BOSS_AIM=0` turns steering off. The guesses are logged once as `coop: boss aim guess:` lines.
+Before the fight (`Pre_Battle_*`, `Sleep`) and in a boss's event animations nothing is set and no idle or lost target
+is counted (`CoopBossAim::FightNotBegun`): Queen Gohma is the only boss known to have such a wait (see her part above).
 
 Close and reassert (fix-boss-target-t1b-0151): a fit player (a candidate: in the area, not downed or away) within 3 m
 of the boss (`kCloseM`) takes the pick at once while the current pick is farther than 3 m, before the attack hold, the
@@ -707,7 +759,8 @@ table (`CoopBrainState::kAskKeys`), the requests are the wrap's (`CoopLiveEvents
 Built (build-boss-aim-0144, phases 1-3; `lichii/hook/coop_boss_ask.*`, tests/lichii/boss_ask_test.cpp): the owner's
 rise goes out in the boss's samples for 10 s (object component 36, `ask`: the owner's rise count). In a copy's game
 our event request wrap holds the copy's own request of one of that boss's scenes (this table) until its owner asked
-within 10 s, at most 90 s (`boss ask: request '<setting>' of a boss copy: held / let through ...`); a scene our glue
+within 10 s, at most 90 s (`boss ask: request '<setting>' of a boss copy: held / let through ...`), except a Gerudo
+thief's Arrest: she caught one Link, so it plays at once in his game only and is no mark for the others; a scene our glue
 asks itself because another game started it passes for 30 s; every other request passes untouched. When the owner
 asked and the copy's flag has not risen within 1.5 s, the copy's IsRequestEvent is set through the game's own setter
 (`CoopBrainState::Table::ForceAsk`, note `boss ask: IsRequestEvent set by us`). Phase changes ride the same rule (the

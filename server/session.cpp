@@ -725,7 +725,9 @@ void Session::admit(ConnectionId id, Connection& c, const Hello& hello,
   Welcome welcome;
   welcome.player_number = free_number(preferred);
   end_seat_hold(welcome.player_number, now_us, "the game is full and a joiner needs it");
-  if (seat != 0 && seat != welcome.player_number) hv_send(hv_.leave(seat, now_us));  // (fewer places now)
+  // (what it shows now, before the token is spent and a shared key dropped)
+  const HvWho hv_who_joins = hv_who(player_key, c.rejoin_claim);
+  if (seat != 0 && seat != welcome.player_number) hv_send(hv_.leave(seat, now_us, hv_who_joins));  // (fewer places now)
   welcome.server_time_us = now_us;
   welcome.tick_rate = config_.tick_rate;
   for (const auto& entry : connections_) {
@@ -812,9 +814,9 @@ void Session::admit(ConnectionId id, Connection& c, const Hello& hello,
   if (party_wait_) send(id, kChannelSession, PartyWaitMode{party_wait_set_by_, party_wait_});
   // Down but not out: told at join, on or off (a game starts with it off).
   send(id, kChannelSession, dbno_);
-  // Heroes vs Villains: a Hero; the sides and the round, with the mode on.
+  // Heroes vs Villains: a Hero, or the Villain it was when it left this match; the sides and the round, with the mode on.
   // Back in its kept seat: the side and lives it had.
-  hv_send(seat == c.number ? hv_.back(c.number, now_us) : hv_.join(c.number, now_us));
+  hv_send(seat == c.number ? hv_.back(c.number, now_us, hv_who_joins) : hv_.join(c.number, now_us, hv_who_joins));
   // The setup (design-hv-setup-menu-0144): a started one's stage, and the check with this player in.
   if (hv_.stage() == HvStage::started) {
     send(id, kChannelSession, hv_setup_message());
@@ -7022,6 +7024,15 @@ void Session::refuse(ConnectionId id, Connection& c, RefuseReason reason,
       (why.empty() ? std::string() : ": " + why));
 }
 
+HvWho Session::hv_who(const std::optional<PlayerKey>& key, const std::optional<RejoinTokenBytes>& token,
+                      const std::optional<RejoinTokenBytes>& shown) {
+  HvWho who;
+  if (key) who.push_back("k" + std::string(key->begin(), key->end()));
+  if (token) who.push_back("t" + std::string(token->begin(), token->end()));
+  if (shown) who.push_back("t" + std::string(shown->begin(), shown->end()));
+  return who;
+}
+
 void Session::refuse_version(ConnectionId id, Connection& c, RefuseReason reason, std::uint64_t now_us,
                              const std::string& why, const Hello& hello) {
   const std::string name = hello.nickname.empty() || blank_name(hello.nickname) || hidden_characters(hello.nickname)
@@ -7169,7 +7180,10 @@ void Session::remove_player(ConnectionId id, LeaveReason reason, std::uint64_t n
   // A local player's own game knows it left (it asked, or it left itself).
   send_to_others(game, kChannelSession, PlayerLeft{c.number, reason});
   // Heroes vs Villains: its possession released (the owner lock goes before its objects are handed on).
-  hv_send(seat_kept ? hv_.away(c.number, now_us) : hv_.leave(c.number, now_us));
+  // One the host put out keeps no side for later, nor does an extra local player.
+  const bool hv_kept = !c.parent && reason != LeaveReason::kicked;
+  hv_send(seat_kept ? hv_.away(c.number, now_us)
+                    : hv_.leave(c.number, now_us, hv_kept ? hv_who(c.player_key, c.rejoin_token, c.shown_token) : HvWho{}));
   hv_recheck(now_us);
   // After PLAYER_LEFT, so the others learn the owner left before the new
   // owner is announced; the leaver is out of connections_ by now.
@@ -7740,11 +7754,14 @@ std::uint8_t Session::take_seat(const Connection& c, const std::string& nickname
 
 void Session::end_seat_hold(std::uint8_t number, std::uint64_t now_us, const char* why) {
   if (!seat_held(number)) return;
+  HvWho who;   // (it may still come back later: a Villain again)
   for (Departed& d : departed_) {
-    if (d.number == number) d.number = 0;
+    if (d.number != number) continue;
+    d.number = 0;
+    who = hv_who(d.player_key, d.token, d.shown_token);
   }
   log("player " + std::to_string(number) + "'s seat is free again: " + why);
-  hv_send(hv_.leave(number, now_us));
+  hv_send(hv_.leave(number, now_us, who));
 }
 
 void Session::end_seat_holds(std::uint64_t now_us) {

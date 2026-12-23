@@ -314,6 +314,59 @@ TEST_CASE("heroes villains: a player joining mid-take is told who is in what") {
   CHECK(late[0].revealed);
 }
 
+TEST_CASE("heroes villains: a Villain who leaves and rejoins is a Villain again, a new player a Hero") {
+  HvSettings s = on(2);
+  s.rounds = true;
+  s.villain_lives = 3;
+  HeroesVillains hv = with(3, s);
+  hv.pick(2, 1, 0);
+  hv.pick(3, 1, 0);
+  HvResult r;
+  REQUIRE(hv.round_from(true, 1, 0, r));
+  hv.took(3, kEnemy, 1, 0);
+  REQUIRE(hv.from_owner(3, from_game(PossessStatus::died), 10, r));
+  REQUIRE(hv.left(3) == 2);
+  hv.leave(3, 100, {"kvillain", "ttoken"});
+  hv.join(3, 200, {"kother"});  // the same number, another player
+  CHECK(hv.side(3) == HvSide::hero);
+  const auto told = all_of<SideState>(hv.join(4, 300, {"tnew", "kvillain"}));
+  REQUIRE(told.size() == 1);
+  CHECK(entry(told[0], 4)->side == HvSide::villain);
+  CHECK(hv.left(4) == 2);  // no new lives by leaving
+  hv.join(5, 400, {"kvillain"});  // used up
+  CHECK(hv.side(5) == HvSide::hero);
+
+  // Free play: the place went to another player meanwhile.
+  hv.round_from(true, 0, 500, r);
+  hv.leave(4, 600, {"kvillain"});
+  hv.pick(1, 1, 700);
+  REQUIRE(hv.side(1) == HvSide::villain);
+  hv.join(4, 800, {"kvillain"});
+  CHECK(hv.side(4) == HvSide::hero);
+  // The host stopped the mode meanwhile: a new match.
+  hv.leave(1, 900, {"kone"});
+  hv.stop(1000);
+  hv.start(0, 1100);
+  hv.join(1, 1200, {"kone"});
+  CHECK(hv.side(1) == HvSide::hero);
+}
+
+TEST_CASE("heroes villains: a Villain whose place was taken before a round started comes back a Hero") {
+  HvSettings s = on(1);
+  s.rounds = true;
+  HeroesVillains hv = with(3, s);
+  hv.pick(2, 1, 0);
+  REQUIRE(hv.side(2) == HvSide::villain);
+  hv.leave(2, 100, {"kaway"});
+  hv.pick(3, 1, 200);
+  REQUIRE(hv.side(3) == HvSide::villain);
+  HvResult r;
+  REQUIRE(hv.round_from(true, 1, 300, r));
+  hv.join(2, 400, {"kaway"});
+  CHECK(hv.side(2) == HvSide::hero);
+  CHECK(hv.side(3) == HvSide::villain);
+}
+
 TEST_CASE("heroes villains: Show Villain names, the old switch included") {
   const auto names = [](const char* v) { return hv_settings_of({{"coop", "hv_show_names", v}}).show_names; };
   CHECK(HvSettings{}.show_names == HvNames::after_hit);

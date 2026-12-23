@@ -14634,6 +14634,39 @@ TEST_CASE("difficulty: a Villain in the boss room is not counted in the boss fig
   CHECK(messages_to<BossDifficulty>(h, 1)[0].players == 1);
 }
 
+TEST_CASE("heroes villains: the server knows a rejoining Villain by its key or its token, not by its name") {
+  Harness h;
+  h.join(1, "Link", kHomePc);
+  REQUIRE_FALSE(join_keyed(h, 2, "Zelda", 2, kOtherPc));
+  h.receive(1, ModSettings{0, {{"coop", "heroes_villains", "on"}}}, kChannelSession);
+  h.receive(2, SidePick{1}, kChannelSession);
+  hv_start(h, {1, 2});
+  const auto side_of = [&](std::uint8_t player) {
+    HvSide side = HvSide::hero;
+    const auto told = all_to<SideState>(h, 1);
+    REQUIRE_FALSE(told.empty());
+    for (const SideEntry& e : told.back().players) {
+      if (e.player == player) side = e.side;
+    }
+    return side;
+  };
+  REQUIRE(side_of(2) == HvSide::villain);
+  // Quits; another player comes in under the same name and number: a Hero.
+  h.session.disconnected(2, h.now);
+  REQUIRE_FALSE(join_keyed(h, 3, "Zelda", 3, kOtherPc));
+  REQUIRE(h.session.player_number(3) == std::optional<std::uint8_t>{2});
+  CHECK(side_of(2) == HvSide::hero);
+  // The same player under a new name: the Villain.
+  REQUIRE_FALSE(join_keyed(h, 4, "Sheik", 2, kOtherPc));
+  CHECK(side_of(*h.session.player_number(4)) == HvSide::villain);
+  // Dropped, and back with its rejoin token alone.
+  const RejoinTokenBytes token = token_of(h, 4);
+  h.session.disconnected(4, h.now);
+  rejoin_on(h, 5, "Sheik", kOtherPc, token);
+  REQUIRE(h.session.player_number(5));
+  CHECK(side_of(*h.session.player_number(5)) == HvSide::villain);
+}
+
 TEST_CASE("heroes villains: only a Hero's hit on the enemy names the Villain") {
   OwnerHarness h(quiet_config());
   h.receive(1, ModSettings{0, {{"coop", "heroes_villains", "on"}}}, kChannelSession);
@@ -14911,6 +14944,20 @@ TEST_CASE("seat hold, heroes villains: the only Villain drops in a round: back i
         CHECK(ended == (s >= 29));
       }
       CHECK(messages_to<RoundState>(h, 1).back().winner == RoundWinner::none);
+      // Back after the hold ran out, with its token alone: the Villain it was, not a Hero.
+      h.clear();
+      h.connect(9);
+      h.receive(9, RejoinClaim{token}, kChannelSession);
+      h.receive(9, hello_from("Zelda"), kChannelSession);
+      const auto late = h.session.player_number(9);
+      REQUIRE(late);
+      const auto told = messages_to<SideState>(h, 9);
+      REQUIRE(!told.empty());
+      HvSide side = HvSide::hero;
+      for (const SideEntry& e : told.back().players) {
+        if (e.player == *late) side = e.side;
+      }
+      CHECK(side == HvSide::villain);
       continue;
     }
     h.run(9 * kSecond);

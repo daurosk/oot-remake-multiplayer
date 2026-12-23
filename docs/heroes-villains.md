@@ -385,7 +385,7 @@ setting:
   - the length runs out with no Hero up, or under *Banish*: Villains win;
   - the host stops it (`/round stop`) or turns Rounds off, or the last Villain leaves the game: no winner.
   A player whose connection drops keeps their side, lives and respawns for 30 s (their enemy is let go at once) and
-  still counts for the round's end; back in that time they play on, else it is a leave. While they are gone they earn
+  still counts for the round's end; back in that time they play on, else it is a leave ("Leaving and coming back"). While they are gone they earn
   no Malice, their time outside the round's area stands still, and they are no Hero up when the length runs out.
   A round starts only with a Villain in. While it runs nobody changes sides: a pick, or a lowered number of Villains,
   takes effect when it ends.
@@ -410,8 +410,16 @@ setting:
   none left may still be revived before that); with Hero respawns 0, the downing itself. Villains win when no Hero is
   left; the Heroes win by the round goal as above. The infected take no place from the Villains number, spend the
   Villain lives like any Villain, and are Heroes again when the round ends (one who had asked to be a Villain next
-  round stays one). A player who joins mid-round is a Hero. A round does not start with every player a Villain. The
+  round stays one). A player who joins mid-round is a Hero;
+  a Villain who left comes back a Villain ("Leaving and coming back"). A round does not start with every player a Villain. The
   taken out player's own game gets them up at once (`coop_dbno.h`: a Villain is never down).
+- **Leaving and coming back**: a Villain who leaves while the mode runs (quits, or is not back within the 30 s of a drop) and
+  joins again is a Villain again, with the lives, cooldown and Malice they left with. The server knows them by their
+  player key or their rejoin token, never by name; a new player is a Hero. They come back a Hero if the host kicked
+  them, stopped or restarted the mode, or if their place went to someone else in free play (also when a round started
+  since); so do the infected and a
+  Villain who had asked out, once that round has ended. The last Villain leaving still ends the round, no winner. An
+  extra local player comes back a Hero.
 - **Down but not out with Villains**: Villains are never counted as "up" (a spirit revives nobody and is no one to
   come up beside). When every Hero is down at once, DBNO's out (state 2, every game's Game Over) is kept in free play
   only if no Hero has a respawn left; in a round, the round ends with Villains winning instead of the Game Over, and

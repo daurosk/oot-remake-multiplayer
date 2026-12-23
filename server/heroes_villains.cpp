@@ -115,6 +115,7 @@ void HeroesVillains::refill() {
     p.forfeit = false;
     p.away_since.reset();
   }
+  for (Gone& g : gone_) g.player.villain_left = rules().villain_lives;
 }
 
 double HeroesVillains::malice_points(const Player& p, std::uint64_t now_us) const {
@@ -248,6 +249,7 @@ HvResult HeroesVillains::set_settings(const HvSettings& wanted, std::uint64_t no
   if (!wanted_) {
     started_ = false;
     place_.clear();
+    gone_.clear();
   }
   HvSettings s = wanted;
   s.on = wanted_ && started_;
@@ -323,6 +325,7 @@ HvResult HeroesVillains::stop(std::uint64_t now_us) {
   started_ = false;
   settings_.on = false;
   place_.clear();
+  gone_.clear();
   phase_ = RoundPhase::none;
   winner_ = RoundWinner::none;
   tell_sides(r);
@@ -330,11 +333,49 @@ HvResult HeroesVillains::stop(std::uint64_t now_us) {
   return r;
 }
 
-HvResult HeroesVillains::join(std::uint8_t player, std::uint64_t now_us) {
+std::optional<HeroesVillains::Gone> HeroesVillains::take_gone(const HvWho& who) {
+  const auto it = std::find_if(gone_.begin(), gone_.end(), [&](const Gone& g) {
+    return std::find_first_of(g.who.begin(), g.who.end(), who.begin(), who.end()) != g.who.end();
+  });
+  if (it == gone_.end()) return std::nullopt;
+  Gone g = std::move(*it);
+  gone_.erase(it);
+  return g;
+}
+
+// The place of one who left may have gone meanwhile: to a newer Villain, or with a number the host lowered. The
+// automatic number falling as players leave puts nobody out (villain_cap). `taken`: the places in use.
+bool HeroesVillains::place_gone(const Gone& g, std::size_t taken) const {
+  if (settings_.host_sides || taken < villain_cap()) return false;
+  return settings_.villains != 0 || std::any_of(players_.begin(), players_.end(), [&](const auto& e) {
+           return e.second.side == HvSide::villain && e.second.villain_since > g.order;
+         });
+}
+
+HvResult HeroesVillains::join(std::uint8_t player, std::uint64_t now_us, const HvWho& who) {
   HvResult r;
   Player p;
   p.hero_left = hv_hero_respawns(rules());
   p.villain_left = rules().villain_lives;
+  if (const auto gone = take_gone(who); gone && on()) {
+    // In a round no side is picked: whose place had gone was dropped as it started (round_from).
+    const Player& was = gone->player;
+    if (phase_ != RoundPhase::running && place_gone(*gone, villains())) {
+      p.reason = SideReason::villains_full;
+    } else {
+      p.side = HvSide::villain;
+      p.reason = was.reason;
+      p.villain_since = was.villain_since;
+      p.wants = was.wants;
+      p.infected = was.infected;
+      p.villain_left = was.villain_left;
+      p.cooldown_until = was.cooldown_until;
+      p.malice = was.malice;
+      p.malice_at = now_us;  // (the time away earned nothing)
+      p.banished = was.banished;
+      p.taken_out = was.taken_out;
+    }
+  }
   players_[player] = p;
   if (wanted_) tell_in(player, now_us, r);
   return r;
@@ -368,9 +409,9 @@ HvResult HeroesVillains::away(std::uint8_t player, std::uint64_t now_us) {
   return r;
 }
 
-HvResult HeroesVillains::back(std::uint8_t player, std::uint64_t now_us) {
+HvResult HeroesVillains::back(std::uint8_t player, std::uint64_t now_us, const HvWho& who) {
   auto it = players_.find(player);
-  if (it == players_.end() || !it->second.dropped_at) return join(player, now_us);
+  if (it == players_.end() || !it->second.dropped_at) return join(player, now_us, who);
   HvResult r;
   Player& p = it->second;
   const std::uint64_t gone = now_us - *p.dropped_at;
@@ -391,10 +432,16 @@ HvResult HeroesVillains::back(std::uint8_t player, std::uint64_t now_us) {
   return r;
 }
 
-HvResult HeroesVillains::leave(std::uint8_t player, std::uint64_t now_us) {
+HvResult HeroesVillains::leave(std::uint8_t player, std::uint64_t now_us, const HvWho& who) {
   HvResult r;
   if (!players_.contains(player)) return r;
   release(player, PossessReason::none, 0, now_us, r);
+  if (Player& p = players_[player]; on() && p.side == HvSide::villain && !who.empty()) {
+    add_malice(p, 0, now_us);  // (settles the time so far)
+    take_gone(who);
+    if (gone_.size() >= kMaxGone) gone_.erase(gone_.begin());
+    gone_.push_back({who, p, order_});
+  }
   players_.erase(player);
   if (!wanted_) return r;
   tell_sides(r);
@@ -669,6 +716,8 @@ void HeroesVillains::end_round(RoundWinner w, std::uint64_t now_us, HvResult& r)
     become(n, HvSide::hero, SideReason::taken, now_us);
     back = true;
   }
+  // Of those away: the infected, and a Villain who asked out, come back as Heroes.
+  std::erase_if(gone_, [](const Gone& g) { return g.player.infected || g.player.wants == HvSide::hero; });
   area_.clear();
   const bool swap = round_settings_.swap_sides && !settings_.host_sides && w != RoundWinner::none;
   // Else first: a Villain who asked out counts toward a lowered number.
@@ -717,6 +766,12 @@ bool HeroesVillains::round_from(bool host, std::uint8_t phase, std::uint64_t now
     if (here(HvSide::villain) == 0) return false;  // none could join once it runs
     if (settings_.infection && here(HvSide::hero) == 0) return false;  // no Hero to take out
     if (!place_.empty() && scene != place_) return false;  // a setup's place: its rounds are played there only
+    std::size_t taken = villains();  // with those away who keep their place, the first to leave first
+    std::erase_if(gone_, [&](const Gone& g) {
+      if (place_gone(g, taken)) return true;
+      ++taken;
+      return false;
+    });
     round_settings_ = settings_;
     area_ = !place_.empty() ? place_ : settings_.round_area ? scene : std::string();
     phase_ = RoundPhase::running;
@@ -726,6 +781,10 @@ bool HeroesVillains::round_from(bool host, std::uint8_t phase, std::uint64_t now
     for (auto& [n, p] : players_) {
       start_malice(p, now_us);
       p.banished = p.taken_out = 0;
+    }
+    for (Gone& g : gone_) {
+      start_malice(g.player, now_us);
+      g.player.banished = g.player.taken_out = 0;
     }
     tell_round(r, now_us);
     return true;

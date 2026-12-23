@@ -1,6 +1,6 @@
 coop: v4 says what memory was given back before a lost device: the heaps raw, the last give-backs, the sparse mirrors' blocks
 
-Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0093. Apply with: git apply hookshot/patches-v4/0094-coop-v4-devlost-give-backs.patch
+Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0093. Apply with: git apply hookshot/patches-v4/0094-coop-v4-devlost-give-backs.patch
 
 Row 2147 (a Radeon Pro W5700 on AMD's Windows driver; rows 1445 1542 2082 the same PC, 1618 1716 an RX 5600 XT): 'device lost',
 'read invalid', and the record could not say what was given back last, whether the address lay in a sparse mirror, nor the
@@ -22,6 +22,8 @@ memory' | 'no memory (guest pages)' | 'given back T ms ago, still bound' (or ', 
 Cost: relaxed atomics at sites that already free or bind memory, one relaxed store a recording and three a submission, three a
 heap in vram_usage. No lock is taken at the loss. No extension, feature or create info changes.
 Tests: oot-remake-multiplayer tools/hookshot/tests/test_devlost_give_backs_v4.py. Renderer only: rebuilds the exe, no game site.
+v4.3.0 port: the capture spares' trim (cap_free_trim, now for a refused submit too, #4298) is told as a capture arena give-back.
+
 diff --git a/gpu/vk/fault_map.h b/gpu/vk/fault_map.h
 index e92742011..238f264be 100644
 --- a/gpu/vk/fault_map.h
@@ -290,10 +292,10 @@ index 000000000..4508e852d
 +
 +}  // namespace give_back
 diff --git a/gpu/vk/vk_draw.cpp b/gpu/vk/vk_draw.cpp
-index 3979dc565..19e249528 100644
+index cb632ab05..960dd5f0d 100644
 --- a/gpu/vk/vk_draw.cpp
 +++ b/gpu/vk/vk_draw.cpp
-@@ -8844,7 +8844,9 @@ void device_fault_report() {
+@@ -8944,7 +8944,9 @@ void device_fault_report() {
              if (a.addressType == VK_DEVICE_FAULT_ADDRESS_TYPE_NONE_EXT) continue;
              char s[512];
              fault_map::line(s, sizeof s, a.reportedAddress, fault_map::table().find(a.reportedAddress, value, ms));
@@ -305,10 +307,10 @@ index 3979dc565..19e249528 100644
      }
      for (const auto& v : vendor)
 diff --git a/gpu/vk/vk_memory.cpp b/gpu/vk/vk_memory.cpp
-index 0e4b5a4d5..bd38cd960 100644
+index a528008fb..1b11abf43 100644
 --- a/gpu/vk/vk_memory.cpp
 +++ b/gpu/vk/vk_memory.cpp
-@@ -48,6 +48,7 @@
+@@ -51,6 +51,7 @@
  #include "lost_memory.h"   // (Squadala: the device-lost report's memory line)
  #include "free_fence.h"   // (Squadala: and its late-value line)
  #include "fault_map.h"    // (Squadala: the fault map's give-back sites, fault_map::Scope)
@@ -316,7 +318,7 @@ index 0e4b5a4d5..bd38cd960 100644
  #include "wb_learn.h"
  #include "wb_cpu_words_fast.h"
  #include "mem_check.h"   // (RX_VK_MEM_CHECK: the memory sync's rules, counted)
-@@ -322,6 +323,7 @@ struct Pool {
+@@ -327,6 +328,7 @@ struct Pool {
  /// (longshot) A pool's import released before it was published (a plan's failed part): the buffer, then its memory, and on macOS
  /// its view, whose last owner is its backing (DarwinImportView: never copied, so a Pool moves)
  template<class T> void destroy_import(T& p) {
@@ -324,7 +326,15 @@ index 0e4b5a4d5..bd38cd960 100644
  #if defined(__APPLE__)
      p.import_view.reset();
  #else
-@@ -7791,6 +7793,7 @@ void reap_mirrors() {   // (pools_mu held)
+@@ -2278,6 +2280,7 @@ uint64_t cap_free_trim(uint64_t keep_bytes) {
+                 cap_free.pop_back();
+             }
+         }
++        if (!n && trimmed) give_back::note(give_back::capture_arena, trimmed);   // (Squadala: a refused submit's trim too, 4.3's)
+         if (!n) return trimmed;
+         for (size_t i = 0; i < n; ++i) {
+             const FreeBuf& f = victims[i];
+@@ -8154,6 +8157,7 @@ void reap_mirrors() {   // (pools_mu held)
              logf("vk: addr mirror freed at gpu %#llx (value %llu, completed %llu)", (unsigned long long)vkGetBufferDeviceAddress(dev.device, &da),
                   (unsigned long long)dead_mirrors.front().value, (unsigned long long)mem_completed);
          }
@@ -332,7 +342,7 @@ index 0e4b5a4d5..bd38cd960 100644
          destroy_buffer(dead_mirrors.front().buffer, dead_mirrors.front().alloc);
          dead_mirrors.pop_front();
      }
-@@ -9148,6 +9151,7 @@ bool mirrors_trim() {   // (pools_mu held; true when one was trimmed: its parts
+@@ -9545,6 +9549,7 @@ bool mirrors_trim() {   // (pools_mu held; true when one was trimmed: its parts
          mirror_wanted.push_back(&it->second);
      }
      st_trims++, st_trim_bytes += size - kept;
@@ -340,7 +350,7 @@ index 0e4b5a4d5..bd38cd960 100644
      static int logged;
      if (logged++ < 40 || st_trims % 64 == 0)
          logf("vk: pool %#llx..%#llx (%llu MB) trimmed to its %zu live part(s), %llu MB: the rest outside every game pool for %llu "
-@@ -9438,6 +9442,8 @@ bool mirror_make(Pool& pool) {
+@@ -9843,6 +9848,8 @@ bool mirror_make(Pool& pool, VkBuffer made, VmaAllocation made_alloc) {
          }
          {   // (longshot) the page table points at the mirror: what the GPU wrote is there, and guest memory has it only after the write-back
              const uint64_t ma = buffer_address(p->mirror);
@@ -349,7 +359,7 @@ index 0e4b5a4d5..bd38cd960 100644
              if (p->sparse)
                  sparse_table(*p, ma, 0, p->has.size());   // (and at guest memory where a block has no memory)
              else
-@@ -9661,12 +9667,16 @@ void sparse_grow_all(const std::vector<Pool*>& pools) {
+@@ -10066,12 +10073,16 @@ void sparse_grow_all(const std::vector<Pool*>& pools) {
      VkCommandBuffer up = upload_command_buffer();
      full_barrier(up, "barrier (sparse fill: after the work before it wrote guest memory)");
      bool filled = false;
@@ -367,7 +377,7 @@ index 0e4b5a4d5..bd38cd960 100644
          std::vector<std::pair<uint64_t, uint64_t>> ranges;   // (offsets: the new blocks whole, and the refills)
          for (size_t i : g.blocks) ranges.push_back({(uint64_t)i * b, (uint64_t)i * b + b});
          for (const auto& [off, len] : p.refill) ranges.push_back({off, off + len});
-@@ -9712,7 +9722,7 @@ void sparse_grow_all(const std::vector<Pool*>& pools) {
+@@ -10117,7 +10128,7 @@ void sparse_grow_all(const std::vector<Pool*>& pools) {
              }
          }
          const VkDeviceAddress ma = buffer_address(p.mirror);
@@ -376,7 +386,7 @@ index 0e4b5a4d5..bd38cd960 100644
          for (size_t i : g.blocks) sparse_table(p, ma, i, i + 1);
          p.resident_bytes += g.blocks.size() * b;
          mirror_bytes += g.blocks.size() * b;
-@@ -9722,6 +9732,7 @@ void sparse_grow_all(const std::vector<Pool*>& pools) {
+@@ -10127,6 +10138,7 @@ void sparse_grow_all(const std::vector<Pool*>& pools) {
      // the copies' barrier above does not order)
      if (filled && msync_pass_on()) full_barrier(up, "barrier (sparse fill: before the mirror syncs' pass)");
      lost_grown.store(grown_n, std::memory_order_relaxed), lost_grown_rec.store(mem_rec_value, std::memory_order_relaxed);
@@ -384,7 +394,7 @@ index 0e4b5a4d5..bd38cd960 100644
      pools_gen.fetch_add(1, std::memory_order_relaxed);
      update_bind_stamp_fast();
  }
-@@ -9763,6 +9774,7 @@ void sparse_release() {
+@@ -10168,6 +10180,7 @@ void sparse_release() {
              if (mirror_epoch - p.block_dead_since[i] < kSparseIdleEpochs) continue;
              p.block_dead_since[i] = 0;
              block_has_set(p, i, false);
@@ -392,7 +402,7 @@ index 0e4b5a4d5..bd38cd960 100644
              const uint64_t a = p.lo + (uint64_t)i * b, e = std::min(p.hi, a + b);
              if (e > a) guest_pages_set(a, e, p.address + (a - p.lo));
              p.released[i] = p.blocks[i];
-@@ -9774,6 +9786,7 @@ void sparse_release() {
+@@ -10179,6 +10192,7 @@ void sparse_release() {
          }
          if (released) {
              st_sparse_released += (int64_t)released;
@@ -400,7 +410,7 @@ index 0e4b5a4d5..bd38cd960 100644
              pools_gen.fetch_add(1, std::memory_order_relaxed);
              update_bind_stamp_fast();
          }
-@@ -9786,6 +9799,9 @@ void sparse_reap() {
+@@ -10191,6 +10205,9 @@ void sparse_reap() {
      const fault_map::Scope site("mirrors");   // (Squadala: the fault map's tag: sparse mirrors' buffers and blocks)
      std::map<VkBuffer, std::vector<VkSparseMemoryBind>> unbind;
      std::vector<VmaAllocation> frees;
@@ -410,7 +420,7 @@ index 0e4b5a4d5..bd38cd960 100644
      while (!dead_blocks.empty() && dead_blocks.front().value <= mem_completed) {
          const DeadBlock d = dead_blocks.front();
          dead_blocks.pop_front();
-@@ -9796,6 +9812,8 @@ void sparse_reap() {
+@@ -10201,6 +10218,8 @@ void sparse_reap() {
          if (sparse_live.count(d.buffer) && d.pool->mirror == d.buffer) {
              const uint64_t b = sparse_block(*d.pool), at = (uint64_t)d.index * b;
              unbind[d.buffer].push_back({at, std::min(b, d.pool->sparse_size - at), VK_NULL_HANDLE, 0, 0});
@@ -419,7 +429,7 @@ index 0e4b5a4d5..bd38cd960 100644
          }
          frees.push_back(d.alloc);
      }
-@@ -9804,10 +9822,15 @@ void sparse_reap() {
+@@ -10209,10 +10228,15 @@ void sparse_reap() {
          std::vector<VkSparseBufferMemoryBindInfo> infos;
          for (auto& [buf, binds] : unbind) infos.push_back({buf, (uint32_t)binds.size(), binds.data()});
          sparse_bind_infos(std::move(infos), &unbound);
@@ -435,7 +445,7 @@ index 0e4b5a4d5..bd38cd960 100644
      while (!sparse_frees.empty() && sparse_frees.front().first <= done) {
          for (VmaAllocation a : sparse_frees.front().second) free_sparse_block(a);
          sparse_frees.pop_front();
-@@ -9830,6 +9853,7 @@ void sparse_reap() {
+@@ -10235,6 +10259,7 @@ void sparse_reap() {
          DeadSparse d = std::move(dead_sparse.front());
          dead_sparse.pop_front();
          sparse_live.erase(d.buffer);
@@ -443,7 +453,7 @@ index 0e4b5a4d5..bd38cd960 100644
          if (d.spare.made && sparse_spare_cap()) {
              keep.push_back(std::move(d));
              continue;
-@@ -9851,6 +9875,12 @@ void sparse_reap() {
+@@ -10256,6 +10281,12 @@ void sparse_reap() {
          }
          return;
      }
@@ -456,7 +466,7 @@ index 0e4b5a4d5..bd38cd960 100644
      if (!after) after = sparse_tl_value.load(std::memory_order_relaxed);   // (nothing was bound to any of them: the latest bind's)
      std::vector<VmaAllocation> blocks;
      std::vector<sparse_spare::Spare<VkBuffer>> gone;
-@@ -9926,6 +9956,9 @@ void shadows_reap() {
+@@ -10331,6 +10362,9 @@ void shadows_reap() {
      const fault_map::Scope site("shadows");   // (Squadala: the fault map's tag)
      while (!dead_shadows.empty() && dead_shadows.front().value <= mem_completed) {
          DeadShadow& d = dead_shadows.front();
@@ -466,7 +476,7 @@ index 0e4b5a4d5..bd38cd960 100644
          if (d.sparse) {
              destroy_sparse_buffer(d.buffer);
              for (VmaAllocation b : d.blocks) free_sparse_block(b);
-@@ -11213,5 +11246,14 @@ void memory_lost_report() {
+@@ -11618,5 +11652,14 @@ void memory_lost_report() {
      char t[768];
      late_free_line(t, sizeof t, "vk: device lost: memory:", late_free_read());
      logf("%s", t);
@@ -482,10 +492,10 @@ index 0e4b5a4d5..bd38cd960 100644
  }
  } // namespace mkwvk
 diff --git a/gpu/vk/vk_texture.cpp b/gpu/vk/vk_texture.cpp
-index 7a36f9afe..7f210425d 100644
+index eb32fded7..065788804 100644
 --- a/gpu/vk/vk_texture.cpp
 +++ b/gpu/vk/vk_texture.cpp
-@@ -61,6 +61,7 @@
+@@ -62,6 +62,7 @@
  #include "vk_paths.h"
  #include "free_fence.h"   // (Squadala: the late-value free fence and its device-lost line)
  #include "fault_map.h"    // (Squadala: the fault-address map's give-back sites, fault_map::Scope)
@@ -493,7 +503,7 @@ index 7a36f9afe..7f210425d 100644
  
  #include <span>
  
-@@ -5468,6 +5469,7 @@ void texture_begin_recording(VkCommandBuffer upload, uint64_t value) {
+@@ -5522,6 +5523,7 @@ void texture_begin_recording(VkCommandBuffer upload, uint64_t value) {
      // (Squadala, rows 1716 1618 1542: a recording replayed late, its value done already: what it reads goes after the next signal)
      rec_fence = free_fence(value, vk_retirement_value());
      if (fault_map::on.load(std::memory_order_relaxed)) fault_map::recording.store(value, std::memory_order_relaxed);   // (Squadala)
@@ -501,7 +511,7 @@ index 7a36f9afe..7f210425d 100644
      if (rec_fence != value && new_value) late_free_late(up_rec_id, value, rec_fence - 1);
      up_used = false;
      up_astc_texels = 0;
-@@ -8255,6 +8257,7 @@ void compact_step(uint64_t completed) {
+@@ -8570,6 +8572,7 @@ void compact_step(uint64_t completed) {
          uint32_t blocks = 0;
          const bool run_on = image_compact_pass_end(&freed, &blocks);
          late_free_pass_end(up_rec_id, compact.runs, blocks, freed, completed);   // (Squadala: free_fence.h's line)
@@ -509,7 +519,7 @@ index 7a36f9afe..7f210425d 100644
          if (!run_on) {
              compact.all_moved += compact.moved, compact.all_freed += freed;
              logf("vk: VRAM compacted: %llu textures moved (%llu MB) in %llu passes, %llu left where they were; %u blocks (%llu MB) "
-@@ -8297,6 +8300,7 @@ void compact_step(uint64_t completed) {
+@@ -8612,6 +8615,7 @@ void compact_step(uint64_t completed) {
      if (!image_compact_pass(moves, &freed_now, &blocks_now)) {   // (nothing left to move)
          compact.all_moved += compact.moved, compact.all_freed += freed_now;
          late_free_pass_end(up_rec_id, compact.runs, blocks_now, freed_now, completed);   // (Squadala: free_fence.h's line)
@@ -517,7 +527,7 @@ index 7a36f9afe..7f210425d 100644
          logf("vk: VRAM compaction %llu over: %llu textures moved (%llu MB) in %llu passes, %llu left where they were; %u blocks "
               "(%llu MB) given back to the driver, %llu MB in all so far", (unsigned long long)compact.runs,
               (unsigned long long)compact.moved, (unsigned long long)(compact.moved_bytes >> 20), (unsigned long long)compact.passes,
-@@ -8387,6 +8391,7 @@ void compact_step(uint64_t completed) {
+@@ -8702,6 +8706,7 @@ void compact_step(uint64_t completed) {
          uint32_t blocks = 0;
          const bool run_on = image_compact_pass_end(&freed, &blocks);
          late_free_pass_end(up_rec_id, compact.runs, blocks, freed, completed);   // (Squadala: free_fence.h's line)
@@ -525,7 +535,7 @@ index 7a36f9afe..7f210425d 100644
          if (!run_on) {
              compact.all_moved += compact.moved, compact.all_freed += freed;
              logf("vk: VRAM compacted: %llu textures moved (%llu MB) in %llu passes, %llu left where they were; %u blocks (%llu MB) "
-@@ -9028,6 +9033,7 @@ void texture_frame(uint64_t completed) {
+@@ -9349,6 +9354,7 @@ void texture_frame(uint64_t completed) {
              if (idle && (it->size > kArena || kept + it->size > allowed || (stale && kept + it->size > kArena * 2) || linux_entered_pressure)) {
                  {
                      rec::RetiredCompleted retired(it->ring);
@@ -534,7 +544,7 @@ index 7a36f9afe..7f210425d 100644
                  }
                  it = arenas.erase(it);
 diff --git a/gpu/vk/vk_vma.cpp b/gpu/vk/vk_vma.cpp
-index 7c488ee79..e7e8408e2 100644
+index bb58bb51e..eaa04c128 100644
 --- a/gpu/vk/vk_vma.cpp
 +++ b/gpu/vk/vk_vma.cpp
 @@ -26,6 +26,7 @@
@@ -545,7 +555,7 @@ index 7c488ee79..e7e8408e2 100644
  #include "vram_size_class.h"
  #include "memory_priority.h"
  #include "target_pool.h"
-@@ -477,6 +478,8 @@ uint64_t reap_held() { return reap_image_bytes[0] + reap_image_bytes[1] + reap_b
+@@ -518,6 +519,8 @@ uint64_t reap_held() { return reap_image_bytes[0] + reap_image_bytes[1] + reap_b
  void reap(Reaped& r) {   // (destroy_image and destroy_buffer: their counts, mem_account.h, go down with them)
      rec::RetiredCompleted retired(r.ring);
      const fault_map::Scope site(r.site ? r.site : "the reaper's queue");   // (Squadala: the fault map's tag)
@@ -554,7 +564,7 @@ index 7c488ee79..e7e8408e2 100644
      for (VkImageView v : r.views) vkDestroyImageView(dev.device, v, nullptr);
      if (r.image) destroy_image(r.image, r.allocation);
      if (r.buffer) destroy_buffer(r.buffer, r.buffer_alloc);
-@@ -911,6 +914,7 @@ uint64_t cap_arena_give_back() {
+@@ -952,6 +955,7 @@ uint64_t cap_arena_give_back() {
          a.pin = nullptr, a.pool = VK_NULL_HANDLE, a.gone = true;
          freed += a.block;
      }
@@ -562,7 +572,7 @@ index 7c488ee79..e7e8408e2 100644
      return freed;
  }
  bool host_cached(VmaAllocation allocation) {
-@@ -1044,6 +1048,7 @@ void free_sparse_block(VmaAllocation allocation) {
+@@ -1085,6 +1089,7 @@ void free_sparse_block(VmaAllocation allocation) {
      if (allocation) buffer_count(allocation, false), vmaFreeMemory(vma, allocation);
  }
  void destroy_sparse_buffer(VkBuffer buffer) {   // (its blocks' memory is the caller's to free, after)
@@ -570,7 +580,7 @@ index 7c488ee79..e7e8408e2 100644
      if (buffer) vkDestroyBuffer(dev.device, buffer, nullptr);
  }
  /// (every heap: what VMA has in blocks and allocations there, what the process uses of it, its budget; one line)
-@@ -1185,6 +1190,9 @@ bool vram_usage(uint64_t* used, uint64_t* budget, uint64_t* block_free) {
+@@ -1232,6 +1237,9 @@ bool vram_usage(uint64_t* used, uint64_t* budget, uint64_t* block_free) {
  #if defined(__APPLE__)
      uint64_t blocks = 0;   // (VMA's own blocks there: the renderer's part of the count, for the unified memory line)
  #endif

@@ -1,6 +1,6 @@
 coop: v4 copy shot: the Player's shoot node to the copy context, refused in a copy's update (coop.copyCtx.shoot, wrap 62)
 
-Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0081. Apply with: git apply hookshot/patches-v4/0082-coop-v4-copy-shot.patch
+Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0081. Apply with: git apply hookshot/patches-v4/0082-coop-v4-copy-shot.patch
 
 build-native-copies-uses-0144-u3 (design-native-copies-uses-0144 U3, read-native-copies-uses-0144 N-U2): a native copy
 given their bow, slingshot or hookshot press plays the game's own aim and fire, and its shoot node would wake a real
@@ -18,10 +18,10 @@ bow, slingshot and hookshot families on their donor (one log line). The signatur
 e0f3ccfa's main. Rebuilds the game.
 
 diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
-index 862646760..a83d41c64 100644
+index a95630cad..c83f1df56 100644
 --- a/builder/crates/sites/tests/site_owners.txt
 +++ b/builder/crates/sites/tests/site_owners.txt
-@@ -472,6 +472,7 @@ coop.copyCtx.setFlagW1	core
+@@ -494,6 +494,7 @@ coop.copyCtx.setFlagW1	core
  coop.feel.rumble	core
  coop.feel.shake	core
  coop.feel.notice	core
@@ -30,10 +30,10 @@ index 862646760..a83d41c64 100644
  coop.wrap.paneText	core
  coop.wrap.paneBody	core
 diff --git a/game/sites/sites.toml b/game/sites/sites.toml
-index 93df29740..26b06e002 100644
+index 5bc3e4750..f9d6ab2de 100644
 --- a/game/sites/sites.toml
 +++ b/game/sites/sites.toml
-@@ -6222,6 +6222,22 @@ signature_offset = 0x1c
+@@ -6469,6 +6469,22 @@ signature_offset = 0x1c
  signature = "a9044ff4 910043fd f9400528"   # (three words, unique in build e0f3ccfa)
  builds.e0f3ccfa = { fn = "f_8019b6e0" }
  

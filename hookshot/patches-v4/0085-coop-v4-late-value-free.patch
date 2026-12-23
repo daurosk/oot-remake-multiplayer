@@ -1,6 +1,6 @@
 coop: v4 frees what a late recording reads only once the GPU is past the next signal, and the device-lost report counts late recordings
 
-Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0084. Apply with: git apply hookshot/patches-v4/0085-coop-v4-late-value-free.patch
+Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0084. Apply with: git apply hookshot/patches-v4/0085-coop-v4-late-value-free.patch
 
 Rows 1716 and 1618 (one install, RX 5600 XT) and 1542 (W5700): 'device lost', the GPU's fault 'read invalid', right after a
 VRAM give-back ('VRAM compaction ... blocks given back'). A recording replayed late (a held present, a stopped queue made to
@@ -114,10 +114,10 @@ index 000000000..6622f7cb2
 +                    mb(v.pass_bytes), (unsigned long long)v.pass_done, mb(v.used), mb(v.raw), mb(v.taken), mb(v.block_free));
 +}
 diff --git a/gpu/vk/vk_memory.cpp b/gpu/vk/vk_memory.cpp
-index 6009bc852..d61f7400b 100644
+index 9d28e462e..7db2c2879 100644
 --- a/gpu/vk/vk_memory.cpp
 +++ b/gpu/vk/vk_memory.cpp
-@@ -46,6 +46,7 @@
+@@ -49,6 +49,7 @@
  #include "mirror_trim.h"
  #include "span_segments.h"   // (longshot: SegMem's cuts, below with the admission)
  #include "lost_memory.h"   // (Squadala: the device-lost report's memory line)
@@ -125,7 +125,7 @@ index 6009bc852..d61f7400b 100644
  #include "wb_learn.h"
  #include "wb_cpu_words_fast.h"
  #include "mem_check.h"   // (RX_VK_MEM_CHECK: the memory sync's rules, counted)
-@@ -11195,5 +11196,10 @@ void memory_lost_report() {
+@@ -11600,5 +11601,10 @@ void memory_lost_report() {
      char s[512];
      lost_memory_line(s, sizeof s, m);
      logf("%s", s);
@@ -137,18 +137,18 @@ index 6009bc852..d61f7400b 100644
  }
  } // namespace mkwvk
 diff --git a/gpu/vk/vk_replay.cpp b/gpu/vk/vk_replay.cpp
-index c8f4718f6..46ebb6b27 100644
+index c854679a7..703bb01ea 100644
 --- a/gpu/vk/vk_replay.cpp
 +++ b/gpu/vk/vk_replay.cpp
-@@ -81,6 +81,7 @@
+@@ -82,6 +82,7 @@
  #include "queue_fences.h"
  
  #include "vk_internal.h"
 +#include "free_fence.h"   // (Squadala: log_order_stats' late-value line)
+ #define MKWVK_IN_VK_REPLAY 1
  #include "ubo_ssbo_fast.h"
  #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
- #include "longshot_env.h"
-@@ -4499,6 +4500,15 @@ void log_order_stats() {
+@@ -4839,6 +4840,15 @@ void log_order_stats() {
           (long long)st_forced_waits, (long long)st_forced[0], (long long)st_forced[1], (long long)st_forced[2], hold_ms(),
           (long long)st_forced[3], st_stopped_max_ms, (long long)st_waits_met, (long long)st_waits_unmet,
           (long long)st_resume_captures, (long long)st_met_stops);
@@ -165,10 +165,10 @@ index c8f4718f6..46ebb6b27 100644
          logf("vk: the stopped queues' watch (RX_VK_SYNC_WATCH_EVENT on): slept %lld times with nothing stopped, %lld until a "
               "deadline or a kick, %lld a millisecond; looked %lld times; kicked %lld times",
 diff --git a/gpu/vk/vk_texture.cpp b/gpu/vk/vk_texture.cpp
-index c7ce2d46f..13667eca2 100644
+index c8fa5fe89..63b6c165a 100644
 --- a/gpu/vk/vk_texture.cpp
 +++ b/gpu/vk/vk_texture.cpp
-@@ -59,6 +59,7 @@
+@@ -60,6 +60,7 @@
  #include "astc_kinds_file.h"
  #include "texture_tiles.h"
  #include "vk_paths.h"
@@ -176,7 +176,7 @@ index c7ce2d46f..13667eca2 100644
  
  #include <span>
  
-@@ -792,8 +793,17 @@ thread_local VkCommandBuffer up_cmd = VK_NULL_HANDLE;
+@@ -793,8 +794,17 @@ thread_local VkCommandBuffer up_cmd = VK_NULL_HANDLE;
  std::atomic<uint64_t> next_rec_id{1};
  thread_local uint64_t up_rec_id = 0;
  uint64_t rec_value = 0;
@@ -194,7 +194,7 @@ index c7ce2d46f..13667eca2 100644
  uint32_t epoch = 0;
  int64_t st_uploads, st_astc, st_bytes;
  
-@@ -817,6 +827,7 @@ struct Arena {
+@@ -818,6 +828,7 @@ struct Arena {
      uint8_t* mapped = nullptr;
      uint64_t size = 0, used = 0, value = 0;   // value: the last submission that reads it
      uint64_t ring = UINT64_MAX;               // (write-position ring_mark after the recording's uploads: RetiredCompleted)
@@ -202,7 +202,7 @@ index c7ce2d46f..13667eca2 100644
      std::chrono::steady_clock::time_point used_at;   // (when it last staged something)
  };
  std::vector<Arena> arenas;
-@@ -925,14 +936,15 @@ Staging staging(uint64_t n, uint64_t align = 256) {
+@@ -928,14 +939,15 @@ Staging staging(uint64_t n, uint64_t align = 256) {
              if (at + n <= a.size) {
                  a.used = at + n;
                  a.ring = UINT64_MAX;
@@ -220,7 +220,7 @@ index c7ce2d46f..13667eca2 100644
              a.used_at = std::chrono::steady_clock::now();
              return {a.buffer, 0, a.mapped, a.allocation};
          }
-@@ -972,7 +984,7 @@ Staging staging(uint64_t n, uint64_t align = 256) {
+@@ -975,7 +987,7 @@ Staging staging(uint64_t n, uint64_t align = 256) {
          if (ms > 5 && slow_logged++ < 24) logf_at(log_debug, "vk: a staging arena of %llu MB took %.1f ms to make", (unsigned long long)(a.size >> 20), ms);
      }
      a.mapped = (uint8_t*)m;
@@ -229,7 +229,7 @@ index c7ce2d46f..13667eca2 100644
      a.used_at = std::chrono::steady_clock::now();
      arenas.push_back(a);
      static int logged;
-@@ -1493,7 +1505,7 @@ bool bc_scratch_layout(VkCommandBuffer cmd, bool resized = false) {
+@@ -1496,7 +1508,7 @@ bool bc_scratch_layout(VkCommandBuffer cmd, bool resized = false) {
          if (!bc_have && !bc_scratch_make()) return false;
          if (resized && !bc_scratch2 && !bc_scratch2_make()) return false;
          bc_used_at = std::chrono::steady_clock::now();
@@ -238,7 +238,7 @@ index c7ce2d46f..13667eca2 100644
      }
      if (bc_scratch2_fresh && bc_scratch2) {   // (longshot-amd: the second scratch, once made)
          bc_scratch2_fresh = false;
-@@ -3349,7 +3361,7 @@ void pack_detach(Texture& tex, const char* why) {
+@@ -3357,7 +3369,7 @@ void pack_detach(Texture& tex, const char* why) {
      if (!img) return;
      tex.pack = nullptr;
      std::lock_guard lk(pack_mu);
@@ -247,7 +247,7 @@ index c7ce2d46f..13667eca2 100644
      texture_pack::Images<PackImage>::detach(img, frame_no);
      pack_generation.fetch_add(1, std::memory_order_acq_rel);   // (a draw's view resolved to the pack's image is looked up again)
      if (why && pack_dropped++ < 16)
-@@ -3573,7 +3585,7 @@ bool pack_to_gpu(PackImage& img, bool srgb) {
+@@ -3581,7 +3593,7 @@ bool pack_to_gpu(PackImage& img, bool srgb) {
      img.bytes = allocation_size(img.allocation);
      total_bytes += img.bytes, img.counted = true;   // (in the texture cache's budget, as long as it is held)
      pack_frame_bytes += n;
@@ -256,7 +256,7 @@ index c7ce2d46f..13667eca2 100644
      img.state = PACK_READY;
      return true;
  }
-@@ -3608,7 +3620,7 @@ VkImageView pack_view(Texture* tex, VkImageViewType type, VkFormat f, const unsi
+@@ -3616,7 +3628,7 @@ VkImageView pack_view(Texture* tex, VkImageViewType type, VkFormat f, const unsi
          if (vkCreateImageView(dev.device, &vi, nullptr, &view) != VK_SUCCESS) return VK_NULL_HANDLE;
          img.views[key] = view;
      }
@@ -265,7 +265,7 @@ index c7ce2d46f..13667eca2 100644
      if (format_out) *format_out = vf;
      return view;
  }
-@@ -3967,7 +3979,7 @@ bool bc_remake(Texture& t) {
+@@ -3975,7 +3987,7 @@ bool bc_remake(Texture& t) {
          return false;
      }
      reuse_drop(t);
@@ -274,7 +274,7 @@ index c7ce2d46f..13667eca2 100644
      for (auto& kv : t.views)
          if (kv.second) d.views.push_back(kv.second);
      t.views.clear();   // (made again when next asked for)
-@@ -4029,7 +4041,7 @@ bool reuse_upload(Texture& tex, uint64_t total) {
+@@ -4037,7 +4049,7 @@ bool reuse_upload(Texture& tex, uint64_t total) {
      }
      vkCmdCopyImage(cmd, from->image, VK_IMAGE_LAYOUT_GENERAL, tex.image, VK_IMAGE_LAYOUT_GENERAL, tex.levels, regions.data());
      full_barrier(cmd);
@@ -283,7 +283,7 @@ index c7ce2d46f..13667eca2 100644
      const int64_t n = ++st_reused;
      st_reused_bytes += (int64_t)tex.bytes;
      if (n <= 8 || n % 500 == 0)
-@@ -5445,8 +5457,12 @@ void texture_begin_recording(VkCommandBuffer upload, uint64_t value) {
+@@ -5499,8 +5511,12 @@ void texture_begin_recording(VkCommandBuffer upload, uint64_t value) {
      last_barrier_cmd = VK_NULL_HANDLE;   // (a new recording: its command buffers start afresh, whatever their handles held)
      up_cmd = upload;
      up_rec_id = next_rec_id.fetch_add(1, std::memory_order_relaxed);
@@ -296,7 +296,7 @@ index c7ce2d46f..13667eca2 100644
      up_used = false;
      up_astc_texels = 0;
      const int fast_mode = tex_btree_fast_refresh_mode();
-@@ -5625,7 +5641,7 @@ namespace {
+@@ -5679,7 +5695,7 @@ namespace {
  inline bool texture_touch_quick_inline(Texture* tex, bool for_sampling) {
      if (tex->freed_listed || tex->reuse_retire) return false;   // (texture_touch takes it out of the reuse list)
      sieve_evict::touch(tex->sieve_visited, tex->last_frame, frame_no);   // (the same values whichever thread stores them)
@@ -305,7 +305,7 @@ index c7ce2d46f..13667eca2 100644
      if (!for_sampling) return true;
      if (tex->gpu_written && !tex->released && !tex->only_cleared) return true;
      return tex->uploaded && tex->checked_epoch == epoch;
-@@ -6029,7 +6045,7 @@ void rewrites_frame() {   // (once a texture frame)
+@@ -6314,7 +6330,7 @@ void rewrites_frame() {   // (once a texture frame)
  #define gpu_owned_since gpu_owned_since_active
  Texture* texture_touch(Texture* tex, bool for_sampling) {
      sieve_evict::touch(tex->sieve_visited, tex->last_frame, frame_no);
@@ -314,7 +314,7 @@ index c7ce2d46f..13667eca2 100644
      if (tex->freed_listed || tex->reuse_retire) reuse_drop(*tex);
      if (!for_sampling) return tex;
      if (upload_defer(*tex)) return nullptr;
-@@ -7040,9 +7056,9 @@ void flush_textures(std::vector<Flush>& fs) {
+@@ -7353,9 +7369,9 @@ void flush_textures(std::vector<Flush>& fs) {
                   "until the GPU is past them", fs.size());
          for (Flush& f : fs) {
              // (and the images they copy from, by the same rule: evicted now, their end waits for the copy too)
@@ -326,7 +326,7 @@ index c7ce2d46f..13667eca2 100644
                  d.buffer = f.buf, d.buffer_alloc = f.alloc;
                  dead.push_back(std::move(d));
                  f.buf = VK_NULL_HANDLE, f.alloc = nullptr, f.map = nullptr;
-@@ -7163,7 +7179,7 @@ void drawn_writeback_frame() {
+@@ -7476,7 +7492,7 @@ void drawn_writeback_frame() {
      for (const auto& e : noted)
          if (drawn_alive(e.first, e.second)) cands.push_back(e), ts.push_back(e.second);
      const std::vector<uint64_t> other = drawn_others(ts);
@@ -335,7 +335,7 @@ index c7ce2d46f..13667eca2 100644
      for (size_t i = 0; i < cands.size(); i++) {
          Texture* t = cands[i].second;
          const drawn_writeback::When when = drawn_writeback::due(frame_no, t->first_written, t->last_written, t->written_back_for,
-@@ -7191,7 +7207,7 @@ void drawn_writeback_frame() {
+@@ -7504,7 +7520,7 @@ void drawn_writeback_frame() {
      std::vector<Flush> recorded;
      for (Flush& f : batch.fs) {
          if (!flush_record(f, cmd)) continue;   // (no staging memory: its texels stay out of memory, as before this)
@@ -344,7 +344,7 @@ index c7ce2d46f..13667eca2 100644
          batch.was.push_back({f.t->id, f.t->last_written});
          recorded.push_back(std::move(f));
      }
-@@ -8230,7 +8246,9 @@ void compact_step(uint64_t completed) {
+@@ -8545,7 +8561,9 @@ void compact_step(uint64_t completed) {
          compact.in_pass = false;
          uint64_t freed = 0;
          uint32_t blocks = 0;
@@ -355,7 +355,7 @@ index c7ce2d46f..13667eca2 100644
              compact.all_moved += compact.moved, compact.all_freed += freed;
              logf("vk: VRAM compacted: %llu textures moved (%llu MB) in %llu passes, %llu left where they were; %u blocks (%llu MB) "
                   "given back to the driver; %llu MB in all so far", (unsigned long long)compact.moved,
-@@ -8271,6 +8289,7 @@ void compact_step(uint64_t completed) {
+@@ -8586,6 +8604,7 @@ void compact_step(uint64_t completed) {
      uint32_t blocks_now = 0;
      if (!image_compact_pass(moves, &freed_now, &blocks_now)) {   // (nothing left to move)
          compact.all_moved += compact.moved, compact.all_freed += freed_now;
@@ -363,7 +363,7 @@ index c7ce2d46f..13667eca2 100644
          logf("vk: VRAM compaction %llu over: %llu textures moved (%llu MB) in %llu passes, %llu left where they were; %u blocks "
               "(%llu MB) given back to the driver, %llu MB in all so far", (unsigned long long)compact.runs,
               (unsigned long long)compact.moved, (unsigned long long)(compact.moved_bytes >> 20), (unsigned long long)compact.passes,
-@@ -8284,6 +8303,7 @@ void compact_step(uint64_t completed) {
+@@ -8599,6 +8618,7 @@ void compact_step(uint64_t completed) {
      for (auto& kv : textures)
          if (kv.second->allocation) by_allocation[kv.second->allocation] = kv.second.get();
      VkCommandBuffer cmd = VK_NULL_HANDLE;
@@ -371,7 +371,7 @@ index c7ce2d46f..13667eca2 100644
      for (size_t i = 0; i < moves.size(); i++) {
          const auto f = by_allocation.find(moves[i].src);
          Texture* t = f == by_allocation.end() ? nullptr : f->second;   // (none: an image the GPU is not done with)
-@@ -8350,14 +8370,17 @@ void compact_step(uint64_t completed) {
+@@ -8665,14 +8685,17 @@ void compact_step(uint64_t completed) {
          gone_note(t->id);   // (what was resolved to this texture's views is stale)
          t->image = image;
          t->layout = dst_layout;
@@ -391,7 +391,7 @@ index c7ce2d46f..13667eca2 100644
              compact.all_moved += compact.moved, compact.all_freed += freed;
              logf("vk: VRAM compacted: %llu textures moved (%llu MB) in %llu passes, %llu left where they were; %u blocks (%llu MB) "
                   "given back to the driver; %llu MB in all so far", (unsigned long long)compact.moved,
-@@ -8369,7 +8392,11 @@ void compact_step(uint64_t completed) {
+@@ -8684,7 +8707,11 @@ void compact_step(uint64_t completed) {
          return;
      }
      full_barrier(cmd, "compaction: after the copies");   // (gone_note named each moved texture as it went: no whole-pass bump)
@@ -404,7 +404,7 @@ index c7ce2d46f..13667eca2 100644
  }
  
  
-@@ -8744,7 +8771,7 @@ uint64_t account_ask(const mem_account::Ask& a, uint64_t used, uint64_t allowed)
+@@ -9059,7 +9086,7 @@ uint64_t account_ask(const mem_account::Ask& a, uint64_t used, uint64_t allowed)
               if (a.ledger != VRAM || !a.entered) return 0;
               uint64_t idle = 0;
               for (const Arena& x : arenas)
@@ -413,7 +413,7 @@ index c7ce2d46f..13667eca2 100644
               if (idle) linux_entered_pressure = true;
               return idle;
           }});
-@@ -8791,14 +8818,14 @@ bool retire_room(const Texture& tex) {   // (one at least, however big)
+@@ -9106,14 +9133,14 @@ bool retire_room(const Texture& tex) {   // (one at least, however big)
  /// The copies of an evicted texture's image, into this present's uploads (cmd: upload_cmd(), its barrier recorded by the
  /// first): false with no staging memory, and it goes as a failed write-back's did
  bool retire_record(Texture* tex, VkCommandBuffer& cmd) {
@@ -430,7 +430,7 @@ index c7ce2d46f..13667eca2 100644
      tex->retiring = true;
      retiring_bytes += r.bytes, retiring_staging += r.f.total;
      retiring.push_back(std::move(r));
-@@ -8971,7 +8998,7 @@ void texture_frame(uint64_t completed) {
+@@ -9292,7 +9319,7 @@ void texture_frame(uint64_t completed) {
          const auto arena_now = (arena_mode != 0 && !arenas.empty()) ? std::chrono::steady_clock::now()
                                                                      : std::chrono::steady_clock::time_point{};
          for (auto it = arenas.begin(); it != arenas.end();) {
@@ -440,7 +440,7 @@ index c7ce2d46f..13667eca2 100644
              // next to nothing, and the 64 MB it kept are VRAM behind the BAR. A load makes one again. staging_idle_seconds=<n + 1>:
              // that long, 1: kept)
 diff --git a/gpu/vk/vk_vma.cpp b/gpu/vk/vk_vma.cpp
-index 24f1ee451..67ebeb847 100644
+index d6a6a561e..4c4c3a71f 100644
 --- a/gpu/vk/vk_vma.cpp
 +++ b/gpu/vk/vk_vma.cpp
 @@ -24,6 +24,7 @@
@@ -451,7 +451,7 @@ index 24f1ee451..67ebeb847 100644
  #include "vram_size_class.h"
  #include "memory_priority.h"
  #include "target_pool.h"
-@@ -1232,6 +1233,7 @@ bool vram_usage(uint64_t* used, uint64_t* budget, uint64_t* block_free) {
+@@ -1279,6 +1280,7 @@ bool vram_usage(uint64_t* used, uint64_t* budget, uint64_t* block_free) {
      {
          const uint64_t was = t;
          t = vram_compact::past_allowance(u, t);

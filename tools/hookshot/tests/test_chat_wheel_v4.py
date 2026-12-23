@@ -51,12 +51,17 @@ class ChatWheelPatch(unittest.TestCase):
         self.assertIn("if (!ui && known && hos_coop_keys_taken()", part)
         self.assertIn("WHEEL_DELTA", part)
         self.assertIn("if (taken) return 0;", part)
+        # (v4.3.0, #4199: a notch in play is a key of the mods' actions; not while the chat box is typed in)
+        self.assertRegex(file_part(self.text, "host/display.c"),
+                         r"\n\+ +if \(!hos_coop_keys_taken\(\)\)[^\n]*\n +hos_vk_note_wheel\(")
 
     def test_linux_wheel_offered_only_when_the_ui_does_not_own_it(self):
         part = file_part(self.text, "host/posix/display_sdl.c")
         lines = part.split("\n")
-        i = next(k for k, l in enumerate(lines) if "else coop_wheel(" in l)
-        self.assertIn("if (ui_owns(", lines[i - 1])
+        i = next(k for k, l in enumerate(lines) if "else if (coop_wheel(" in l)
+        self.assertIn("if (ui_owns(", lines[i - 2])
+        # (v4.3.0, #4199: the mods' key only for a turn the box did not take)
+        self.assertIn("else if (!game_menu_open)", lines[i + 1])
         self.assertIn("!hos_coop_keys_taken()", added(part))
 
     def test_wheel_event_numbers_match_the_api(self):

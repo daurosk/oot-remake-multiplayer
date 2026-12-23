@@ -1,6 +1,6 @@
 coop: v4 renderer symbol check: read the module's own dynamic table and .gnu.version, not an nm's text (Linux build stopped on openSUSE Tumbleweed)
 
-Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0091. Apply with: git apply hookshot/patches-v4/0092-coop-v4-vk-symbol-check.patch
+Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0091. Apply with: git apply hookshot/patches-v4/0092-coop-v4-vk-symbol-check.patch
 
 oot-remake-multiplayer fix-linux-vk-symbol-check-0151 (bug report row 1960, Squadala 0.15.0 Linux kit): the build compiled
 0 failed, then stopped with "longshot_vk.so has 289 unresolved symbol(s); it would not load: abort acosf aligned_alloc
@@ -29,7 +29,7 @@ index 714ec5e4b..e483b8848 100644
          let i = Inputs {
              options: &o,
 diff --git a/builder/crates/build-compile/src/lib.rs b/builder/crates/build-compile/src/lib.rs
-index e664c7986..ce64bb1ed 100644
+index 9bb25d20a..d187e0898 100644
 --- a/builder/crates/build-compile/src/lib.rs
 +++ b/builder/crates/build-compile/src/lib.rs
 @@ -262,7 +262,6 @@ mod prepare_tests {
@@ -56,7 +56,7 @@ index e664c7986..ce64bb1ed 100644
          };
          let exe = d.join("driver");
          let rust = [d.join("librs.a").display().to_string()];
-@@ -1800,7 +1797,7 @@ fn link_renderer(
+@@ -1803,7 +1800,7 @@ fn link_renderer(
          r.log(text.as_str());
          return Ok(Err(Failure { stopped: Stopped::RendererLink, units: Vec::new(), text, objects: Vec::new() }));
      }
@@ -110,10 +110,10 @@ index 360a5e82e..d576e7aab 100644
  }
  
 diff --git a/builder/crates/build-compile/src/plan.rs b/builder/crates/build-compile/src/plan.rs
-index 9b87fbad0..fb2037b29 100644
+index 6788140f6..2ac442d57 100644
 --- a/builder/crates/build-compile/src/plan.rs
 +++ b/builder/crates/build-compile/src/plan.rs
-@@ -1217,7 +1217,6 @@ mod tests {
+@@ -1222,7 +1222,6 @@ mod tests {
              cpu: s(&["-march=x86-64-v3"]),
              third_party_cpu: s(&["-march=x86-64-v3"]),
              native_cpu: None,

@@ -1,6 +1,6 @@
 coop: v4 PR 8: named hooks for built-in Rust mods (game.frame, game.present, actor.*, world.time_set, event.*, save.*, sound.emit)
 
-Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0069. Apply with: git apply hookshot/patches-v4/0070-coop-v4-hook-api-8.patch
+Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0069. Apply with: git apply hookshot/patches-v4/0070-coop-v4-hook-api-8.patch
 
 design-longshot-hook-api r15, section 8 row 8 (built by build-hook-api-prs-0144-2). The upstream PR 8 as one patch on our v4
 tree: stable names over the core's sites, so a built-in Rust mod hears and changes the game by a hook's name and its
@@ -26,10 +26,10 @@ arguments' names, never a register, an address or a site of this build's.
 No co-op behaviour changes: the module's own sites and wraps run as before, and nothing listens until a built-in mod does.
 
 diff --git a/game/crates/api/src/services/mod.rs b/game/crates/api/src/services/mod.rs
-index 82db08c7a..0f5b1cc75 100644
+index c564ca3dc..f270a9439 100644
 --- a/game/crates/api/src/services/mod.rs
 +++ b/game/crates/api/src/services/mod.rs
-@@ -75,6 +75,7 @@ pub mod menu_input;
+@@ -76,6 +76,7 @@ pub mod menu_input;
  pub mod models;
  pub mod mods_host;
  pub mod native;
@@ -206,7 +206,7 @@ index 8bd4d0d60..6a9044f5c 100644
  #[must_use]
  pub fn owner_is_engine(site: SiteId) -> bool {
 diff --git a/game/crates/game-sites/src/lib.rs b/game/crates/game-sites/src/lib.rs
-index d9bfd0fc0..25403fde0 100644
+index e5b290a0e..bc3cc2ff7 100644
 --- a/game/crates/game-sites/src/lib.rs
 +++ b/game/crates/game-sites/src/lib.rs
 @@ -37,6 +37,7 @@ pub mod cost;

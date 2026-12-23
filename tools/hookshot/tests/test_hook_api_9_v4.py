@@ -34,7 +34,7 @@ class HookApi9(unittest.TestCase):
             cls.text = f.read()
 
     def test_base_is_named(self):
-        self.assertIn("Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0070", self.text)
+        self.assertIn("Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0070", self.text)
 
     def test_player_input_names_the_pad_reads_registers(self):
         named = added(file_part(self.text, "game/crates/game-sites/src/named.rs"))

@@ -1,6 +1,6 @@
 coop: crash evidence: 0x200 bytes at the heap registers, and a crash record for abort() and std::terminate on Windows
 
-Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0065. Apply with: git apply hookshot/patches-v4/0067-coop-v4-crash-evidence.patch
+Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0065. Apply with: git apply hookshot/patches-v4/0067-coop-v4-crash-evidence.patch
 
 fix-crash-evidence-0144 (coord reports/rca-crash-create-80692278-0144-2.md). Two gaps the owner's crashes of 12-14/12-15 hit:
 - Row 1362: an actor delete read a delegate at Ridable+0x180 whose high word was overwritten; the record held 48 bytes at
@@ -151,7 +151,7 @@ index c8090ab63..8c27e4707 100644
      if (seconds <= 0) return;
  #ifdef _WIN32
 diff --git a/host/mkw_glue.c b/host/mkw_glue.c
-index 18a3b7790..4b94b8a3c 100644
+index 406bbea01..5b62aed38 100644
 --- a/host/mkw_glue.c
 +++ b/host/mkw_glue.c
 @@ -10,6 +10,7 @@
@@ -183,7 +183,7 @@ index 18a3b7790..4b94b8a3c 100644
      context.thread = thread ? hos_thread_name(thread) : "host";
      context.code = rec->ExceptionCode;
      context.pc = (uintptr_t)info->ContextRecord->Rip;
-@@ -453,6 +459,11 @@ static LONG WINAPI report_crash(EXCEPTION_POINTERS *info) {
+@@ -677,6 +683,11 @@ static LONG WINAPI report_crash(EXCEPTION_POINTERS *info) {
          GetModuleFileNameA(mod, name, MAX_PATH);
      const char *base = strrchr(name, '\\');
      const uint64_t addr = rec->NumberParameters > 1 ? rec->ExceptionInformation[1] : 0;
@@ -195,7 +195,7 @@ index 18a3b7790..4b94b8a3c 100644
      hos_log("CRASH: exception %#lx (%s %#llx, guest %#llx) at %s+%#llx", rec->ExceptionCode,
              rec->NumberParameters > 1 && rec->ExceptionInformation[0] == 1 ? "write" : "read",
              (unsigned long long)addr, (unsigned long long)(addr - (uint64_t)A64_MEM), base ? base + 1 : name,
-@@ -566,8 +577,53 @@ static LONG CALLBACK report_fatal(EXCEPTION_POINTERS *info) {
+@@ -790,8 +801,53 @@ static LONG CALLBACK report_fatal(EXCEPTION_POINTERS *info) {
      return EXCEPTION_CONTINUE_SEARCH;
  }
  

@@ -154,7 +154,7 @@ class FaultMapV4(unittest.TestCase):
         self.assertEqual(sorted(files(self.text)), sorted([
             "gpu/vk/fault_map.h", "gpu/vk/vk_draw.cpp", "gpu/vk/vk_main.cpp", "gpu/vk/vk_memory.cpp", "gpu/vk/vk_texture.cpp",
             "gpu/vk/vk_vma.cpp"]))
-        self.assertIn("Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0085.", self.text)
+        self.assertIn("Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0085.", self.text)
 
     def test_switch_unset_lists_as_today(self):
         main = added(self.text, "gpu/vk/vk_main.cpp")
@@ -228,7 +228,8 @@ class FaultMapV4(unittest.TestCase):
         tags = set()
         for name in ("gpu/vk/vk_texture.cpp", "gpu/vk/vk_vma.cpp", "gpu/vk/vk_memory.cpp"):
             tags |= set(re.findall(r'fault_map::Scope \w+\("([^"]+)"\)', "\n".join(added(self.text, name))))
-        for want in ("compaction", "target pool", "shadows", "mirrors", "dead imports", "BC scratch", "staging arenas"):
+        tags |= set(re.findall(r'fault_map::Scope \w+\("([^"]+)"\)', "\n".join(added(self.text, "gpu/vk/vk_draw.cpp"))))
+        for want in ("shading rate images", "compaction", "target pool", "shadows", "mirrors", "dead imports", "BC scratch", "staging arenas"):
             self.assertIn(want, tags)
         tex = file_part(self.text, "gpu/vk/vk_texture.cpp")
         self.assertRegex(tex, r'void compact_step\(uint64_t completed\) \{\n     if \(!compact_on\(\)\) return;\n\+    const fault_map::Scope site\("compaction"\);')

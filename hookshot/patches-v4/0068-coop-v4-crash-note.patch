@@ -1,6 +1,6 @@
 coop: v4 crash note: the co-op module's boss brain table in the crash record (hos_crash_note, coop_note lines)
 
-Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0065 (0066/0067 claimed; none of their lines touched). Apply with: git apply hookshot/patches-v4/0068-coop-v4-crash-note.patch
+Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0065 (0066/0067 claimed; none of their lines touched). Apply with: git apply hookshot/patches-v4/0068-coop-v4-crash-note.patch
 
 tooling-crash-record-boss-brains-0144 (reports/rca-crash-null-node-800e9a54-0144.md, row 1313; rows 1281/1296, 523): a crash in
 a brain root whose BSA sits in a brain verb it has no case for names neither the actor nor the verb; the problem report

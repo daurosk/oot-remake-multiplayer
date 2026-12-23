@@ -1,6 +1,6 @@
 coop: v4 horse guard (v3 0095): another player's horse copy is never last ridden or owned (coop.wrap.horseLastRidden 56, horseCopyOwned 57, horseRegister 58)
 
-Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0068. Apply with: git apply hookshot/patches-v4/0069-coop-v4-horse-guard.patch
+Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0068. Apply with: git apply hookshot/patches-v4/0069-coop-v4-horse-guard.patch
 
 port-horse-guard-v4-0144 (design-epona-native-seat-0144 phase 2): with LICHII_COOP_HORSE_SEAT another player's horse is drawn
 as the game's own Animal_Epona_Adult, its brain held. Three game functions would make a horse ours; each is a wrap site
@@ -14,10 +14,10 @@ co-op with no copy or the switch off: every function runs as shipped. Bits 56-58
 three words, unique in build e0f3ccfa's main (checked on its flat image; no relative words). Rebuilds the game.
 
 diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
-index 5012d8d11..3dda666a5 100644
+index 709ee92f4..a1c3c6981 100644
 --- a/builder/crates/sites/tests/site_owners.txt
 +++ b/builder/crates/sites/tests/site_owners.txt
-@@ -446,6 +446,9 @@ coop.wrap.tempLoadStart	core
+@@ -468,6 +468,9 @@ coop.wrap.tempLoadStart	core
  coop.wrap.gameOverSave	core
  coop.wrap.bossOrder	core
  coop.wrap.bossShield	core
@@ -28,10 +28,10 @@ index 5012d8d11..3dda666a5 100644
  coop.wrap.paneBody	core
  coop.wrap.paneAlias	core
 diff --git a/game/sites/sites.toml b/game/sites/sites.toml
-index 7ed9478eb..d070e42bb 100644
+index 8c9fed54c..05f7b7922 100644
 --- a/game/sites/sites.toml
 +++ b/game/sites/sites.toml
-@@ -5895,6 +5895,44 @@ signature_offset = 0x18
+@@ -6142,6 +6142,44 @@ signature_offset = 0x18
  signature = "b9400028 2a0303f5 aa0203f3"   # (ldr w8, [x1]; mov w21, w3; mov x19, x2: the category read, n kept)
  builds.e0f3ccfa = { fn = "f_800dc3e0" }
  

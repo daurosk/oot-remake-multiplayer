@@ -1,6 +1,6 @@
 coop: v4 Longshot start mode memory: the program files read ahead, an old waits marker re-judged (fix-longshot-start-mode-memory-0144)
 
-Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0065. Apply with: git apply hookshot/patches-v4/0066-coop-v4-start-mode-memory.patch
+Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0065. Apply with: git apply hookshot/patches-v4/0066-coop-v4-start-mode-memory.patch
 
 reports/rca-memory-27gb-0144-2.md: PCs whose longshot_load_start.txt was written by first-use waits load every listed
 program before the title (start) and keep ~33k programs and ~41-44k pipelines for the session: 17.2-17.4 GB of private
@@ -77,10 +77,10 @@ index bc5f866bf..c20cc77a2 100644
                                      "shaders again, to have them loaded when the game makes them.\n", total_ms, worst_ms) > 0;
      return std::fclose(f) == 0 && ok;
 diff --git a/gpu/vk/tests/pipeline/saveload_warm_cache.cpp b/gpu/vk/tests/pipeline/saveload_warm_cache.cpp
-index 7c5d74a3a..51ff7250e 100644
+index dc53a9563..4a99328e7 100644
 --- a/gpu/vk/tests/pipeline/saveload_warm_cache.cpp
 +++ b/gpu/vk/tests/pipeline/saveload_warm_cache.cpp
-@@ -367,6 +367,7 @@ struct PipeSource {
+@@ -369,6 +369,7 @@ struct PipeSource {
          return build_graphics(p, note.s, {}, 3, -1, &cold);
      }
  };
@@ -89,7 +89,7 @@ index 7c5d74a3a..51ff7250e 100644
  static inline double ms_between(Clock::time_point a, Clock::time_point b) {
      return std::chrono::duration<double, std::milli>(b - a).count();
 diff --git a/gpu/vk/vk_programs.cpp b/gpu/vk/vk_programs.cpp
-index 0414acf66..52470b6c5 100644
+index 1abaa7568..9a63d3d62 100644
 --- a/gpu/vk/vk_programs.cpp
 +++ b/gpu/vk/vk_programs.cpp
 @@ -482,7 +482,12 @@ void programs_load_decide(bool native_mesh) {

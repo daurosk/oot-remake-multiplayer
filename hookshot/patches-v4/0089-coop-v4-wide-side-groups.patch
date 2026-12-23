@@ -1,6 +1,6 @@
 coop: v4 widescreen side groups uncapped: every pane of a parent's side moves (party HUD rows on a non-16:9 picture)
 
-Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0087. Apply with: git apply hookshot/patches-v4/0089-coop-v4-wide-side-groups.patch
+Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0087. Apply with: git apply hookshot/patches-v4/0089-coop-v4-wide-side-groups.patch
 
 oot-remake-multiplayer's rca-party-hud-other-row-clipped-0144. The widescreen mod's planner (game/mods/widescreen/src/ui.rs
 Ui::visit) gathers a parent's children into a left and a right group and moves each group out (or in) together; the
@@ -15,7 +15,7 @@ every_pane_of_a_side_moves_however_many_share_the_parent (90 parts, 4:3, 16:10, 
 Widescreen mod only. Rebuilds the game.
 
 diff --git a/game/mods/widescreen/src/panes.rs b/game/mods/widescreen/src/panes.rs
-index 13ed327d..8c532cb0 100644
+index 13ed327da..8c532cb09 100644
 --- a/game/mods/widescreen/src/panes.rs
 +++ b/game/mods/widescreen/src/panes.rs
 @@ -811,6 +811,45 @@ mod tests {
@@ -65,7 +65,7 @@ index 13ed327d..8c532cb0 100644
      fn tick_in(ui: &mut Ui, mem: &FakeMem, ratio: f32, hud_area: HudArea) -> crate::ui::TickOut {
          let inp = TickIn {
 diff --git a/game/mods/widescreen/src/ui.rs b/game/mods/widescreen/src/ui.rs
-index 7755b6a2..e3ec79cc 100644
+index 7755b6a24..e3ec79ccf 100644
 --- a/game/mods/widescreen/src/ui.rs
 +++ b/game/mods/widescreen/src/ui.rs
 @@ -318,6 +318,8 @@ struct Scratch {

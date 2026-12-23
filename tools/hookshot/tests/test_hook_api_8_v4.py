@@ -42,7 +42,7 @@ class HookApi8(unittest.TestCase):
         cls.named = added(file_part(cls.text, "game/crates/game-sites/src/named.rs"))
 
     def test_base_is_named(self):
-        self.assertIn("Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0069", self.text)
+        self.assertIn("Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0069", self.text)
 
     def test_every_hook_is_in_the_table_once(self):
         for name in HOOKS:

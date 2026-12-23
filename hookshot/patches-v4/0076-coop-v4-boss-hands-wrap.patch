@@ -1,6 +1,6 @@
 coop: v4 boss hands wrap (v3 0099): Bongo Bongo's hand and body message handlers to the module (coop.wrap.bossHand 60, bossBody 61)
 
-Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0069. Apply with: git apply hookshot/patches-v4/0076-coop-v4-boss-hands-wrap.patch
+Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0069. Apply with: git apply hookshot/patches-v4/0076-coop-v4-boss-hands-wrap.patch
 
 build-boss-rooms-0144-3 (design-boss-part-targets P6b on v4): the body's owner's game decides Bongo Bongo's hand orders and
 each hand's owner's game its answers. Two game functions carry them; each is a wrap site (patches-v4 0014's shape,
@@ -15,10 +15,10 @@ kit without this patch keeps the body's owner for both hands. Each signature is 
 main (checked on its flat image; no relative words). Rebuilds the game.
 
 diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
-index 3dda666a5..b40a1a386 100644
+index a1c3c6981..d9ece022d 100644
 --- a/builder/crates/sites/tests/site_owners.txt
 +++ b/builder/crates/sites/tests/site_owners.txt
-@@ -449,6 +449,8 @@ coop.wrap.bossShield	core
+@@ -471,6 +471,8 @@ coop.wrap.bossShield	core
  coop.wrap.horseLastRidden	core
  coop.wrap.horseCopyOwned	core
  coop.wrap.horseRegister	core
@@ -28,10 +28,10 @@ index 3dda666a5..b40a1a386 100644
  coop.wrap.paneBody	core
  coop.wrap.paneAlias	core
 diff --git a/game/sites/sites.toml b/game/sites/sites.toml
-index d070e42bb..bd2e00ca8 100644
+index 05f7b7922..70102c1f0 100644
 --- a/game/sites/sites.toml
 +++ b/game/sites/sites.toml
-@@ -5933,6 +5933,34 @@ signature_offset = 0x34
+@@ -6180,6 +6180,34 @@ signature_offset = 0x34
  signature = "aa0003f3 910023e1 910043e2"   # (three words, unique in build e0f3ccfa)
  builds.e0f3ccfa = { fn = "f_82e5d170" }
  

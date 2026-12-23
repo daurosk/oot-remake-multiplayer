@@ -1,6 +1,6 @@
 coop: v4 copy feel (v3 0092 + 0096): the rumble, camera shake and HUD notice requests to the copy context, refused in a copy's update (coop.feel.*, wraps 53-55)
 
-Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0077. Apply with: git apply hookshot/patches-v4/0078-coop-v4-copy-feel.patch
+Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0077. Apply with: git apply hookshot/patches-v4/0078-coop-v4-copy-feel.patch
 
 build-native-copies-default-0144-p2 (design-native-copies-default-0144 P2, design-copy-feel-guards-0142 on v4): the
 Player's code asks the one pad, camera and HUD of this game for rumble, a camera shake and a HUD notice with no "is this
@@ -17,10 +17,10 @@ our Link and a local seat's keep theirs. host/hos_coop_copy_feel.h is the module
 hos_coop_wrap_mask. Each signature is three words, unique in build e0f3ccfa's main. Rebuilds the game.
 
 diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
-index 78e958d48..d417f5521 100644
+index 4cbde8637..490ed52ba 100644
 --- a/builder/crates/sites/tests/site_owners.txt
 +++ b/builder/crates/sites/tests/site_owners.txt
-@@ -469,6 +469,9 @@ coop.copyCtx.setFlagQ3	core
+@@ -491,6 +491,9 @@ coop.copyCtx.setFlagQ3	core
  coop.copyCtx.setFlagQ4	core
  coop.copyCtx.setFlagQ5	core
  coop.copyCtx.setFlagW1	core
@@ -31,10 +31,10 @@ index 78e958d48..d417f5521 100644
  coop.wrap.paneBody	core
  coop.wrap.paneAlias	core
 diff --git a/game/sites/sites.toml b/game/sites/sites.toml
-index 5a037a8f7..2b844a6f7 100644
+index 9e2a59c7c..96c4c74c2 100644
 --- a/game/sites/sites.toml
 +++ b/game/sites/sites.toml
-@@ -6168,6 +6168,45 @@ signature_offset = 0x44
+@@ -6415,6 +6415,45 @@ signature_offset = 0x44
  signature = "b941c00b b941b009 12004d6a"   # (three words, unique in build e0f3ccfa)
  builds.e0f3ccfa = { fn = "f_80bc6f80" }
  

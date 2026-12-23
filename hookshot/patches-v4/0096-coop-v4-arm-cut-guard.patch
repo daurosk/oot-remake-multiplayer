@@ -1,6 +1,6 @@
 coop: v4 Barinade arm cut + unbind guard (rows 2199-2201): coop.boss.armCut, an arm that is off already is not cut again; coop.bind.unbindNone, an unbind on no ModelBind returns
 
-Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0093. Apply with: git apply hookshot/patches-v4/0096-coop-v4-arm-cut-guard.patch
+Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0093. Apply with: git apply hookshot/patches-v4/0096-coop-v4-arm-cut-guard.patch
 
 The crash of 0050 (a write at guest 0 of length -1, in the ModelBind's clear of its bound bone name) from another caller:
 guest lr 0x80980a04 0x80980494 0x8297e60c 0x8297d988. Barinade's OneshotBarinadeCutArm (f_8297d8a0, in her InterruptSmallHit)
@@ -15,10 +15,10 @@ turns the cut arm's hit off right behind it (f_82fa1f10), so an arm with no Mode
 Bound arms and every other unbind run as shipped. Build e0f3ccfa only; words checked against the game's main (e0f3ccfa).
 
 diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
-index aa440efaf..68939daa5 100644
+index 85732dfde..333e24cf3 100644
 --- a/builder/crates/sites/tests/site_owners.txt
 +++ b/builder/crates/sites/tests/site_owners.txt
-@@ -541,6 +541,8 @@ coop.status.partFlag	core
+@@ -563,6 +563,8 @@ coop.status.partFlag	core
  coop.screens.charselFree	core
  coop.screens.savePicture	core
  coop.boss.jellyfishUnstick	core
@@ -28,10 +28,10 @@ index aa440efaf..68939daa5 100644
  coop.music.groupName	core
  coop.music.groupVolume	core
 diff --git a/game/crates/game-core/src/engine.rs b/game/crates/game-core/src/engine.rs
-index ca0a8bf6f..20a18dc84 100644
+index 7e07d67ea..38c4ef2d6 100644
 --- a/game/crates/game-core/src/engine.rs
 +++ b/game/crates/game-core/src/engine.rs
-@@ -170,6 +170,8 @@ pub fn callbacks() -> Vec<EngineCallback> {
+@@ -181,6 +181,8 @@ pub fn callbacks() -> Vec<EngineCallback> {
          EngineCallback { site: "coop.screens.charselFree", handler: Handler::C(host_sys::sites::coop_charsel_free()) },
          EngineCallback { site: "coop.screens.savePicture", handler: Handler::C(host_sys::sites::coop_save_picture()) },
          EngineCallback { site: "coop.boss.jellyfishUnstick", handler: Handler::C(host_sys::sites::coop_jellyfish_unstick()) },
@@ -41,7 +41,7 @@ index ca0a8bf6f..20a18dc84 100644
          EngineCallback { site: "coop.music.groupName", handler: Handler::C(host_sys::sites::coop_music_group_name()) },
          EngineCallback { site: "coop.music.groupVolume", handler: Handler::C(host_sys::sites::coop_music_group_volume()) },
 diff --git a/game/crates/host-sys/src/ffi.rs b/game/crates/host-sys/src/ffi.rs
-index 73d5a86a8..04d9e0fb4 100644
+index 625dcf1a7..55af199cc 100644
 --- a/game/crates/host-sys/src/ffi.rs
 +++ b/game/crates/host-sys/src/ffi.rs
 @@ -207,6 +207,10 @@ unsafe extern "C" {
@@ -55,7 +55,7 @@ index 73d5a86a8..04d9e0fb4 100644
      /// host/coop_bridge.c: `coop.scene.loadNoMap`, 1 (to the step's own exit) when the game's RequestLoadCurrentScene
      /// runs with no map (Banc+0x38 0).
      pub fn hos_coop_site_load_scene_no_map(c: *mut Ctx) -> c_int;
-@@ -1272,6 +1276,9 @@ pub(crate) mod stub {
+@@ -1287,6 +1291,9 @@ pub(crate) mod stub {
      pub unsafe extern "C" fn hos_coop_site_save_picture(_: *mut Ctx) -> c_int { 0 }
      // co-op (patches-v4 0050): its host functions
      pub unsafe extern "C" fn hos_coop_site_jellyfish_unstick(_: *mut Ctx) -> c_int { 0 }
@@ -81,10 +81,10 @@ index 48306276f..25e97f367 100644
      coop_load_scene_no_map => hos_coop_site_load_scene_no_map;
      /// `coop.music.groupName`: is the sound group about to get its params one of the music groups (host/coop_bridge.c).
 diff --git a/game/sites/sites.toml b/game/sites/sites.toml
-index 61e4fc506..b3c885322 100644
+index 375557b96..11a2285d5 100644
 --- a/game/sites/sites.toml
 +++ b/game/sites/sites.toml
-@@ -6948,6 +6948,48 @@ to = 0xe0
+@@ -7195,6 +7195,48 @@ to = 0xe0
  at = "jump"
  builds.e0f3ccfa = { fn = "f_82657340" }
  
@@ -179,10 +179,10 @@ index bab8bdc0e..652df8c9f 100644
     SeqExecuteBancBasedResourceMgrRequestLoadCurrentScene (vtable main+0x4bc4b70 slot 29, the thunk f_8114b3a0) runs
     f_8114b3b0: x19 = the Banc module, its own cbz (+0x2c) to the exit +0x480 when there is none, then [x19+0x38] (the
 diff --git a/host/game_host.h b/host/game_host.h
-index 07465ca11..6a32030ad 100644
+index 25d2aaf2f..98cfb7397 100644
 --- a/host/game_host.h
 +++ b/host/game_host.h
-@@ -255,6 +255,8 @@ int hos_coop_site_status_part_flag(Ctx *c);
+@@ -262,6 +262,8 @@ int hos_coop_site_status_part_flag(Ctx *c);
  int hos_coop_site_charsel_free(Ctx *c);       /* (coop.screens.charselFree: Character Select's closed screens let go) */
  int hos_coop_site_save_picture(Ctx *c);       /* (coop.screens.savePicture: 1 when a save slot's picture has no decode heap) */
  int hos_coop_site_jellyfish_unstick(Ctx *c);  /* (coop.boss.jellyfishUnstick: 1 when the unstuck actor has no ModelBind) */

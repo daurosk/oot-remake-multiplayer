@@ -1,6 +1,6 @@
 coop: v4 Windows: every way out ends after the close work with no DLL's detach
 
-Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0081. Apply with: git apply hookshot/patches-v4/0083-coop-v4-process-end.patch
+Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0081. Apply with: git apply hookshot/patches-v4/0083-coop-v4-process-end.patch
 
 Rows 1530, 1562 and 1563 (two installs, Windows, NVIDIA's app): a crash record at the close, 0xc0000005 in
 NvTelemetryBridge64.dll under ExitProcess's DLL detach, after the saves and the log were written. ExitProcess calls every
@@ -25,7 +25,7 @@ index fa63f2ed0..aaea8c89d 100644
  #include <dirent.h>
  #include <fcntl.h>
 diff --git a/host/display.c b/host/display.c
-index 50e5c3f62..b103203f7 100644
+index 1c74df9d1..863148213 100644
 --- a/host/display.c
 +++ b/host/display.c
 @@ -21,6 +21,8 @@ void hos_gyro_aim_focus_lost(void);   /* (host/gyro_aim.c: a sample gathered bef
@@ -38,7 +38,7 @@ index 50e5c3f62..b103203f7 100644
  #include "hos_paths.h"   /* (hos_game_title: the game's own name, from its folder) */
  #include "../gpu/render/rx.h"
 diff --git a/host/hos_close.c b/host/hos_close.c
-index f6c91c221..6d703fb8d 100644
+index e40f2790a..05ceef87a 100644
 --- a/host/hos_close.c
 +++ b/host/hos_close.c
 @@ -6,6 +6,8 @@
@@ -103,7 +103,7 @@ index 000000000..5302f4ddf
 +#endif
 +#endif
 diff --git a/host/hos_svc.c b/host/hos_svc.c
-index 459fd57a7..4a97c888a 100644
+index 0331b6b9b..e909b6e39 100644
 --- a/host/hos_svc.c
 +++ b/host/hos_svc.c
 @@ -11,6 +11,8 @@
@@ -116,10 +116,10 @@ index 459fd57a7..4a97c888a 100644
  #define HT_WRAP_LOCKS   /* (LONGSHOT_TRACY: this file's locks that have to wait are zones) */
  #include "hos_tracy.h"
 diff --git a/host/hos_thread.c b/host/hos_thread.c
-index e634dc1ab..bdafa34a1 100644
+index 3917673b5..0abb0d2a0 100644
 --- a/host/hos_thread.c
 +++ b/host/hos_thread.c
-@@ -28,6 +28,8 @@
+@@ -35,6 +35,8 @@
  #include <stdbool.h>
  #define WIN32_LEAN_AND_MEAN
  #include <windows.h>

@@ -1,6 +1,6 @@
 coop: v4 PR 9: player.input, pad ownership and the key claim for built-in Rust mods
 
-Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0070. Apply with: git apply hookshot/patches-v4/0071-coop-v4-hook-api-9.patch
+Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0070. Apply with: git apply hookshot/patches-v4/0071-coop-v4-hook-api-9.patch
 
 design-longshot-hook-api r15, section 8 row 9 (built by build-hook-api-prs-0144-2), on PR 8's named hooks (0070).
 - game-sites named.rs: the named hook player.input (a filter at the Player component's pad read, its four sites
@@ -23,10 +23,10 @@ No co-op behaviour changes while no built-in mod claims: the byte is 0 and the m
 pad split run as before.
 
 diff --git a/game/crates/api/src/services/mod.rs b/game/crates/api/src/services/mod.rs
-index 0f5b1cc75..38a671a67 100644
+index f270a9439..f85bed3f4 100644
 --- a/game/crates/api/src/services/mod.rs
 +++ b/game/crates/api/src/services/mod.rs
-@@ -76,6 +76,7 @@ pub mod models;
+@@ -77,6 +77,7 @@ pub mod models;
  pub mod mods_host;
  pub mod native;
  pub mod native_hooks;

@@ -1,6 +1,6 @@
 coop: v4 PR 7a: named readers and flag writes for built-in Rust mods, and the game's flag queues never filled
 
-Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0061. Apply with: git apply hookshot/patches-v4/0062-coop-v4-hook-api-7a.patch
+Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0061. Apply with: git apply hookshot/patches-v4/0062-coop-v4-hook-api-7a.patch
 
 design-longshot-hook-api r15, section 8 row 7a (built by build-longshot-hook-api-p7a). The upstream PR 7a as one patch on
 our v4 tree; it stands alone (no co-op site, no module change). Rust only: game-core, api, modtool's testing game.
@@ -40,6 +40,11 @@ more writes of one kind than half that queue's size (readable) can never fit and
 answer 4.2's journal::Ask, with Ask::Later for no room (not counted against SETTLING_WAIT); flags and placements Made. 4.2
 undoes every stopped mod's entries together, newest first: an entry that answered Later holds the older ones of that key
 across them. A small key's give or take (two Int adds) asks the Int queue for room for both first.
+v4.3.0 port: Longshot #2421's Progress edits (edits.rs), #4457's hour past the story's locks and the trees' calls' flags
+(RESET_CALL) are new callers of the queued setters. Edit gains Refused, so inventory_edit still tells edits.rs whether the
+game took it (Done); an edit whose flags have no room now stays the next (waits_for_room), one larger than half a queue is
+made as far as it goes; no edit is made at an update that ran a held click; ask_hour and small_keys_undone take their room
+first; a tree's call's flag held for room is dropped by flag_keep, kept over a save load, and is no mod's write outcome.
 
 diff --git a/game/crates/api/src/journal.rs b/game/crates/api/src/journal.rs
 index bb277e0fe..fd8ec152f 100644
@@ -385,7 +390,7 @@ index bb277e0fe..fd8ec152f 100644
      fn a_write_made_again_to_the_same_bytes_is_one_entry() {
          let main = MainThread::for_tests();
 diff --git a/game/crates/api/src/services/items.rs b/game/crates/api/src/services/items.rs
-index ede228715..e5dc33cbe 100644
+index 88dda626d..34ee8496f 100644
 --- a/game/crates/api/src/services/items.rs
 +++ b/game/crates/api/src/services/items.rs
 @@ -1104,7 +1104,8 @@ impl Services {
@@ -409,10 +414,10 @@ index ede228715..e5dc33cbe 100644
                  ErrorClass::UnknownName,
                  format!("the game takes no {name:?} (no pouch content of that name, or this build cannot)"),
 diff --git a/game/crates/api/src/services/mod.rs b/game/crates/api/src/services/mod.rs
-index 6ee7186e6..82db08c7a 100644
+index 068daf232..c564ca3dc 100644
 --- a/game/crates/api/src/services/mod.rs
 +++ b/game/crates/api/src/services/mod.rs
-@@ -75,6 +75,7 @@ pub mod menu_input;
+@@ -76,6 +76,7 @@ pub mod menu_input;
  pub mod models;
  pub mod mods_host;
  pub mod native;
@@ -420,7 +425,7 @@ index 6ee7186e6..82db08c7a 100644
  pub mod nav;
  pub mod net;
  mod nfd_fold;
-@@ -472,7 +473,12 @@ impl Services {
+@@ -499,7 +500,12 @@ impl Services {
      /// stores' writes handed over. `on_title`: the game's state says the title screen (`None`: it cannot tell).
      pub fn save_frame(&mut self, main: &MainThread, now_ns: i64, on_title: Option<bool>) {
          game_core::quick_select::invalidate_candidates();
@@ -628,11 +633,11 @@ index 4c94c1680..0d4c03e78 100644
                      main,
                      cx.mod_id,
 diff --git a/game/crates/api/src/services/writes.rs b/game/crates/api/src/services/writes.rs
-index 5b5991163..1950235f7 100644
+index 77862ec3a..c8d71782b 100644
 --- a/game/crates/api/src/services/writes.rs
 +++ b/game/crates/api/src/services/writes.rs
 @@ -43,7 +43,7 @@ use game_sites::MainThread;
- use crate::bindings::{GameMode, PlayerChanges};
+ use crate::bindings::{GameMode, Permission, PlayerChanges};
  use crate::call::{CallCx, ModId};
  use crate::error::{ApiError, ApiResult, ErrorClass};
 -use crate::journal::{Ask, FlagKind, NativeChange, NativeWrite, UndoGame, Undone, Write};
@@ -640,7 +645,7 @@ index 5b5991163..1950235f7 100644
  
  use super::Services;
  use super::game::flag_hash;
-@@ -118,6 +118,89 @@ pub enum WriteStatus {
+@@ -120,6 +120,89 @@ pub enum WriteStatus {
      Later,
      /// Refused, with this class.
      Refused(ErrorClass),
@@ -730,10 +735,10 @@ index 5b5991163..1950235f7 100644
  }
  
  /// One attempt, for the trace.
-@@ -145,12 +228,21 @@ struct Pending {
-     first: bool,
-     /// The call it was made by: a `player.set`'s writes are all made or none.
-     batch: u32,
+@@ -150,6 +233,11 @@ struct Pending {
+     /// The test runner's run whose setup queued it ([`crate::perms::Perms::setup_run`]): the write of Link's life
+     /// component that goes with it is that setup's too.
+     setup: Option<u64>,
 +    /// Held for room at least once (the trace said so once).
 +    held: bool,
 +    /// Brought by the call, not asked by its mod: the life that hearts lowered below it bring (`apply_pending`). Traced
@@ -742,9 +747,10 @@ index 5b5991163..1950235f7 100644
  }
  
  /// The writes' state: the frame's queue, the trace, Link's life hold, each mod's count of writes taken.
- #[derive(Default)]
- pub(crate) struct Writes {
+@@ -158,6 +246,10 @@ pub(crate) struct Writes {
      queue: Vec<Pending>,
+     /// The trees' calls' flags to set back to 0 that could not be yet, by mod and name ([`Services::resets_step`]).
+     resets: Vec<(ModId, String)>,
 +    /// Writes the apply step held for room, in order: made first at the next step.
 +    held: Vec<Pending>,
 +    /// Each mod's outcomes not yet taken, and how many went untaken.
@@ -752,7 +758,7 @@ index 5b5991163..1950235f7 100644
      trace: VecDeque<WriteAttempt>,
      taken: std::collections::BTreeMap<ModId, u64>,
      pub(super) life: LifeHold,
-@@ -200,7 +292,7 @@ impl LifeHold {
+@@ -207,7 +299,7 @@ impl LifeHold {
          let was = flag_now(hash, FlagKind::Int);
          let comp = game_core::player::actor().and_then(now);
          let set = matches!((was, comp), (Some(f), Some(c)) if i64::from(c) == self.value && f != i64::from(c))
@@ -761,7 +767,7 @@ index 5b5991163..1950235f7 100644
          let line = format!(
              "mod runtime: Link's {what} written {}, frame +{}: {flag} {}, {home} {}{}",
              self.value,
-@@ -232,19 +324,65 @@ impl Writes {
+@@ -239,20 +331,77 @@ impl Writes {
                  a.value,
                  c.name()
              )),
@@ -788,16 +794,18 @@ index 5b5991163..1950235f7 100644
 +        kept.push_back(WriteOutcome { hash: p.hash, kind: p.kind, value: p.attempt.value, status: p.attempt.status });
 +    }
 +
-+    /// A write ended (made, refused or dropped): traced, and its outcome kept when its mod asked it (not brought).
++    /// A write ended (made, refused or dropped): traced, and its outcome kept when its mod asked it (not brought,
++    /// nor a tree's call's flag set back).
 +    fn ended(&mut self, p: &Pending, why: &str) {
 +        self.record(&p.attempt, why);
-+        if !p.brought {
++        if !p.brought && p.attempt.call != RESET_CALL {
 +            self.outcome(p);
 +        }
 +    }
 +
 +    /// A stopped mod's queued and held writes dropped; its outcomes not taken go with it.
      pub(crate) fn gone(&mut self, id: &ModId) {
+         self.resets.retain(|(of, _)| of != id);
 -        let (gone, keep): (Vec<Pending>, Vec<Pending>) =
 -            std::mem::take(&mut self.queue).into_iter().partition(|p| &p.attempt.mod_id == id);
 -        self.queue = keep;
@@ -819,9 +827,19 @@ index 5b5991163..1950235f7 100644
 +    /// with its outcome, `Dropped`). The writes asked this frame are not held yet: they are made at this frame's step.
 +    pub(crate) fn drop_held(&mut self) {
 +        for mut p in std::mem::take(&mut self.held) {
++            if p.attempt.call == RESET_CALL {
++                // (a tree's call's flag: it waits for a frame that can set it back, whatever save that is of)
++                self.resets.push((p.attempt.mod_id, p.attempt.flag));
++                continue;
++            }
 +            p.attempt.status = WriteStatus::Dropped;
 +            self.ended(&p, "a save was loaded before it was made");
 +        }
++    }
++
++    /// The writes waiting now (asked this frame, and held): what a frame's writes are counted by.
++    fn waiting(&self) -> usize {
++        self.queue.len() + self.held.len()
 +    }
 +
 +    /// The writes of `kind` in the queue now (asked this frame, and held).
@@ -831,7 +849,7 @@ index 5b5991163..1950235f7 100644
      }
  }
  
-@@ -258,6 +396,9 @@ fn find(hash: u32) -> Result<Option<(&'static str, i64)>, ()> {
+@@ -266,6 +415,9 @@ fn find(hash: u32) -> Result<Option<(&'static str, i64)>, ()> {
      if let Some(v) = mgr.number(K::Int, hash) {
          return Ok(Some(("int", v)));
      }
@@ -841,7 +859,7 @@ index 5b5991163..1950235f7 100644
      // (the kinds no mod writes, named for the refusal's message)
      for (k, name) in [(K::Enum, "enum"), (K::UInt, "uint"), (K::Float, "float"), (K::Text, "text")] {
          if mgr.entry(k, hash).is_some() {
-@@ -268,9 +409,15 @@ fn find(hash: u32) -> Result<Option<(&'static str, i64)>, ()> {
+@@ -276,9 +428,15 @@ fn find(hash: u32) -> Result<Option<(&'static str, i64)>, ()> {
  }
  
  fn kind_bounds(kind: &str) -> Option<(FlagKind, i64, i64)> {
@@ -857,7 +875,7 @@ index 5b5991163..1950235f7 100644
          _ => None,
      }
  }
-@@ -281,14 +428,17 @@ pub(crate) fn flag_now(hash: u32, kind: FlagKind) -> Option<i64> {
+@@ -289,14 +447,17 @@ pub(crate) fn flag_now(hash: u32, kind: FlagKind) -> Option<i64> {
      match kind {
          FlagKind::Bool => mgr.bool(hash).map(i64::from),
          FlagKind::Int => mgr.number(game_core::flags::FlagKind::Int, hash),
@@ -877,10 +895,10 @@ index 5b5991163..1950235f7 100644
      flag_write_in(hash, kind, value, &mut Counters::new())
  }
  
-@@ -314,37 +464,65 @@ fn int_adder_present() -> bool {
+@@ -322,35 +483,63 @@ fn int_adder_present() -> bool {
  /// [`flag_write`] within a frame's writes: a counter's difference taken from its value in `counters` (what a write or
  /// undo earlier this frame queued for it), and the value it is given recorded there. A difference beyond the adder's 32
- /// bits (any i32 to any i32: up to 2^32 - 1) is given in parts, each within them, every value between in the range.
+ /// bits is given in parts ([`int_parts`](game_core::flags::int_parts)).
 -fn flag_write_in(hash: u32, kind: FlagKind, value: i64, counters: &mut Counters) -> bool {
 -    let Some(mgr) = game_core::flags::GameData::current() else { return false };
 +fn flag_write_in(hash: u32, kind: FlagKind, value: i64, counters: &mut Counters) -> Result<(), Written> {
@@ -910,22 +928,20 @@ index 5b5991163..1950235f7 100644
              }
 -            let Some(now) = counter_now(hash, counters) else { return false };
 +            let Some(now) = counter_now(hash, counters) else { return Err(Written::Refused) };
-             let mut left = value - now;
-             while left != 0 {
-                 let part = left.clamp(i64::from(i32::MIN), i64::from(i32::MAX));
-                 #[allow(clippy::cast_possible_truncation, reason = "clamped to i32's range")]
--                if mgr.add_int_queued(&mut game_core::call::OwnThread, hash, part as i32).is_err() {
+             let mut at = now;
+             for part in game_core::flags::int_parts(value - now) {
+-                if mgr.add_int_queued(&mut game_core::call::OwnThread, hash, part).is_err() {
 -                    // (the parts given are queued: the counter is where they left it)
-+                if let Err(e) = mgr.add_int_queued(&mut game_core::call::OwnThread, hash, part as i32) {
++                if let Err(e) = mgr.add_int_queued(&mut game_core::call::OwnThread, hash, part) {
 +                    // (the parts given are queued: the counter is where they left it; a retry adds the rest, from the
 +                    //  value the game's update leaves)
-                     if left != value - now {
-                         counters.insert(hash, value - left);
+                     if at != now {
+                         counters.insert(hash, at);
                      }
 -                    return false;
 +                    return written(Err(e));
                  }
-                 left -= part;
+                 at += i64::from(part);
              }
              counters.insert(hash, value);
 -            true
@@ -953,7 +969,7 @@ index 5b5991163..1950235f7 100644
  /// A flag's range, by its hash: the one a write is made by, whatever name it was asked by.
  fn range_of(hash: u32) -> Option<&'static Range> {
      RANGES.iter().find(|r| flag_hash(r.flag) == hash)
-@@ -369,6 +547,44 @@ fn bound_now(r: &Range) -> Option<i64> {
+@@ -375,6 +564,44 @@ fn bound_now(r: &Range) -> Option<i64> {
      }
  }
  
@@ -998,7 +1014,7 @@ index 5b5991163..1950235f7 100644
  enum Checked {
      Take(Pending),
      Later(WriteAttempt),
-@@ -381,12 +597,14 @@ impl Services {
+@@ -387,12 +614,14 @@ impl Services {
          &self,
          cx: &CallCx<'_>,
          call: &'static str,
@@ -1015,7 +1031,7 @@ index 5b5991163..1950235f7 100644
          let mut a = WriteAttempt { mod_id: cx.mod_id.clone(), call, flag, value, before: 0, status: WriteStatus::Ok };
          let fail = |mut a: WriteAttempt, e: ApiError| {
              a.status = WriteStatus::Refused(e.class);
-@@ -399,7 +617,7 @@ impl Services {
+@@ -405,7 +634,7 @@ impl Services {
                  ApiError::context("writes are made at the frame's acquire phase on the game's main thread only"),
              );
          }
@@ -1024,7 +1040,7 @@ index 5b5991163..1950235f7 100644
          if let Some(d) = DENY.iter().find(|d| flag_hash(d) == hash) {
              let e = ApiError::new(
                  ErrorClass::WriteRefused,
-@@ -430,7 +648,7 @@ impl Services {
+@@ -436,7 +665,7 @@ impl Services {
                  );
              }
          };
@@ -1033,26 +1049,35 @@ index 5b5991163..1950235f7 100644
              let e = ApiError::new(
                  ErrorClass::WriteRefused,
                  format!("{name:?} is a flag of a kind no mod writes ({kind}; only a switch or a counter)"),
-@@ -475,7 +693,7 @@ impl Services {
+@@ -481,7 +710,16 @@ impl Services {
                  format!("{value} is not a whole number of hearts: {MAX_LIFE_FLAG} is a multiple of 4 (quarter hearts)");
              return fail(a, ApiError::argument(m));
          }
--        Ok(Checked::Take(Pending { attempt: a, hash, kind: k, first: false, batch: 0 }))
-+        Ok(Checked::Take(Pending { attempt: a, hash, kind: k, first: false, batch: 0, held: false, brought: false }))
+-        Ok(Checked::Take(Pending { attempt: a, hash, kind: k, first: false, batch: 0, setup: None }))
++        Ok(Checked::Take(Pending {
++            attempt: a,
++            hash,
++            kind: k,
++            first: false,
++            batch: 0,
++            setup: None,
++            held: false,
++            brought: false,
++        }))
      }
  
      /// A bounding flag's value as this frame's queue leaves it: its last queued write (made before the write checked
-@@ -488,7 +706,8 @@ impl Services {
+@@ -494,7 +732,8 @@ impl Services {
  
-     fn enqueue(&self, cx: &CallCx<'_>, ps: Vec<Pending>) -> ApiResult<bool> {
+     fn enqueue(&self, id: &ModId, ps: Vec<Pending>) -> ApiResult<bool> {
          let mut w = self.writes.borrow_mut();
 -        if w.queue.len() + ps.len() > WRITES_A_FRAME {
 +        // (writes held for room count: a mod asking while they wait gets Limit, so the queue never grows unbounded)
-+        if w.queue.len() + w.held.len() + ps.len() > WRITES_A_FRAME {
++        if w.waiting() + ps.len() > WRITES_A_FRAME {
              for mut p in ps {
                  p.attempt.status = WriteStatus::Refused(ErrorClass::Limit);
                  w.record(&p.attempt, "the frame's queue is full");
-@@ -511,7 +730,13 @@ impl Services {
+@@ -518,7 +757,13 @@ impl Services {
  
      /// `game.flags.set`.
      pub(crate) fn flag_set(&self, cx: &CallCx<'_>, name: &str, value: i64) -> ApiResult<bool> {
@@ -1067,7 +1092,7 @@ index 5b5991163..1950235f7 100644
              Ok(Checked::Later(a)) => {
                  self.writes.borrow_mut().record(&a, "");
                  Ok(false)
-@@ -533,7 +758,7 @@ impl Services {
+@@ -540,7 +785,7 @@ impl Services {
              let Some(v) = v else { continue };
              let flag = RANGES.iter().find(|r| r.field == field).map_or("", |r| r.flag);
              let bound = if field == "life" { changes.max_life } else { None };
@@ -1076,7 +1101,41 @@ index 5b5991163..1950235f7 100644
                  Ok(Checked::Later(a)) => {
                      self.writes.borrow_mut().record(&a, "");
                      return Ok(false);
-@@ -560,6 +785,28 @@ impl Services {
+@@ -578,8 +823,8 @@ impl Services {
+         if matches!(find(flag_hash(name)), Ok(Some((_, 0)))) {
+             return Ok(());
+         }
+-        match self.write_check(cx, RESET_CALL, name, 0, false, None) {
+-            Ok(Checked::Take(p)) if self.writes.borrow().queue.len() < WRITES_A_FRAME => {
++        match self.write_check(cx, RESET_CALL, FlagRef::Name(name), 0, false, false, None) {
++            Ok(Checked::Take(p)) if self.writes.borrow().waiting() < WRITES_A_FRAME => {
+                 self.enqueue(cx.mod_id, vec![p])?;
+             }
+             Ok(_) => self.writes.borrow_mut().resets.push((cx.mod_id.clone(), name.to_owned())),
+@@ -596,7 +841,11 @@ impl Services {
+     pub fn flag_keep(&self, cx: &CallCx<'_>, name: &str) {
+         let mut w = self.writes.borrow_mut();
+         w.resets.retain(|(id, n)| id != cx.mod_id || n != name);
+-        w.queue.retain(|p| p.attempt.call != RESET_CALL || &p.attempt.mod_id != cx.mod_id || p.attempt.flag != name);
++        // (one held for room too: patch 0062)
++        let keeps =
++            |p: &Pending| p.attempt.call != RESET_CALL || &p.attempt.mod_id != cx.mod_id || p.attempt.flag != name;
++        w.queue.retain(keeps);
++        w.held.retain(keeps);
+     }
+ 
+     /// Before any script runs in the frame: the calls' flags still to set back queued first of the frame's writes, once
+@@ -621,7 +870,8 @@ impl Services {
+             let attempt =
+                 WriteAttempt { mod_id: id, call: RESET_CALL, flag: name, value: 0, before, status: WriteStatus::Ok };
+             let id = attempt.mod_id.clone();
+-            let p = Pending { attempt, hash, kind, first: false, batch: 0, setup: None };
++            let p =
++                Pending { attempt, hash, kind, first: false, batch: 0, setup: None, held: false, brought: false };
+             if self.enqueue(&id, vec![p.clone()]).is_err() {
+                 self.writes.get_mut().resets.push((id, p.attempt.flag));
+             }
+@@ -634,6 +884,28 @@ impl Services {
          self.writes.borrow().trace.iter().cloned().collect()
      }
  
@@ -1105,7 +1164,7 @@ index 5b5991163..1950235f7 100644
      /// At the start of the acquire phase, before any script runs: Link's life and heart containers held to a write of
      /// them.
      pub(crate) fn writes_frame_step(&mut self, _main: &MainThread) {
-@@ -576,10 +823,20 @@ impl Services {
+@@ -650,10 +922,20 @@ impl Services {
  
      /// After the frame's `update` listeners: the queued writes made, in the order asked, each journaled. Link's heart
      /// gauge is told once, when his heart containers changed.
@@ -1127,7 +1186,7 @@ index 5b5991163..1950235f7 100644
          if self.running.get_mut().is_empty() {
              // (never a write with no mod running: what was queued goes with them)
              return;
-@@ -592,8 +849,18 @@ impl Services {
+@@ -666,8 +948,18 @@ impl Services {
              }
          }
          let mut hearts = false;
@@ -1147,7 +1206,7 @@ index 5b5991163..1950235f7 100644
          }
          if hearts {
              hud_hearts_refresh();
-@@ -639,15 +906,31 @@ impl Services {
+@@ -713,15 +1005,31 @@ impl Services {
      /// One call's writes made, all or none: each applied in order (a lowering of his hearts below his life brings a
      /// write of his life with it); when one is not taken, those before it are put back and none is journaled. Then
      /// each is journaled and logged, with what mirrors it. Whether Link's heart containers changed.
@@ -1182,7 +1241,7 @@ index 5b5991163..1950235f7 100644
                  host_sys::log::warn(&format!(
                      "mod runtime: {}: the game did not take the write of {} {} {} (its flag moved, or its setter is \
                       missing): none of its call made",
-@@ -658,10 +941,28 @@ impl Services {
+@@ -732,10 +1040,28 @@ impl Services {
                  }
                  let refused = made.into_iter().chain(std::iter::once(p)).chain(rest);
                  self.refuse_call(refused.collect(), "the game did not take it");
@@ -1200,20 +1259,20 @@ index 5b5991163..1950235f7 100644
 +        for mut p in call {
 +            if !held_kinds.contains(&p.kind) {
 +                held_kinds.push(p.kind);
-+            }
+             }
 +            if !p.held {
 +                p.held = true;
 +                let mut a = p.attempt.clone();
 +                a.status = WriteStatus::Held;
 +                w.record(&a, "held: no room");
-             }
++            }
 +            w.held.push(p);
          }
 -        made.into_iter().fold(false, |hearts, p| self.commit_pending(main, p) | hearts)
      }
  
      /// A call's writes refused at the frame's end, each traced with `why`.
-@@ -672,7 +973,7 @@ impl Services {
+@@ -746,7 +1072,7 @@ impl Services {
                  p.attempt.mod_id, p.attempt.call, p.attempt.flag, p.attempt.value
              ));
              p.attempt.status = WriteStatus::Refused(ErrorClass::WriteRefused);
@@ -1222,7 +1281,7 @@ index 5b5991163..1950235f7 100644
          }
      }
  
-@@ -680,18 +981,26 @@ impl Services {
+@@ -754,16 +1080,16 @@ impl Services {
      /// neither); `before` is what it replaced, the game as the earlier writes left it. Hearts lowered below his life
      /// bring a write of his life down to them, applied before them: a write of its own, journaled before the hearts, so
      /// an undo (newest first) puts the hearts back before the life they held, and his life is never above his hearts.
@@ -1241,20 +1300,18 @@ index 5b5991163..1950235f7 100644
 +            if let Err(why) = flag_write(life_hash, FlagKind::Int, a.value) {
 +                return Err((p, why));
              }
--            made.push(Pending { attempt: a, hash: life_hash, kind: FlagKind::Int, first: false, batch: p.batch });
-+            made.push(Pending {
-+                attempt: a,
-+                hash: life_hash,
-+                kind: FlagKind::Int,
-+                first: false,
-+                batch: p.batch,
+             made.push(Pending {
+                 attempt: a,
+@@ -772,6 +1098,8 @@ impl Services {
+                 first: false,
+                 batch: p.batch,
+                 setup: p.setup,
 +                held: p.held,
 +                brought: true,
-+            });
+             });
          }
          let counters = &mut self.writes.get_mut().counters;
-         // (a counter's value before is the one its difference is taken from: what this frame queued, else live)
-@@ -702,8 +1011,8 @@ impl Services {
+@@ -783,8 +1111,8 @@ impl Services {
          } else {
              flag_write_in(p.hash, p.kind, p.attempt.value, counters)
          };
@@ -1265,7 +1322,7 @@ index 5b5991163..1950235f7 100644
          }
          made.push(p);
          Ok(())
-@@ -711,11 +1020,12 @@ impl Services {
+@@ -792,11 +1120,12 @@ impl Services {
  
      /// One applied write committed: traced, journaled, its mirrors written (Link's magic record, his life component
      /// through the actors' queue, or his defeat for a life of 0) and logged. Whether Link's heart containers changed.
@@ -1280,7 +1337,7 @@ index 5b5991163..1950235f7 100644
          if !defeat {
              // (a defeat is not undone, as `player.kill`'s is not: putting his life back would stand a fallen Link up)
              self.journal.get_mut().write(
-@@ -792,7 +1102,7 @@ fn put_back(p: &Pending, counters: &mut Counters) {
+@@ -873,7 +1202,7 @@ fn put_back(p: &Pending, counters: &mut Counters) {
      } else {
          flag_write_in(p.hash, p.kind, back, counters)
      };
@@ -1289,7 +1346,7 @@ index 5b5991163..1950235f7 100644
          host_sys::log::warn(&format!(
              "mod runtime: {}: {} {} could not be put back from {value} to {back}",
              p.attempt.mod_id, p.attempt.call, p.attempt.flag
-@@ -823,17 +1133,25 @@ impl UndoGame for GameUndo<'_> {
+@@ -904,17 +1233,25 @@ impl UndoGame for GameUndo<'_> {
              && ((hash != flag_hash(MAX_LIFE_FLAG) && hash != flag_hash(LIFE_FLAG))
                  || game_core::player::actor().is_some())
      }
@@ -1319,7 +1376,7 @@ index 5b5991163..1950235f7 100644
                      flag_hash(LIFE_FLAG),
                      FlagKind::Int,
                      value,
-@@ -842,29 +1160,29 @@ impl UndoGame for GameUndo<'_> {
+@@ -923,29 +1260,29 @@ impl UndoGame for GameUndo<'_> {
                  )
              {
                  host_sys::log::warn(&format!("mod runtime: Link's life {l} could not be taken down to {value} hearts"));
@@ -1357,7 +1414,7 @@ index 5b5991163..1950235f7 100644
      }
      fn undo_native(&mut self, write: &NativeWrite) -> Undone {
          use game_core::{gear, magic, quick_select};
-@@ -904,6 +1222,7 @@ impl UndoGame for GameUndo<'_> {
+@@ -985,6 +1322,7 @@ impl UndoGame for GameUndo<'_> {
              Ok(_) => Ask::Asked,
              Err(GiveError::NotNow) => Ask::NotNow,
              Err(GiveError::Refused) => Ask::No,
@@ -1365,7 +1422,7 @@ index 5b5991163..1950235f7 100644
          }
      }
      fn items_give(&mut self, item: &str, count: u32) -> Ask {
-@@ -915,14 +1234,19 @@ impl UndoGame for GameUndo<'_> {
+@@ -996,14 +1334,19 @@ impl UndoGame for GameUndo<'_> {
              Ok(Given::Taken(_)) => Ask::Asked,
              Ok(Given::Full { .. }) | Err(GiveError::Refused) => Ask::No,
              Err(GiveError::NotNow) => Ask::NotNow,
@@ -1387,7 +1444,7 @@ index 5b5991163..1950235f7 100644
      }
      fn memory_read(&mut self, addr: u64, len: usize) -> Option<Vec<u8>> {
          let mut buf = vec![0; len];
-@@ -1004,21 +1328,20 @@ fn heart_pair_write(
+@@ -1085,21 +1428,20 @@ fn heart_pair_write(
      value: i64,
      home: fn(u64, i32) -> bool,
      counters: &mut Counters,
@@ -1415,7 +1472,7 @@ index 5b5991163..1950235f7 100644
  }
  
  /// Writes Link's magic to his record ([`magic_home`]) as the game keeps it, an i32, in one store (a reader on another
-@@ -1053,6 +1376,8 @@ mod tests {
+@@ -1139,6 +1481,8 @@ mod tests {
          fake::write_u64(HOLDER, HOLDER + 0x100);
          fake::write_u64(HOLDER + 0x100, MGR);
          places::set(Location::flags_manager, HOLDER);
@@ -1424,7 +1481,7 @@ index 5b5991163..1950235f7 100644
          let c = game_core::flags::FlagKind::Int.container();
          fake::write_u32(MGR + c.at + 8, 1);
          fake::write_u64(MGR + c.at + 16, ENTRIES);
-@@ -1082,15 +1407,15 @@ mod tests {
+@@ -1168,15 +1512,15 @@ mod tests {
          // queues the change for the live value and the save's copy, as the Bool setter does for a switch.)
          let added = fake_counter(1);
          assert!(int_adder_present());
@@ -1444,7 +1501,7 @@ index 5b5991163..1950235f7 100644
          assert!(added.take().is_empty(), "the value it has: nothing added");
      }
  
-@@ -1098,14 +1423,14 @@ mod tests {
+@@ -1184,14 +1528,14 @@ mod tests {
      fn a_counter_takes_any_i32_from_any_i32() {
          // (the review of #3766, F3: -1 -> i32::MAX is a difference of 2^31, past the adder's 32 bits: given in parts)
          let added = fake_counter(-1);
@@ -1461,17 +1518,26 @@ index 5b5991163..1950235f7 100644
 +        assert!(flag_write(COUNTER, FlagKind::Int, i64::from(i32::MAX) + 1).is_err(), "no i32: refused");
      }
  
+     /// A queued write of `value` to [`COUNTER`] by `id`, its live value 1 when it was asked.
+@@ -1204,7 +1548,16 @@ mod tests {
+             before: 1,
+             status: WriteStatus::Ok,
+         };
+-        Pending { attempt, hash: COUNTER, kind: FlagKind::Int, first: false, batch: 0, setup: None }
++        Pending {
++            attempt,
++            hash: COUNTER,
++            kind: FlagKind::Int,
++            first: false,
++            batch: 0,
++            setup: None,
++            held: false,
++            brought: false,
++        }
+     }
+ 
      #[test]
-@@ -1132,6 +1457,8 @@ mod tests {
-                 kind: FlagKind::Int,
-                 first: false,
-                 batch: 0,
-+                held: false,
-+                brought: false,
-             });
-         }
-         services.writes_apply_step(&main);
-@@ -1155,7 +1482,7 @@ mod tests {
+@@ -1358,7 +1711,7 @@ mod tests {
          let (mut life, mut hearts) = (LifeHold::default(), LifeHold::default());
          let mut undo = GameUndo { main: &main, counters: &mut counters, life: &mut life, hearts: &mut hearts };
          assert_eq!(undo.flag_value(COUNTER, FlagKind::Int), Some(5));
@@ -1480,7 +1546,7 @@ index 5b5991163..1950235f7 100644
          assert_eq!(added.take(), [-4], "5 -> 1");
          assert_eq!(counters[&COUNTER], 1);
      }
-@@ -1258,6 +1585,210 @@ mod tests {
+@@ -1461,6 +1814,219 @@ mod tests {
          assert!(kind_bounds("float").is_none());
      }
  
@@ -1512,7 +1578,7 @@ index 5b5991163..1950235f7 100644
 +            before: 0,
 +            status: WriteStatus::Ok,
 +        };
-+        let p = Pending { attempt, hash, kind, first: false, batch, held: false, brought: false };
++        let p = Pending { attempt, hash, kind, first: false, batch, setup: None, held: false, brought: false };
 +        services.writes.get_mut().queue.push(p);
 +    }
 +
@@ -1616,7 +1682,16 @@ index 5b5991163..1950235f7 100644
 +            before: 0,
 +            status: WriteStatus::Ok,
 +        };
-+        Pending { attempt, hash, kind: FlagKind::Bool, first: false, batch: 0, held: false, brought: false }
++        Pending {
++            attempt,
++            hash,
++            kind: FlagKind::Bool,
++            first: false,
++            batch: 0,
++            setup: None,
++            held: false,
++            brought: false,
++        }
 +    }
 +
 +    #[test]
@@ -1691,13 +1766,21 @@ index 5b5991163..1950235f7 100644
      #[test]
      fn a_stopped_mods_queued_writes_are_dropped_and_traced() {
          let mut w = Writes::default();
-@@ -1270,7 +1801,9 @@ mod tests {
+@@ -1473,7 +2039,17 @@ mod tests {
              before: 0,
              status: WriteStatus::Ok,
          };
--        w.queue.push(Pending { attempt: a, hash: 1, kind: FlagKind::Bool, first: true, batch: 0 });
-+        let p =
-+            Pending { attempt: a, hash: 1, kind: FlagKind::Bool, first: true, batch: 0, held: false, brought: false };
+-        w.queue.push(Pending { attempt: a, hash: 1, kind: FlagKind::Bool, first: true, batch: 0, setup: None });
++        let p = Pending {
++            attempt: a,
++            hash: 1,
++            kind: FlagKind::Bool,
++            first: true,
++            batch: 0,
++            setup: None,
++            held: false,
++            brought: false,
++        };
 +        w.queue.push(p);
          w.gone(&id);
          assert!(w.queue.is_empty());
@@ -1764,10 +1847,19 @@ index e7343041a..6ec3b6e5c 100644
 +    }
 +}
 diff --git a/game/crates/game-core/src/debug.rs b/game/crates/game-core/src/debug.rs
-index 60d7651f8..277937a5b 100644
+index ee4e4accb..606571cec 100644
 --- a/game/crates/game-core/src/debug.rs
 +++ b/game/crates/game-core/src/debug.rs
-@@ -469,8 +469,48 @@ struct Tools {
+@@ -22,7 +22,7 @@ use guest::GuestCtx;
+ use host_sys::log;
+ 
+ use crate::call::debug as calls;
+-use crate::flags::{FlagKind, GameData};
++use crate::flags::{FlagKind, GameData, QueueKind};
+ use crate::layout::debug as layout;
+ use crate::layout::travel::SEQ_IS_CHILDHOOD;
+ use crate::locations::Location;
+@@ -518,8 +518,48 @@ struct Tools {
      speed_logged: i32,
      gait_logged: Option<Gait>,
      gait_logged_ns: i64,
@@ -1816,7 +1908,7 @@ index 60d7651f8..277937a5b 100644
  impl Tools {
      const fn new() -> Self {
          Self {
-@@ -489,6 +529,7 @@ impl Tools {
+@@ -539,6 +579,7 @@ impl Tools {
              speed_logged: 100,
              gait_logged: None,
              gait_logged_ns: 0,
@@ -1824,7 +1916,7 @@ index 60d7651f8..277937a5b 100644
          }
      }
  }
-@@ -658,17 +699,112 @@ impl Tools {
+@@ -711,40 +752,61 @@ impl Tools {
          }
          // (what the game took, for an input recording: not an age switch to the age Link has)
          let mut taken = code;
@@ -1840,6 +1932,9 @@ index 60d7651f8..277937a5b 100644
          self.player_speed(components);
          self.travel.refresh_map(g, now);
          let action = Action::from_code(code);
+-        match action {
+-            Some(Action::Inventory { item, op }) => {
+-                inventory_edit(g, item, op);
 +        // (an edit, a teleport or an age switch: in order behind what is held; one an update)
 +        let incoming = match action {
 +            Some(Action::Inventory { item, op }) => Some(Held::Click { item, op }),
@@ -1858,13 +1953,36 @@ index 60d7651f8..277937a5b 100644
 +                self.held.pop_front();
 +            } else {
 +                break;
-+            }
+             }
+-            Some(Action::AgeSwitch) => {
+-                // (the asker's: Link's age now, not its sample's; already the age wanted, nothing to flip)
+-                let child = GameData::current().and_then(|m| m.bool(SEQ_IS_CHILDHOOD));
+-                if let (Some(adult), Some(child)) = (bridge_adult, child)
+-                    && adult != child
+-                {
+-                    let age = if child { "child" } else { "adult" };
+-                    log::info(&format!("cheats: age toggle: Link is the {age} already"));
+-                    if let Some(t) = bridge {
+-                        travel::finish(t, Outcome::AlreadyThatAge);
+-                    }
+-                    taken = 0;
+-                } else {
+-                    let r = self.travel.toggle_age(g, actor);
+-                    if let Some(t) = bridge {
+-                        travel::finish(t, Outcome::of(r));
+-                    }
+-                }
 +        }
 +        let mut run = None;
 +        if let Some(h) = self.held.front().copied() {
 +            if !(h.travels() && age_wait) {
 +                run = self.held.pop_front();
-+            }
+             }
+-            Some(Action::Teleport(i)) => {
+-                let r = self.travel.teleport(g, actor, i);
+-                if let Some(t) = bridge {
+-                    travel::finish(t, Outcome::of(r));
+-                }
 +            if let Some(i) = incoming {
 +                self.hold(i);
 +            }
@@ -1873,29 +1991,51 @@ index 60d7651f8..277937a5b 100644
 +                self.hold(i);
 +            } else {
 +                run = Some(i);
-+            }
+             }
 +        }
++        let ran = run.is_some();
 +        if let Some(h) = run
 +            && let Some(back) = self.run_held(g, actor, h, &mut taken)
 +        {
 +            self.held.push_front(back);
 +        }
-         match action {
--            Some(Action::Inventory { item, op }) => inventory_edit(g, item, op),
--            Some(Action::AgeSwitch) => {
++        match action {
 +            Some(Action::Inventory { .. } | Action::AgeSwitch | Action::Teleport(_)) => {}
-+            Some(Action::PouchEdit(code)) => edit_pouch(g, code),
-+            Some(Action::SetHour(h)) => set_time(g, h),
-+            Some(Action::Mark | Action::Return) | None => {}
-+        }
-+        host_sys::movie::action_taken(taken); // (recording: the action at its frame)
-+        let marking = action == Some(Action::Mark);
-+        let returning_asked = action == Some(Action::Return);
-+        if flying || marking || returning_asked {
-+            self.fly(g, actor, components, flying, marking, returning_asked, now);
-+        }
-+    }
-+
+             Some(Action::PouchEdit(code)) => edit_pouch(g, code),
+             Some(Action::SetHour(h)) => self.ask_hour(g, h),
+             Some(Action::Mark | Action::Return) | None => {}
+@@ -753,9 +815,9 @@ impl Tools {
+             self.hour_step(g);
+         }
+         // (the Progress pages' next edit: its flags and gifts together, on the inventory as it is now. Not at an update
+-        // that took an action: the game takes a change at its next update, so the edit would start from the counts
++        // that took an action, or one held for room (patch 0062): the game takes a change at its next update, so the edit would start from the counts
+         // before the Inventory's change, and one bottle or bag would be taken or given twice)
+-        if action.is_none() {
++        if action.is_none() && !ran {
+             crate::edits::apply_next(g);
+         }
+         host_sys::movie::action_taken(taken); // (recording: the action at its frame)
+@@ -777,8 +839,14 @@ impl Tools {
+         let step = mgr.and_then(|m| m.number(FlagKind::Enum, layout::DEKU_TREE_STEP));
+         let locks = clock_locks(step, |flag| mgr.and_then(|m| m.bool(flag)));
+         let Some(mgr) = mgr.filter(|_| locks.iter().any(Option::is_some)) else { return set_time(g, hour) };
++        // (patch 0062: room in the game's Bool queue for every lock, before the first: no room, none let go)
++        let held = locks.iter().flatten().count();
++        let mut batch = match mgr.batch(QueueKind::Bool, u32::try_from(held).unwrap_or(u32::MAX)) {
++            Ok(b) => b,
++            Err(e) => return log::info(&format!("cheats: the story holds the clock, not let go: {e}")),
++        };
+         for lock in locks.iter().flatten() {
+-            if let Err(e) = mgr.set_bool_queued(g, lock.flag, lock.free) {
++            if let Err(e) = batch.set_bool(g, lock.flag, lock.free) {
+                 log::info(&format!("cheats: the story holds the clock ({}), not let go: {e}", lock.name));
+                 return;
+             }
+@@ -803,6 +871,78 @@ impl Tools {
+         }
+     }
+ 
 +    /// A click or edit held behind the others (at most [`HELD_MAX`]: past that refused, its asker told).
 +    fn hold(&mut self, h: Held) {
 +        if self.held.len() >= HELD_MAX {
@@ -1925,31 +2065,24 @@ index 60d7651f8..277937a5b 100644
 +    fn run_held(&mut self, g: &mut GuestCtx<'_>, actor: u64, h: Held, taken: &mut i32) -> Option<Held> {
 +        match h {
 +            Held::Click { item, op } => match inventory_edit(g, item, op) {
-+                Edit::Done => None,
++                Edit::Done | Edit::Refused => None,
 +                Edit::Later(e) => Some(Held::Edit(e)),
 +            },
 +            Held::Edit(e) => match held_edit(g, e) {
-+                Edit::Done => None,
++                Edit::Done | Edit::Refused => None,
 +                Edit::Later(e) => Some(Held::Edit(e)),
 +            },
 +            Held::Age { bridge, adult } => {
-                 // (the asker's: Link's age now, not its sample's; already the age wanted, nothing to flip)
-                 let child = GameData::current().and_then(|m| m.bool(SEQ_IS_CHILDHOOD));
--                if let (Some(adult), Some(child)) = (bridge_adult, child)
++                // (the asker's: Link's age now, not its sample's; already the age wanted, nothing to flip)
++                let child = GameData::current().and_then(|m| m.bool(SEQ_IS_CHILDHOOD));
 +                if let (Some(adult), Some(child)) = (adult, child)
-                     && adult != child
-                 {
-                     let age = if child { "child" } else { "adult" };
-@@ -676,29 +812,28 @@ impl Tools {
-                     if let Some(t) = bridge {
-                         travel::finish(t, Outcome::AlreadyThatAge);
-                     }
--                    taken = 0;
--                } else {
--                    let r = self.travel.toggle_age(g, actor);
--                    if let Some(t) = bridge {
--                        travel::finish(t, Outcome::of(r));
--                    }
++                    && adult != child
++                {
++                    let age = if child { "child" } else { "adult" };
++                    log::info(&format!("cheats: age toggle: Link is the {age} already"));
++                    if let Some(t) = bridge {
++                        travel::finish(t, Outcome::AlreadyThatAge);
++                    }
 +                    *taken = 0;
 +                    return None;
 +                }
@@ -1959,43 +2092,37 @@ index 60d7651f8..277937a5b 100644
 +                }
 +                if let Some(t) = bridge {
 +                    travel::finish(t, Outcome::of(r));
-                 }
++                }
 +                None
-             }
--            Some(Action::Teleport(i)) => {
--                let r = self.travel.teleport(g, actor, i);
++            }
 +            Held::Teleport { index, bridge } => {
 +                let r = self.travel.teleport(g, actor, index);
 +                if matches!(r, Err(Refusal::NoRoom)) {
 +                    return Some(h);
 +                }
-                 if let Some(t) = bridge {
-                     travel::finish(t, Outcome::of(r));
-                 }
++                if let Some(t) = bridge {
++                    travel::finish(t, Outcome::of(r));
++                }
 +                None
-             }
--            Some(Action::PouchEdit(code)) => edit_pouch(g, code),
--            Some(Action::SetHour(h)) => set_time(g, h),
--            Some(Action::Mark | Action::Return) | None => {}
--        }
--        host_sys::movie::action_taken(taken); // (recording: the action at its frame)
--        let marking = action == Some(Action::Mark);
--        let returning_asked = action == Some(Action::Return);
--        if flying || marking || returning_asked {
--            self.fly(g, actor, components, flying, marking, returning_asked, now);
-         }
-     }
- 
-@@ -1467,61 +1602,127 @@ pub fn edit_pouch(g: &mut GuestCtx<'_>, code: i32) {
++            }
++        }
++    }
++
+     /// Movement speed, the mods' speed rates and his gait (`game_player_speed`): Link's controller, the rates and his
+     /// run for [`cct_speed`], which classes his gait and scales the forward speed the game sets on the controller.
+     /// (The controller's speed rate beside it, +476, is no use: the game sets it again before each step.)
+@@ -1597,63 +1737,133 @@ pub fn edit_pouch(g: &mut GuestCtx<'_>, code: i32) {
      }
  }
  
-+/// What an Inventory page edit did: done (made, refused or nothing to do: logged), or later: the game's flag queue had
++/// What an Inventory page edit did: done (made, or nothing to do), refused (logged), or later: the game's flag queue had
 +/// no room for it now, nothing was written, and the edit is held with what it wants, retried first at the next update.
 +#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 +pub enum Edit {
-+    /// Made, refused or nothing to do.
++    /// Made, or so already.
 +    Done,
++    /// The game did not take it: nothing to try again.
++    Refused,
 +    /// Held for room: retried as it was asked.
 +    Later(HeldEdit),
 +}
@@ -2033,9 +2160,9 @@ index 60d7651f8..277937a5b 100644
 +    let name = travel::RUPEE_ITEM;
 +    let Some(cap) = travel::rupee_cap() else {
 +        log::info("cheats: rupees: the wallet's size isn't set yet (PlayerStatus.MaxRupee), edit refused");
-+        return Edit::Done;
++        return Edit::Refused;
 +    };
-+    let Some(have) = travel::rupee_balance() else { return Edit::Done };
++    let Some(have) = travel::rupee_balance() else { return Edit::Refused };
 +    let target = (have + delta).clamp(0, cap);
 +    if target == have {
 +        return Edit::Done;
@@ -2048,7 +2175,7 @@ index 60d7651f8..277937a5b 100644
 +        }
 +        _ => {
 +            log::info("cheats: rupees: Int adder unavailable");
-+            return Edit::Done;
++            return Edit::Refused;
 +        }
 +    }
 +    log::info(&format!("cheats: inventory {name} {delta:+} (had {have}, target {target})"));
@@ -2059,6 +2186,8 @@ index 60d7651f8..277937a5b 100644
 +/// its next update (with the value in play written here first, the game would drop the queued change and the save's
 +/// copy with it).
 +fn song_set(g: &mut GuestCtx<'_>, name: &'static str, song: u32, learn: bool) -> Edit {
++    // (a song forgotten here is no save loaded: the items' watch is told)
++    crate::items::note_edit(crate::items::Edited::Switch(song), learn);
 +    match GameData::current().map(|m| m.set_bool_queued(g, song, learn)) {
 +        Some(Ok(())) => {}
 +        Some(Err(crate::flags::FlagError::NoRoom(_))) => {
@@ -2067,7 +2196,7 @@ index 60d7651f8..277937a5b 100644
 +        }
 +        _ => {
 +            log::info(&format!("cheats: song {name}: learned flag unavailable"));
-+            return Edit::Done;
++            return Edit::Refused;
 +        }
 +    }
 +    log::info(&format!(
@@ -2081,7 +2210,9 @@ index 60d7651f8..277937a5b 100644
 +fn bottles_take(g: &mut GuestCtx<'_>, n: i32) -> Edit {
 +    match travel::bottles_remove(g, n) {
 +        travel::Removed::Later => Edit::Later(HeldEdit::Bottles(n)),
-+        travel::Removed::Taken(_) | travel::Removed::Failed => Edit::Done,
++        // (as many as asked, else it was not taken: a bottle in use stays)
++        travel::Removed::Taken(taken) if taken == n => Edit::Done,
++        travel::Removed::Taken(_) | travel::Removed::Failed => Edit::Refused,
 +    }
 +}
 +
@@ -2089,96 +2220,99 @@ index 60d7651f8..277937a5b 100644
  /// quantity), an item unlocked (one) or relocked (all), or a quantity changed. An unlock of a thing Link holds, or a
  /// relock of one he holds not, does nothing. A mask returns whichever mask is in
  /// the shared slot first, and is added as `Item_Mask_X`, as the shop does, and removed under whichever spelling holds
- /// it.
--pub fn inventory_edit(g: &mut GuestCtx<'_>, item: usize, op: u32) {
--    let Some(&name) = travel::INVENTORY_ITEMS.get(item) else { return };
+-/// it. Whether the game took it (one that asks for what is so already counts; a bottle in use is not taken).
+-pub fn inventory_edit(g: &mut GuestCtx<'_>, item: usize, op: u32) -> bool {
+-    let Some(&name) = travel::INVENTORY_ITEMS.get(item) else { return false };
++/// it. What came of it: made (one that asks for what is so already counts), refused, or to wait for room.
 +pub fn inventory_edit(g: &mut GuestCtx<'_>, item: usize, op: u32) -> Edit {
-+    let Some(&name) = travel::INVENTORY_ITEMS.get(item) else { return Edit::Done };
++    let Some(&name) = travel::INVENTORY_ITEMS.get(item) else { return Edit::Refused };
      if name == travel::RUPEE_ITEM {
          if op >= 128 || op == 64 {
--            return;
+-            return op == 64;
 -        }
 -        let Some(cap) = travel::rupee_cap() else {
 -            log::info("cheats: rupees: the wallet's size isn't set yet (PlayerStatus.MaxRupee), edit refused");
--            return;
+-            return false;
 -        };
--        let Some(have) = travel::rupee_balance() else { return };
+-        let Some(have) = travel::rupee_balance() else { return false };
 -        let delta = op as i32 - 64;
 -        let target = (have + delta).clamp(0, cap);
 -        if target == have {
--            return;
-+            return Edit::Done;
-         }
+-            return true;
+-        }
 -        // Queue through the game's Int adder so both live rupees and the save copy update (#2717).
 -        if GameData::current()
 -            .is_none_or(|m| m.add_int_queued(g, crate::layout::player::FLAG_RUPEES, target - have).is_err())
 -        {
 -            log::info("cheats: rupees: Int adder unavailable");
--            return;
--        }
+-            return false;
++            return if op == 64 { Edit::Done } else { Edit::Refused };
+         }
 -        log::info(&format!("cheats: inventory {name} {delta:+} (had {have}, target {target})"));
--        return;
+-        return true;
 +        return rupees_add(g, op as i32 - 64);
      }
      let have = travel::item_count(g, name);
      let n = |v: Option<i32>| v.unwrap_or(-1);
      if let Some(song) = travel::song_flag(name) {
          let Some(have) = have.filter(|_| matches!(op, INVENTORY_TOGGLE | INVENTORY_UNLOCK | INVENTORY_RELOCK)) else {
--            return;
-+            return Edit::Done;
+-            return false;
++            return Edit::Refused;
          };
          if (op == INVENTORY_UNLOCK && have != 0) || (op == INVENTORY_RELOCK && have == 0) {
--            return;
+-            return true;
 +            return Edit::Done;
          }
 -        let mgr = GameData::current();
+-        // (a song forgotten here is no save loaded: the items' watch is told)
+-        crate::items::note_edit(crate::items::Edited::Switch(song), have == 0);
 -        // the game's own setter alone, which queues the value in play and the save's copy for its next update: with the
 -        // value in play written here first, the game would drop the queued change and the save's copy with it
 -        if mgr.is_none_or(|m| m.set_bool_queued(g, song, have == 0).is_err()) {
 -            log::info(&format!("cheats: song {name}: learned flag unavailable"));
--            return;
+-            return false;
 -        }
 -        log::info(&format!(
 -            "cheats: song {name} {} (had {have}, from the game's next update)",
 -            if have != 0 { "relocked" } else { "unlocked" },
 -        ));
--        return;
+-        return true;
 +        return song_set(g, name, song, have == 0);
      }
      let alias = travel::mask_alias(name);
--    let Some(have) = have else { return };
-+    let Some(have) = have else { return Edit::Done };
+-    let Some(have) = have else { return false };
++    let Some(have) = have else { return Edit::Refused };
      let mut delta = if op == INVENTORY_TOGGLE {
          if have > 0 { -have } else { 1 }
      } else if op == INVENTORY_UNLOCK {
-@@ -1534,7 +1735,7 @@ pub fn inventory_edit(g: &mut GuestCtx<'_>, item: usize, op: u32) {
+@@ -1666,7 +1876,7 @@ pub fn inventory_edit(g: &mut GuestCtx<'_>, item: usize, op: u32) -> bool {
          0
      };
      if delta == 0 {
--        return;
+-        return true;
 +        return Edit::Done;
      }
      if alias.is_some() && delta > 0 {
          // return whichever mask is in the slot first
-@@ -1551,8 +1752,7 @@ pub fn inventory_edit(g: &mut GuestCtx<'_>, item: usize, op: u32) {
+@@ -1683,7 +1893,7 @@ pub fn inventory_edit(g: &mut GuestCtx<'_>, item: usize, op: u32) -> bool {
      }
      if name == travel::BOTTLE_ITEM && delta < 0 {
          // (the slots: the game's pouch can't take a bottle away)
--        let _ = travel::bottles_remove(g, -delta);
--        return;
+-        return travel::bottles_remove(g, -delta) == Some(-delta);
 +        return bottles_take(g, -delta);
      }
      let mut result = None;
      match &alias {
-@@ -1573,6 +1773,7 @@ pub fn inventory_edit(g: &mut GuestCtx<'_>, item: usize, op: u32) {
+@@ -1704,7 +1914,7 @@ pub fn inventory_edit(g: &mut GuestCtx<'_>, item: usize, op: u32) -> bool {
          n(travel::item_count(g, name)),
          n(result)
      ));
-+    Edit::Done
+-    crate::items::pouch_took(result)
++    if crate::items::pouch_took(result) { Edit::Done } else { Edit::Refused }
  }
  
  // ---- the engine callbacks ----
-@@ -2033,6 +2234,7 @@ mod tests {
+@@ -2164,6 +2374,7 @@ mod tests {
              fake::write_u64(HOLDERS, HOLDERS + 0x100);
              fake::write_u64(HOLDERS + 0x100, MEM);
              crate::locations::fake::set(Location::flags_manager, HOLDERS);
@@ -2186,7 +2320,7 @@ index 60d7651f8..277937a5b 100644
              let song = travel::song_flag(name).expect("a song");
              let c = FlagKind::Bool.container();
              assert_eq!(c.value, Self::VALUE);
-@@ -2147,6 +2349,7 @@ mod tests {
+@@ -2478,6 +2689,7 @@ mod tests {
              fake::write_u64(HOLDERS, HOLDERS + 0x100);
              fake::write_u64(HOLDERS + 0x100, MEM);
              crate::locations::fake::set(Location::flags_manager, HOLDERS);
@@ -2194,11 +2328,136 @@ index 60d7651f8..277937a5b 100644
  
              let hash = crate::layout::player::FLAG_RUPEES;
              let c = FlagKind::Int.container();
+diff --git a/game/crates/game-core/src/edits.rs b/game/crates/game-core/src/edits.rs
+index 26f766d9c..95f911199 100644
+--- a/game/crates/game-core/src/edits.rs
++++ b/game/crates/game-core/src/edits.rs
+@@ -33,7 +33,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
+ use guest::GuestCtx;
+ use host_sys::log;
+ 
+-use crate::flags::{Bool64Cursor, FlagKind, GameData, hash, int_parts};
++use crate::flags::{Bool64Cursor, FlagKind, GameData, QueueKind, hash, int_parts};
+ use crate::items::{Edited, note_edit};
+ use crate::locations::Location;
+ use crate::travel;
+@@ -362,10 +362,17 @@ pub fn take_outcomes() -> Vec<(u64, Outcome)> {
+ 
+ /// The next edit waiting made (Link's update, `debug::Tools::update`, one that made no change of the Debug tools'): its
+ /// flags and its gifts, or none of it. With none waiting, what the last ones left is put right ([`tidy`]).
++///
++/// (patch 0062) One whose flags the game's queues have no room for now stays the next, none of it made
++/// ([`waits_for_room`]).
+ pub(crate) fn apply_next(g: &mut GuestCtx<'_>) {
+     let Some(edit) = lock(&WAITING).pop_front() else { return tidy_next(g) };
+     let follows =
+         lock(&UNMADE).iter().find(|(id, _)| edit.after.contains(id)).map(|(_, why)| format!("{FOLLOWS}{why}"));
++    if follows.is_none() && waits_for_room(&edit) {
++        lock(&WAITING).push_front(edit);
++        return;
++    }
+     let mut untaken = Vec::new();
+     let outcome = follows.map_or_else(|| apply(g, &edit, &mut untaken), Outcome::Refused);
+     if let Outcome::Refused(why) = &outcome {
+@@ -604,6 +611,28 @@ fn tidy(g: &mut GuestCtx<'_>, mgr: GameData, due: &Tidy) {
+     }
+ }
+ 
++/// The most slots of one of the game's flag queues a gift takes (the bottles': each slot and the buttons that name one).
++const GIFT_FLAGS: usize = 10;
++
++/// Whether `edit` waits for a later update: one of the game's flag queues has no room now for its flags and its gifts'
++/// together, and will have once the game has applied what is in it. (The setters refuse what does not fit under the
++/// half: made now, the edit would land in part.) One with more flags than a queue ever has room for does not wait.
++fn waits_for_room(edit: &Edit) -> bool {
++    let Some(mgr) = GameData::current().filter(|&m| m == edit.data) else { return false };
++    let gifts = edit.gifts.len() * GIFT_FLAGS;
++    let count = |of: fn(&Write) -> bool| edit.writes.iter().filter(|w| of(w)).count();
++    [
++        (QueueKind::Bool, count(|w| matches!(w, Write::Bool { .. }))),
++        (QueueKind::Enum, count(|w| matches!(w, Write::Enum { .. }))),
++        (QueueKind::Int, count(|w| matches!(w, Write::IntTo { .. }))),
++    ]
++    .into_iter()
++    .any(|(kind, writes)| {
++        let n = u32::try_from(writes + gifts).unwrap_or(u32::MAX);
++        n > 0 && mgr.queue(kind).is_some_and(|q| !q.has_room_for(n) && n <= q.size / 2)
++    })
++}
++
+ /// Why an edit waiting as a save or a map loads is not made.
+ pub const LOADED: &str = "a save or a map was loaded before it could be";
+ 
+@@ -779,7 +808,8 @@ fn most_life_by(caller: &mut impl crate::call::Caller, mgr: GameData, link: u64,
+ fn had(g: &mut GuestCtx<'_>, name: &str, have: bool) -> bool {
+     let op = if have { crate::debug::INVENTORY_UNLOCK } else { crate::debug::INVENTORY_RELOCK };
+     let place = travel::INVENTORY_ITEMS.iter().position(|n| *n == name);
+-    place.is_some_and(|i| crate::debug::inventory_edit(g, i, op))
++    // (patch 0062: one the game's queue has no room for is not taken; [`waits_for_room`] looked before)
++    place.is_some_and(|i| crate::debug::inventory_edit(g, i, op) == crate::debug::Edit::Done)
+ }
+ 
+ /// Gift `gift` made: whether the game took it (one already as wanted counts as made).
+@@ -861,7 +891,7 @@ fn count(g: &mut GuestCtx<'_>, mgr: GameData, item: &str, delta: i32) -> bool {
+     }
+     if item == travel::BOTTLE_ITEM && delta < 0 {
+         // (the slots: the game's pouch can't take a bottle away)
+-        return travel::bottles_remove(g, -delta) == Some(-delta);
++        return travel::bottles_remove(g, -delta) == travel::Removed::Taken(-delta);
+     }
+     if delta < 0 && travel::pouch_count(g, item) == Some(0) {
+         return true;
+@@ -926,6 +956,7 @@ mod tests {
+         fake::write_u64(HOLDERS, HOLDERS + 0x100);
+         fake::write_u64(HOLDERS + 0x100, MGR);
+         crate::locations::fake::set(Location::flags_manager, HOLDERS);
++        crate::flags::fake_queues(MGR, 64);
+         let (flag, count) = (hash(b"A_Door"), hash(b"A_Count"));
+         for (kind, h, table, entries, value) in
+             [(FlagKind::Bool, flag, 0x8003_0000, 0x8004_0000, 0), (FlagKind::Int, count, 0x8005_0000, 0x8006_0000, 5)]
+@@ -979,6 +1010,28 @@ mod tests {
+         assert_eq!(data.bool64(FORTY, &mut Bool64Cursor::default()), Some(true));
+     }
+ 
++    #[test]
++    fn an_edit_waits_whole_for_room_in_the_games_queues() {
++        let (data, flag, count, asked) = game(None);
++        let edit = |bools: usize| Edit {
++            id: 1,
++            data,
++            writes: std::iter::repeat_n(Write::Bool { hash: flag, on: true }, bools)
++                .chain([Write::IntTo { hash: count, value: 8 }])
++                .collect(),
++            gifts: Vec::new(),
++            after: Vec::new(),
++        };
++        assert!(!waits_for_room(&edit(1)), "empty queues");
++        assert!(!waits_for_room(&edit(33)), "more than half a queue: it would wait for ever");
++        // (the Bool queue one under its half)
++        let q = QueueKind::Bool.layout();
++        fake::write_u32(MGR + q.word, 31);
++        assert!(!waits_for_room(&edit(1)));
++        assert!(waits_for_room(&edit(2)));
++        assert!(asked.borrow().is_empty());
++    }
++
+     #[test]
+     fn a_count_goes_from_any_32_bit_value_to_any_other() {
+         // (BeanBot's F20 on #2421: -1 to i32::MAX is a change of 2^31, past the 32 bits the adder takes, and was refused)
+@@ -1276,6 +1329,8 @@ mod tests {
+         let data = GameData::at(MGR);
+         let own = &mut crate::call::OwnThread;
+         world();
++        fake::map(MGR, 0x2000);
++        crate::flags::fake_queues(MGR, 64);
+         fake::set_own_sp(Some(0x8400_8000));
+         put_actor(1, 1);
+         put_life(1, "Player", 12, 12);
 diff --git a/game/crates/game-core/src/flags.rs b/game/crates/game-core/src/flags.rs
-index 5d38cc012..698e6c03a 100644
+index d8f8583a8..02f3ee984 100644
 --- a/game/crates/game-core/src/flags.rs
 +++ b/game/crates/game-core/src/flags.rs
-@@ -81,6 +81,14 @@ pub enum FlagError {
+@@ -110,6 +110,14 @@ pub enum FlagError {
      /// The game's own setter was not called.
      #[error("the game's flag setter was not called: {0}")]
      Call(#[from] GameCallError),
@@ -2213,7 +2472,7 @@ index 5d38cc012..698e6c03a 100644
  }
  
  impl FlagError {
-@@ -93,6 +101,8 @@ impl FlagError {
+@@ -122,6 +130,8 @@ impl FlagError {
              FlagError::NoFlag(_) => 2,
              FlagError::NotWritten(_) => 3,
              FlagError::Call(e) => 100 + e.code(),
@@ -2222,7 +2481,7 @@ index 5d38cc012..698e6c03a 100644
          }
      }
  }
-@@ -261,6 +271,162 @@ impl std::hash::Hasher for IdHash {
+@@ -290,6 +300,162 @@ impl std::hash::Hasher for IdHash {
  #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
  pub struct Bool64Cursor(Option<u32>);
  
@@ -2385,7 +2644,7 @@ index 5d38cc012..698e6c03a 100644
  /// The game's GameDataMgr: every flag of the running game.
  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
  pub struct GameData(u64);
-@@ -442,40 +608,59 @@ impl GameData {
+@@ -519,40 +685,59 @@ impl GameData {
      /// applies the queue at its next update. (The teleport found it for the minimap flag: writing only the live
      /// byte restores the HUD until the next load, but saves keep the old hidden value.)
      ///
@@ -2463,7 +2722,7 @@ index 5d38cc012..698e6c03a 100644
          #[allow(
              clippy::cast_sign_loss,
              reason = "the adder takes the delta's 32 bits, as the C passed (uint32_t)delta"
-@@ -484,6 +669,44 @@ impl GameData {
+@@ -561,6 +746,44 @@ impl GameData {
          Ok(())
      }
  
@@ -2508,7 +2767,16 @@ index 5d38cc012..698e6c03a 100644
      /// A Bool64bitKey flag, named by an actor's 64-bit placement id: `Some(set)`, or `None` when not known.
      /// `cursor` keeps where `id` was found, so a read after the first is one entry, not a search.
      pub fn bool64(self, id: u64, cursor: &mut Bool64Cursor) -> Option<bool> {
-@@ -871,4 +1094,99 @@ mod tests {
+@@ -798,6 +1021,8 @@ pub fn fake_bools(base: u64, flags: &[(u32, bool)]) {
+     fake::write_u64(base, base + 0x10);
+     fake::write_u64(base + 0x10, mgr);
+     crate::locations::fake::set(Location::flags_manager, base);
++    // (patch 0062: every queued setter asks its queue for room first)
++    fake_queues(mgr, 64);
+     fake::write_u32(mgr + c.at + layout::HEADER_COUNT.offset(), flags.len() as u32);
+     fake::write_u64(mgr + c.at + layout::HEADER_ENTRIES.offset(), entries);
+     fake::write_u64(mgr + c.at + layout::HEADER_TABLE.offset(), table);
+@@ -1064,4 +1289,99 @@ mod tests {
          fake::write_u64(record + 0x88, u64::MAX);
          assert_eq!(actor_placement_key(actor), None, "nor does an id of all ones");
      }
@@ -2609,7 +2877,7 @@ index 5d38cc012..698e6c03a 100644
 +
  }
 diff --git a/game/crates/game-core/src/items.rs b/game/crates/game-core/src/items.rs
-index 5c2ebc5f2..cd2424b88 100644
+index e0adcc1f2..fdad87dd2 100644
 --- a/game/crates/game-core/src/items.rs
 +++ b/game/crates/game-core/src/items.rs
 @@ -176,6 +176,8 @@ pub trait Sink {
@@ -2641,7 +2909,19 @@ index 5c2ebc5f2..cd2424b88 100644
          }
      }
  }
-@@ -1476,6 +1484,11 @@ fn dungeon_change(
+@@ -1584,6 +1592,11 @@ fn small_keys_undone(caller: &mut impl Caller, d: &Dungeon, n: i32) -> Result<i3
+     let mgr = GameData::current().ok_or(GiveError::NotNow)?;
+     let held = mgr.number(FlagKind::Int, d.flag).ok_or(GiveError::NotNow)?;
+     let (from_held, from_total) = small_keys_ungot(held, mgr.number(FlagKind::Int, d.total).unwrap_or(0), n);
++    // (patch 0062: room in the Int queue for both, before either: no room is not now, nothing of the change written)
++    let adds = u32::from(from_held != 0) + u32::from(from_total != 0);
++    if mgr.batch(crate::flags::QueueKind::Int, adds).is_err() {
++        return Err(GiveError::NoRoom);
++    }
+     for (flag, by) in [(d.flag, from_held), (d.total, from_total)] {
+         if by != 0 && mgr.add_int_queued(caller, flag, -by).is_err() {
+             return Err(GiveError::NotNow);
+@@ -1613,6 +1626,11 @@ fn dungeon_change(
          // (through the game's own Int adder, which queues the live value and the save's copy: a write of the live
          // value alone is gone after the next save is loaded, #3766)
          let moved = (now - n) as i32;
@@ -2653,7 +2933,7 @@ index 5c2ebc5f2..cd2424b88 100644
          let ok = moved == 0 || mgr.add_int_queued(caller, d.flag, moved).is_ok();
          // (what the clamp let in: the count ever got, and the grant reported, count only that)
          if ok
-@@ -1491,7 +1504,11 @@ fn dungeon_change(
+@@ -1628,7 +1646,11 @@ fn dungeon_change(
      } else {
          let had = mgr.bool(d.flag).ok_or(GiveError::NotNow)?;
          given = i32::from(had != (delta > 0));
@@ -2666,7 +2946,7 @@ index 5c2ebc5f2..cd2424b88 100644
      };
      if !ok {
          return Err(GiveError::NotNow);
-@@ -1516,6 +1533,16 @@ fn adding_here() -> bool {
+@@ -1653,6 +1675,16 @@ fn adding_here() -> bool {
      ADDS.with_borrow(|a| a.depth > 0 && a.epoch == WATCH_EPOCH.load(Ordering::Acquire))
  }
  
@@ -2683,7 +2963,7 @@ index 5c2ebc5f2..cd2424b88 100644
  /// Gives Link `count` of the item named (`game_items_give`; the acquire phase, [`ready`]): a pouch content through
  /// the event action OneShotAddOrRemovePouchContent with the reason Script (as the Debug tab's Inventory page has
  /// always added one), a song by its `IsGet` flag, a dungeon item by its flags. The add is reported to the next poll's
-@@ -1583,7 +1610,10 @@ fn give_of(
+@@ -1720,7 +1752,10 @@ fn give_of(
          // the game's own Bool setter, which queues the live value and the save's copy for its next update (writing
          // the live byte alone would be lost at the next load: the save's copy would not have it). The poll reports it
          // with the tag when it sees the flag set
@@ -2695,7 +2975,7 @@ index 5c2ebc5f2..cd2424b88 100644
          p.song_tag[i] = if tag == 0 { 1 } else { tag };
          return Ok(Given::Taken(Moved::of(name, 1, Some(0))));
      }
-@@ -1712,9 +1742,9 @@ fn take_of(main: &MainThread, songs: &Songs, name: &str, count: i32, undo: bool)
+@@ -1849,9 +1884,9 @@ fn take_of(main: &MainThread, songs: &Songs, name: &str, count: i32, undo: bool)
          // the game's own Bool setter, as a grant's (the save's copy follows); the poll sees the flag go to 0 as this
          let mut p = POLL.borrow(main);
          p.song_taken[i] = true;
@@ -2707,11 +2987,20 @@ index 5c2ebc5f2..cd2424b88 100644
          }
          return Ok(Moved::of(name, 1, Some(1)));
      }
+@@ -2041,6 +2076,8 @@ pub(crate) mod tests {
+             fake::write_u64(Self::HOLDER, Self::HOLDER + 0x100);
+             fake::write_u64(Self::HOLDER + 0x100, Self::MGR);
+             locations::set(Location::flags_manager, Self::HOLDER);
++            // (patch 0062: every queued setter asks its queue for room first)
++            crate::flags::fake_queues(Self::MGR, 64);
+             fake::write_u32(Self::MGR + flag_layout::BOOL64_AT, ids.len() as u32);
+             fake::write_u64(Self::MGR + flag_layout::BOOL64_AT + 8, Self::ENTRIES);
+             for (i, &id) in (0u64..).zip(ids) {
 diff --git a/game/crates/game-core/src/layout/flags.rs b/game/crates/game-core/src/layout/flags.rs
-index 40cb91f41..fc7a26429 100644
+index f53ed8fb1..cf9038b46 100644
 --- a/game/crates/game-core/src/layout/flags.rs
 +++ b/game/crates/game-core/src/layout/flags.rs
-@@ -63,6 +63,34 @@ pub const BOOL64_VALUE: u64 = 12;
+@@ -84,6 +84,34 @@ pub const BOOL64_SAVED_SET: u8 = 2;
  /// A Bool64bitKey container with more entries than this is torn or no container.
  pub const BOOL64_MAX: u32 = 1 << 20;
  
@@ -2747,10 +3036,10 @@ index 40cb91f41..fc7a26429 100644
  pub const ACTOR_PLACEMENT: Field<u64> = Field::new(0x3d8);
  /// A placement record's flags: bit 3 says the save keeps it by its id.
 diff --git a/game/crates/game-core/src/rewards.rs b/game/crates/game-core/src/rewards.rs
-index bced8aacf..7ef7b7101 100644
+index 509ee0cfd..63135f58e 100644
 --- a/game/crates/game-core/src/rewards.rs
 +++ b/game/crates/game-core/src/rewards.rs
-@@ -2328,6 +2328,8 @@ mod tests {
+@@ -2348,6 +2348,8 @@ mod tests {
              crate::locations::fake::set(Location::flags_manager, fslot);
              fake::write_u64(fslot, fholder);
              fake::write_u64(fholder, mgr);
@@ -2760,7 +3049,7 @@ index bced8aacf..7ef7b7101 100644
              let total = flags::hash(b"DungeonInfo.ForestTemple.SmallKeyTotalNum");
              let map = flags::hash(b"DungeonInfo.ForestTemple.IsGetMap");
 diff --git a/game/crates/game-core/src/spawn.rs b/game/crates/game-core/src/spawn.rs
-index 0d301cc81..b88cc7e9e 100644
+index f880cf92b..c89fbaa0b 100644
 --- a/game/crates/game-core/src/spawn.rs
 +++ b/game/crates/game-core/src/spawn.rs
 @@ -451,6 +451,8 @@ pub struct Spawner {
@@ -2780,7 +3069,7 @@ index 0d301cc81..b88cc7e9e 100644
              counts: Counts([const { AtomicU32::new(0) }; 8]),
          }
      }
-@@ -832,11 +835,20 @@ impl Spawner {
+@@ -833,11 +836,20 @@ impl Spawner {
              && let Some(key) = flags::actor_placement_id(a).filter(|&k| k != 0)
              && let Some(manager) = GameData::current()
          {
@@ -2804,7 +3093,7 @@ index 0d301cc81..b88cc7e9e 100644
                  && before != after
              {
                  self.respawn_told(RespawnWrite { actor: a, serial, placement: key, before, after });
-@@ -1171,12 +1183,19 @@ pub fn respawn_writes(main: &MainThread) -> Vec<RespawnWrite> {
+@@ -1172,12 +1184,19 @@ pub fn respawn_writes(main: &MainThread) -> Vec<RespawnWrite> {
  
  /// The placement's flag asked to be `value` through the game's own setter, as a despawn asks it: an undo's
  /// (`game_spawn_respawn_set`). On the main thread at the acquire phase (a guest thread): whether it was asked.
@@ -2829,7 +3118,7 @@ index 0d301cc81..b88cc7e9e 100644
  
  /// Link's update (`game_spawn_link_update`; host/hos_main.c's Link lift calls it, on the guest worker that updates
 diff --git a/game/crates/game-core/src/travel.rs b/game/crates/game-core/src/travel.rs
-index 7673fb0a5..6c186af3f 100644
+index bce86cb69..98864c862 100644
 --- a/game/crates/game-core/src/travel.rs
 +++ b/game/crates/game-core/src/travel.rs
 @@ -432,6 +432,13 @@ pub enum Refusal {
@@ -3123,7 +3412,7 @@ index 7673fb0a5..6c186af3f 100644
              return;
          }
          self.inventory_next = now + 500_000_000;
-@@ -1157,6 +1293,10 @@ impl BridgeQueue {
+@@ -1156,6 +1292,10 @@ impl BridgeQueue {
          if self.ticket == t.0 {
              self.asked = None;
          }
@@ -3134,7 +3423,7 @@ index 7673fb0a5..6c186af3f 100644
      }
  
      fn take(&mut self) -> Option<(Ticket, Ask)> {
-@@ -1167,7 +1307,10 @@ impl BridgeQueue {
+@@ -1166,7 +1306,10 @@ impl BridgeQueue {
  
      fn finish(&mut self, t: Ticket, outcome: Outcome) {
          self.done = Some((t.0, outcome));
@@ -3146,7 +3435,7 @@ index 7673fb0a5..6c186af3f 100644
      }
  }
  
-@@ -1689,11 +1832,23 @@ impl Bottles {
+@@ -1694,11 +1837,23 @@ impl Bottles {
      }
  }
  
@@ -3173,7 +3462,7 @@ index 7673fb0a5..6c186af3f 100644
      let missing = [
          (Location::flags_setBool, "the game's Bool setter"),
          (Location::flags_setEnum, "the game's Enum setter"),
-@@ -1705,24 +1860,21 @@ pub(crate) fn bottles_remove(g: &mut GuestCtx<'_>, n: i32) -> Option<i32> {
+@@ -1710,24 +1865,21 @@ pub(crate) fn bottles_remove(g: &mut GuestCtx<'_>, n: i32) -> Option<i32> {
      let mgr = GameData::current();
      let (Some(mgr), None) = (mgr, missing) else {
          log::info(&format!("cheats: bottles: {} not found", missing.unwrap_or("the game data manager")));
@@ -3204,8 +3493,8 @@ index 7673fb0a5..6c186af3f 100644
 +                bools.push((bottle_flag(i, "IsValid"), now.valid[i]));
              }
          }
-         for button in BOTTLE_BUTTONS {
-@@ -1731,13 +1883,36 @@ pub(crate) fn bottles_remove(g: &mut GuestCtx<'_>, n: i32) -> Option<i32> {
+         for button in ITEM_BUTTONS {
+@@ -1736,13 +1888,36 @@ pub(crate) fn bottles_remove(g: &mut GuestCtx<'_>, n: i32) -> Option<i32> {
              // (where slot i's bottle is now)
              let to = (0..5).find(|&j| now.valid[j] && now.from[j] == Some(i));
              if to != Some(i) {
@@ -3245,7 +3534,7 @@ index 7673fb0a5..6c186af3f 100644
      }
      let line: String =
          (0..5).map(|i| if now.valid[i] { char::from(b'A' + now.from[i].unwrap_or(0) as u8) } else { '.' }).collect();
-@@ -1746,7 +1921,7 @@ pub(crate) fn bottles_remove(g: &mut GuestCtx<'_>, n: i32) -> Option<i32> {
+@@ -1751,7 +1926,7 @@ pub(crate) fn bottles_remove(g: &mut GuestCtx<'_>, n: i32) -> Option<i32> {
           before {held}){}",
          failed.as_ref().map(|f| format!(", stopped: {f}")).unwrap_or_default()
      ));
@@ -3254,7 +3543,7 @@ index 7673fb0a5..6c186af3f 100644
  }
  
  /// An Inventory page item's count (`game_item_count`): a song's learned flag (0 or 1), the empty bottles held (the
-@@ -2178,6 +2353,7 @@ mod tests {
+@@ -2220,6 +2395,7 @@ mod tests {
              fake::write_u64(HOLDERS + 8, HOLDERS + 0x108);
              fake::write_u64(HOLDERS + 0x108, EVENTS);
              crate::locations::fake::set(Location::flags_manager, HOLDERS);
@@ -3262,7 +3551,7 @@ index 7673fb0a5..6c186af3f 100644
              crate::locations::fake::set(Location::state_eventMgr, HOLDERS + 8);
              fake::write_u64(EVENTS + layout::EVENT_PLAYING.offset(), u64::from(playing));
              let c = FlagKind::Bool.container();
-@@ -2237,17 +2413,31 @@ mod tests {
+@@ -2279,17 +2455,31 @@ mod tests {
              }
          }
  
@@ -3296,7 +3585,7 @@ index 7673fb0a5..6c186af3f 100644
              t.followup(&mut GuestCtx::new(&mut raw), 0);
              self.update();
          }
-@@ -2339,6 +2529,8 @@ mod tests {
+@@ -2381,6 +2571,8 @@ mod tests {
          let mut t = Traveller::new();
          game.switch(&mut t).expect("sent");
          fake::advance(TELEPORT_GAP_NS);
@@ -3305,7 +3594,7 @@ index 7673fb0a5..6c186af3f 100644
          game.maps("HyruleField_Adult", "HyruleField_Adult");
          game.follow(&mut t);
          game.follow(&mut t);
-@@ -2388,4 +2580,98 @@ mod tests {
+@@ -2430,4 +2622,98 @@ mod tests {
          game.follow(&mut t);
          assert_eq!((game.child(), game.requests.get()), ((false, false), 1), "arrived");
      }
@@ -3405,10 +3694,10 @@ index 7673fb0a5..6c186af3f 100644
 +
  }
 diff --git a/game/crates/modtool/src/testing_game/hooks.rs b/game/crates/modtool/src/testing_game/hooks.rs
-index 99573eacf..24210e4d3 100644
+index 324adb38a..91f695ad4 100644
 --- a/game/crates/modtool/src/testing_game/hooks.rs
 +++ b/game/crates/modtool/src/testing_game/hooks.rs
-@@ -1163,6 +1163,8 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
+@@ -1207,6 +1207,8 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                      let result = match w.status {
                          api::services::writes::WriteStatus::Ok => "ok".to_owned(),
                          api::services::writes::WriteStatus::Later => "later".to_owned(),
@@ -3418,10 +3707,10 @@ index 99573eacf..24210e4d3 100644
                              format!("{}Error", c.name().trim_end_matches("Error"))
                          }
 diff --git a/game/crates/modtool/src/testing_game/world.rs b/game/crates/modtool/src/testing_game/world.rs
-index 7db47c834..a9385607d 100644
+index 3e0c74c46..8aa966426 100644
 --- a/game/crates/modtool/src/testing_game/world.rs
 +++ b/game/crates/modtool/src/testing_game/world.rs
-@@ -623,12 +623,15 @@ impl World {
+@@ -645,12 +645,15 @@ impl World {
      }
  
      fn make_flags(&mut self) {
@@ -3435,6 +3724,6 @@ index 7db47c834..a9385607d 100644
          self.make_bool64(mgr);
 +        // (the game's flag queues, empty: its applier empties them at each update; a setter keeps under half)
 +        game_core::flags::fake_queues(mgr, 1024);
-         for kind in [FlagKind::Bool, FlagKind::Int, FlagKind::Float, FlagKind::Enum, FlagKind::Text, FlagKind::UInt] {
-             let c = kind.container();
-             let entries = self.alloc(u64::from(FLAGS) * c.stride);
+         let kinds = FlagKind::ALL.map(Kind::Flag).into_iter().chain(ArrayKind::ALL.map(Kind::Array));
+         for kind in kinds {
+             let c = kind.layout();

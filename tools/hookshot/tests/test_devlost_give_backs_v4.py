@@ -180,6 +180,7 @@ SITES = [
     ("gpu/vk/vk_texture.cpp", "texture_frame", "give_back::note(give_back::staging, it->size);"),
     ("gpu/vk/vk_vma.cpp", "reap", "give_back::note(give_back::image_kind(r.site),"),   # (target pool, eviction)
     ("gpu/vk/vk_vma.cpp", "cap_arena_give_back", "give_back::note(give_back::capture_arena, freed);"),
+    ("gpu/vk/vk_memory.cpp", "cap_free_trim", "give_back::note(give_back::capture_arena, trimmed);"),
     ("gpu/vk/vk_memory.cpp", "destroy_import", "give_back::note(give_back::imports, p.hi - p.lo);"),
     ("gpu/vk/vk_memory.cpp", "reap_mirrors", "give_back::note(give_back::mirror_idle, allocation_size("),
     ("gpu/vk/vk_memory.cpp", "mirrors_trim", "give_back::note(give_back::mirror_trim, size - kept);"),
@@ -203,7 +204,7 @@ class GiveBacksV4(unittest.TestCase):
         self.assertEqual(sorted(re.findall(r"^diff --git a/(\S+) b/", self.text, re.M)), [
             "gpu/vk/fault_map.h", "gpu/vk/give_back.h", "gpu/vk/vk_draw.cpp", "gpu/vk/vk_memory.cpp", "gpu/vk/vk_texture.cpp",
             "gpu/vk/vk_vma.cpp"])
-        self.assertIn("Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0093.", self.text)
+        self.assertIn("Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0093.", self.text)
 
     def test_every_site_calls_the_ring(self):
         for name, func, call in SITES:

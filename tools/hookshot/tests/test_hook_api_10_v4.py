@@ -33,7 +33,7 @@ class HookApi10(unittest.TestCase):
             cls.text = f.read()
 
     def test_base_is_named(self):
-        self.assertIn("Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0071", self.text)
+        self.assertIn("Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0071", self.text)
 
     def test_other_player_asks_the_role_first(self):
         c = added(file_part(self.text, "host/coop_bridge.c"))

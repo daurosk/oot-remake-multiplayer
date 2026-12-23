@@ -1,6 +1,6 @@
 coop: v4 item read (v3 0098): the save's selected item read answered for another player's real Player in their update (coop.itemRead, wrap 59)
 
-Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0078. Apply with: git apply hookshot/patches-v4/0079-coop-v4-item-read.patch
+Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0078. Apply with: git apply hookshot/patches-v4/0079-coop-v4-item-read.patch
 
 build-native-copies-default-0144-p2 (design-native-copies-default-0144 P2, design-carry-slot P3b on v4): main+0x17b6e0
 gives the save's selected item; two of its readers decide a Player's aim/hold pose inside the actor update pair (0077),
@@ -12,10 +12,10 @@ the module's file. Bit 59 in hos_coop_wrap_mask. The signature is three words, u
 Rebuilds the game.
 
 diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
-index d417f5521..862646760 100644
+index 490ed52ba..a95630cad 100644
 --- a/builder/crates/sites/tests/site_owners.txt
 +++ b/builder/crates/sites/tests/site_owners.txt
-@@ -472,6 +472,7 @@ coop.copyCtx.setFlagW1	core
+@@ -494,6 +494,7 @@ coop.copyCtx.setFlagW1	core
  coop.feel.rumble	core
  coop.feel.shake	core
  coop.feel.notice	core
@@ -24,10 +24,10 @@ index d417f5521..862646760 100644
  coop.wrap.paneBody	core
  coop.wrap.paneAlias	core
 diff --git a/game/sites/sites.toml b/game/sites/sites.toml
-index 2b844a6f7..93df29740 100644
+index 96c4c74c2..5bc3e4750 100644
 --- a/game/sites/sites.toml
 +++ b/game/sites/sites.toml
-@@ -6207,6 +6207,21 @@ signature_offset = 0x2c
+@@ -6454,6 +6454,21 @@ signature_offset = 0x2c
  signature = "aa0003f3 aa0103f6 528e4ce1"   # (three words, unique in build e0f3ccfa)
  builds.e0f3ccfa = { fn = "f_804d4180" }
  

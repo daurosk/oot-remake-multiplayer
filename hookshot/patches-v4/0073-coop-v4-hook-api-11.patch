@@ -1,6 +1,6 @@
 coop: v4 PR 11: save.set_root, the account save in a sub-folder of the profile's save/
 
-Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0072. Apply with: git apply hookshot/patches-v4/0073-coop-v4-hook-api-11.patch
+Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0072. Apply with: git apply hookshot/patches-v4/0073-coop-v4-hook-api-11.patch
 
 design-longshot-hook-api r15, section 8 row 11 and section 4 "Saves" (built by build-hook-api-prs-0144-2): what co-op's
 0022/0008 do for the module (its own save folder, remounted at run time), as a confined API any built-in mod may use
@@ -23,10 +23,10 @@ Answer 12-19 (dispatch-0144-13): a sub-folder's mods' save data follows it as on
 user_mount stages it in save-work\<uid>-<sub> as save_mount does (4.2's user_mount gave it the plain uid's work copy).
 
 diff --git a/game/crates/api/src/services/mod.rs b/game/crates/api/src/services/mod.rs
-index fb08c3a6b..529f5eb39 100644
+index 899babdda..c9cb611ed 100644
 --- a/game/crates/api/src/services/mod.rs
 +++ b/game/crates/api/src/services/mod.rs
-@@ -78,6 +78,7 @@ pub mod native;
+@@ -79,6 +79,7 @@ pub mod native;
  pub mod native_hooks;
  pub mod native_input;
  pub mod native_players;
@@ -127,10 +127,10 @@ index 000000000..f176ef8ce
 +    }
 +}
 diff --git a/game/crates/host-sys/src/ffi.rs b/game/crates/host-sys/src/ffi.rs
-index 2a70cecf8..f067e8d59 100644
+index 013da4af4..8845d4eef 100644
 --- a/game/crates/host-sys/src/ffi.rs
 +++ b/game/crates/host-sys/src/ffi.rs
-@@ -406,6 +406,9 @@ unsafe extern "C" {
+@@ -409,6 +409,9 @@ unsafe extern "C" {
      /// host/zs.c: a host file read and decoded whole (with the game's zstd dictionaries), at most `limit` bytes decoded
      /// (malloc'd, freed with `hos_free`; `*n` its size); null when none, larger, or not zstd.
      pub fn hos_zs_read(path: *const c_char, n: *mut usize, limit: usize) -> *mut u8;
@@ -140,7 +140,7 @@ index 2a70cecf8..f067e8d59 100644
      /// host/zs.c: the size a host `.zs` file decodes to, as its frame says (4 times its bytes when the frame does not
      /// say, its bytes when it is no frame); 0 when there is no such file.
      pub fn hos_zs_content_size(path: *const c_char) -> u64;
-@@ -1254,4 +1257,6 @@ pub(crate) mod stub {
+@@ -1269,4 +1272,6 @@ pub(crate) mod stub {
      // co-op (patches-v4 0064): its host functions
      pub unsafe extern "C" fn hos_coop_site_music_group_name(_: *mut Ctx) -> c_int { 0 }
      pub unsafe extern "C" fn hos_coop_site_music_group_volume(_: *mut Ctx) -> c_int { 0 }
@@ -148,7 +148,7 @@ index 2a70cecf8..f067e8d59 100644
 +    pub unsafe extern "C" fn hos_fs_save_subroot(_: *const c_char) -> c_int { 0 }
  }
 diff --git a/game/crates/host-sys/src/files.rs b/game/crates/host-sys/src/files.rs
-index f1e58d57f..70d5ee5bb 100644
+index 422ffc471..de9c7caa2 100644
 --- a/game/crates/host-sys/src/files.rs
 +++ b/game/crates/host-sys/src/files.rs
 @@ -1,5 +1,82 @@
@@ -235,10 +235,10 @@ index f1e58d57f..70d5ee5bb 100644
  /// `limit` bytes decoded; `None` when it is missing, larger, or not zstd.
  #[must_use]
 diff --git a/host/game_host.h b/host/game_host.h
-index e7261b5bd..627e74d6c 100644
+index fe93e9f30..d33d1872b 100644
 --- a/host/game_host.h
 +++ b/host/game_host.h
-@@ -451,6 +451,9 @@ const char *hos_saves_root(void);
+@@ -463,6 +463,9 @@ const char *hos_saves_root(void);
  /* (host/nn_fs.c) A mod's save profile's folder keeps the run's saves from now on, made and checked as a launcher
     profile's `saves/` is: `game_init`, before the guest's first instruction. One that cannot be used ends the start. */
  void hos_saves_profile(const char *folder);
@@ -249,18 +249,18 @@ index e7261b5bd..627e74d6c 100644
  const char *hos_switch(const char *name);
  /* The player's settings file, `longshot_options.ini` (host/options_path.c), UTF-8: `""` when none was chosen.
 diff --git a/host/nn_fs.c b/host/nn_fs.c
-index 2364334f7..fd2968f44 100644
+index e5cc244d0..8acc580e6 100644
 --- a/host/nn_fs.c
 +++ b/host/nn_fs.c
-@@ -195,6 +195,7 @@ static SaveMount active_save;
- static SRWLOCK mount_lock = SRWLOCK_INIT;
+@@ -203,6 +203,7 @@ static int save_active_owner(SaveMount access) {
+ 
  static void slot_unmount(SaveMount access);
  static const char *save_mount_uid(SaveMount access);
 +static int save_sub_folder(const char *committed);   /* (patches-v4 0073: hos_fs_save_subroot's folder, below) */
  /* (patch-v4 0022) the module's folder the account save is mounted from (with the rest of patch 0008's state, below);
     written under save_lock and mount_lock, so it is read under either */
  static char coop_save_dir[HOS_FS_PATH];
-@@ -1274,6 +1275,8 @@ static const char *save_mount_uid(SaveMount access) {
+@@ -1407,6 +1408,8 @@ static const char *save_mount_uid(SaveMount access) {
      if (!access.serial || (access.mode == MOUNT_DIRECT && !save_guard(access.owner->committed, ""))) return NULL;
      const char *uid = strrchr(access.owner->committed, '\\');
      if (uid && strlen(uid + 1) == 32 && strspn(uid + 1, "0123456789abcdef") == 32) return uid + 1;
@@ -269,7 +269,7 @@ index 2364334f7..fd2968f44 100644
      /* (patch-v4 0022) the module's folder (<uid>-coop, <uid>-mp, ...): its own id, so the mods' save data follows it */
      return access.owner->coop_mod_uid[0] && coop_save_dir[0] && coop_same_dir(access.owner->committed, coop_save_dir)
                 ? access.owner->coop_mod_uid : NULL;
-@@ -1330,6 +1333,40 @@ static Save *save_record(const char *committed, const char *work) {
+@@ -1463,6 +1466,40 @@ static Save *save_record(const char *committed, const char *work) {
      return s;
  }
  
@@ -310,7 +310,7 @@ index 2364334f7..fd2968f44 100644
  /* (oot-remake-multiplayer's patch 0008) the account save's last mount (name, user folder) and, once the module asks for
     it, the folder it is mounted from instead of <saves>\save\<uid> (a guest's <uid>-coop, the multiplayer saves' <uid>-mp,
     ...); empty while it is <saves>\save\<uid> itself. Each folder has its own work copy and Save (coop_work_name). */
-@@ -1429,6 +1466,8 @@ static int user_mount(const char *name, const char *sub) {
+@@ -1562,6 +1599,8 @@ static int user_mount(const char *name, const char *sub) {
      const int is_save = !strncmp(sub, "save\\", 5);
      if (is_save) AcquireSRWLockExclusive(&save_lock);
      snprintf(root, sizeof root, "%s\\%s", is_save ? hos_saves_root() : hos_user_dir, sub);
@@ -319,7 +319,7 @@ index 2364334f7..fd2968f44 100644
      /* (patch 0008) the account save read-only: from the folder the module mounted it from, as MountSaveData */
      if (is_save && coop_save_dir[0] && !strcmp(sub + 5, coop_save_uid)) snprintf(root, sizeof root, "%s", coop_save_dir);
      make_dirs(root);
-@@ -1440,6 +1479,8 @@ static int user_mount(const char *name, const char *sub) {
+@@ -1573,6 +1612,8 @@ static int user_mount(const char *name, const char *sub) {
      int named = 1;
      if (is_save && coop_save_dir[0] && !strcmp(sub + 5, coop_save_uid))
          named = coop_work_name(coop_uid, sizeof coop_uid, coop_save_dir, sub + 5), work_name = coop_uid;
@@ -328,7 +328,7 @@ index 2364334f7..fd2968f44 100644
      if (is_save && named && snprintf(work, sizeof work, "%s\\save-work\\%s", hos_saves_root(), work_name) < (int)sizeof work)
          owner = save_record(root, work);
      if (work_name == coop_uid) coop_mod_uid_fill(owner, coop_uid);
-@@ -1478,6 +1519,15 @@ static int save_mount(const char *name, const char *uid) {
+@@ -1611,6 +1652,15 @@ static int save_mount(const char *name, const char *uid) {
          snprintf(parent, sizeof parent, "%s\\save-work", hos_saves_root()) >= (int)sizeof parent ||
          !save_join(work, parent, uid)) return 0;
      AcquireSRWLockExclusive(&save_lock);
@@ -344,7 +344,7 @@ index 2364334f7..fd2968f44 100644
      if (coop_save_dir[0]) {   /* (oot-remake-multiplayer's patch 0008: the module's folder, with its own work copy) */
          if (snprintf(committed, sizeof committed, "%s", coop_save_dir) >= (int)sizeof committed ||
              !coop_work_name(coop_uid, sizeof coop_uid, coop_save_dir, uid) || !save_join(work, parent, coop_uid)) {
-@@ -1489,6 +1539,9 @@ static int save_mount(const char *name, const char *uid) {
+@@ -1622,6 +1672,9 @@ static int save_mount(const char *name, const char *uid) {
      if (coop_save_dir[0]) {   /* (patch-v4 0022) the folder's id for the mods' save data, and their 0.14.x data kept */
          coop_mod_uid_fill(s, coop_uid);
          coop_mod_store_keep(committed, s);

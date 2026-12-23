@@ -1,6 +1,6 @@
 coop: v4 a lost device's report says how long the GPU had finished nothing, and the fault info follows the AMD buffer markers
 
-Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0087. Apply with: git apply hookshot/patches-v4/0088-coop-v4-devlost-amd-clock-fault-info.patch
+Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0087. Apply with: git apply hookshot/patches-v4/0088-coop-v4-devlost-amd-clock-fault-info.patch
 
 fix-devlost-amd-760m-0144 / rca-devlost-amd-760m-2-0144 (rows 1777, 1782 and four more, AMD Radeon 760M and a Steam Deck):
 'device lost' with patch 0055's AMD buffer markers on, the last finished marker in different work each time (an upload, a
@@ -21,10 +21,10 @@ faulting address nor 0086's map lines were written. Upload chunk sizes are not c
 Renderer only: rebuilds the exe, no game site. Solo and co-op alike.
 
 diff --git a/gpu/vk/vk_draw.cpp b/gpu/vk/vk_draw.cpp
-index ec8f27d0..3979dc56 100644
+index 4c7ebf04e..cb632ab05 100644
 --- a/gpu/vk/vk_draw.cpp
 +++ b/gpu/vk/vk_draw.cpp
-@@ -8869,6 +8869,72 @@ void checkpoint_present_mark(VkCommandBuffer cmd, const char* name) {
+@@ -8969,6 +8969,72 @@ void checkpoint_present_mark(VkCommandBuffer cmd, const char* name) {
      checkpoint_mark(cmd, checkpoint_name_index(name), 'P');
  }
  
@@ -97,7 +97,7 @@ index ec8f27d0..3979dc56 100644
  void buffer_markers_init() {
      if (!vkCmdWriteBufferMarkerAMD) return;
      const VkDeviceSize size = 8ull << 16;
-@@ -8907,6 +8973,7 @@ void buffer_markers_init() {
+@@ -9007,6 +9073,7 @@ void buffer_markers_init() {
      marker_buffer = buffer;
      marker_words = (volatile uint32_t*)words;
      logf("vk: RX_VK_CHECKPOINTS: VK_AMD_buffer_marker, a marker before each draw and dispatch (memory type %u)", type);
@@ -105,7 +105,7 @@ index ec8f27d0..3979dc56 100644
  }
  
  namespace {
-@@ -8954,6 +9021,7 @@ void checkpoints_report() {
+@@ -9054,6 +9121,7 @@ void checkpoints_report() {
      logf("vk: device lost: reading %s", dev.checkpoints ? "the checkpoints"
                                          : marker_words ? "the buffer markers"
                                                         : "the fault info (RX_VK_CHECKPOINTS=1 for markers)");
@@ -113,7 +113,7 @@ index ec8f27d0..3979dc56 100644
      memory_lost_report();   // (Squadala: the memory side, before the stage lines)
      {   // (Squadala, fix-devlost-nvidia-dispatch-0144: the driver's budget at the loss: a 4 GB card allowed its whole VRAM, rows
          // 1553 and 1556; asked of the physical device, which a lost device still answers)
-@@ -8963,7 +9031,11 @@ void checkpoints_report() {
+@@ -9063,7 +9131,11 @@ void checkpoints_report() {
               (unsigned long long)(vu >> 20), (unsigned long long)(vb >> 20), v ? "" : " (no budget from the driver: ours only)",
               (unsigned long long)(su >> 20), (unsigned long long)(sb >> 20), sh ? "" : " (unknown)");
      }

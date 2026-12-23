@@ -1,6 +1,6 @@
 coop: v4 mod-tab captions: the pause overlay gets as many caption copies as pages are registered, not 64 (Characters tab crash)
 
-Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0090. Apply with: git apply hookshot/patches-v4/0091-coop-v4-mod-tab-pool.patch
+Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0090. Apply with: git apply hookshot/patches-v4/0091-coop-v4-mod-tab-pool.patch
 
 oot-remake-multiplayer rca-menuoverlay-v420-growth-0144 (owner crash rc-0144-7, reports/fix-charsel-tab-crash-2-0144): the
 resident MenuOverlay_00's screen heap grew from 718 KB on Longshot v4.1.0 to 2183 KB on v4.2.0 with the same pack (1521 ->
@@ -23,7 +23,7 @@ the_copy_count_follows_the_pages_between_a_floor_and_the_names; game-core's 840 
 --features fake --lib, x86_64-pc-windows-gnullvm).
 
 diff --git a/game/crates/game-core/src/menus/pause_pages.rs b/game/crates/game-core/src/menus/pause_pages.rs
-index 0ee49e32..8ad91b9c 100644
+index 0ee49e328..8ad91b9ca 100644
 --- a/game/crates/game-core/src/menus/pause_pages.rs
 +++ b/game/crates/game-core/src/menus/pause_pages.rs
 @@ -22,9 +22,10 @@ pub use registered::testing;
@@ -41,7 +41,7 @@ index 0ee49e32..8ad91b9c 100644
  mod strip;
  
 diff --git a/game/crates/game-core/src/menus/pause_pages/header.rs b/game/crates/game-core/src/menus/pause_pages/header.rs
-index 95a73cb8..9812b69b 100644
+index 95a73cb81..9812b69bf 100644
 --- a/game/crates/game-core/src/menus/pause_pages/header.rs
 +++ b/game/crates/game-core/src/menus/pause_pages/header.rs
 @@ -871,11 +871,17 @@ impl Native {
@@ -65,10 +65,10 @@ index 95a73cb8..9812b69b 100644
              ids.clear();
              ids.extend(self.stock_labels.iter().flatten().map(|label| label.highlight));
 diff --git a/game/crates/game-core/src/menus/pause_pages/registered.rs b/game/crates/game-core/src/menus/pause_pages/registered.rs
-index b6259dec..ce0fff42 100644
+index 1236f40dd..7bc3ba41e 100644
 --- a/game/crates/game-core/src/menus/pause_pages/registered.rs
 +++ b/game/crates/game-core/src/menus/pause_pages/registered.rs
-@@ -858,6 +858,12 @@ pub fn pages_available() -> bool {
+@@ -870,6 +870,12 @@ pub fn pages_available() -> bool {
          .all(game_sites::placed)
  }
  
@@ -82,7 +82,7 @@ index b6259dec..ce0fff42 100644
  pub fn valid_page_id(id: &str) -> bool {
      !id.is_empty()
 diff --git a/game/crates/game-core/src/pause_buttons/layout.rs b/game/crates/game-core/src/pause_buttons/layout.rs
-index 30f24e49..bfeaf03e 100644
+index 30f24e49f..bfeaf03ee 100644
 --- a/game/crates/game-core/src/pause_buttons/layout.rs
 +++ b/game/crates/game-core/src/pause_buttons/layout.rs
 @@ -44,6 +44,17 @@ pub(crate) const TAB_ROW: &str = "N_ModTabs_00";
@@ -182,10 +182,10 @@ index 30f24e49..bfeaf03e 100644
      fn system_slots_keep_the_last_buttons_parent_when_an_inner_group_ends_earlier() {
          let mut old = synthetic();
 diff --git a/game/crates/game-core/src/pause_buttons/mod.rs b/game/crates/game-core/src/pause_buttons/mod.rs
-index 52f8ef57..fadce627 100644
+index b5eb5932f..84a551ace 100644
 --- a/game/crates/game-core/src/pause_buttons/mod.rs
 +++ b/game/crates/game-core/src/pause_buttons/mod.rs
-@@ -450,9 +450,13 @@ fn effects_step(s: &mut State) -> Vec<Effect> {
+@@ -481,9 +481,13 @@ fn effects_step(s: &mut State) -> Vec<Effect> {
      effects
  }
  
@@ -201,7 +201,7 @@ index 52f8ef57..fadce627 100644
      let mut head = [0u8; 12];
      if !mem::read_bytes(at, 0, &mut head) {
          return 0;
-@@ -468,6 +472,7 @@ fn edited(at: u64, add: fn(&[u8], u64) -> Option<Vec<u8>>) -> u64 {
+@@ -499,6 +503,7 @@ fn edited(at: u64, add: fn(&[u8], u64) -> Option<Vec<u8>>) -> u64 {
      let hash = {
          let mut h = std::collections::hash_map::DefaultHasher::new();
          std::hash::Hash::hash(&offsets, &mut h);
@@ -209,7 +209,7 @@ index 52f8ef57..fadce627 100644
          std::hash::Hasher::finish(&h)
      };
      let known = state().layouts.iter().find(|l| l.0 == hash).map(|l| l.1);
-@@ -612,9 +617,12 @@ pub(crate) fn on_layout(cx: &mut SiteCx<'_, '_>) -> i32 {
+@@ -643,9 +648,12 @@ pub(crate) fn on_layout(cx: &mut SiteCx<'_, '_>) -> i32 {
      let mut b = [0u8; 16];
      if data != 0 && mem::read_bytes(name, 0, &mut b) {
          let copy = if &b == b"PaSystemMenu_00\0" {

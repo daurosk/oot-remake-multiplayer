@@ -1,6 +1,6 @@
 coop: v4 crash record fatal text: a fatal error's message and a trapped guest's pc in the crash record
 
-Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0068 (0069-0074 claimed; none of their lines touched). Apply with: git apply hookshot/patches-v4/0075-coop-v4-crash-fatal-text.patch
+Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0068 (0069-0074 claimed; none of their lines touched). Apply with: git apply hookshot/patches-v4/0075-coop-v4-crash-fatal-text.patch
 
 fix-crash-record-fatal-text-0144 (reports/rca-crash-hos-fatal-ai-0144.md): hos_fatal wrote the crash record before it
 formatted its message, and the record kept x0..x31 only, so a lifted-code trap's record (a64_on_trap -> hos_fatal,
@@ -262,10 +262,10 @@ index 76233a369..b57e97db4 100644
     text lines ('\n' between), at most HOS_CRASH_NOTE_CAP bytes kept, put into the block whole each call (bytes 0: none).
     Called on a normal thread, never in a crash: note_bytes is 0 while the text changes, so the builder reads the old
 diff --git a/host/hos_thread.c b/host/hos_thread.c
-index 85d5cc0f1..ae7972bfb 100644
+index 79f5036a1..9104f8fe5 100644
 --- a/host/hos_thread.c
 +++ b/host/hos_thread.c
-@@ -742,9 +742,10 @@ static void hos_vlog_src(int level, int module, const char *fmt, va_list ap) {
+@@ -750,9 +750,10 @@ static void hos_vlog_src(int level, int module, const char *fmt, va_list ap) {
      char buf[1024], line[LOG_LINE_CAP];
      vsnprintf(buf, sizeof buf, fmt, ap);
      if (!strncmp(buf, HOS_REPORT_DEVICE_LOST_PREFIX, sizeof HOS_REPORT_DEVICE_LOST_PREFIX - 1))
@@ -278,7 +278,7 @@ index 85d5cc0f1..ae7972bfb 100644
      /* (longshot) raw: the builder takes the player's home folder and name out of each line as it copies the game's stderr
         into the log (build_core::game_log) */
      uint32_t held_before;
-@@ -800,12 +801,14 @@ void hos_log_at(int level, const char *fmt, ...) {
+@@ -808,12 +809,14 @@ void hos_log_at(int level, const char *fmt, ...) {
  
  void hos_fatal(Ctx *c, const char *fmt, ...) {
      if (!c) c = hos_ctx();
@@ -295,7 +295,7 @@ index 85d5cc0f1..ae7972bfb 100644
      log_flush();
      char fatal[1400];
 diff --git a/host/mkw_glue.c b/host/mkw_glue.c
-index 4b94b8a3c..03e910698 100644
+index 5b62aed38..2fca0a61d 100644
 --- a/host/mkw_glue.c
 +++ b/host/mkw_glue.c
 @@ -360,10 +360,12 @@ static void record_exception(EXCEPTION_POINTERS *info) {
@@ -313,7 +313,7 @@ index 4b94b8a3c..03e910698 100644
      context.guest_base = (uintptr_t)A64_MEM;
      context.guest_size = HOS_GUEST_SPACE;
 diff --git a/host/tests/crash/record.cpp b/host/tests/crash/record.cpp
-index f77fd9f16..dbcadf461 100644
+index b611fd9ff..04e28b2be 100644
 --- a/host/tests/crash/record.cpp
 +++ b/host/tests/crash/record.cpp
 @@ -19,14 +19,14 @@ TEST_CASE("the report, fatal errors and the start keep their order") {

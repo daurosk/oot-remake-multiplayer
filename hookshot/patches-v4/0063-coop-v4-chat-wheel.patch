@@ -1,6 +1,6 @@
 coop: v4 chat wheel (fix-chat-scroll-0144, OWNER rc-0143-3 "chat scrolling doesn't work"): the window offers the mouse wheel to the module's open chat box
 
-Base: Longshot v4.2.0 + patches-v4 0001-0062. Apply with: git apply hookshot/patches-v4/0063-coop-v4-chat-wheel.patch
+Base: Longshot v4.3.0 + patches-v4 0001-0062. Apply with: git apply hookshot/patches-v4/0063-coop-v4-chat-wheel.patch
 (0060 is another worker's; this patch touches none of its lines that 0001-0059 leave.)
 
 The open chat box (T) has the game's scroll bar, but on v4 nothing called the module's hos_coop_mouse: 0002 declared its
@@ -11,6 +11,8 @@ host/posix/display_sdl.c (Linux) offer the wheel to the module first while it ha
 Longshot's own UI does not own the point (never while the Insert menu is open), one event per whole notch
 (HOS_COOP_MOUSE_WHEEL_UP / _DOWN, the point over the client size); taken: nothing more. Else the wheel as before (the item
 wheel, the menus, the Insert menu). Moves and clicks are not forwarded.
+v4.3.0 port: Longshot #4199 makes a notch in play a key of the mods' actions (hos_vk_note_wheel), on both platforms: co-op's
+chat box is asked first, and while it is typed in no notch reaches that key.
 
 diff --git a/host/coop_bridge.c b/host/coop_bridge.c
 index 8c1a2e076..ac6034b04 100644
@@ -56,10 +58,10 @@ index 8c1a2e076..ac6034b04 100644
     zero's gameplay view each time the game builds it, before a mod's camera and the free camera. The module may frame it
     (hos_coop_view.h: the Multiplayer tab's Customize page around your own Link, a downed player spectating, a form's
 diff --git a/host/display.c b/host/display.c
-index c54fdaf78..50e5c3f62 100644
+index 76ae38f7e..1c74df9d1 100644
 --- a/host/display.c
 +++ b/host/display.c
-@@ -960,6 +960,26 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+@@ -960,12 +960,34 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
          POINT at = {(short)LOWORD(lp), (short)HIWORD(lp)};   /* (the screen's point the wheel turned at, not the cursor's now) */
          const int known = ScreenToClient(w, &at);
          const int ui = menu_open || (known && ui_owns_at(w, at, NULL));
@@ -86,18 +88,26 @@ index c54fdaf78..50e5c3f62 100644
          if ((ui || game_menu_open) && known) pointer_publish_to(w, at, 0, 0, GET_WHEEL_DELTA_WPARAM(wp), ui);   /* (hidden or not) */
          else if (ui || game_menu_open) pointer_update_to(w, 0, 0, GET_WHEEL_DELTA_WPARAM(wp), ui);
          else if ((LONG64)hos_now_ns() - InterlockedCompareExchange64(&play_wheel_ns, 0, 0) < 200000000LL)
+             InterlockedExchangeAdd(&play_wheel, GET_WHEEL_DELTA_WPARAM(wp));   /* (a screen that takes the wheel only: its alone) */
+         else {
+             extern void hos_vk_note_wheel(int delta);
++            extern int hos_coop_keys_taken(void);
++            if (!hos_coop_keys_taken())   /* (patches-v4 0063: while co-op's chat box is typed in, no notch is a mod's action) */
+             hos_vk_note_wheel(GET_WHEEL_DELTA_WPARAM(wp));   /* (in play: a notch a press, for a mod's action) */
+         }
+         return 0;
 diff --git a/host/posix/display_sdl.c b/host/posix/display_sdl.c
-index dfc68a8d7..354eada49 100644
+index b3e0a5259..669279d3f 100644
 --- a/host/posix/display_sdl.c
 +++ b/host/posix/display_sdl.c
-@@ -168,6 +168,23 @@ int hos_mouse_pointer(MkwVkPointer *out) {
+@@ -169,6 +169,24 @@ int hos_mouse_pointer(MkwVkPointer *out) {
      ReleaseSRWLockExclusive(&ui_hits_lock);
      return active;
  }
 +/* (oot-remake-multiplayer, patches-v4 0063) the wheel Longshot's UI does not own, at the window's point (x, y), turned by
 +   `wheel` 1/120 notches: offered to co-op's module (coop_bridge.c) while it has the keyboard (its open chat box), one event
-+   per whole notch; else nothing (the wheel there was nobody's before either) */
-+static void coop_wheel(float x, float y, int wheel) {
++   per whole notch. Whether the box had the keyboard: the turn is its then, taken or not, and no mod's action */
++static int coop_wheel(float x, float y, int wheel) {
 +    extern int hos_coop_mouse(float fx, float fy, int event);
 +    extern int hos_coop_keys_taken(void);
 +    static int rest;   /* (1/120 notches not offered yet) */
@@ -105,20 +115,22 @@ index dfc68a8d7..354eada49 100644
 +    hos_sdl_window_size(window, &ww, &wh);
 +    if (ww <= 0 || wh <= 0 || !hos_coop_keys_taken()) {
 +        rest = 0;
-+        return;
++        return 0;
 +    }
 +    rest += wheel;
 +    for (; rest >= 120; rest -= 120) hos_coop_mouse(x / (float)ww, y / (float)wh, 2 /* HOS_COOP_MOUSE_WHEEL_UP */);
 +    for (; rest <= -120; rest += 120) hos_coop_mouse(x / (float)ww, y / (float)wh, 3 /* HOS_COOP_MOUSE_WHEEL_DOWN */);
++    return 1;
 +}
  /* the UI owns a press or the wheel at the window's point (x, y) (SDL's window coordinates): the Insert menu is open, or it is
     over one of its windows with the mouse free; `due`, when asked: a left click there that misses is still its, its answer
     to a press it was given to come (as on Windows, host/display.c's ui_hit). One snapshot of both */
-@@ -1531,6 +1548,7 @@ void hos_display_loop(void) {
+@@ -1536,6 +1554,8 @@ void hos_display_loop(void) {
                      game_menu_take();
                      if (e.at) ptr_ev_x = e.x, ptr_ev_y = e.y;
                      if (ui_owns(ptr_ev_x, ptr_ev_y, NULL)) pointer_publish_at(ptr_ev_x, ptr_ev_y, 0, (int)(e.wheel * 120));
-+                    else coop_wheel(ptr_ev_x, ptr_ev_y, (int)(e.wheel * 120));   /* (patches-v4 0063: co-op's chat box) */
-                     break;
-                 case HOS_SDL_EV_MOUSE_MOTION: {
-                     /* (a screen opened or closed since, told first: a motion made while the pointer was free is never
++                    /* (patches-v4 0063: co-op's chat box first; while it is typed in, no notch is a mod's action) */
++                    else if (coop_wheel(ptr_ev_x, ptr_ev_y, (int)(e.wheel * 120))) {}
+                     else if (!game_menu_open) {   /* (in play, no game menu open: a notch a press, for a mod's action) */
+                         static float wheel_rest;   /* (SDL3's fractions of a notch kept until they come to a unit of 120;
+                                                       a turn back drops them, as the latch drops its rest) */

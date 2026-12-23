@@ -32,7 +32,7 @@ class HookApi12(unittest.TestCase):
         cls.api = added(file_part(cls.text, "game/crates/api/src/services/native_audio.rs"))
 
     def test_base_is_named(self):
-        self.assertIn("Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0073", self.text)
+        self.assertIn("Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0073", self.text)
 
     def test_the_tap_is_after_the_mods_mix(self):
         hosts = added(file_part(self.text, "game/crates/longshot-game/src/hosts.rs"))

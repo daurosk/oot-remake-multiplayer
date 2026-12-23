@@ -1,6 +1,6 @@
 coop: v4 ui2d text guard: a layout allocation the text set-up gets back empty skips that item (Key Items crash)
 
-Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0089. Apply with: git apply hookshot/patches-v4/0090-coop-v4-ui-text-alloc-null.patch
+Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0089. Apply with: git apply hookshot/patches-v4/0090-coop-v4-ui-text-alloc-null.patch
 
 oot-remake-multiplayer fix-keyitems-ui-alloc-null-0144 (owner crash 2026-12-20 00:16 UTC, rc-0144-4; reports/rca-owner-crash-rc0144-4-0016):
 the - menu's Key Items page (ImportantMenu_00) crashed in ModuleSystemWorker2 at guest 0x20, f_8152f8c0's memset(0+8, 0,
@@ -20,10 +20,10 @@ alike; the game's own path runs as shipped when the answer is not 0. Each signat
 e0f3ccfa's main. Rebuilds the game.
 
 diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
-index 945f16b..bfd6294 100644
+index 9c6211bb1..e2938d867 100644
 --- a/builder/crates/sites/tests/site_owners.txt
 +++ b/builder/crates/sites/tests/site_owners.txt
-@@ -430,6 +430,9 @@ coop.null.at4b85e4	core
+@@ -452,6 +452,9 @@ coop.null.at4b85e4	core
  coop.null.at4b85e8	core
  coop.null.at4b85ec	core
  coop.heapNull	core
@@ -34,10 +34,10 @@ index 945f16b..bfd6294 100644
  coop.posePlay	core
  coop.posePlay2	core
 diff --git a/game/crates/game-core/src/engine.rs b/game/crates/game-core/src/engine.rs
-index d71a012..ca0a8bf 100644
+index 0f2ec79b5..7e07d67ea 100644
 --- a/game/crates/game-core/src/engine.rs
 +++ b/game/crates/game-core/src/engine.rs
-@@ -207,6 +207,9 @@ pub fn callbacks() -> Vec<EngineCallback> {
+@@ -218,6 +218,9 @@ pub fn callbacks() -> Vec<EngineCallback> {
          EngineCallback { site: "coop.null.at4b85e8", handler: Handler::C(host_sys::sites::null_x8_x8_20()) },
          EngineCallback { site: "coop.null.at4b85ec", handler: Handler::C(host_sys::sites::null_x8_x8_1c8()) },
          EngineCallback { site: "coop.heapNull", handler: Handler::C(host_sys::sites::heap_null()) },
@@ -48,7 +48,7 @@ index d71a012..ca0a8bf 100644
          EngineCallback { site: "coop.posePlay", handler: Handler::C(host_sys::sites::pose_play()) },
          EngineCallback { site: "coop.posePlay2", handler: Handler::C(host_sys::sites::pose_play2()) },
 diff --git a/game/crates/host-sys/src/ffi.rs b/game/crates/host-sys/src/ffi.rs
-index cfb389c..73d5a86 100644
+index 3f1d4fa86..625dcf1a7 100644
 --- a/game/crates/host-sys/src/ffi.rs
 +++ b/game/crates/host-sys/src/ffi.rs
 @@ -223,6 +223,12 @@ unsafe extern "C" {
@@ -64,7 +64,7 @@ index cfb389c..73d5a86 100644
      /// host/coop_bridge.c: `coop.bowGuard`, 1 (the bow's own exit) when the bow's wearer has no Player component.
      pub fn hos_coop_site_bow_guard(c: *mut Ctx) -> c_int;
      /// host/coop_bridge.c: `coop.posePlay`, the co-op module's pose play (wrap 32); 1 returns with x0 as the module set it.
-@@ -1175,6 +1181,9 @@ pub(crate) mod stub {
+@@ -1190,6 +1196,9 @@ pub(crate) mod stub {
      pub unsafe extern "C" fn hos_coop_site_pad_sticks(_: *mut Ctx) -> c_int { 0 }
      // co-op (patches-v4 0009): its host functions
      pub unsafe extern "C" fn hos_coop_site_heap_null(_: *mut Ctx) -> c_int { 0 }
@@ -75,7 +75,7 @@ index cfb389c..73d5a86 100644
      pub unsafe extern "C" fn hos_coop_site_null_b8_x0_2c(_: *mut Ctx) -> c_int { 0 }
      pub unsafe extern "C" fn hos_coop_site_null_b8_x0_2e(_: *mut Ctx) -> c_int { 0 }
 diff --git a/game/crates/host-sys/src/sites.rs b/game/crates/host-sys/src/sites.rs
-index f870b60..4830627 100644
+index f870b60e6..48306276f 100644
 --- a/game/crates/host-sys/src/sites.rs
 +++ b/game/crates/host-sys/src/sites.rs
 @@ -90,6 +90,12 @@ site_fns! {
@@ -92,10 +92,10 @@ index f870b60..4830627 100644
      bow_guard => hos_coop_site_bow_guard;
      /// `coop.posePlay`: a downed Link held lying stays lying (host/coop_bridge.c).
 diff --git a/game/sites/sites.toml b/game/sites/sites.toml
-index 94ebb22..ad342f6 100644
+index 4bbc58203..011990acf 100644
 --- a/game/sites/sites.toml
 +++ b/game/sites/sites.toml
-@@ -5460,6 +5460,52 @@ to = 0x254
+@@ -5707,6 +5707,52 @@ to = 0x254
  at = "jump"
  builds.e0f3ccfa = { fn = "f_809e0a80" }
  
@@ -149,7 +149,7 @@ index 94ebb22..ad342f6 100644
  # Co-op bow guard (oot-remake-multiplayer patch 0038): the bow's component update f_82deee60 (BowRef; Weapon_Range_Bow,
  # Weapon_Range_SlingShot and their MiniGame_HitTarget copies) reads its wearer's Player component +0x7d8 unchecked; a co-op
 diff --git a/host/coop_bridge.c b/host/coop_bridge.c
-index 776c30b..175a166 100644
+index 776c30b10..175a1660e 100644
 --- a/host/coop_bridge.c
 +++ b/host/coop_bridge.c
 @@ -1002,6 +1002,110 @@ int hos_coop_site_heap_null(Ctx *c) {
@@ -264,10 +264,10 @@ index 776c30b..175a166 100644
     Player component as main+0x82acc0 reads it ([[x0+0x270]+0x358]); none (a co-op puppet) -> the bow's own exit, as for a
     wearer with no bow request, instead of the aiming branch on a 0 read through null. Link runs as shipped. */
 diff --git a/host/game_host.h b/host/game_host.h
-index 301bc2b..07465ca 100644
+index 24fcb296d..25d2aaf2f 100644
 --- a/host/game_host.h
 +++ b/host/game_host.h
-@@ -263,6 +263,9 @@ int hos_coop_site_pad_sticks(Ctx *c);
+@@ -270,6 +270,9 @@ int hos_coop_site_pad_sticks(Ctx *c);
  int hos_coop_site_pad_off_buttons(Ctx *c);
  int hos_coop_site_pad_off_sticks(Ctx *c);
  int hos_coop_site_heap_null(Ctx *c);

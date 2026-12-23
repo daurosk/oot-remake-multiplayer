@@ -36,7 +36,7 @@ class HookApi11(unittest.TestCase):
         cls.c = added(file_part(cls.text, "host/nn_fs.c"))
 
     def test_base_is_named(self):
-        self.assertIn("Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0072", self.text)
+        self.assertIn("Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0072", self.text)
 
     def test_only_a_plain_name_before_the_mount(self):
         self.assertIn("int ok = n >= 1 && n <= 32;", self.c)

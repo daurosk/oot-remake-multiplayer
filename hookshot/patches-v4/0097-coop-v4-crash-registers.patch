@@ -1,6 +1,6 @@
 coop: v4 crash registers: the stopped thread's registers in the log on Linux, and its module without the folders
 
-Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0093 (0094-0096 claimed; none of their lines touched). Apply with: git apply hookshot/patches-v4/0097-coop-v4-crash-registers.patch
+Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0093 (0094-0096 claimed; none of their lines touched). Apply with: git apply hookshot/patches-v4/0097-coop-v4-crash-registers.patch
 
 fix-crash-line-never-deduped-0152 (reports/fix-crash-linux-mapdrop-tree-0152.md, report 2197): a crash in the module on
 Linux whose crash record did not come left no register: what a garbage pointer held was lost. Log lines only.
@@ -11,10 +11,10 @@ Linux whose crash record did not come left no register: what a garbage pointer h
 - host/tests/crash/record.cpp: the new line is asked for.
 
 diff --git a/host/mkw_glue.c b/host/mkw_glue.c
-index 03e910698..cf5f78c58 100644
+index 2fca0a61d..d7c3e2ee2 100644
 --- a/host/mkw_glue.c
 +++ b/host/mkw_glue.c
-@@ -460,6 +460,7 @@ static LONG WINAPI report_crash(EXCEPTION_POINTERS *info) {
+@@ -684,6 +684,7 @@ static LONG WINAPI report_crash(EXCEPTION_POINTERS *info) {
                             (LPCSTR)rip, &mod))
          GetModuleFileNameA(mod, name, MAX_PATH);
      const char *base = strrchr(name, '\\');
@@ -22,7 +22,7 @@ index 03e910698..cf5f78c58 100644
      const uint64_t addr = rec->NumberParameters > 1 ? rec->ExceptionInformation[1] : 0;
      if (abort_what) {   /* (coop-crash-evidence: no exception; the host backtrace below names abort's caller) */
          HosThread *self = hos_self();
-@@ -489,6 +490,17 @@ static LONG WINAPI report_crash(EXCEPTION_POINTERS *info) {
+@@ -713,6 +714,17 @@ static LONG WINAPI report_crash(EXCEPTION_POINTERS *info) {
          hos_log("%s", hb);
      }
  #else
@@ -41,7 +41,7 @@ index 03e910698..cf5f78c58 100644
             x64 unwind data is Windows' */
          void *pcs[24];
 diff --git a/host/tests/crash/record.cpp b/host/tests/crash/record.cpp
-index dbcadf461..c00d6bbdd 100644
+index 04e28b2be..0451e1b86 100644
 --- a/host/tests/crash/record.cpp
 +++ b/host/tests/crash/record.cpp
 @@ -16,6 +16,7 @@ TEST_CASE("the report, fatal errors and the start keep their order") {

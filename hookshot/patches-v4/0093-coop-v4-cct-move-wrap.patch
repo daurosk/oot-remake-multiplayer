@@ -1,6 +1,6 @@
 coop: v4 boss copy CCT wrap (v3 0102): the game's change of a CCT move state to the module (coop.wrap.cctMove 63)
 
-Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0092. Apply with: git apply hookshot/patches-v4/0093-coop-v4-cct-move-wrap.patch
+Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0092. Apply with: git apply hookshot/patches-v4/0093-coop-v4-cct-move-wrap.patch
 
 build-boss-rally-pb (oot-remake-multiplayer design-boss-rally-0151 phase B: a downed boss lies on the floor on every
 screen): a boss copy (another player's boss in our game) runs on its owner's CCT move state, put in by the module
@@ -17,10 +17,10 @@ Bit 63 in hos_coop_wrap_mask: a game without it has no bit 63 and the module kee
 The signature is three words at 0x48 (no relative words), unique in build e0f3ccfa's main. Rebuilds the game.
 
 diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
-index bfd629489..aa440efaf 100644
+index e2938d867..85732dfde 100644
 --- a/builder/crates/sites/tests/site_owners.txt
 +++ b/builder/crates/sites/tests/site_owners.txt
-@@ -476,6 +476,7 @@ coop.feel.rumble	core
+@@ -498,6 +498,7 @@ coop.feel.rumble	core
  coop.feel.shake	core
  coop.feel.notice	core
  coop.copyCtx.shoot	core
@@ -29,10 +29,10 @@ index bfd629489..aa440efaf 100644
  coop.wrap.paneText	core
  coop.wrap.paneBody	core
 diff --git a/game/sites/sites.toml b/game/sites/sites.toml
-index ad342f6ba..61e4fc506 100644
+index 011990acf..375557b96 100644
 --- a/game/sites/sites.toml
 +++ b/game/sites/sites.toml
-@@ -6284,6 +6284,21 @@ signature_offset = 0x1c
+@@ -6531,6 +6531,21 @@ signature_offset = 0x1c
  signature = "d12643ff f9401808 910023f7"   # (three words, unique in build e0f3ccfa)
  builds.e0f3ccfa = { fn = "f_829608a0" }
  

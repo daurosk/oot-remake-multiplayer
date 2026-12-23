@@ -1,6 +1,6 @@
 coop: v4 far-skip ask (v3 0101): a held copy's pre-calc takes the game's own "not far" exits (coop.actor.calcSkip, levelSkip)
 
-Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0086. Apply with: git apply hookshot/patches-v4/0087-coop-v4-far-skip.patch
+Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0086. Apply with: git apply hookshot/patches-v4/0087-coop-v4-far-skip.patch
 
 oot-remake-multiplayer's design-enemy-copy-awake-0145 phase 2 on v4 (v3 0101's C on two jump sites, as 0015 carries v3
 0007): the actor pre-calc main+0x2c1bbb0 (f_82c3bbb0) and its call main+0x12ba80 (f_8014ba80) test the level-of-detail
@@ -13,10 +13,10 @@ flags as the game's load leaves them. Nothing is written to the game. Each signa
 e0f3ccfa's main. Rebuilds the game.
 
 diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
-index a83d41c64..945f16bc8 100644
+index c83f1df56..9c6211bb1 100644
 --- a/builder/crates/sites/tests/site_owners.txt
 +++ b/builder/crates/sites/tests/site_owners.txt
-@@ -502,6 +502,8 @@ coop.actor.lifeStep	core
+@@ -524,6 +524,8 @@ coop.actor.lifeStep	core
  coop.actor.lifeStops	core
  coop.actor.lifeRevive	core
  coop.actor.shootFrom	core
@@ -26,10 +26,10 @@ index a83d41c64..945f16bc8 100644
  coop.gauge.intake	core
  coop.gauge.refresh	core
 diff --git a/game/crates/game-core/src/engine.rs b/game/crates/game-core/src/engine.rs
-index e8e2ce6c7..d71a012fe 100644
+index 8ab0f1132..0f2ec79b5 100644
 --- a/game/crates/game-core/src/engine.rs
 +++ b/game/crates/game-core/src/engine.rs
-@@ -223,6 +223,8 @@ pub fn callbacks() -> Vec<EngineCallback> {
+@@ -234,6 +234,8 @@ pub fn callbacks() -> Vec<EngineCallback> {
          EngineCallback { site: "coop.actor.lifeStops", handler: Handler::C(host_sys::sites::life_stops()) },
          EngineCallback { site: "coop.actor.lifeRevive", handler: Handler::C(host_sys::sites::life_revive()) },
          EngineCallback { site: "coop.actor.shootFrom", handler: Handler::C(host_sys::sites::shoot_from()) },
@@ -39,7 +39,7 @@ index e8e2ce6c7..d71a012fe 100644
          EngineCallback { site: "coop.gauge.intake", handler: Handler::C(host_sys::sites::gauge_intake()) },
          EngineCallback { site: "coop.gauge.refresh", handler: Handler::C(host_sys::sites::gauge_refresh()) },
 diff --git a/game/crates/host-sys/src/ffi.rs b/game/crates/host-sys/src/ffi.rs
-index f4dc29fed..cfb389c65 100644
+index 44b3752c3..3f1d4fa86 100644
 --- a/game/crates/host-sys/src/ffi.rs
 +++ b/game/crates/host-sys/src/ffi.rs
 @@ -258,6 +258,10 @@ unsafe extern "C" {
@@ -53,7 +53,7 @@ index f4dc29fed..cfb389c65 100644
      /// host/coop_bridge.c: `coop.node.pushStart` (patches-v4 0015, world sync).
      pub fn hos_coop_site_push_start(c: *mut Ctx) -> c_int;
      /// host/coop_bridge.c: `coop.gauge.intake` (patches-v4 0015, world sync).
-@@ -1270,4 +1274,7 @@ pub(crate) mod stub {
+@@ -1285,4 +1289,7 @@ pub(crate) mod stub {
      pub unsafe extern "C" fn hos_voice_mic_start() -> c_int { 0 }
      pub unsafe extern "C" fn hos_voice_mic_read(_: *mut i16, _: c_int) -> c_int { 0 }
      pub unsafe extern "C" fn hos_voice_mic_stop() {}
@@ -77,10 +77,10 @@ index c8e5c77f2..f870b60e6 100644
      push_start => hos_coop_site_push_start;
      /// `coop.gauge.intake`: co-op world sync (host/coop_bridge.c).
 diff --git a/game/sites/sites.toml b/game/sites/sites.toml
-index 26b06e002..94ebb2209 100644
+index f9d6ab2de..4bbc58203 100644
 --- a/game/sites/sites.toml
 +++ b/game/sites/sites.toml
-@@ -6329,6 +6329,38 @@ offset = 0x34
+@@ -6576,6 +6576,38 @@ offset = 0x34
  at = "after"
  builds.e0f3ccfa = { fn = "f_80c36cf0" }
  
@@ -216,10 +216,10 @@ index 000000000..68ce0bf4b
 +    return refuse != 0;
 +}
 diff --git a/host/game_host.h b/host/game_host.h
-index 627e74d6c..301bc2be9 100644
+index d33d1872b..24fcb296d 100644
 --- a/host/game_host.h
 +++ b/host/game_host.h
-@@ -281,6 +281,8 @@ int hos_coop_site_life_step(Ctx *c);   /* (coop.actor.lifeStep: co-op world sync
+@@ -288,6 +288,8 @@ int hos_coop_site_life_step(Ctx *c);   /* (coop.actor.lifeStep: co-op world sync
  int hos_coop_site_life_stops(Ctx *c);   /* (coop.actor.lifeStops: co-op world sync, patches-v4 0015) */
  int hos_coop_site_life_revive(Ctx *c);   /* (coop.actor.lifeRevive: co-op world sync, patches-v4 0015) */
  int hos_coop_site_shoot_from(Ctx *c);   /* (coop.actor.shootFrom: co-op world sync, patches-v4 0015) */

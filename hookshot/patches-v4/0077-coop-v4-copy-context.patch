@@ -1,6 +1,6 @@
 coop: v4 copy context (v3 0089): the actor update pair and 16 save setters to the module's copy context (coop.copyCtx.*, wraps 49-52)
 
-Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0076. Apply with: git apply hookshot/patches-v4/0077-coop-v4-copy-context.patch
+Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0076. Apply with: git apply hookshot/patches-v4/0077-coop-v4-copy-context.patch
 
 build-native-copies-default-0144-p2 (design-native-copies-default-0144 P2, design-copy-context-0142 on v4): every real
 Player in our game runs the game's whole Player code against the one save. v3 0089 marks another player's actor update
@@ -18,10 +18,10 @@ giving the setter hash 0. Each signature is three words, unique in build e0f3ccf
 Rebuilds the game.
 
 diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
-index b40a1a386..78e958d48 100644
+index d9ece022d..4cbde8637 100644
 --- a/builder/crates/sites/tests/site_owners.txt
 +++ b/builder/crates/sites/tests/site_owners.txt
-@@ -451,6 +451,24 @@ coop.wrap.horseCopyOwned	core
+@@ -473,6 +473,24 @@ coop.wrap.horseCopyOwned	core
  coop.wrap.horseRegister	core
  coop.wrap.bossHand	core
  coop.wrap.bossBody	core
@@ -47,10 +47,10 @@ index b40a1a386..78e958d48 100644
  coop.wrap.paneBody	core
  coop.wrap.paneAlias	core
 diff --git a/game/sites/sites.toml b/game/sites/sites.toml
-index bd2e00ca8..5a037a8f7 100644
+index 70102c1f0..9e2a59c7c 100644
 --- a/game/sites/sites.toml
 +++ b/game/sites/sites.toml
-@@ -5961,6 +5961,213 @@ signature_offset = 0x18
+@@ -6208,6 +6208,213 @@ signature_offset = 0x18
  signature = "9101c3fd aa0003f4 91010000"   # (add x29, sp, #0x70; mov x20, x0; add x0, x0, #0x40: three words, unique in build e0f3ccfa)
  builds.e0f3ccfa = { fn = "f_82670550" }
  

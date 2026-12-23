@@ -43,7 +43,7 @@ class HookApi7a(unittest.TestCase):
         return added(file_part(self.text, path))
 
     def test_base_is_named(self):
-        self.assertIn("Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0061", self.text)
+        self.assertIn("Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0061", self.text)
 
     def test_each_setter_wrapper_asks_for_room_first(self):
         flags = after(file_part(self.text, "game/crates/game-core/src/flags.rs"))
@@ -79,8 +79,11 @@ class HookApi7a(unittest.TestCase):
         self.assertIn("brought: true,", writes)
         self.assertIn("return CallMade::NoRoom(held_again(made, p, rest));", writes)
         self.assertIn("made.into_iter().filter(|m| !m.brought)", writes)
-        self.assertIn("if !p.brought {", writes)
-        self.assertIn("w.queue.len() + w.held.len() + ps.len() > WRITES_A_FRAME", writes, "held writes count")
+        # (v4.3.0: a tree's call's flag set back is no write its mod asked, and outlives a save load)
+        self.assertIn("if !p.brought && p.attempt.call != RESET_CALL {", writes)
+        self.assertIn("self.resets.push((p.attempt.mod_id, p.attempt.flag));", writes)
+        self.assertIn("w.waiting() + ps.len() > WRITES_A_FRAME", writes)
+        self.assertIn("self.queue.len() + self.held.len()", writes, "held writes count")
         self.assertIn("WriteStatus::Dropped", writes)
         self.assertIn("pub const OUTCOMES_KEPT: usize = 4 * WRITES_A_FRAME;", writes)
 

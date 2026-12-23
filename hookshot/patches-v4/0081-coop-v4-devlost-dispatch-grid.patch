@@ -1,6 +1,6 @@
 coop: v4 device-lost report gives the stopped dispatch's grid and first-run fact, and the driver's memory budget
 
-Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0079. Apply with: git apply hookshot/patches-v4/0081-coop-v4-devlost-dispatch-grid.patch
+Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0079. Apply with: git apply hookshot/patches-v4/0081-coop-v4-devlost-dispatch-grid.patch
 
 Rows 1553 and 1556 (one install, RTX 5060 Laptop GPU with 4 GB, driver 581.91, Windows, the PC nearly out of memory):
 'device lost' twice in play ~225 s in, both NV checkpoint stages (0x1 and 0x2000) on the first of a run of direct
@@ -23,10 +23,10 @@ On Longshot 4.2.0: dispatch notes a program's first dispatch only for an unsegme
 variant's marker says first = no.
 
 diff --git a/gpu/vk/vk_draw.cpp b/gpu/vk/vk_draw.cpp
-index 6812f9e22..b43697489 100644
+index 57ec4d663..5aa7d3fdb 100644
 --- a/gpu/vk/vk_draw.cpp
 +++ b/gpu/vk/vk_draw.cpp
-@@ -8691,8 +8691,11 @@ bool bind_descriptors_ubo_delta(VkCommandBuffer cmd, VkPipelineBindPoint bp, con
+@@ -8791,8 +8791,11 @@ bool bind_descriptors_ubo_delta(VkCommandBuffer cmd, VkPipelineBindPoint bp, con
  
  // ---- RX_VK_CHECKPOINTS: a marker before each draw and dispatch (VK_NV_device_diagnostic_checkpoints); when the
  // device is lost, the markers the GPU reached say which program it was running ----
@@ -39,7 +39,7 @@ index 6812f9e22..b43697489 100644
  std::atomic<uint32_t> checkpoint_n{0};
  
  // (VK_AMD_buffer_marker, where the NV checkpoints are missing: marker i's sequence number goes to word 2i when the GPU
-@@ -8725,8 +8728,19 @@ void checkpoint(VkCommandBuffer cmd, const Program& p, char kind) {
+@@ -8825,8 +8828,19 @@ void checkpoint(VkCommandBuffer cmd, const Program& p, char kind) {
      if (!checkpoints_on()) return;
      const uint32_t seq = ++checkpoint_n, i = (seq - 1) & 0xFFFF;
      checkpoints[i] = {p.key, texture_frame_no(), seq, kind};
@@ -59,7 +59,7 @@ index 6812f9e22..b43697489 100644
  const char* checkpoint_kind(char c) {
      return c == 'd' ? "draw of program" : c == 'c' ? "dispatch of program" : c == 'i' ? "INDIRECT dispatch of program"
           : c == 'm' ? "mirror sync of pool"
-@@ -8907,6 +8921,7 @@ void buffer_markers_report() {
+@@ -9007,6 +9021,7 @@ void buffer_markers_report() {
  } // namespace
  
  void draw_records_log(uint64_t lo, uint64_t hi);
@@ -67,7 +67,7 @@ index 6812f9e22..b43697489 100644
  void checkpoints_report() {
      static bool done;
      if (done) return;
-@@ -8922,6 +8937,14 @@ void checkpoints_report() {
+@@ -9022,6 +9037,14 @@ void checkpoints_report() {
                                          : marker_words ? "the buffer markers"
                                                         : "the fault info (RX_VK_CHECKPOINTS=1 for markers)");
      memory_lost_report();   // (Squadala: the memory side, before the stage lines)
@@ -82,7 +82,7 @@ index 6812f9e22..b43697489 100644
      struct FaultLast { ~FaultLast() { if ((!dev.checkpoints && !marker_words) || env_on("RX_VK_FAULT_INFO")) device_fault_report(); } } fault_last;
      const auto watched = [] {
          std::lock_guard lk(watch_mu);
-@@ -8946,6 +8969,13 @@ void checkpoints_report() {
+@@ -9046,6 +9069,13 @@ void checkpoints_report() {
          const Checkpoint& k = checkpoints[i];
          logf("vk:   stage %#x: marker %u (%s, frame %llu)", (unsigned)c.stage, k.seq, checkpoint_what(k.kind, k.prog).c_str(),
               (unsigned long long)k.frame);
@@ -96,7 +96,7 @@ index 6812f9e22..b43697489 100644
          // (the ones before it, for context)
          for (uint32_t b = 1; b <= 6; b++) {
              const Checkpoint& o = checkpoints[(i - b) & 0xFFFF];
-@@ -21610,9 +21640,11 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
+@@ -22894,9 +22924,11 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
      const VkPipeline pipe = cpipe(p);   // (a segmented variant's compute pipeline was made above)
      if (!pipe) SKIP_DISPATCH(p.key, "no compute pipeline (a network whose stand-in did not take it)");
      dump_ssbos(cmd, p, "before");
@@ -109,7 +109,7 @@ index 6812f9e22..b43697489 100644
      }
      if (p.optimize_owed.load(std::memory_order_relaxed) && p.optimize_owed.exchange(false, std::memory_order_acq_rel)) {
          Program* q = &p;
-@@ -21625,6 +21657,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
+@@ -22909,6 +22941,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
      if (!(draw_overhead_lean_mode ? bind_descriptors_lean : bind_descriptors)(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p)) SKIP_DISPATCH(p.key, "its descriptors were not bound");
      push_constants(cmd, p, nullptr);
      if (perf_lines::lines()) [[unlikely]] perf_dispatched();
@@ -117,7 +117,7 @@ index 6812f9e22..b43697489 100644
      gprof_begin(cmd);
      if (stats_frame_now()) {   // (EvilOOT, RX_VK_DRAW_STATS) the pointers this dispatch's small buffers hold
          const auto scan = [&](const nvn_p_bind_buf& b, uint64_t most) {
-@@ -21687,6 +21720,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
+@@ -22973,6 +23006,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                  grid_patch_at = UINT64_MAX;
              }
              checkpoint(cmd, p, 'i');   // (a device lost's report names it: a grid read from GPU memory)

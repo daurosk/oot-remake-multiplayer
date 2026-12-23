@@ -1,6 +1,6 @@
 coop: v4 build-driver tests: a rewrite in place is dated past its install's mtime tick
 
-Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0083. Apply with: git apply hookshot/patches-v4/0084-coop-v4-test-mtime-tick.patch
+Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0083. Apply with: git apply hookshot/patches-v4/0084-coop-v4-test-mtime-tick.patch
 
 Tests only; no builder or game code changes. Build full 50019955075 (dev d38bf3923, Linux):
 runtimes::tests::the_builder_s_own_dll_of_an_earlier_pin_is_replaced_and_the_player_s_kept failed with left 0, right 1, and
@@ -16,7 +16,7 @@ mtime, as a later write is; every assertion is kept. Forced order (the rewrite s
 old tests with CI's exact assertions.
 
 diff --git a/builder/crates/build-driver/src/folder.rs b/builder/crates/build-driver/src/folder.rs
-index 75e6f12f5..9ee6c7abe 100644
+index a26fb7dba..0de2dd15a 100644
 --- a/builder/crates/build-driver/src/folder.rs
 +++ b/builder/crates/build-driver/src/folder.rs
 @@ -1313,6 +1313,11 @@ mod tests {

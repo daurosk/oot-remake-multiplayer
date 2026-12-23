@@ -1,6 +1,6 @@
 coop: v4 local co-op music (design-local-coop-music-0144 phase 1): coop.music.groupName + coop.music.groupVolume, the game's music sound groups at volume 0 on a seat started with LICHII_COOP_MUSIC=off
 
-Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0061. Apply with: git apply hookshot/patches-v4/0064-coop-v4-local-music.patch
+Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0061. Apply with: git apply hookshot/patches-v4/0064-coop-v4-local-music.patch
 
 In a local co-op session the kit starts games 2..N with LICHII_COOP_MUSIC=off (this run only): only game 1 plays music,
 every game plays its sound effects. The game plays its music in its own sound groups (Sound/Group/GroupSetting.*.byml,
@@ -13,20 +13,20 @@ parse done, on both ways in) sets that Volume to 0 and marks it changed. host/co
 once. Build e0f3ccfa only; words checked against the game's main (tools/hookshot/check_site_signatures.py).
 
 diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
-index 26e8a2801..5012d8d11 100644
+index a18d04146..709ee92f4 100644
 --- a/builder/crates/sites/tests/site_owners.txt
 +++ b/builder/crates/sites/tests/site_owners.txt
-@@ -508,3 +508,5 @@ coop.screens.charselFree	core
+@@ -530,3 +530,5 @@ coop.screens.charselFree	core
  coop.screens.savePicture	core
  coop.boss.jellyfishUnstick	core
  coop.scene.loadNoMap	core
 +coop.music.groupName	core
 +coop.music.groupVolume	core
 diff --git a/game/crates/game-core/src/engine.rs b/game/crates/game-core/src/engine.rs
-index 646a53dfd..e8e2ce6c7 100644
+index 9a21ff535..8ab0f1132 100644
 --- a/game/crates/game-core/src/engine.rs
 +++ b/game/crates/game-core/src/engine.rs
-@@ -171,6 +171,8 @@ pub fn callbacks() -> Vec<EngineCallback> {
+@@ -182,6 +182,8 @@ pub fn callbacks() -> Vec<EngineCallback> {
          EngineCallback { site: "coop.screens.savePicture", handler: Handler::C(host_sys::sites::coop_save_picture()) },
          EngineCallback { site: "coop.boss.jellyfishUnstick", handler: Handler::C(host_sys::sites::coop_jellyfish_unstick()) },
          EngineCallback { site: "coop.scene.loadNoMap", handler: Handler::C(host_sys::sites::coop_load_scene_no_map()) },
@@ -36,7 +36,7 @@ index 646a53dfd..e8e2ce6c7 100644
          EngineCallback { site: "coop.padButtons", handler: Handler::C(host_sys::sites::coop_pad_buttons()) },
          EngineCallback { site: "coop.padOffSticks", handler: Handler::C(host_sys::sites::coop_pad_off_sticks()) },
 diff --git a/game/crates/host-sys/src/ffi.rs b/game/crates/host-sys/src/ffi.rs
-index fd297ff59..2a70cecf8 100644
+index 786805abf..013da4af4 100644
 --- a/game/crates/host-sys/src/ffi.rs
 +++ b/game/crates/host-sys/src/ffi.rs
 @@ -210,6 +210,11 @@ unsafe extern "C" {
@@ -51,7 +51,7 @@ index fd297ff59..2a70cecf8 100644
      /// host/coop_bridge.c: `coop.padOffButtons`, the Player's pad read handed to the co-op module (pad site 22); 0.
      pub fn hos_coop_site_pad_off_buttons(c: *mut Ctx) -> c_int;
      /// host/coop_bridge.c: `coop.padButtons`, the Player's pad read handed to the co-op module (pad site 20); 0.
-@@ -1246,4 +1251,7 @@ pub(crate) mod stub {
+@@ -1261,4 +1266,7 @@ pub(crate) mod stub {
      pub unsafe extern "C" fn hos_coop_site_jellyfish_unstick(_: *mut Ctx) -> c_int { 0 }
      // co-op (patches-v4 0051): its host functions
      pub unsafe extern "C" fn hos_coop_site_load_scene_no_map(_: *mut Ctx) -> c_int { 0 }
@@ -75,10 +75,10 @@ index 20ad6039c..c8e5c77f2 100644
      coop_pad_off_buttons => hos_coop_site_pad_off_buttons;
      /// `coop.padButtons`: the Player's pad read, to the co-op module (host/coop_bridge.c).
 diff --git a/game/sites/sites.toml b/game/sites/sites.toml
-index c9fdb899e..7ed9478eb 100644
+index 51ae7863c..8c9fed54c 100644
 --- a/game/sites/sites.toml
 +++ b/game/sites/sites.toml
-@@ -6533,3 +6533,41 @@ offset = 0x30
+@@ -6780,3 +6780,41 @@ offset = 0x30
  to = 0x480
  at = "jump"
  builds.e0f3ccfa = { fn = "f_8114b3b0" }
@@ -190,10 +190,10 @@ index ac6034b04..feb8a6689 100644
 +    return 0;
 +}
 diff --git a/host/game_host.h b/host/game_host.h
-index b0af75987..e7261b5bd 100644
+index ca504b24b..fe93e9f30 100644
 --- a/host/game_host.h
 +++ b/host/game_host.h
-@@ -256,6 +256,8 @@ int hos_coop_site_charsel_free(Ctx *c);       /* (coop.screens.charselFree: Char
+@@ -263,6 +263,8 @@ int hos_coop_site_charsel_free(Ctx *c);       /* (coop.screens.charselFree: Char
  int hos_coop_site_save_picture(Ctx *c);       /* (coop.screens.savePicture: 1 when a save slot's picture has no decode heap) */
  int hos_coop_site_jellyfish_unstick(Ctx *c);  /* (coop.boss.jellyfishUnstick: 1 when the unstuck actor has no ModelBind) */
  int hos_coop_site_load_scene_no_map(Ctx *c);  /* (coop.scene.loadNoMap: 1 when RequestLoadCurrentScene runs with no map) */

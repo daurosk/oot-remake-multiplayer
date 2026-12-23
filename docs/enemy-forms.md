@@ -178,6 +178,8 @@ them on needs no new pack. Solo and in a session alike (nothing needs Host or Jo
 
 ### Hearts
 
+- (A Heroes vs Villains possession carries none of this: its life is the enemy's,
+  [heroes-villains.md](heroes-villains.md).)
 - The form carries **the player's own hearts**: on its first frames it takes Link's life and max into its own Life
   (since 0.14.0). The game's hits, flinches and death run on the form. If Link's life cannot be read, the form keeps the
   enemy's own life.

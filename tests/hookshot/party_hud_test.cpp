@@ -962,6 +962,24 @@ TEST_CASE("party hud: the slots the pack has, the rest in +N (row R3)") {
 // party-hud-crash-c126 (reports/party-hud-crash-c126-4.md): the game's part clone, called from the module outside a
 // screen's own set-up, crashed every game that ran it. The module's HUD makes none: the pack's slots show, the rest
 // go to "+N" (0.11.12's rule), and without a pack nothing is shown; not one clone call, with the game's gauge there.
+TEST_CASE("party hud: a Villain in no enemy: the game's own heart row put out, and shown again") {
+    FakeGame game;
+    game.Hud();
+    game.game_gauge = true;
+    party::Hud hud;
+    std::vector<std::string> log;
+    const std::vector<party::Block> blocks = {{"Saria", Quarters(11, 20)}};
+    REQUIRE(hud.Step(game, blocks, 0.15, &log));
+    CHECK(game.alphas.count(game.panes.at("Pa_HeartGauge_00")) == 0);  // (never touched for anyone else)
+    hud.HideOwnHearts(true);
+    REQUIRE(hud.Step(game, blocks, 0.15, &log));
+    CHECK(game.Alpha("Pa_HeartGauge_00") == 0.0f);
+    CHECK(game.Shown(HeartName(0, 0)));  // the other players' stay
+    hud.HideOwnHearts(false);
+    REQUIRE(hud.Step(game, blocks, 0.15, &log));
+    CHECK(game.Alpha("Pa_HeartGauge_00") == 1.0f);
+}
+
 TEST_CASE("party hud: run-time clones are off by default: the pack's slots and +N, no clone call") {
     FakeGame game;
     game.Hud();

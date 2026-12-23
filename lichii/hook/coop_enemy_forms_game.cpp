@@ -3894,6 +3894,7 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
         w.downed = CoopDbno::OurState() != CoopDbno::State::up;
         // design-fix-496 F3: Link's lethal loss is owed: no start until it was given (dead_loss read first).
         w.dying = s.dead_loss.load() || s.loss_owed.load();
+        if (s.skip_gate.load(std::memory_order_acquire)) ef::PossessionWorld(w);
         return w;
     };
     // fix-form-refused-pick-silent-0153: a refused pick or press of the player's: the log's reason, and one line in the

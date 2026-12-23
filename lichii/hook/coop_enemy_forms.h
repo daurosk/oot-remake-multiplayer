@@ -1211,6 +1211,12 @@ struct StartWorld {
     // then Leave::not_made): no swap starts, and the chat says why (CoopEnemyFormsGame::TakeHeldRefusal).
     bool pack_held = false;
 };
+// Heroes vs Villains: a Villain has no life of his own (docs/heroes-villains.md "A Villain has no hearts"), so our
+// Link's hearts neither refuse a possession nor end it.
+inline void PossessionWorld(StartWorld& w) {
+    w.link_life = 1;
+    w.downed = false;
+}
 enum class NoStart : std::uint8_t {
     none, switch_off, not_in_pack, not_killed, event, menu, in_air, adult, dead, carrying, carried, held, stunned,
     downed, pack_held, swimming, climbing, crawling, riding, busy

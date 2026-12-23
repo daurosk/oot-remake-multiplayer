@@ -909,6 +909,11 @@ State OurState() {
 
 State OurLinkState() { return static_cast<State>(TheGlue().own_state.load(std::memory_order_relaxed)); }
 
+bool OurLifeOwed() {
+    return OurLinkState() != State::up || Body::TheRaising().Peek() >= 0 ||
+           TheGlue().life_write.load(std::memory_order_relaxed) >= 0;
+}
+
 void NoteEnemiesNear(bool any) {
     TheGlue().enemies_near.store(any, std::memory_order_relaxed);
 }

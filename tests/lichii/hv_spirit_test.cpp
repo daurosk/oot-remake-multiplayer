@@ -333,6 +333,60 @@ TEST_CASE("hv spirit: a fall costs no life and goes back to a Hero") {
     CHECK(s.Step(in).hop_to == 0);
 }
 
+TEST_CASE("hv spirit: a Villain's hearts are held, in an enemy, over a loaded save, and given back as a Hero") {
+    const std::vector<CoopDbno::Teammate> heroes{Hero(2, 4.0f)};
+    sp::Spirit s;
+    auto in = At(0, heroes);
+    in.life = 0;  // (not up yet: no hearts to hold)
+    CHECK_FALSE(s.Step(in).set_life);
+    in.life = 12;
+    CHECK_FALSE(s.Step(in).set_life);
+    in = At(100, heroes);
+    in.formed = true;
+    in.life = 3;  // a hit, a fall or lava on the hidden Link
+    CHECK(s.Step(in).set_life == 12);
+    in.life = 20;  // hearts picked up are not his either
+    CHECK(s.Step(in).set_life == 12);
+    in.life = 12;
+    CHECK_FALSE(s.Step(in).set_life);
+    // A save made meanwhile and loaded again: no life while it loads, then the save's.
+    in = At(200, heroes);
+    in.life.reset();
+    CHECK_FALSE(s.Step(in).set_life);
+    in = At(5000, heroes);
+    in.life = 8;
+    CHECK(s.Step(in).set_life == 12);
+    // A Hero again before that was written: once more, then his hearts are the game's.
+    in = At(5100, heroes);
+    in.villain = false;
+    in.life = 8;
+    CHECK(s.Step(in).set_life == 12);
+    CHECK_FALSE(s.Step(in).set_life);
+}
+
+TEST_CASE("hv spirit: a Hero turned Villain while down is held at the hearts he is raised to, not at the down's life") {
+    const std::vector<CoopDbno::Teammate> heroes{Hero(2, 4.0f)};
+    sp::Spirit s;
+    auto in = At(0, heroes);
+    in.life = 1;  // downed
+    in.life_owed = true;
+    CHECK_FALSE(s.Step(in).set_life);
+    in = At(16, heroes);  // up, the raise asked and not landed
+    in.life = 1;
+    in.life_owed = true;
+    CHECK_FALSE(s.Step(in).set_life);
+    in = At(32, heroes);
+    in.life = 12;  // landed: these are his
+    CHECK_FALSE(s.Step(in).set_life);
+    in = At(48, heroes);
+    in.life = 3;
+    CHECK(s.Step(in).set_life == 12);
+    in = At(64, heroes);  // the round's end, a Hero again
+    in.villain = false;
+    in.life = 3;
+    CHECK(s.Step(in).set_life == 12);
+}
+
 TEST_CASE("hv spirit: A reaches climbs and crawls only") {
     CHECK(sp::AReachesGame(action::kClimb));
     CHECK(sp::AReachesGame(action::kCrawl));

@@ -6,7 +6,7 @@
 // - the pad: the sticks, ZL and the pause buttons go to the game; X rises, B sinks, the forms button hops; A only
 //   when the game's A would crawl or climb (SpiritPad);
 // - flight: our Link's gravity scale 0 and his speed CoopHvSpirit::Velocity each frame, gravity 1 again after;
-// - Spirit::Step each frame (hops through CoopTeleport::Beside, a fall's life put back);
+// - Spirit::Step each frame (hops through CoopTeleport::Beside, our Link's hearts held while a Villain);
 // - doors (Obj_Door*, Obj_SwitchShutter*, the boss doors' actors: DoorCandidate) passed through with
 //   CoopBoss::MoveLink; a boss door only once a Hero is past it (BOSS_ROOM, OnEvent), and a spirit alone in a boss
 //   room goes back to a Hero;
@@ -146,6 +146,11 @@ inline std::optional<CoopHvSpirit::Door> DoorOf(const std::array<float, 3>& at, 
 
 // Any thread: we are a spirit now (the mode on, our side Villain, no form on), as of the last Frame.
 bool Active() noexcept;
+// A Villain has no life of his own (docs/heroes-villains.md "A Villain has no hearts"): with the mode on and our side
+// the Villains', nothing takes our Link's hearts. Any thread.
+bool NoLifeOfOurOwn();
+// Such a Villain who is in no living enemy: no hearts on any screen (in an enemy: that enemy's life). Any thread.
+bool NoHeartsShown();
 // The pad thread, before CoopEnemyFormsGame::OnPad (coop_hookshot.cpp): a spirit's buttons (SpiritPad); the asks
 // are kept for Frame. Not a spirit: `buttons` as they are.
 std::uint64_t OnPad(std::uint64_t buttons, const std::int32_t stick[4]) noexcept;

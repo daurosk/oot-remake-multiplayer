@@ -220,6 +220,12 @@ TEST_CASE("enemy forms: a form starts only from plain play, as a child, with the
     s.link_life = 12;
     CHECK(CanStart(s) == NoStart::none);
     auto t = s;
+    t.link_life = 0;  // Heroes vs Villains: a possession goes by no heart of Link's
+    t.downed = true;
+    CHECK(CanStart(t) != NoStart::none);
+    PossessionWorld(t);
+    CHECK(CanStart(t) == NoStart::none);
+    t = s;
     t.form_in_pack = false;
     CHECK(CanStart(t) == NoStart::not_in_pack);
     t = s;

@@ -504,7 +504,7 @@ Protocol 10, type 251 (251 to 255 are the co-op HUD's). Each player's hearts, fo
 | u16 | life now, in quarter hearts (4 = one heart), as the game keeps it |
 | u16 | the most life can be (heart containers), same unit; 0: not known |
 
-Both at most 160 (`kMaxLifeQuarters`, 40 hearts); more is refused. A game sends it when its Link's hearts change (at most ten a second), every 5 s anyway, and again when a player joins (`CoopHud::Frame`, `lichii/hook/coop_hud.cpp`). The values are Link's own Life component as the object walk reads it (`CoopObjects::OurLife`, the one source; `LICHII_COOP_OBJECTS=1`, on in the kit), not the `PlayerStatus.Life` flag, which is a copy ([items.md](items.md), live check 2). A receiver forgets a player's hearts when they leave or the connection drops. An older game skips the type as unknown.
+Both at most 160 (`kMaxLifeQuarters`, 40 hearts); more is refused. A game sends it when its Link's hearts change (at most ten a second), every 5 s anyway, and again when a player joins (`CoopHud::Frame`, `lichii/hook/coop_hud.cpp`). The values are Link's own Life component as the object walk reads it (`CoopObjects::OurLife`, the one source; `LICHII_COOP_OBJECTS=1`, on in the kit), not the `PlayerStatus.Life` flag, which is a copy ([items.md](items.md), live check 2). In an enemy form they are the form's own life and most. A Heroes vs Villains Villain in no enemy has no hearts and sends 0 of 0, which every receiver shows as none ([heroes-villains.md](heroes-villains.md)). A receiver forgets a player's hearts when they leave or the connection drops. An older game skips the type as unknown.
 
 ### Equipment (`PLAYER_EQUIP`)
 

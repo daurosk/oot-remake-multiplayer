@@ -315,6 +315,9 @@ public:
     // A test's switch (COOP_TEST_PARTY_HUD_NO_PACK=1, scenario hs-party-hud-probe): the pack's panes are not looked
     // for, so a game with the pack shows what a game without it shows (run-time gauges, no name lines).
     void IgnorePack(bool ignore) { ignore_pack_ = ignore; }
+    // The game's own heart row (Pa_HeartGauge_00) put out or shown again at the next Step, by its alpha: a Heroes vs
+    // Villains Villain in no enemy has no hearts.
+    void HideOwnHearts(bool hide) { hide_own_ = hide; }
     // Run-time gauges and name lines (MakeLive, MakeLiveName: the game's part clone f_80791f70 on the HUD's
     // Pa_HeartGauge_00 / a text part) for players past the pack's slots. OFF in the module (party-hud-crash-c126,
     // reports/party-hud-crash-c126-4.md): the game calls that clone only inside a screen's own set-up, while its
@@ -375,6 +378,9 @@ private:
     // Row 434: a pane lit at its own alpha `want` (0: put out), never shown while lit (Lit). `alpha` is the own alpha
     // last set.
     void Light(Game& game, std::uint64_t pane, Lit& lit, float& alpha, float want);
+    bool hide_own_ = false;            // (HideOwnHearts)
+    std::uint64_t own_hearts_ = 0;     // Pa_HeartGauge_00 on this layout
+    float own_hearts_alpha_ = 1.0f;    // its alpha as we last set it
     int watch_lines_ = 0, watch_closes_ = 0, watch_state_ = -1;
     std::vector<std::string> watch_close_;   // our parts drawn during this pause close
     std::vector<float> watch_held_;          // each watched part's held alpha the frame before

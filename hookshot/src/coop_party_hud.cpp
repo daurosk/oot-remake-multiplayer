@@ -374,7 +374,10 @@ bool Hud::Find(Game& game, std::uint64_t layout, std::vector<std::string>* log) 
     if (!keep) Drop(game);
     gauge_part_ = parent_ = 0;
     source_at_ = {};
+    own_hearts_ = 0;
+    own_hearts_alpha_ = 1.0f;
     if (const std::uint64_t src = pane("Pa_HeartGauge_00"); src != 0) {
+        own_hearts_ = src;
         ReadValue(game, src + addr::kPartLayout, gauge_part_);
         game.Read(src + addr::kPaneXY, source_at_.data(), sizeof(float) * 2);
         parent_ = pane("N_ScaleL_00");
@@ -1174,10 +1177,12 @@ bool Hud::Step(Game& game, const std::vector<Block>& blocks, std::optional<doubl
     const std::uint64_t layout = CoopNativeUi::ScreenLayout(game, screen);
     if (layout == 0) {
         layout_ = 0;   // (the HUD is gone: its panes with it; found again when it is back)
+        own_hearts_ = 0;
         native_ = false;
         return false;
     }
     if (layout != layout_ && !Find(game, layout, log)) return false;
+    if (own_hearts_ != 0) Alpha(game, own_hearts_, own_hearts_alpha_, hide_own_ ? 0.0f : 1.0f);
     if (!native_) return false;
     const bool own_shown = !own.empty() && !blocks.empty();
     // Row 326: N_ScaleL_00's frame as Longshot placed it for the picture's shape (moved to the corner of a narrower one)

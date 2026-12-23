@@ -2616,6 +2616,7 @@ void PartyStep(NativeGame& game, void* ctx, std::uint64_t now) {
         std::lock_guard lock(g_enemy_hearts.mutex);
         foe = g_enemy_hearts.foe;
     }
+    hud.HideOwnHearts(CoopHvSpiritGame::NoHeartsShown());
     const bool on = hud.Step(party, blocks, bottom, &log, now, own, foe ? &*foe : nullptr);
     if (EnemyHeartsOn()) {
         std::lock_guard lock(g_enemy_hearts.mutex);
@@ -4727,7 +4728,8 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
                 }
                 // design-form-grab phase 2 step 4 (NG5): our own form's bite ("...ToPlayer") naming our own hidden
                 // Link is refused (sum 0), as OnOurLinkStep refuses a closed gate's; said once per hold.
-                if (CoopFormCopiesGame::RefuseOwnFormBite(attacker)) {
+                // A Heroes vs Villains Villain has no life of his own: no player is credited with a hit on him.
+                if (CoopFormCopiesGame::RefuseOwnFormBite(attacker) || CoopHvSpiritGame::NoLifeOfOurOwn()) {
                     *sum = 0;
                 } else {
                     *sum = CoopPvpNativeGame::OnOurLinkStep(attacker, from, *sum, life_before,
@@ -4735,6 +4737,7 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
                 }
                 CoopObjects::NoteOurLinkStepHit(id, rec, *sum);
             }
+            if (*sum > 0 && CoopHvSpiritGame::NoLifeOfOurOwn()) *sum = 0;  // (nor does any other hit take his hearts)
         }
         // design-form-attack A1 step 4b: the hits our own form's Life takes, read here where its step has them (the
         // form's Life step is a Life step as any: TakeHits on the present thread only sees the life fall). A new record

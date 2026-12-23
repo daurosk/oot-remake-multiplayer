@@ -378,6 +378,16 @@ Game& TheGame() {
 
 }  // namespace
 
+bool NoLifeOfOurOwn() {
+    return CoopHvMode::InForce().on && CoopHvSideGame::MySide() == proto::HvSide::villain;
+}
+
+bool NoHeartsShown() {
+    if (!NoLifeOfOurOwn()) return false;
+    const auto enemy = CoopEnemyFormsGame::OurFormLifePair();
+    return !enemy || enemy->life <= 0;
+}
+
 bool Active() noexcept {
     return TheShared().active.load(std::memory_order_acquire);
 }
@@ -461,7 +471,14 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<st
         s.on.store(false, std::memory_order_release);
         s.active.store(false, std::memory_order_release);
         s.hide.store(false, std::memory_order_release);
-        g.spirit.Step(sp::Input{});  // (not a Villain: the spirit's own state starts again)
+        // Not a Villain: the spirit's own state starts again, and the hearts held for one go back to our Link.
+        sp::Input hero;
+        hero.life = CoopObjects::OurLinkLife();
+        if (const auto back = g.spirit.Step(hero); back.set_life) {
+            std::lock_guard lock(s.mutex);
+            s.main = main_base;
+            s.set_life = back.set_life;
+        }
         g.was_formed = false;
         g.yield.Step(sp::YieldInput{});
         g.yield_why = sp::YieldWhy::none;
@@ -556,6 +573,7 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<st
     in.thrown_out = g.was_formed && !formed && CoopEnemyFormsGame::OurFormDied();
     in.boss_room_alone = boss_alone;
     in.life = CoopObjects::OurLinkLife();
+    in.life_owed = CoopDbno::OurLifeOwed();  // (a Hero turned while down: his raise lands after his state is up)
     if (g.hop_asked) {
         in.moved = CoopTeleport::TakeRespawnMove(CoopTeleport::Asker::hv_spirit);
         if (in.moved) g.hop_asked = false;

@@ -51,6 +51,7 @@ Output Spirit::Step(const Input& in) {
         to_nearest_ = asked_auto_ = false;
         hold_since_.reset();
         hopped_at_.reset();
+        if (held_life_ && in.life && *in.life != *held_life_) out.set_life = held_life_;  // (a Hero: his hearts again)
         held_life_.reset();
         at_ = 0;
         return out;
@@ -61,16 +62,14 @@ Output Spirit::Step(const Input& in) {
         to_nearest_ = true;
         retry_at_ = 0;
     }
-    // A fall, a void-out, lava, water: a spirit loses no life and goes back to a Hero.
+    // A fall, a void-out, lava, water: no life is lost, in an enemy or not, and a spirit goes back to a Hero.
     bool hurt = in.void_out && !in.formed;
-    if (in.formed) {
-        held_life_.reset();  // (in the enemy, our Link's life is the form's rules')
-    } else if (in.life) {
-        if (held_life_ && *in.life < *held_life_) {
+    if (in.life) {
+        if (!held_life_) {
+            if (*in.life > 0 && !in.life_owed) held_life_ = in.life;
+        } else if (*in.life != *held_life_) {
             out.set_life = held_life_;
-            hurt = true;
-        } else {
-            held_life_ = in.life;
+            hurt = hurt || (*in.life < *held_life_ && !in.formed);
         }
     }
     if (hurt) {

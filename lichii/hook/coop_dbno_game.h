@@ -110,6 +110,9 @@ State OurState();
 // Any thread: the same with no session too: our Link's own state in a run solo or with split-screen seats (no player
 // number there, so OurState says up).
 State OurLinkState();
+// Any thread: our Link's life now is not his own hearts: he is down, or a raise (a revive, a turn to Villain) is asked
+// and has not landed. The state is up a frame or more before the life is.
+bool OurLifeOwed();
 
 // --- Spectating ---
 

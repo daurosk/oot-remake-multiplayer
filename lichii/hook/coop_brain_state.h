@@ -462,6 +462,9 @@ inline constexpr std::array kAskKeys{
 inline constexpr std::array kMergeKeys{
     MakeKey("Enemy_DungeonBoss_Kotake", "DungeonBossKotake_IsDamagedDie", Kind::boolean),
     MakeKey("Enemy_DungeonBoss_Koume", "DungeonBossKotake_IsDamagedDie", Kind::boolean),
+    // fix-boss-guest-stun-0152: King Dodongo swallowed a bomb: his interruptseq root goes to his weak-point interrupt on
+    // it and his AI sets it back there. Set by ForceSwallow only, for a bomb another player's copy of him swallowed.
+    MakeKey("Enemy_DungeonBoss_Dodongo", "DodongoCommon_IsEatBomb", Kind::boolean),
 };
 
 // build-twinrova-sisters-idle-0144 (rca-twinrova-sisters-idle-0144): the flag a sister's circling move (runprovoke) sets
@@ -745,6 +748,9 @@ public:
     // first, else a copy) through the game's own bool setter at the next Step, so its own AI asks the merge. Returns
     // the actor, or 0: none listed by that name, or it has no merge key (nothing set).
     std::uint64_t ForceMerge(std::string_view name);
+    // fix-boss-guest-stun-0152: the same for this King Dodongo of ours (his DodongoCommon_IsEatBomb). False: not
+    // listed, a copy, or another boss.
+    bool ForceSwallow(std::uint64_t actor);
     // build-twinrova-sisters-idle-0144: set this sister's lock flag (kLockKeys) false at the next Step, before the boss
     // table's caller sets her brain verb (kBrainState < kBossTable). Already false, or no such key: no call, one note.
     // False: not listed, or an actor with no lock key.

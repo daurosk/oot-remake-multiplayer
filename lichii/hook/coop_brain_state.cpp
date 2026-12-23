@@ -892,7 +892,9 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                 const BrainValue* v = now && !it->second.merges.empty()
                                           ? ValueOf(*now, it->second.merges.front().key.id)
                                           : nullptr;
-                Note(it->second.member.name + ": boss merge: DungeonBossKotake_IsDamagedDie set by us: now " +
+                Note(it->second.member.name + ": boss merge: " +
+                     std::string(it->second.merges.empty() ? "?" : it->second.merges.front().key.name) +
+                     " set by us: now " +
                      (v != nullptr ? std::to_string(v->value) : std::string("not read")));
             }
             break;
@@ -957,7 +959,8 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
             if (!std::exchange(e.force_merge, false) || e.lock_only) continue;
             (void)FindBoard(guest, e);
             if (e.blackboard == 0 || e.merges.empty() || e.merges.front().name_at == 0) {
-                Note(e.member.name + ": boss merge: DungeonBossKotake_IsDamagedDie not found: not set");
+                Note(e.member.name + ": boss merge: " +
+                     std::string(e.merges.empty() ? "?" : e.merges.front().key.name) + " not found: not set");
                 continue;
             }
             std::array<std::uint8_t, addr::kValueBytes> block{};
@@ -1453,6 +1456,17 @@ std::uint64_t Table::ForceMerge(std::string_view name) {
     if (pick == nullptr) return 0;
     pick->force_merge = true;
     return at;
+}
+
+bool Table::ForceSwallow(std::uint64_t actor) {
+    std::lock_guard lock(mutex_);
+    const auto it = entries_.find(actor);
+    if (it == entries_.end() || it->second.member.role != Role::owner || it->second.merges.empty() ||
+        it->second.member.name != "Enemy_DungeonBoss_Dodongo") {
+        return false;
+    }
+    it->second.force_merge = true;
+    return true;
 }
 
 void Table::LockOf(CoopPuppet::Guest& guest, Entry& e) {

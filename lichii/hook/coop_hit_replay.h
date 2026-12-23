@@ -17,6 +17,7 @@
 #include <mutex>
 #include <optional>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "coop_hit_taken.h"  // kNoId, TakenCopy, Fingerprint, StepLook, MovesSince
@@ -50,7 +51,7 @@ inline constexpr std::uint64_t kHitLateMs = 200;  // under Sync::kHurtWaitUs: a 
 
 // The Kokiri Sword hit a ReDead took (live dump, 2026-11-09): the incoming hit at +0x240..+0x2d8 (attacker
 // handle +0x240 (ResolveAttacker), hit id +0x248, present +0x24c, attack kind +0x250, the hit's place +0x27c, the attacker's place
-// +0x2a0). The list links from +0x2d8 on are left alone. Words 0..2 (the dump's handle and its id) are never
+// +0x2a0). The list links from +0x2d8 on are left alone (their count: StepList). Words 0..2 (the dump's handle and its id) are never
 // written as they are: Write puts the hit's own attacker handle there (AttackerHandle), or none.
 inline constexpr std::array<std::uint32_t, 0x98 / 4> kHitTemplate{
     0x472d7288, 0x00000021, 0x000000b9, 0x00000001,  // +0x240 attacker, id, present
@@ -95,15 +96,62 @@ inline constexpr std::size_t kRecStrength = 0x2d0 / 4 - kHitRecord / 4;
 // 0 (none came: an older sender, the stand-in hit) is the template's word, and a record the game made with no attack
 // in it (0x03010000 / 0x03020000: no intensity, only the knock-back) is a plain hit with that knock-back.
 inline constexpr std::uint32_t kStrengthByteEnd = 16;  // (a guard on a foreign word, not a game value)
+// guest-stun-2: the game's DamageType enum (its names are in the game's image, in this order): 1 Body, 2 SmallWeapon,
+// 3 LargeWeapon, 4 ThrustWeapon, 5 Shield, 6 Arrow, 7 Bomb, 8 Impulse, 9 Shockwave, 10 Fire, 11 Durability, 12 Beam,
+// 13 Spike, 14 SlingshotBullet, 15 Boomerang, 16 Hookshot, 17 Hammer, 18 Bottle. The strength word's low byte is one.
+inline constexpr std::uint32_t kTypeBody = 1, kTypeArrow = 6, kTypeBomb = 7, kTypeSeed = 14, kTypeBoomerang = 15,
+                               kTypeHookshot = 16, kTypeHammer = 17, kTypeEnd = 19;
 inline std::uint32_t ReplayStrength(std::uint32_t theirs) {
     std::uint32_t out = 0;
     for (unsigned shift = 0; shift < 32; shift += 8) {
         const std::uint32_t b = (theirs >> shift) & 0xffu;
         const std::uint32_t ours = (kHitTemplate[kRecStrength] >> shift) & 0xffu;
-        out |= (b != 0 && b < kStrengthByteEnd ? b : ours) << shift;
+        out |= (b != 0 && b < (shift == 0 ? kTypeEnd : kStrengthByteEnd) ? b : ours) << shift;
     }
     return out;
 }
+
+// guest-stun-2 (lane 12-23: a guest's boomerang on Barinade, replayed in her owner's game, stunned nothing): what the
+// game's AI asks of the last hit beside its strength. The Life step copies the record's words on (+0x2bc, +0x2c0 and
+// +0x2cc to Life+0x131c, +0x1320 and +0x132c) and the AI's queries test bits of them:
+// - kRecTypes: a mask of 1 << DamageType (QueryGetLastDamageTypeFromExternalDamageCalculator, main+0x2a15d40). Barinade's
+//   interrupt wants the boomerang's bit, four of Volvagia's the hammer's.
+// - kRecPart, low half: bits 4, 5 and 6 name the arm of Barinade's that is cut (main+0x295d8a0).
+// - kRecDirection, low half: bits by index (main+0x2a15ac0), most likely the attack's direction (Volvagia asks 4 and 5).
+// A replay had kHitTemplate's in all three: a sword's hit on no part. All plain bits: no pointer, no id. The upper
+// halves are not understood and stay the template's.
+inline constexpr std::size_t kRecDirection = 0x2bc / 4 - kHitRecord / 4;
+inline constexpr std::size_t kRecTypes = 0x2c0 / 4 - kHitRecord / 4;
+inline constexpr std::size_t kRecPart = 0x2cc / 4 - kHitRecord / 4;
+
+// The damage types a record names, as its mask; 0: none, or a word that is no such mask.
+inline std::uint32_t TypesOf(const Record& rec) {
+    const std::uint32_t types = rec[kRecTypes];
+    return types < (1u << kTypeEnd) ? types & ~1u : 0u;
+}
+inline bool HasType(const Record& rec, std::uint32_t type) { return (TypesOf(rec) >> type & 1u) != 0; }
+
+// guest-stun-3: the game clears a record once it is done with it (main+0x49d100): direction, types, both ids, part and
+// the strength's low half go to 0, the attacker with them. Its Life step then finds another attacker (none) and copies
+// that emptied record as if it took it: a new copy, but no hit.
+inline bool Emptied(const TakenCopy& copy) {
+    for (std::size_t i = kRecDirection; i <= kRecPart; ++i) {
+        if (copy[i - kRecKind] != 0) {
+            return false;
+        }
+    }
+    return (copy[kRecStrength - kRecKind] & 0xffffu) == 0;
+}
+
+// guest-stun-3 (lane 12-23: a guest's boomerang on Barinade reached her owner's game, type and arm right, and did
+// nothing): the hits the game's damage calculator (Life+0x210) holds listed. At its end the Life step (main+0x49dd58)
+// hands the record on, to the words the AI's queries read (kLifeAiTypes, kLifeAiPart) and to the Life's listener, only
+// with a hit listed. The game's own add-hit (main+0x488750) lists one, a replay writes the record alone: the life fell,
+// the AI heard of no hit. The game's clear (main+0x49d100) takes a count with no node (root 0) as it is.
+inline constexpr std::uint64_t kLifeListRoot = 0x2d8;   // u64
+inline constexpr std::uint64_t kLifeListCount = 0x2f0;  // s32
+inline constexpr std::uint64_t kLifeAiTypes = 0x1320;   // u32
+inline constexpr std::uint64_t kLifeAiPart = 0x132c;    // u32
 
 static_assert(kRecKind + kTakenWords == std::tuple_size_v<Record>, "the step copies the record from +0x250 to its end");
 static_assert(kLifeTakenCopy + 4 * (kRecIdAgain - kRecKind) == kLifeLastRecordId);
@@ -154,8 +202,8 @@ inline bool Distinguish(Record& rec, const std::optional<TakenCopy>& step_copy) 
     return true;
 }
 
-// kHitTemplate with another game's hit kind in it (words kRecKind up to kRecKindEnd) and its strength word
-// (kRecStrength, through ReplayStrength: enum bytes only), nothing else of it. pvp-knockdown: protocol 14's record is
+// kHitTemplate with another game's hit kind in it (words kRecKind up to kRecKindEnd), its strength word (kRecStrength,
+// through ReplayStrength: enum bytes only) and its type, part and direction bits (guest-stun-2), nothing else of it. pvp-knockdown: protocol 14's record is
 // the other game's whole record, so an enemy's copy takes a finisher or a spin as strongly as the owner's enemy did;
 // before, every replay on a copy was a plain slash.
 inline Record WithHitKind(const Record& other) {
@@ -163,7 +211,18 @@ inline Record WithHitKind(const Record& other) {
     for (std::size_t i = kRecKind; i < kRecKindEnd; ++i) {
         rec[i] = other[i];
     }
-    rec[kRecStrength] = ReplayStrength(other[kRecStrength]);
+    std::uint32_t strength = other[kRecStrength];
+    if (const std::uint32_t types = TypesOf(other); types != 0) {
+        rec[kRecTypes] = types;
+        // A stunning item's strength word may name no type (0x03010000): its own then, never a blade's.
+        for (const std::uint32_t type : {kTypeBoomerang, kTypeHookshot, kTypeHammer}) {
+            if ((strength & 0xffu) == 0 && HasType(other, type)) strength |= type;
+        }
+    }
+    rec[kRecStrength] = ReplayStrength(strength);
+    for (const std::size_t i : {kRecDirection, kRecPart}) {
+        rec[i] = (rec[i] & 0xffff0000u) | (other[i] & 0xffffu);
+    }
     return rec;
 }
 
@@ -210,8 +269,9 @@ Handle AttackerHandle(std::uint64_t actor, Read&& read) {
     return h;
 }
 
+// The actor a handle and id name, also while it is going away (0: none, or the handle holds another id now).
 template <typename Read>
-std::uint64_t ResolveAttacker(std::uint64_t handle, std::uint32_t id, Read&& read) {
+std::uint64_t NamedActor(std::uint64_t handle, std::uint32_t id, Read&& read) {
     if (handle == 0 || id == kNoHandleId) {
         return 0;
     }
@@ -220,11 +280,14 @@ std::uint64_t ResolveAttacker(std::uint64_t handle, std::uint32_t id, Read&& rea
         return 0;
     }
     std::uint64_t actor = 0;
-    if (!read(handle + kHandleActor, &actor, sizeof actor) || actor == 0) {
-        return 0;
-    }
+    return read(handle + kHandleActor, &actor, sizeof actor) ? actor : 0;
+}
+
+template <typename Read>
+std::uint64_t ResolveAttacker(std::uint64_t handle, std::uint32_t id, Read&& read) {
+    const std::uint64_t actor = NamedActor(handle, id, read);
     std::uint32_t state = 0;
-    if (!read(actor + kAttackerState, &state, sizeof state) || state - kAttackerGoneFirst < kAttackerGoneCount) {
+    if (actor == 0 || !read(actor + kAttackerState, &state, sizeof state) || state - kAttackerGoneFirst < kAttackerGoneCount) {
         return 0;
     }
     return actor;
@@ -250,6 +313,19 @@ std::uint64_t ResolveLifeAttacker(std::uint64_t life, Read&& read) {
     return ResolveAttacker(handle, id, read);
 }
 
+// The same, also when that actor is going away: an arrow goes as it hits, so the walk, which reads the record after the
+// step, finds it in states 7..11. Only to tell whose hit it was; what the game is given goes through ResolveAttacker.
+template <typename Read>
+std::uint64_t NamedLifeAttacker(std::uint64_t life, Read&& read) {
+    std::uint64_t handle = 0;
+    std::uint32_t id = kNoHandleId;
+    if (life == 0 || !read(life + kHitRecord, &handle, sizeof handle) ||
+        !read(life + kHitRecord + 4 * kRecHandleId, &id, sizeof id)) {
+        return 0;
+    }
+    return NamedActor(handle, id, read);
+}
+
 struct Hit {
     std::uint64_t actor = 0;      // the copy
     // The actor the game names as the hit's attacker (written as its handle, AttackerHandle): the hitter's puppet
@@ -273,6 +349,9 @@ struct Hit {
     // (one game frame on: its Life step has run), so the step takes it through the invincibility. A bit the game
     // set itself is left alone.
     bool through_guard = false;
+    // guest-stun-3: the step that takes it counts it as a listed hit (kLifeListCount), so the game's AI hears of its
+    // type and part: a stun's and a boss's replay. The rest (a plain enemy's, PvP) stay as they were.
+    bool listed = false;
 };
 
 // Row 177 (every boss, every enemy): the actor a replayed hit names as its attacker (the record's +0x240). The
@@ -399,6 +478,44 @@ public:
         return it->second.taken;
     }
 
+    // guest-stun-3. Game thread, the LIFE_STEP hook, right after StepRan (`taken`: what it returned): the hook runs after
+    // the step copied the record and before it looks at the list. A listed replay just taken: the count goes 0 to 1 (a
+    // hit of the game's own there: left alone). The next step: down again, unless the game cleared or used the list, and
+    // `heard` says what the AI's words became.
+    struct Listing {
+        bool raised = false;
+        bool heard = false;
+        std::uint32_t types = 0;
+        std::uint32_t part = 0;
+    };
+    template <typename Read, typename Write>
+    Listing StepList(std::uint64_t life, std::uint32_t taken, Read&& read, Write&& write) {
+        Listing out;
+        std::lock_guard lock(ids_mutex_);
+        const auto it = lives_.find(life);
+        if (it == lives_.end() || (!it->second.raised && (taken == kNoId || !it->second.listed))) {
+            return out;
+        }
+        std::int32_t count = 0;
+        std::uint64_t root = 0;
+        if (!read(life + kLifeListCount, &count, sizeof count) || !read(life + kLifeListRoot, &root, sizeof root)) {
+            return out;
+        }
+        if (std::exchange(it->second.raised, false)) {
+            out.heard = read(life + kLifeAiTypes, &out.types, sizeof out.types) &&
+                        read(life + kLifeAiPart, &out.part, sizeof out.part);
+            if (count == 1 && root == 0) {
+                count = 0;
+                write(life + kLifeListCount, &count, sizeof count);
+            }
+        }
+        if (taken != kNoId && it->second.listed && count == 0) {
+            const std::int32_t one = 1;
+            out.raised = it->second.raised = write(life + kLifeListCount, &one, sizeof one);
+        }
+        return out;
+    }
+
     // Any thread: how many hits we have written into this Life component (row 371: GivePvp tells a replay's fall
     // from harm by this count).
     std::uint32_t Writes(std::uint64_t life) {
@@ -478,6 +595,7 @@ private:
             l.copy = CopyOf(rec);
             l.print = Fingerprint(l.copy);
             ++l.writes;
+            l.listed = h.listed;
         }
         guest.Write(life + kHitHeader, header.data(), sizeof(header));
         guest.Write(life + kHitAmount, amount.data(), sizeof(amount));
@@ -524,6 +642,8 @@ private:
         TakenCopy copy{};               // the step's copy once it took that write (StepRan)
         std::uint64_t print = kNoPrint;  // its Fingerprint (Print)
         std::uint32_t writes = 0;       // writes so far (Writes)
+        bool listed = false;            // the last write's Hit::listed
+        bool raised = false;            // we raised its list count at its last step (StepList)
     };
     std::mutex ids_mutex_;
     std::uint32_t seq_ = 0x0fffu;  // (the first id 0x1000)

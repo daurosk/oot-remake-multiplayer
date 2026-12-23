@@ -63,6 +63,7 @@
 #include "coop_gs_item.h"
 #include "coop_caller_orders.h"
 #include "coop_boss.h"
+#include "coop_hit_kept.h"
 #include "coop_hit_replay.h"
 #include "coop_presence_gates.h"
 #include "coop_digest.h"
@@ -72,6 +73,7 @@
 #include "coop_colors.h"
 #include "coop_status.h"  // design-enemy-status-looks P0
 #include "coop_fight_count.h"
+#include "coop_stun_start.h"  // fix-boss-guest-stun-0152
 #include "coop_flags.h"
 #include "coop_hold.h"
 #include "coop_horse_guard.h"
@@ -524,7 +526,7 @@ constexpr u64 kPlayLogMs = 1000;  // a copy's replays of one name: one log line 
 // amount at +0x224/+0x228, and the incoming hit at +0x240..+0x2d8 (attacker
 // actor +0x240, hit id +0x248, present +0x24c, attack kind +0x250, the hit's
 // place +0x27c, the attacker's place +0x2a0). The list links from +0x2d8 on
-// are left alone. Our own player stands in as the attacker.
+// are left alone (their count: Replayer::StepList). Our own player stands in as the attacker.
 // (kHitTemplate: coop_hit_replay.h)
 constexpr u64 kHitRecord = 0x240;
 constexpr u64 kHitHeader = 0x1f8;
@@ -1072,12 +1074,22 @@ public:
     u32 StepRan(u64 life, const CoopHitReplay::TakenCopy& taken_copy) {
         return replayer_.StepRan(life, taken_copy);
     }
+    // Game thread, right after it (guest-stun-3, Replayer::StepList).
+    template <typename Read, typename Write>
+    CoopHitReplay::Replayer::Listing StepList(u64 life, u32 taken, Read&& read, Write&& write) {
+        return replayer_.StepList(life, taken, read, write);
+    }
+    // guest-stun-3: our game's own hits, kept from the hook for the walk.
+    CoopHitReplay::KeptHits& Kept() {
+        return kept_;
+    }
     // Any thread: hits written into this Life component so far (row 371, GivePvp).
     u32 ReplayWrites(u64 life) {
         return replayer_.Writes(life);
     }
     // A new scene: its Life components may sit where the old ones were (ReplaySeen would wait on an old id).
     void ForgetReplayed() {
+        kept_.Forget();
         replayer_.Forget();  // (the ids' own lock, never the Mover's: boss-intro d58e663e)
         CoopCopyGate::TheTable().Clear();  // enemy-sync phase 1: the scene's copies are gone (atomics only)
         CoopCctGate::TheTable().Clear();   // design-boss-rally-0151 P-B: and their CCT gates (review R4)
@@ -1549,6 +1561,10 @@ public:
                     for (const auto& line : CoopStatus::TheSelfStarts().Run(guest, body)) {
                         LOG_INFO(Core, "coop: objects: {}", line);
                     }
+                }
+                // fix-boss-guest-stun-0152: another player's item stun on ours starts the item's own condition.
+                for (const auto& line : CoopStunStart::TheStarts().Run(guest, SteadyMs(), alive)) {
+                    LOG_INFO(Core, "coop: objects: {}", line);
                 }
                 stun_looks_.Show(guest, stun_wants_, alive);
                 hurt_looks_.Show(guest, hurt_wants_, alive);  // row 349: the owner's hit flash
@@ -2410,6 +2426,7 @@ private:
     std::optional<Aim> aim_;                    // test only (`aim`)
     std::atomic<bool> aim_open_{false};         // aim_ waits for an arrow (read by the walks without mutex_)
     std::mutex mutex_;
+    CoopHitReplay::KeptHits kept_;      // guest-stun-3: its own lock
     CoopHitReplay::Replayer replayer_;  // the hit replay: its own locks (Step runs it under mutex_)
     u64 main_ = 0;
     std::vector<Pose> poses_;
@@ -8729,14 +8746,40 @@ private:
             return std::nullopt;
         }
         const CoopHitReplay::StepLook before = std::exchange(it->second, now);
-        const CoopHitReplay::StepMoves moved = CoopHitReplay::MovesSince(before, now, TheMover().ReplayPrint(*life));
+        CoopHitReplay::StepMoves moved = CoopHitReplay::MovesSince(before, now, TheMover().ReplayPrint(*life));
         s.replay_hit = moved.replay;
+        // guest-stun-3: a hit that came and was cleared between two walks can leave the same emptied copy as before it
+        // (lane 12-23, Big Octo: 3 of 4 guest hits missed): the hook's table still has it.
+        std::optional<CoopHitReplay::KeptHit> kept;
         if (!moved.replay && !moved.own) {
-            return std::nullopt;
+            const auto copy = CoopHitReplay::ReadTakenCopy(
+                *life, [&r](std::uint64_t at, void* out, std::size_t size) { return r.Read(at, out, size); });
+            if (copy && CoopHitReplay::Emptied(*copy)) {
+                kept = TheMover().Kept().Take(*life, CoopDifficulty::SteadyMs());
+            }
+            if (!kept) {
+                return std::nullopt;
+            }
+            moved.own = true;
         }
         // Protocol 14 (every hit shows on every screen): the hit its damage step took, as it took it (our own on
         // a copy goes with our DAMAGE; any on our own enemy, replays too, goes in its samples for the copies).
         s.hit_record = ReadHitRecord(r, *life);
+        // guest-stun-3: the game cleared the record already. The hook kept the hit we missed; none kept: the clearing
+        // itself was the change (the walk before had the hit, or it was our replay's), no hit.
+        if (kept) {
+            s.hit_record = kept->record;
+        } else if (s.hit_record && CoopHitReplay::Emptied(CoopHitReplay::CopyOf(*s.hit_record))) {
+            if (moved.own) kept = TheMover().Kept().Take(*life, CoopDifficulty::SteadyMs());
+            if (kept) {
+                s.hit_record = kept->record;
+            } else if (moved.own && CoopActorEvents::LifeStepSeen().load(std::memory_order_relaxed)) {
+                if (!moved.replay) s.hit_record.reset();
+                return std::nullopt;
+            }
+        } else {
+            TheMover().Kept().Walked(*life, *id);
+        }
         if (!moved.own) {
             return std::nullopt;  // our replay of the owner's hit, not one of our game's
         }
@@ -8746,10 +8789,26 @@ private:
             s.hit_cause = hc.cause;
             s.hit_of = hc.of;
         }
-        const u64 attacker = HitAttacker(r, *life);
+        u64 attacker = kept ? kept->attacker : HitAttacker(r, *life);
         ReaderGuest guest(r);
         s.hit_ours = CoopProjectiles::HitIsOurs(attacker, our_link_, CoopProjectiles::TheOwnShots(), CoopEvery::NowUs(),
                                                 SlotZeroPiece(guest, our_link_));
+        if (attacker == 0) {
+            // An arrow goes away as it hits (lane 12-22: a guest's on Bongo Bongo's hand, 5 of 5), and HitAttacker names
+            // no actor going away. Ours only when the actor the hit still names is a shot of ours: never by its kind
+            // (another player's arrow can hit the same enemy in the same moment).
+            const u64 named = kept ? kept->named : CoopHitReplay::NamedLifeAttacker(
+                *life, [&r](std::uint64_t at, void* out, std::size_t size) { return r.Read(at, out, size); });
+            if (CoopProjectiles::TheOwnShots().Was(named, CoopEvery::NowUs())) {
+                s.hit_ours = true;
+                attacker = named;
+            }
+        }
+        if (!*s.hit_ours && IsOrHolds(guest, our_link_, attacker) && !r.Name(attacker).starts_with("Weapon_Shield")) {
+            s.hit_ours = true;  // guest-stun-2: a piece in another hand slot (never the shield: that hit is the enemy's)
+        }
+        s.stun_cause = StunCauseOf(r, attacker, *s.hit_ours, s.hit_record);
+        if (!*s.hit_ours) NotOursNotes(r, a, *life, attacker, s);
         // design-form-attack A1 step 4d (appendix D2, gate F2): a hit whose attacker is our form is our hit, as the
         // sword's (kill credit, the copy's drop beside another player's blast, a zero-damage hit replayed).
         if (!*s.hit_ours && IsOurForm(guest, attacker)) {
@@ -8762,6 +8821,54 @@ private:
             }
         }
         return *life;
+    }
+    // fix-boss-guest-stun-0152: the item of our own hit (a DamageCause; 0: not known): the shot or blast it names, else
+    // the boomerang's and the nut's kind words; our Link named: his newest arrow (its element), the hookshot out now, or
+    // the hammer in his hand (the attacker is our Link or that piece: HitIsOurs).
+    std::uint8_t StunCauseOf(Reader& r, u64 attacker, bool ours,
+                             const std::optional<coop::protocol::HitRecord>& record) const {
+        if (!ours) return 0;
+        const std::uint64_t now_us = CoopEvery::NowUs();
+        const auto& shots = CoopProjectiles::TheOwnShots();
+        if (const auto shot = shots.Find(attacker, now_us); shot && shot->cause != 0) return shot->cause;
+        if (!record) return 0;
+        if (const std::uint8_t cause = CoopStunStart::CauseOfType(*record); cause != 0) return cause;
+        if (const std::uint8_t cause = CoopStunStart::CauseOfRecord(*record); cause != 0) return cause;
+        const std::uint32_t strength = (*record)[CoopHitReplay::kRecStrength];
+        if (const auto word = CoopRogueItems::ShotCauseOfWord(strength)) {
+            const auto shot = shots.NewestIn(CoopRogueItems::CauseMaskOf(*word), now_us);
+            return shot && shot->cause != 0 ? shot->cause : *word;
+        }
+        constexpr auto kHook = static_cast<std::uint8_t>(coop::protocol::DamageCause::hookshot);
+        const bool hook_out = shots.NewestOf(kHook, now_us, CoopPvpNative::kHookOutUs).has_value();
+        ReaderGuest guest(r);
+        const u64 piece = SlotZeroPiece(guest, our_link_);
+        return CoopStunStart::CauseOfHeld(strength, hook_out, piece != 0 ? r.Name(piece) : std::string());
+    }
+    // guest-stun-2: a hit not read as ours: our item by its damage type (Seen::type_cause), and for a boss who the game
+    // names as its attacker (guess E's line).
+    void NotOursNotes(Reader& r, u64 a, u64 life, u64 attacker, Seen& s) const {
+        const std::string by = attacker != 0 ? r.Name(attacker) : std::string();
+        if (s.hit_record && (attacker == 0 || by.starts_with("Enemy_"))) {
+            using C = coop::protocol::DamageCause;
+            const auto& shots = CoopProjectiles::TheOwnShots();
+            const std::uint64_t now_us = CoopEvery::NowUs();
+            ReaderGuest guest(r);
+            const u64 piece = SlotZeroPiece(guest, our_link_);
+            s.type_cause = CoopStunStart::OursByType(
+                *s.hit_record, shots.NewestOf(static_cast<std::uint8_t>(C::boomerang), now_us).has_value(),
+                shots.NewestOf(static_cast<std::uint8_t>(C::hookshot), now_us).has_value(),
+                piece != 0 && CoopPvpNative::WeaponOf(r.Name(piece)) == CoopPvpNative::kWeaponHammer);
+        }
+        const auto known = names_.find(a);
+        if (known == names_.end() || !IsBossOrPart(known->second.first)) return;
+        if (attacker != 0) {
+            s.hit_by = by;
+            return;
+        }
+        const u64 named = CoopHitReplay::NamedLifeAttacker(
+            life, [&r](std::uint64_t at, void* out, std::size_t size) { return r.Read(at, out, size); });
+        s.hit_by = named == 0 ? "nobody" : r.Name(named) + ", going away";
     }
     // The incoming hit record its Life component holds (+0x240, 38 words), with the attacker pointer and the
     // present flag cleared: those are this game's own, the receiver puts its own in (CoopHitReplay::Write).
@@ -10860,6 +10967,7 @@ private:
                 h.at = {(*w.hit_at)[0], (*w.hit_at)[1], (*w.hit_at)[2]};
                 h.exact = true;
             }
+            h.listed = w.stun || IsBossOrPart(NameOf(w.address));  // guest-stun-3: its AI hears of the hit
             h.record = w.record;  // protocol 14: the hit that happened there (kHitTemplate when not sent)
             h.from = r.Get<std::array<float, 3>>(player + kActorPosition).value_or(h.at);
             if (w.from) {
@@ -10867,6 +10975,18 @@ private:
                 h.from = *w.from;
             }
             TheMover().AddHit(h);
+            // fix-boss-guest-stun-0152: the stun's own trigger, which the record does not bring.
+            if (w.condition) {
+                CoopStunStart::TheStarts().Ask(
+                    w.address, *w.condition,
+                    "P" + std::to_string(w.hitter) + "'s stun on our " + std::string(NameOf(w.address)), CoopDifficulty::SteadyMs());
+            }
+            if (w.eaten_bomb) {
+                LOG_INFO(Core, "coop: objects: boss stun: P{}'s bomb swallowed by our '{}': {}", w.hitter,
+                         NameOf(w.address),
+                         CoopBrainState::TheTable().ForceSwallow(w.address) ? "his own flag asked of the game"
+                                                                          : "not on our boss brain list, not set");
+            }
             return;  // the game takes the life; after 400 ms the rest goes to its Life step (Sync)
         }
         case LifeRoute::step: {
@@ -12937,8 +13057,22 @@ void CarryPvpHit(std::uint8_t player) {
     }
 }
 
-std::uint32_t ReplayStepRan(std::uint64_t life, const CoopHitReplay::TakenCopy& taken_copy) {
-    return TheMover().StepRan(life, taken_copy);
+std::uint32_t ReplayStepRan(std::uint64_t life, const CoopHitReplay::TakenCopy& taken_copy, StepRead read,
+                            StepWrite write) {
+    const std::uint32_t taken = TheMover().StepRan(life, taken_copy);
+    // guest-stun-3: a stun's or boss's replay is a listed hit for this step, so the game's AI hears of it.
+    const auto listing = TheMover().StepList(life, taken, read, write);
+    if (static std::atomic<int> said{0}; listing.heard && said.fetch_add(1, std::memory_order_relaxed) < 40) {
+        LOG_INFO(Core, "coop: objects: boss stun: a replayed hit was listed for the game's AI on life {:#x}: its last hit "
+                       "is now types {:x}, part {:x}",
+                 life, listing.types, listing.part);
+    }
+    TheMover().Kept().Note(life, taken_copy, taken != CoopHitReplay::kNoId, CoopDifficulty::SteadyMs(),
+                           [&](CoopHitReplay::KeptHit& hit) {
+                               hit.attacker = CoopHitReplay::ResolveLifeAttacker(life, read);
+                               hit.named = CoopHitReplay::NamedLifeAttacker(life, read);
+                           });
+    return taken;
 }
 std::uint32_t ReplayTakenId(std::uint64_t life) {
     return TheMover().TakenId(life);

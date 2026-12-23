@@ -33,6 +33,7 @@
 #include "coop_kill_owed.h"
 #include "coop_hold.h"
 #include "coop_objects_sync.h"
+#include "coop_stun_start.h"  // (kRecKind, the boomerang words)
 #include "coop_rogue_items_owner.h"
 #include "coop_sensor_claim.h"
 #include "coop_shop_sale.h"  // kTreasurePrizeChest
@@ -13233,6 +13234,176 @@ TEST_CASE("objects: fix-owner-boss-guest-stun-0152: a boss copy's stun carries i
     }
 }
 
+// fix-boss-guest-stun-0152 (lane 12-21: a guest's boomerang on Big Octo, 2 of 2, no stun in the owner's game; the owner's
+// own stuns it at once): the item's stun is a bad condition the weapon starts, which the replayed record does not bring.
+TEST_CASE("objects: fix-boss-guest-stun-0152: a stun's DAMAGE names its item") {
+    Sync copy;
+    copy.SetHurt(true);
+    const Seen c = Enemy(0x200, 0x11, 2, 0.0f, "Enemy_MiddleBoss_BigOcto");
+    Tick(copy, 0, {c}, 1);
+    Own(copy, *copy.IdOf(0x200), 2, 4);
+    Tick(copy, 50 * kMs, {c}, 1);
+    Seen hit = c;
+    hit.own_hit = true;
+    hit.boss_hit_ours = true;
+    hit.hit_record = StunRecord();
+    hit.stun_cause = static_cast<std::uint8_t>(proto::DamageCause::boomerang);
+    Tick(copy, 100 * kMs, {hit});
+    Tick(copy, 150 * kMs, {c});
+    const auto damage = All<proto::Damage>(Tick(copy, 210 * kMs, {c}));
+    REQUIRE(damage.size() == 1);
+    CHECK(damage[0].amount == 0);
+    CHECK(damage[0].cause == static_cast<std::uint8_t>(proto::DamageCause::boomerang));
+}
+
+TEST_CASE("objects: fix-boss-guest-stun-0152: our Link's hit no shot names is the hookshot out, else the held hammer") {
+    using C = proto::DamageCause;
+    struct Row {
+        std::uint32_t strength;
+        bool hook_out;
+        const char* piece;
+        C cause;
+    };
+    for (const Row& row : {Row{0x03010102, false, "Weapon_Hammer", C::hammer},
+                           Row{0x03010100, false, "Weapon_Hammer", C::hammer},
+                           Row{0x03010100, true, "Weapon_Hammer", C::hookshot},
+                           Row{0x03010100, true, "", C::hookshot},
+                           Row{0x03010102, true, "Weapon_Sword_Master", C::unknown},
+                           Row{0x03010100, false, "Weapon_Sword_Master", C::unknown},
+                           Row{0x03010100, false, "", C::unknown}}) {
+        CAPTURE(row.strength);
+        CAPTURE(row.hook_out);
+        CAPTURE(row.piece);
+        CHECK(CoopStunStart::CauseOfHeld(row.strength, row.hook_out, row.piece) == static_cast<std::uint8_t>(row.cause));
+    }
+}
+
+TEST_CASE("objects: fix-boss-guest-stun-0152: the owner starts the item's condition once, for two players' stuns too") {
+    using C = proto::DamageCause;
+    struct Row {
+        const char* name;
+        C cause;
+        bool words;  // an older game's: cause unknown, the boomerang's kind words in the record
+        const char* anim;
+        std::optional<int> condition;
+        bool eaten;
+    };
+    for (const Row& row : {Row{"Enemy_MiddleBoss_BigOcto", C::boomerang, false, "", 7, false},
+                           Row{"Enemy_MiddleBoss_BigOcto", C::unknown, true, "", 7, false},
+                           Row{"Enemy_MiddleBoss_GerudoThief", C::hookshot, false, "", 8, false},
+                           Row{"Enemy_MiddleBoss_GerudoThief", C::hammer, false, "", 9, false},
+                           Row{"Enemy_DungeonBoss_Gohma", C::nut, false, "", 6, false},
+                           Row{"Enemy_DungeonBoss_Gohma", C::seed, false, "", std::nullopt, false},
+                           Row{"Enemy_DungeonBoss_Dodongo", C::bomb, false, "Inhale_Loop", std::nullopt, true},
+                           Row{"Enemy_DungeonBoss_Dodongo", C::bomb, false, "", std::nullopt, false}}) {
+        CAPTURE(row.name);
+        CAPTURE(static_cast<int>(row.cause));
+        CAPTURE(row.anim);
+        Sync owner;
+        owner.SetHurt(true);
+        Seen e = Enemy(0x100, 0x11, 2, 0.0f, row.name);
+        if (*row.anim != 0) e.animation = proto::Animation{row.anim, 0.0f, 1.0f};
+        Tick(owner, 0, {e}, 1);
+        const proto::ObjectId id = *owner.IdOf(0x100);
+        Own(owner, id, 1, 4);
+        proto::Damage d;
+        d.id = id;
+        d.epoch = 4;
+        d.amount = 0;
+        d.player_number = 2;
+        d.cause = static_cast<std::uint8_t>(row.cause);
+        d.hit_record = StunRecord();
+        if (row.words) {
+            (*d.hit_record)[CoopHitReplay::kRecKind] = CoopPvpNative::kBoomerangKind0;
+            (*d.hit_record)[CoopHitReplay::kRecKind + 1] = CoopPvpNative::kBoomerangKind1;
+        }
+        owner.Receive(d);
+        Tick(owner, 100 * kMs, {e});
+        auto writes = StunWrites(Tick(owner, 410 * kMs, {e}));
+        REQUIRE(writes.size() == 1);
+        CHECK(writes[0].record);
+        CHECK(writes[0].condition == row.condition);
+        CHECK(writes[0].eaten_bomb == row.eaten);
+        // A third player's stun right after: its record is replayed as before, nothing is started twice.
+        d.player_number = 3;
+        owner.Receive(d);
+        Tick(owner, 500 * kMs, {e});
+        writes = StunWrites(Tick(owner, 910 * kMs, {e}));
+        REQUIRE(writes.size() == 1);
+        CHECK_FALSE(writes[0].condition);
+        CHECK_FALSE(writes[0].eaten_bomb);
+    }
+}
+
+// guest-stun-2 (lane 12-23, Barinade: 11 of the guest's 12 hits "not read as ours", and the one told and replayed did
+// nothing). A hit whose attacker the game names as nobody, or as a boss's part, is ours by its damage type while that
+// item of ours is out; not beside another player's shot copy (three players), nor by any other type.
+TEST_CASE("objects: guest-stun-2: a hit no attacker names is ours by its item's damage type, not beside another's shot") {
+    using C = proto::DamageCause;
+    namespace hr = CoopHitReplay;
+    const auto of = [](std::uint32_t type) {
+        proto::HitRecord rec = hr::kHitTemplate;
+        rec[hr::kRecTypes] = 1u << type;
+        rec[hr::kRecStrength] = 0x03010000u;  // the lane's word: no type in it
+        return rec;
+    };
+    const auto cause = [](C c) { return static_cast<std::uint8_t>(c); };
+    CHECK(CoopStunStart::OursByType(of(hr::kTypeBoomerang), true, false, false) == cause(C::boomerang));
+    CHECK(CoopStunStart::OursByType(of(hr::kTypeHookshot), false, true, false) == cause(C::hookshot));
+    CHECK(CoopStunStart::OursByType(of(hr::kTypeHammer), false, false, true) == cause(C::hammer));
+    CHECK(CoopStunStart::OursByType(of(hr::kTypeBoomerang), false, true, true) == 0);  // our boomerang is not out
+    CHECK(CoopStunStart::OursByType(of(hr::kTypeArrow), true, true, true) == 0);       // an arrow: by its actor only
+    CHECK(CoopStunStart::OursByType(of(hr::kTypeBody), true, true, true) == 0);        // the boss touching itself
+
+    for (const bool others_shot : {false, true}) {
+        CAPTURE(others_shot);
+        Sync copy;
+        copy.SetHurt(true);
+        copy.SetShotHitNear([others_shot](const proto::Vec3&, std::uint64_t) { return others_shot; });
+        const Seen c = Enemy(0x200, 0x11, 2, 0.0f, "Enemy_DungeonBoss_Barinade");
+        Tick(copy, 0, {c}, 1);
+        Own(copy, *copy.IdOf(0x200), 2, 4);
+        Tick(copy, 50 * kMs, {c}, 1);
+        Seen hit = c;
+        hit.own_hit = true;
+        hit.boss_hit_ours = false;
+        hit.hit_record = of(hr::kTypeBoomerang);
+        hit.type_cause = cause(C::boomerang);
+        Tick(copy, 100 * kMs, {hit});
+        Tick(copy, 150 * kMs, {c});
+        const auto damage = All<proto::Damage>(Tick(copy, 210 * kMs, {c}));
+        REQUIRE(damage.size() == (others_shot ? 0u : 1u));
+        if (others_shot) continue;
+        CHECK(damage[0].amount == 0);
+        CHECK(damage[0].cause == cause(C::boomerang));
+        CHECK(damage[0].hit_record == hit.hit_record);
+    }
+    // The owner's replay names the item's type also when the record came with none; the record's own type wins.
+    for (const auto& [types, want] : {std::pair<std::uint32_t, std::uint32_t>{0u, 1u << hr::kTypeBoomerang},
+                                      {1u << hr::kTypeArrow, 1u << hr::kTypeArrow}}) {
+        Sync owner;
+        owner.SetHurt(true);
+        const Seen e = Enemy(0x100, 0x11, 2, 0.0f, "Enemy_DungeonBoss_Barinade");
+        Tick(owner, 0, {e}, 1);
+        const proto::ObjectId id = *owner.IdOf(0x100);
+        Own(owner, id, 1, 4);
+        proto::Damage d;
+        d.id = id;
+        d.epoch = 4;
+        d.amount = 0;
+        d.player_number = 2;
+        d.cause = cause(C::boomerang);
+        d.hit_record = StunRecord();
+        (*d.hit_record)[hr::kRecTypes] = types;
+        owner.Receive(d);
+        Tick(owner, 100 * kMs, {e});
+        const auto writes = StunWrites(Tick(owner, 410 * kMs, {e}));
+        REQUIRE(writes.size() == 1);
+        REQUIRE(writes[0].record);
+        CHECK((*writes[0].record)[hr::kRecTypes] == want);
+    }
+}
+
 // review-fix-boss-guest-hit-kd-0151: our hit on a boss copy held at 1 (its Life step cut it: no fall shows) took
 // life: it goes whole as its DAMAGE (OwedHeld), never as a DAMAGE 0 too (the owner would replay its record twice).
 TEST_CASE("objects: fix-boss-guest-hit-kd-0151: a held hit on a boss copy is its DAMAGE, no stun too") {
@@ -13291,7 +13462,13 @@ TEST_CASE("objects: fix-boss-stun-0152: each boss stun and copy cause guess is a
         CHECK_FALSE(StunWrites(Tick(owner, 600 * kMs, {boss})).empty());
         Tick(owner, 1'000 * kMs, {boss});
         CHECK_FALSE(Said(owner, "boss stun guess D"));
-        Tick(owner, 2'200 * kMs, {boss});
+        // guest-stun-3: no guess while he still eats the bomb, however long; the wait starts when he is done.
+        Seen eats = boss;
+        eats.animation = proto::Animation{"BombEat", 0.0f, 1.0f};
+        Tick(owner, 2'200 * kMs, {eats});
+        Tick(owner, 3'000 * kMs, {boss});
+        CHECK_FALSE(Said(owner, "boss stun guess D"));
+        Tick(owner, 3'800 * kMs, {boss});
         CHECK(Said(owner, "boss stun guess D"));
         owner.Receive(stun(id, true));
         Tick(owner, 4'700 * kMs, {boss});
@@ -14768,6 +14945,34 @@ TEST_CASE("objects: an announced slot our maker never fills is made by name (des
     const auto creates = sync.Creates();
     REQUIRE(creates.size() == 1);
     CHECK(creates[0].name == "Enemy_Leever");
+}
+
+// guest-stun-3 (lane 12-23, NEXT2-177): the guest's Barinade filled her arm's slot seconds after the owner's word.
+TEST_CASE("objects: guest-stun-3: Barinade's arm is never made by name, hers takes the owner's word however late") {
+    constexpr std::uint32_t kArmHolder = 0xb0aee05fu;  // Murmur3("Arm"), coop_holders.inc
+    const proto::ObjectId boss{proto::ObjectKind::placed, 0, 0x12};
+    const Seen barinade = Enemy(0x100, 0x12, 15, 0.0f, "Enemy_DungeonBoss_Barinade");
+    Sync sync;
+    Tick(sync, 10 * kMs, {barinade});
+    Own(sync, boss, 2);
+    proto::ObjectSpawn word = OwnersLeever(1, 1.0f, 2);
+    word.actor = "Enemy_DungeonBoss_Barinade_Arm";
+    word.state.slot = proto::ObjectSlot{boss, kArmHolder, 2};
+    sync.Receive(word);
+    Tick(sync, 20 * kMs, {barinade});
+    Tick(sync, 20 * kMs + 4 * Sync::kSlotWaitUs, {barinade});
+    CHECK(sync.Creates().empty());
+    Seen arm = Enemy(0x200, 0, 1, 1.0f, "Enemy_DungeonBoss_Barinade_Arm");
+    arm.child_slot = CoopObjects::ChildSlotSeen{0x100, kArmHolder, 2};
+    Tick(sync, 30 * kMs + 4 * Sync::kSlotWaitUs, {barinade, arm});
+    REQUIRE(sync.IdOf(0x200));
+    CHECK(*sync.IdOf(0x200) == word.id);
+    Tick(sync, 40 * kMs + 6 * Sync::kSlotWaitUs, {barinade, arm});
+    CHECK(sync.Removes().empty());
+    // Cut off and gone here: not made again either.
+    Tick(sync, 50 * kMs + 6 * Sync::kSlotWaitUs, {barinade});
+    Tick(sync, 60 * kMs + 8 * Sync::kSlotWaitUs, {barinade});
+    CHECK(sync.Creates().empty());
 }
 
 TEST_CASE("objects: a child named by its slot follows the maker that holds it, not the nearest (design-child-ids-0142 P1)") {

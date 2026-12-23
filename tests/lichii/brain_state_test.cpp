@@ -2102,6 +2102,25 @@ TEST_CASE("fix-twinrova-merge-0144: ForceMerge sets a sister's own DungeonBossKo
     CHECK(said == 1);
 }
 
+TEST_CASE("fix-boss-guest-stun-0152: ForceSwallow sets our King Dodongo's own DodongoCommon_IsEatBomb once, never a copy's") {
+    constexpr std::uint64_t kDodongo = 0x1100000, kCopy = 0x1200000, kBoardD = 0x2100000, kBoardC = 0x2200000;
+    constexpr char kEat[] = "DodongoCommon_IsEatBomb";
+    FakeGuest g;
+    g.Blackboard(kDodongo, kBoardD, {}, {{"IsRequestEvent", 0}, {kEat, 0}});
+    g.Blackboard(kCopy, kBoardC, {}, {{"IsRequestEvent", 0}, {kEat, 0}});
+    Table t;
+    t.Publish(std::vector<Member>{{kDodongo, Role::owner, 1, "Enemy_DungeonBoss_Dodongo", false},
+                                  {kCopy, Role::copy, 2, "Enemy_DungeonBoss_Dodongo", false}});
+    Frame(t, g);
+    CHECK_FALSE(t.ForceSwallow(kCopy));
+    CHECK_FALSE(t.ForceSwallow(0x9900000));
+    CHECK(t.ForceSwallow(kDodongo));
+    for (int i = 0; i < 3; ++i) Frame(t, g);
+    CHECK(g.sets == std::vector<std::string>{kEat});
+    CHECK(g.Bool(kBoardD, 1));
+    CHECK_FALSE(g.Bool(kBoardC, 1));
+}
+
 TEST_CASE("build-twinrova-sisters-idle-0144: ClearLock sets a sister's own lock flag false by name, no key: nothing") {
     constexpr std::uint64_t kKotake = 0x1100000, kKoume = 0x1200000, kBoardK = 0x2100000;
     constexpr char kLockKey[] = "DungeonBossKotake_IsStateChangeLockedByAnime";

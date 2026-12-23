@@ -202,6 +202,13 @@ struct Seen {
     // design-rogue-item-upgrades-0144 P2: with own_hit, the DamageCause of our item that made it, when a cond row of
     // ours covers that item (CoopRogueItemsGame::TakeHitCause; 0: none). Our DAMAGE carries it to the enemy's owner.
     std::uint8_t hit_cause = 0;
+    // fix-boss-guest-stun-0152: with own_hit, the DamageCause of our item that struck, by our own shots and the hit's
+    // words (0: not known). A stun's DAMAGE of 0 carries it.
+    std::uint8_t stun_cause = 0;
+    // guest-stun-2: with own_hit not read as ours, its attacker nobody or an enemy: the DamageCause of our item its damage
+    // type names (CoopStunStart::OursByType; 0: none). Only for a stun told to the owner, never for kill credit.
+    std::uint8_t type_cause = 0;
+    std::string hit_by{};  // guess E's line: the attacker of a boss's own_hit not read as ours
     std::string_view hit_of{};   // W3: a made actor of this weapon row of ours struck (cause 0; our own enemy only)
     // Protocol 14: with a hit taken, the hit record its damage step took (CoopObjects' ReadHitRecord).
     std::optional<coop::protocol::HitRecord> hit_record{};
@@ -418,6 +425,10 @@ struct LifeWrite {
     // its hit record), not handed to them within kStunReplayUs: `record` replayed through the game's own damage
     // step with no life (`hurt` 0), so our game's AI makes the one stun (its look and animation go out as ours).
     bool stun = false;
+    // fix-boss-guest-stun-0152, with `stun`: the game's bad condition the stunner's item starts (coop_stun_start.h; the
+    // record alone starts none), and King Dodongo's swallowed bomb (his AI's DodongoCommon_IsEatBomb).
+    std::optional<int> condition{};
+    bool eaten_bomb = false;
 };
 
 // Shared: enemies, animals (a cucco is Animal_Cucco), townspeople (Npc_, but
@@ -1308,6 +1319,8 @@ public:
     // fix-boss-stun-0152: how long a stun replayed on our boss is watched for its own stun animation, how long a boss
     // copy is off its owner's place (kOffPlaceM) or animation before it is said, and how often each is said.
     static constexpr std::uint64_t kStunWatchUs = 1'500'000;
+    // fix-boss-guest-stun-0152: a bomb's stun on King Dodongo is a swallowed one when our own inhaled this shortly ago.
+    static constexpr std::uint64_t kInhaleKeepUs = 3'000'000;
     static constexpr std::uint64_t kOffSayAfterUs = 1'000'000;
     static constexpr std::uint64_t kOffSayEveryUs = 10'000'000;
     static constexpr float kOffPlaceM = 2.0f;
@@ -2521,6 +2534,13 @@ private:
         std::optional<coop::protocol::HitRecord> stun_in_record;
         std::uint8_t stun_in_from = 0;
         std::optional<coop::protocol::Vec3> stun_in_place;  // fix-owner-boss-guest-stun-0152: its DAMAGE's hit_at
+        // fix-boss-guest-stun-0152: the item of each of the three (DamageCause; 0: not known). Owner side too: when we
+        // last started a stun's condition here, and when our King Dodongo last inhaled.
+        std::uint8_t zero_hit_cause = 0;
+        std::uint8_t stun_cause = 0;
+        std::uint8_t stun_in_cause = 0;
+        std::uint64_t stun_started_at = 0;
+        std::uint64_t inhale_at = 0;
         std::uint64_t asked_at = 0;
         // fix-boss-stun-0152 (3.7, 3.8): the cause-guess lines (StunGuessNotes). Owner side: a stun replayed here,
         // watched until stun_watch_until for our boss's own stun animation (from: the stunner). Copy side: when our

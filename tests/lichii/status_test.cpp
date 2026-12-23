@@ -14,6 +14,7 @@
 
 #include "coop_colors.h"
 #include "coop_status.h"
+#include "coop_stun_start.h"
 
 namespace {
 
@@ -664,6 +665,27 @@ TEST_CASE("status P3: a self start waits a frame, is asked once, skipped when al
     REQUIRE(lines.size() == 2);
     CHECK(lines[0].find("no game type yet") != std::string::npos);
     CHECK(lines[1].find("no Condition component") != std::string::npos);
+    CHECK(Word32(m, kCond + CoopStatus::kStartRequest) == 0);
+}
+
+TEST_CASE("fix-boss-guest-stun-0152: a stun's condition is asked once of the game, not while on, not on a gone actor") {
+    RwMemory m;
+    RwBody(m);
+    const auto alive = [](std::uint64_t) { return true; };
+    CoopStunStart::Starts starts;
+    starts.Ask(kActor, CoopStunStart::kBoomerang, "P2", 1000);
+    starts.Ask(kActor, CoopStunStart::kBoomerang, "P3", 1010);  // two players' at once: one start
+    CHECK(starts.Run(m, 1020, alive).empty());
+    CHECK(starts.Run(m, 1060, alive).size() == 1);
+    CHECK(Word32(m, kCond + CoopStatus::kStartRequest) == 1u << 7);
+    Clear(m, CoopStatus::kStartRequest);
+    Set(m, 1u << 7);  // on now
+    starts.Ask(kActor, CoopStunStart::kBoomerang, "P3", 1100);
+    const auto lines = starts.Run(m, 1200, alive);
+    REQUIRE(lines.size() == 1);
+    CHECK(lines[0].find("on already") != std::string::npos);
+    starts.Ask(kActor, CoopStunStart::kHookshot, "P3", 1300);
+    CHECK(starts.Run(m, 1400, [](std::uint64_t) { return false; }).empty());
     CHECK(Word32(m, kCond + CoopStatus::kStartRequest) == 0);
 }
 

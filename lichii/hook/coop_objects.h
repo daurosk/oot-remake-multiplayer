@@ -140,8 +140,13 @@ void CarryPvpHit(std::uint8_t player);
 // replay-handle-0122 (B #214): the LIFE_STEP hook, first thing for every Life step (game thread): the Mover's hit
 // replay notes whether this step took our last replay into `life` (CoopHitReplay::Replayer::StepRan), by the step's
 // whole copy of the record it took (Life+0x1b20.., CoopHitReplay::ReadTakenCopy), read now.
-// Returns our replay id newly taken, else 0xffffffff.
-std::uint32_t ReplayStepRan(std::uint64_t life, const CoopHitReplay::TakenCopy& taken_copy);
+// Returns our replay id newly taken, else 0xffffffff. guest-stun-3: it also lists that replay for the game's AI
+// (Replayer::StepList) and keeps our game's own hits for the walk (CoopHitReplay::KeptHits), with the hook's own reads
+// and writes of game memory.
+using StepRead = bool (*)(std::uint64_t address, void* out, std::size_t size);
+using StepWrite = bool (*)(std::uint64_t address, const void* in, std::size_t size);
+std::uint32_t ReplayStepRan(std::uint64_t life, const CoopHitReplay::TakenCopy& taken_copy, StepRead read,
+                            StepWrite write);
 // Any thread: our replay id the step of `life` has taken (Replayer::TakenId; 0xffffffff: none), and the replay last
 // written's own id (Replayer::ReplayedId), and the Fingerprint of its copy once taken (Replayer::Print).
 std::uint32_t ReplayTakenId(std::uint64_t life);

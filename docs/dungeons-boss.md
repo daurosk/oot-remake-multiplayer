@@ -165,6 +165,29 @@ Goal: every boss fight the same in every game, run by the game's own code. Gohma
 
 **Since fix-owner-boss-guest-stun-0152 (owner 12-21, v0.15.1, two players over Steam relay: a guest's bomb stun on King Dodongo let only the guest hit; a guest's boomerang never stunned Barinade or the Jabu-Jabu mini-boss; the starter's stun worked for everyone).** The stun's DAMAGE 0 carried its hit record but not where the hit landed, and `ReplayStuns` put the replayed hit at the boss's origin (`Mover::Hit::at` = its position), away from the weak point (King Dodongo's mouth, Gohma's eye, Barinade's body, Big Octo's back). Probable cause, from our code only: a weak-point check that reads the hit's place misses there, so the owner's boss takes no stun. Not proven: that each boss's check reads the place (Gohma's is a reading of her `DamageParameters`, above; King Dodongo's `DodongoCommon_IsEatBomb` was not looked up and may need the bomb itself in his mouth in the owner's game). The log lines below tell: a replay `where it landed` with no `Down` after it means the place was not what was missing. Now the copy keeps the place of its no-life hit (`Seen::hit_at`, `Object::zero_hit_place`), the DAMAGE 0 carries it as `hit_at` (protocol 12's field, as a life hit's DAMAGE), and the owner's replay lands there (`LifeWrite::hit_at`, `Hit::exact`). No new message or field. Log: `stunned here, said to the owner: <boss> (hit record, hit place)`; the owner's `... its hit replayed here where it landed` (or `at its origin (no hit place)`). Test: `objects_test.cpp` (fix-owner-boss-guest-stun-0152).
 
+**An item's stun is a condition, not a hit (fix-boss-guest-stun-0152; lane 12-21: a guest's boomerang on Big Octo, hit place sent, 2 of 2 with no stun in the owner's game, while the owner's own throw stunned it at once).** Read in the game's actor data: the boomerang, hookshot, hammer, Deku Nut and light arrow stun by a bad condition the weapon starts on the struck actor (types 7, 8, 9, 6, 6: its Condition component's start request, +0x158), and the actor's AI interrupts on that condition (`IsInterruptBoomerang`, `IsInterruptHookshot`, `InterruptLightChemical`). The hit record holds none of it, so a replayed record cannot make that stun. Now the stun's DAMAGE 0 names its item in `cause` (the hitter's game tells its hammer by the piece in its Link's hand; an older game sends 0: its boomerang and nut are told by the record's kind words, its hammer not at all) and the owner, one frame after the record's replay, starts the same condition through the game's own start request (`coop_stun_start.h`, `CoopStatus::RequestBit`). The game's own start check still decides, so a kind whose settings do not take the condition is not stunned by it. Once: not while our boss shows a stun, not while the condition is on, not again within 2 s. King Dodongo's bomb stun is his AI's own bool `DodongoCommon_IsEatBomb` (his `DodongoCommon.interruptseq.root` goes to the weak-point interrupt on it): it is set through the game's bool setter (`Table::ForceSwallow`) for a bomb's stun when our own King Dodongo played `Inhale_*` within the last 3 s. A blast on his hide while he inhales cannot be told from a swallowed bomb and would count as one. Which part of the game sets that bool for the owner's own bomb was not found.
+
+| Boss or mini-boss | What stuns it (its data) | How another player's stun reaches the owner |
+|---|---|---|
+| Big Octo | boomerang, light condition | condition 7, 6 |
+| Lizalfos, Dinolfos | boomerang, hookshot, light condition | condition 7, 8, 6 |
+| Gerudo Thief | hookshot, light condition | condition 8, 6 |
+| Gohma | seed in the eye; light condition | record replay at the hit place; condition 6 |
+| Ganon | light condition | condition 6 |
+| King Dodongo | a swallowed bomb; boomerang (1 frame) | `DodongoCommon_IsEatBomb`; condition 7 |
+| Barinade | its own module asks the last damage's type (15, the boomerang) and which arm was struck; it takes no light condition and has no boomerang one | record replay with its type and part (guest-stun-2, below) |
+| Volvagia | the hammer: his interrupts ask the last damage's type (17) and its direction | the same; condition 9 |
+| Bongo Bongo's hands | any hit his game answers with its small-hit reaction (the hand is slammed down); of the conditions only the ice one; no question for the arrow's type | record replay at the hit place |
+| Ganondorf, Kotake, Koume, Twinrova, Morpha, Phantom Ganon, Dark Link, Flare Dancer, Nabooru's Iron Knuckle, Meg | weak point or hit reaction | record replay at the hit place, as before |
+
+**The replayed hit was a sword's (guest-stun-2; lane 12-23: a guest's boomerang on Barinade was told, replayed, condition 7 asked, and nothing happened).** Read in the game's code: its Life step copies the hit record on, and the AI's query for the last damage's type (main+0x2a15d40) tests `1 << DamageType` in the record's word +0x2c0. Barinade's interrupt goes on only for 15 (the boomerang); the arm it cuts comes from bits 4 to 6 of +0x2cc (main+0x295d8a0). `WithHitKind` took the kind and strength words only, so a replay always said "small weapon, no arm". It now also takes the type mask (+0x2c0, checked to be one) and the low halves of +0x2cc and of +0x2bc (the direction bits). The strength word's type byte goes up to 18 (before, 16 and 17, the hookshot and the hammer, were turned into a blade), and is the item's own when it came empty. A stun whose record names no type gets its item's from the DAMAGE's `cause` (`CoopStunStart::NameType`). This holds for every replayed hit on every enemy, not only for stuns: a guest's hammer on Volvagia failed in the same place. The wire is unchanged: the record always came whole.
+
+In the guest's game (guess E, 11 of 12 hits there): an own hit is now also ours when a piece in any of our Link's hand slots made it (not the shield), and, for a stun only, when the game names nobody or an enemy as its attacker and its damage type is our boomerang or hookshot that is out, or the hammer in our Link's hand (`CoopStunStart::OursByType`). Other players' boomerangs and hookshots cannot be taken for ours: their copies here are model-only and hit nothing (the shot-copy guard, `SetShotHitNear`, does not see these two: they are removed as gone, not as hit). Who the attacker of the lane's 11 hits was is not known: the guess E line now names it with the hit's types.
+
+Bongo Bongo's hand and a plain arrow: his game has no rule against it. The hand goes down on any small-hit reaction, so an arrow that takes effect should do it; one that bounces (seen for the owner's own arrows while the hand drummed) gives no reaction, and then a guest's should not either.
+
+Log in the owner's game: `boss stun: P2's stun on our <boss>: condition 7 asked of the game`, or `P2's bomb swallowed by our ...`; then `boss stun: P2's replayed stun stunned our <boss>` or guess D. Tests: `objects_test.cpp`, `status_test.cpp`, `brain_state_test.cpp` (fix-boss-guest-stun-0152). Not yet seen in game.
+
 ## The non-owner's boss teleports and jumps around (tracker row 347, 0.12.0, branch boss-smooth-347)
 
 **Seen.** The owner on two laptops: in boss fights the player who does not own the boss sees it teleport and jump around (Gohma; every boss assumed).
@@ -1822,10 +1845,25 @@ so each cause guess is its own `coop: objects: share` log line (code in `coop_ob
 | `boss stun guess A` | owner | A guest's stun came with no hit record: nothing to replay, the owner's boss is not stunned. |
 | `boss stun guess B` | owner | It had a record, but the owner's boss takes no hits or has no life read: not replayed. |
 | `boss stun guess C` | owner | The replay was dropped 300 ms on (no life read, no hurt writer, takes no hits, dead). |
-| `boss stun guess D` | owner | The replay was written, but the owner's game played no stun in 1.5 s: the replayed hit (a sword hit with the record's kinds) does not reach the boss's weak-point interrupt (KD's bomb in the mouth, Big Octo's boomerang, Barinade's stem). |
+| `boss stun guess D` | owner | The replay was written, but the owner's game played no stun in 1.5 s (for King Dodongo counted from the end of 'BombEat'): the replayed hit (a sword hit with the record's kinds) does not reach the boss's weak-point interrupt (KD's bomb in the mouth, Big Octo's boomerang, Barinade's stem). |
 | `boss stun: ... stunned our ...` | owner | The replay did stun the owner's boss (for a part: its boss). Neither this nor D is said when the boss was in a stun already, was handed on or died. |
-| `boss stun guess E` | guest | The guest's no-life hit on the boss copy is not read as the guest's own (no Link or shot of ours its attacker): no stun goes to the owner. Not said when another player's shot copy hit there. |
+| `boss stun: a replayed hit was listed for the game's AI` | owner | guest-stun-3: the owner's AI was told of the replayed hit; the line names the types and part it now reads. Types 0 here: the AI still hears nothing. |
+| `boss stun guess E` | guest | The guest's no-life hit on the boss copy is not read as the guest's own (no Link or shot of ours its attacker; the attacker, the hit's damage types, strength, part and direction words are named): no stun goes to the owner. Not said when another player's shot copy hit there. An arrow goes away as it hits, and the game names no attacker that is going away: such a hit is ours when the actor its handle still holds is a shot of ours, never by its kind, as two players can hit the same enemy in the same moment (`CoopHitReplay::NamedLifeAttacker`; lane 12-22, Bongo Bongo's hands, 5 of 5; not yet seen in game). |
 | `boss copy guess F` | guest | The boss copy is over 2 m off its owner's newest place, or plays another animation, for 1 s (said at most every 10 s). For Gohma at the start: compare the two heights. |
+
+guest-stun-3 (lane 12-23, a guest's boomerang on Barinade; from the game's code, not yet seen in game):
+
+- The Life step hands a hit to the AI (the last hit's types at Life+0x1320, part at +0x132c) and to the Life's listener
+  only when its damage calculator has a hit listed (count at Life+0x2f0, checked at main+0x49dd58). The game's add-hit
+  (main+0x488750) lists one; our replay wrote only the record, so life fell and stuns did nothing. A stun's and a boss's
+  replay now counts as one listed hit for the step that takes it (`Replayer::StepList`, in the LIFE_STEP hook).
+- "types 0, strength 03010000, part 0, no attacker" is no hit: the game clears a taken record (main+0x49d100) and the
+  next step copies the emptied one. The walk came too late for the real hit. The hook now keeps each real hit until the
+  walk has it (`CoopHitReplay::KeptHits`), and an emptied record alone counts as no hit.
+- The two games disagreed on the arms for two reasons. The owner's AI never heard of the hit, so it never cut the arm
+  the thrower's game cut. And in the guest's game the slot was empty ("Barinade's arm (0) is off already"): the owner's
+  arm was made by name while the guest's Barinade was in her intro, and the arm she then made herself was deleted.
+  Her arm is now never made by name (`Sync::Creates`).
 
 With guess D the fix is a weak-point hit of the right kind on the owner's side; with A, B or C the owner never gets
 or keeps the stun; with E the guest's hit is not tied to its Link; with F Gohma's copy is not placed from her owner.

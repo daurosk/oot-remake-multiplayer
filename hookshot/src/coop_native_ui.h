@@ -193,6 +193,7 @@ struct ChatIn {            // CoopHook::ChatLine, without the hook (a notice alr
     bool whisper = false;
     bool mine = false;
     bool while_down = false;   // CoopDbno::BannerUse::while_down: DropWhileDown takes it out
+    bool quiet = false;        // a notice for the chat's history only, never the banner (CoopHvSide::MatchLine)
 };
 
 struct Shown {

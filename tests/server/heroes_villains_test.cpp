@@ -875,6 +875,107 @@ TEST_CASE("heroes villains setup: a place is fixed at the Start, its rounds are 
   CHECK(hv.place().empty());
 }
 
+TEST_CASE("heroes villains: Open world, the Heroes' win is told once, not after a reload nor to a joiner") {
+  HeroesVillains hv = with(3, on(1));
+  hv.pick(2, 1, 0);
+  HvResult r;
+  CHECK_FALSE(hv.beaten(false, 2, kS, r));  // a Villain's word is not enough
+  CHECK(r.out.empty());
+  REQUIRE(hv.beaten(false, 3, kS, r));
+  auto told = all_of<RoundState>(r);
+  REQUIRE(told.size() == 2);
+  CHECK(told[0].phase == RoundPhase::ended);
+  CHECK(told[0].winner == RoundWinner::heroes);
+  CHECK(told[1].phase == RoundPhase::none);
+  // The host's game saw it too, or the save is loaded and the boss beaten again.
+  r = {};
+  CHECK(hv.beaten(true, 1, 60 * kS, r));
+  CHECK(r.out.empty());
+  // A player who joins after it hears of no win.
+  r = hv.join(4, 61 * kS);
+  for (const auto& o : r.out) {
+    if (const auto* m = std::get_if<RoundState>(&o.message)) CHECK(m->phase == RoundPhase::none);
+  }
+  // A new match tells its own. Rounds and the mode off tell none.
+  hv.stop(70 * kS);
+  r = {};
+  CHECK_FALSE(hv.beaten(true, 1, 71 * kS, r));
+  hv.start(0, 72 * kS);
+  CHECK(hv.beaten(true, 1, 73 * kS, r));
+  CHECK(all_of<RoundState>(r).size() == 2);
+  HvSettings rounds = on(1);
+  rounds.rounds = true;
+  HeroesVillains timed = with(2, rounds);
+  r = {};
+  CHECK_FALSE(timed.beaten(true, 1, 0, r));
+}
+
+TEST_CASE("heroes villains: Open world, the Villains stop the Heroes when no respawn is left, and the match goes on") {
+  HvSettings s = on(1);
+  s.hero_respawns = 0;
+  HeroesVillains hv = with(3, s);
+  hv.pick(3, 1, 0);
+  const auto stops = [](const HvResult& r) {
+    int n = 0;
+    for (const RoundState& m : all_of<RoundState>(r)) n += m.phase == RoundPhase::ended && m.winner == RoundWinner::villains;
+    return n;
+  };
+  for (int again = 0; again < 2; ++again) {  // the respawns are full again after it: it can happen again
+    const std::uint64_t t = std::uint64_t(again) * 100 * kS;
+    int n = stops(hv.dbno(1, DbnoState::downed, t));
+    n += stops(hv.dbno(2, DbnoState::downed, t + kS));
+    CHECK(n == 0);  // both down: the Game Over comes first
+    n += stops(hv.dbno(1, DbnoState::out, t + 2 * kS));
+    n += stops(hv.dbno(2, DbnoState::out, t + 2 * kS));
+    CHECK(n == 1);
+    CHECK(stops(hv.dbno(1, DbnoState::up, t + 30 * kS)) == 0);
+    CHECK(stops(hv.dbno(2, DbnoState::up, t + 31 * kS)) == 0);
+    CHECK(hv.phase() == RoundPhase::none);
+  }
+  // Unlimited respawns (the default): never.
+  HeroesVillains free = with(2, on(1));
+  free.pick(2, 1, 0);
+  CHECK(stops(free.dbno(1, DbnoState::downed, 0)) == 0);
+  CHECK(stops(free.dbno(1, DbnoState::out, kS)) == 0);
+}
+
+TEST_CASE("heroes villains: a Villain's lives are unlimited in every preset") {
+  for (int p = 0; p < 3; ++p) CHECK(hv_preset(p, on(1)).villain_lives == kHvUnlimited);
+}
+
+TEST_CASE("heroes villains: Open world, a Hero who drops and rejoins neither hides nor repeats the Villains' win") {
+  HvSettings s = on(1);
+  s.hero_respawns = 0;
+  HeroesVillains hv = with(3, s);
+  hv.pick(3, 1, 0);
+  const auto stops = [](const HvResult& r) {
+    int n = 0;
+    for (const RoundState& m : all_of<RoundState>(r)) n += m.phase == RoundPhase::ended && m.winner == RoundWinner::villains;
+    return n;
+  };
+  // Player 2 drops at the Game Over and is back in it: told when its game says so.
+  CHECK(stops(hv.dbno(2, DbnoState::out, 1 * kS)) == 0);
+  hv.away(2, 2 * kS);
+  hv.back(2, 3 * kS);
+  CHECK(stops(hv.dbno(1, DbnoState::out, 4 * kS)) == 0);
+  CHECK(stops(hv.dbno(2, DbnoState::out, 5 * kS)) == 1);
+  // The same again after the win: not told twice.
+  CHECK(stops(hv.away(2, 6 * kS)) == 0);
+  hv.back(2, 7 * kS);
+  CHECK(stops(hv.dbno(2, DbnoState::out, 8 * kS)) == 0);
+  // Back up, which its game does not tell: the next time all are out is a new win.
+  hv.away(2, 9 * kS);
+  hv.back(2, 10 * kS);
+  CHECK(stops(hv.dbno(2, DbnoState::downed, 60 * kS)) == 0);
+  CHECK(stops(hv.dbno(2, DbnoState::out, 61 * kS)) == 1);
+  // A Hero who is up holds it off while its place is kept; the hold's end tells it.
+  hv.dbno(1, DbnoState::up, 100 * kS);
+  hv.away(1, 101 * kS);
+  CHECK(stops(hv.dbno(2, DbnoState::up, 102 * kS)) == 0);
+  CHECK(stops(hv.dbno(2, DbnoState::out, 103 * kS)) == 0);
+  CHECK(stops(hv.leave(1, 131 * kS)) == 1);
+}
+
 // design-player-left-hold-0153 phase 3: a dropped player's place waits for its rejoin.
 TEST_CASE("heroes villains: a dropped Villain keeps its side and lives, and holds the round") {
   HvSettings s = on();

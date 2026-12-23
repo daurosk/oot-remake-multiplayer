@@ -215,7 +215,6 @@ HvSettings hv_preset(int which, const HvSettings& keep) {
     s.malice_s = 60;
   } else if (which == 2) {
     s.rounds = true;
-    s.villain_lives = 5;
   }
   return s;
 }

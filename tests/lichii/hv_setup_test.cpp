@@ -52,7 +52,6 @@ TEST_CASE("heroes villains setup: the hv setup line and the preflight lines") {
                                            "difficulty life 100% damage 100% seed none mods 2");
     f.flags = proto::kHvSetupTestAlone;
     f.rules.rounds = true;
-    f.rules.villain_lives = 5;
     f.seed = "N2BTEYKM";
     const std::string line = CoopHvSetup::SetupLine(f);
     CHECK(line.find("#3 test alone kit") != std::string::npos);

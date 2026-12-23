@@ -4406,7 +4406,9 @@ TEST_CASE("pause menu: Game modes > Heroes vs Villains: the setup page, More rul
     SelectRow(m, "More rules");
     m.Press(Input::kDecide);
     CHECK(m.page() == Page::kHvRules);
-    CHECK(Names(m) == std::vector<std::string>{"Page", "Villains", "Villain lives"});
+    CHECK(Names(m) == std::vector<std::string>{"Page", "Match type", "Villains", "Villain lives"});
+    CHECK(RowNamed(m.view(), "Match type")->value == "Open world");
+    CHECK(RowNamed(m.view(), "Page")->value == "1/6");
     CHECK(RowNamed(m.view(), "Villains")->value == "Automatic");
     SelectRow(m, "Villains");
     m.Press(Input::kRight);
@@ -4427,15 +4429,23 @@ TEST_CASE("pause menu: Game modes > Heroes vs Villains: the setup page, More rul
     CHECK(m.options().hv.hero_respawns == 20);
     SelectRow(m, "Page");
     m.Press(Input::kRight);
-    CHECK(Names(m) == std::vector<std::string>{"Page", "Rounds"});
-    SelectRow(m, "Page");
-    m.Press(Input::kRight);   // (rounds off: only the rewards)
-    CHECK(Names(m) == std::vector<std::string>{"Page", "Hearts for a banish", "Round score", "Banners and fanfares"});
+    // Open world: no Rounds page, only the rewards that count there
+    CHECK(Names(m) == std::vector<std::string>{"Page", "Hearts for a banish", "Banners and fanfares"});
     m.Press(Input::kLeft);
-    SelectRow(m, "Rounds");
+    m.Press(Input::kLeft);
+    SelectRow(m, "Match type");
+    CHECK(m.view().help.size() <= 160);
     m.Press(Input::kDecide);
     CHECK(m.options().hv.rounds);
-    CHECK(Names(m) == std::vector<std::string>{"Page", "Rounds", "Round goal", "Round length"});
+    m.Press(Input::kLeft);
+    CHECK_FALSE(m.options().hv.rounds);
+    m.Press(Input::kRight);
+    CHECK(m.options().hv.rounds);
+    CHECK(RowNamed(m.view(), "Match type")->value == "Rounds");
+    SelectRow(m, "Page");
+    m.Press(Input::kRight);
+    m.Press(Input::kRight);
+    CHECK(Names(m) == std::vector<std::string>{"Page", "Round goal", "Round length"});
     SelectRow(m, "Page");
     m.Press(Input::kRight);
     CHECK(Names(m) == std::vector<std::string>{"Page", "Infection", "Bound to one area", "Swap sides",

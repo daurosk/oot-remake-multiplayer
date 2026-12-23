@@ -19,6 +19,8 @@
 //   game at once. The game's own death and Game Over run, as without co-op (a
 //   fairy in a bottle still saves Link there); Try Again follows the host's
 //   save (patch 0024, docs/flags.md).
+// - Heroes vs Villains in free play: not while a Hero has a respawn left. That
+//   Hero comes back at the entrance, the others wait for them.
 #pragma once
 
 #include <array>
@@ -261,6 +263,12 @@ inline constexpr std::uint64_t kGoneDeadUs = 12'000'000;
 // The respawn's move (the /teleport trip, then the entrance) that has not
 // answered in this long counts as failed.
 inline constexpr std::uint64_t kRespawnWaitUs = 20'000'000;
+// Heroes vs Villains, free play: nobody is up and we have no respawn left: this long at most we wait for another
+// Hero's respawn (theirs starts after kWipeGraceUs; a stuck or older game must not hold us down for good), then out.
+inline constexpr std::uint64_t kRespawnHoldUs = 60'000'000;
+// A respawn count that fell by one is that Hero's respawn starting; without their spectating state within this it was
+// something else (the host changed the setting).
+inline constexpr std::uint64_t kRespawnToldUs = 5'000'000;
 // Rows 318 + 334: a teammate who stops being nearby (Teammate::here) still
 // counts this long, and while their scene loads (a door, a loading zone), so
 // a door's load does not flap between nearby and not.
@@ -304,6 +312,9 @@ struct Teammate {
     // neither keep a fallen player in the arena waiting (nobody in the arena standing is the run's all down) nor are
     // watched or come up beside (a spectator is never moved out of the arena). Set only while a run is on.
     bool out_of_run = false;
+    // Heroes vs Villains in free play (Input::hv_free_play): the respawns they have left as the server counts them
+    // (ROUND_STATE), kRoundUnlimited without a limit.
+    std::uint8_t respawns_left = 0;
 };
 
 // Whether t counts as a teammate up for down but not out: a valid player, up, and not a Villain (issue 423). Every
@@ -340,6 +351,10 @@ struct Input {
     bool game_over = false;
     // Heroes vs Villains: we are a Villain. A Villain is never down: Infection turned us while down.
     bool villain = false;
+    // Heroes vs Villains is in force and no round runs: nobody up is the Game Over only once no Hero has a respawn left
+    // (docs/heroes-villains.md "Down but not out with Villains"). respawns_left: our own (Teammate::respawns_left).
+    bool hv_free_play = false;
+    std::uint8_t respawns_left = 0;
     // design-dbno-boss-revive-grow-0142: our boss fight runs (CoopBoss::Fighting: its intro, fight or outro).
     bool boss_fight = false;
     // design-boss-owner-model-0144 P5 (rule 7): boss_fight with the boss_down_spectate key on (coop_dbno_game.cpp
@@ -457,6 +472,11 @@ private:
     // Nobody nearby: our Link to the entrance at once, then up (row 318).
     void ToEntranceAlone(Output& out, std::uint64_t now_us);
     bool Quiet(const Input& in) const;
+    // Heroes vs Villains in free play: follows the teammates' respawn counts (a count falls as its respawn starts, so
+    // the last one is at 0 while its Hero is on the way back up).
+    void NoticeRespawns(const Input& in);
+    bool OwnRespawn(const Input& in) const;                      // we have one left, or ours is under way
+    bool TeamRespawn(const Input& in) const;                     // another Hero has
     proto::DbnoStatus Status() const;
     void Enter(State state, std::uint64_t now_us);
     // Downed: the hold we count (Rules::HoldTenths of the downs before this one in the boss fight).
@@ -499,6 +519,15 @@ private:
     std::uint64_t boss_fight_us_ = 0;
     // design-boss-owner-model-0144 P5: Event::boss_watch told in this spectating spell.
     bool boss_told_ = false;
+    // Heroes vs Villains in free play (NoticeRespawns).
+    bool own_paid_ = false;             // spectating with a respawn that was left when it began
+    std::uint64_t hold_wait_us_ = 0;    // how long we have waited for another Hero's respawn (kRespawnHoldUs)
+    struct Paid {
+        std::uint8_t left = 0;          // the count last seen
+        std::uint64_t since_us = 0;     // it fell by one at this time; 0: no respawn under way
+        bool spectating = false;        // and they were spectating since
+    };
+    std::array<Paid, kMostNumber + 1> paid_{};
 };
 
 // --- The other players' states (DBNO_STATE), for the screen and the reviver ---

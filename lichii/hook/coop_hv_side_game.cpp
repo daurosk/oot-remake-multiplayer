@@ -5,6 +5,8 @@
 #include "coop_hv_side_game.h"
 
 #include <cctype>
+#include <chrono>
+#include <cstdlib>
 #include <mutex>
 #include <optional>
 #include <utility>
@@ -177,7 +179,7 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
     } else if (const auto* r = std::get_if<proto::RoundState>(&event.message)) {
         std::lock_guard lock(g.mutex);
         const bool phase_change = r->phase != g.book.Round().phase;
-        for (auto& line : g.book.OnRound(*r, client.player_number())) {
+        for (auto& line : g.book.OnRound(*r, client.player_number(), CoopHvMode::InForce().rounds)) {
             g.Line(std::move(line));
         }
         if (phase_change) {
@@ -225,6 +227,53 @@ bool RoundRunning() {
     Glue& g = TheGlue();
     std::lock_guard lock(g.mutex);
     return g.book.Running();
+}
+
+bool BannerOff(std::string_view line) {
+    return CoopHvSide::MatchLine(line) && !CoopHvMode::InForce().fanfare;
+}
+
+void GameBeaten(coop::host::Session& session) {
+    const auto rules = CoopHvMode::InForce();
+    if (!rules.on || rules.rounds) return;
+    proto::RoundState r;
+    r.phase = proto::RoundPhase::ended;
+    r.winner = proto::RoundWinner::heroes;
+    session.with_client([&](coop::net::Client& client) { client.send(r); });
+    LOG_INFO(Core, "coop: hv: the last boss is beaten, told to the server");
+}
+
+bool TestBeat() {
+    static const bool wanted = [] {
+        const char* test = std::getenv("OOT_COOP_TEST");
+        const char* beat = std::getenv("OOT_COOP_TEST_HV_BEAT");
+        return test != nullptr && test[0] == '1' && beat != nullptr && beat[0] == '1';
+    }();
+    if (!wanted) return false;
+    static std::optional<std::chrono::steady_clock::time_point> since;
+    static bool done = false;
+    const auto rules = CoopHvMode::InForce();
+    if (done || !rules.on || rules.rounds) return false;
+    const auto now = std::chrono::steady_clock::now();
+    if (!since) since = now;
+    if (now - *since < std::chrono::seconds(15)) return false;
+    done = true;
+    LOG_INFO(Core, "coop: hv: the last boss counted beaten (OOT_COOP_TEST_HV_BEAT, tests only)");
+    return true;
+}
+
+bool FreePlay() { return CoopHvMode::InForce().on && !RoundRunning(); }
+
+std::uint8_t RespawnsLeft(std::uint8_t player) {
+    Glue& g = TheGlue();
+    std::lock_guard lock(g.mutex);
+    return g.book.Left(player);
+}
+
+std::uint8_t MyRespawnsLeft() {
+    Glue& g = TheGlue();
+    std::lock_guard lock(g.mutex);
+    return g.book.Left(g.self);
 }
 
 std::size_t Heroes(std::size_t players) {

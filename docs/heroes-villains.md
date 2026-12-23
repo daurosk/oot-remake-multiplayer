@@ -369,10 +369,21 @@ Hard or not possible now, and why:
 
 ### Winning and losing (human answers 3, part 2)
 
-The point: Heroes play the game against smarter enemies; Villains win by taking the Heroes out. Two modes, a host
-setting:
+The point: Heroes play the game against smarter enemies; Villains win by taking the Heroes out. The host's **Match
+type** (key `hv_rounds`) says which of two:
 
-- **Free play** (default): no rounds, no score. A Hero taken out respawns by down but not out as today (spectate,
+- **Open world** (default): the Heroes play through the game, the Villains try to stop them. No score, no clock.
+  - **The Heroes win** by beating the last boss: every player, Villains too, gets one banner, "The Heroes beat the
+    game!", once per match. The sign is the one New Game+ uses (`coop_ngplus.cpp`): the last boss's death seen live, or
+    the save's played flag going up while the file is played. The server also takes it from the boss's death itself
+    (`BOSS_SCENE` outro_start from a game in `FinalBattleField`), so a guest's kill counts at once with the host far
+    away. A save that is already finished shows nothing, nor does
+    beating the boss again after a reload, nor joining later.
+  - **The Villains stop the Heroes** only when the host set a number of Hero respawns: no Hero is up and none has a
+    respawn left. Everyone gets the banner "The Villains stopped the Heroes!" with the Game Over. The match stays on:
+    the Heroes go on from their save, and the respawns are full again once one of them is up.
+
+  A Hero taken out respawns by down but not out as today (spectate,
   then up beside a teammate); a Villain whose enemy dies is ejected and takes another after the cooldown. Hero
   respawns and Villain lives are unlimited unless the host sets a number; a player past their number spectates
   (Hero: DBNO state 3 with no respawn; Villain: a spirit that cannot take an enemy) until the host turns the mode
@@ -403,8 +414,9 @@ setting:
     game's own heart sound, each in their own game **[game, U22]**.
   - **Round score**: the server counts who beat a Villain's enemy and how often each Hero was taken out, and sends
     `HV_SCORE` after the round's end; the chat shows it under the winner.
-  - **Banners and fanfares**: the game's own banner and a sound of its own for a banish and for a round's end
-    **[game, U23]**. Off: the chat lines only.
+  - **Banners and fanfares**: one of the match's settings, set by the host for everyone. In Open world the win
+    and the loss go by it: off, they are in the chat's history and not on the banner (`CoopHvSideGame::BannerOff`).
+    Not built: a sound of its own, and a banner for a banish and for a round's end **[game, U23]**.
 - **Infection** (rounds only, host setting, off by default; human 2026-12-08): a Hero who is taken out joins the
   Villains and starts as a spirit beside the Heroes. Taken out: spectating with no respawn left (a downed Hero with
   none left may still be revived before that); with Hero respawns 0, the downing itself. Villains win when no Hero is
@@ -413,8 +425,10 @@ setting:
   round stays one). A player who joins mid-round is a Hero. A round does not start with every player a Villain. The
   taken out player's own game gets them up at once (`coop_dbno.h`: a Villain is never down).
 - **Down but not out with Villains**: Villains are never counted as "up" (a spirit revives nobody and is no one to
-  come up beside). When every Hero is down at once, DBNO's out (state 2, every game's Game Over) is kept in free play
-  only if no Hero has a respawn left; in a round, the round ends with Villains winning instead of the Game Over, and
+  come up beside). When every Hero is down at once, DBNO's out (state 2, every game's Game Over) is kept in Open world
+  only if no Hero has a respawn left: a Hero with one comes back at the entrance after three seconds with nobody up
+  (the last Hero up is downed too, not killed), and a Hero with none waits for them, a minute at most. With Hero
+  respawns unlimited there is no such Game Over in Open world. In a round, the round ends with Villains winning instead of the Game Over, and
   everyone comes back up (rule in `coop_dbno.h`, a pure change with its test).
 - Counting is the server's: it sees each `DBNO_STATE` (a Hero's move to spectating spends a respawn) and each
   `POSSESS_STATE` died (spends a Villain life), and sends `ROUND_STATE` (584).
@@ -439,10 +453,10 @@ setting:
 | Heroes vs Villains | off | on / off |
 | Villains (how many) | Automatic: 1 per 2 Heroes | Automatic, 1 to 15 |
 | Villain lives (enemies a Villain may lose) | unlimited | 1 to 20, unlimited |
-| Hero respawns | unlimited (free play), 3 (rounds) | 0 to 20, unlimited |
+| Hero respawns | unlimited (Open world), 3 (Rounds) | 0 to 20, unlimited |
 | Bonus life of a possessed enemy (on top of the difficulty's life) | 100 % | 0 to 400 % of the enemy's own max life |
 | Hero friendly fire | off | on / off |
-| Rounds | off (free play) | on / off |
+| Match type | Open world | Open world / Rounds |
 | Round goal | Survive | Survive / Banish |
 | Round length | 10 min | 2 to 60 min |
 | Infection (in a round, a Hero taken out joins the Villains) | off | on / off |
@@ -474,7 +488,8 @@ setting:
 
 A **Preset** row sets all of them but the mode and Sides at once (the menus only, no key of its own; it reads
 "Custom" when the values are none of these). **Casual**: the defaults. **Hunt**: bonus life 150 %, respawn time 5 s,
-Hero respawns 5, 2 starting raises, a raise every 60 s. **Match**: rounds on (survive, 10 minutes), Villain lives 5.
+Hero respawns 5, 2 starting raises, a raise every 60 s. **Match**: Match type Rounds (survive, 10 minutes). Villain
+lives stay unlimited in all three.
 
 They go as `MOD_SETTINGS` keys under `coop` (`heroes_villains`, `hv_villains`, `hv_villain_lives`,
 `hv_hero_respawns`, `hv_bonus_pct`, `hv_friendly_fire`, `hv_rounds`, `hv_round_goal`, `hv_round_min`, `hv_eject_s`,
@@ -492,11 +507,12 @@ other is on, and the server keeps the mode off in a race.
 
 In the menus (built, `coop_pause_menu.cpp` HvLines, shared by the - menu and Hookshot's overlay): Game rules has a
 "Game modes" row (value Off, Race or Heroes vs Villains) that opens one page, Game modes: Race mode and the Heroes vs
-Villains toggle. While Heroes vs Villains is on the page has eight pages of rows, turned by a "Page 1/8" row first
-(Find a game's): page 1 Preset, Your side (in a game; every player's own pick, as `/side switch`), Villains, Villain
-lives; page 2 Hero respawns, Friendly fire, Bonus life, Respawn time, Wait after leaving, Wait between hops (each in seconds); page 3 Rounds, and with rounds
-on Round goal, Round length and the host's Start round / Stop round (as `/round start` and `/round stop`); page 4
-with rounds on Infection, Bound to one area and Swap sides, then Hearts for a banish, Round score, Banners and fanfares; page 5 Spirit look, the name rows, Takeover warning and Takeover wind-up; page 6 Ambush protection, Fight lock time, Counts as engaged (the two
+Villains toggle. While Heroes vs Villains is on the page has pages of rows, turned by a "Page" row first
+(Find a game's; Match type is the first row under it, on page 1; in Open world page 3 and the other Rounds rows are
+left out): page 1 Preset, Your side (in a game; every player's own pick, as `/side switch`), Villains, Villain
+lives; page 2 Hero respawns, Friendly fire, Bonus life, Respawn time, Wait after leaving, Wait between hops (each in seconds); page 3, with Match type
+Rounds only, Round goal, Round length and the host's Start round / Stop round (as `/round start` and `/round stop`); page 4
+with rounds on Infection, Bound to one area and Swap sides, then Hearts for a banish, Round score (Rounds only), Banners and fanfares; page 5 Spirit look, the name rows, Takeover warning and Takeover wind-up; page 6 Ambush protection, Fight lock time, Counts as engaged (the two
 hidden while it is off), No takes near a Hero, Protect weak Heroes and Respawn grace; page 7 the Malice rows (only "Malice spawns" while it is
 off); page 8 Sides, and for a host who assigns them one Hero / Villain row per player,
 five a page (more players add pages). So no page passes 7 rows. Race mode moved from Game rules into Game modes (an existing
@@ -571,7 +587,7 @@ other at `HELLO`. (Released since
 
 The smallest playable slice (human answers 2026-12-08): host setting on/off, the host's number of Villains, Stalchild
 and Moblin plus the dungeon kinds that already have a form and a Foe (Stalfos, Wolfos, Dinolfos), overworld and
-dungeons, touch to possess, the Villain variant (one team with the real enemies), free play and the optional rounds,
+dungeons, touch to possess, the Villain variant (one team with the real enemies), Open world and the optional rounds,
 every host option above (Villain lives, Hero respawns, bonus life, friendly fire, round goal and length).
 
 0. **Probe run** (one module-only kit, one game, solo, behind `LICHII_COOP_HV_PROBE=1`; the human runs it): settles
@@ -801,7 +817,7 @@ The list is the dungeon's own enemies that have a form and a Foe, plus one or tw
 8. The enemy's own life plus a host-set bonus life.
 9. Yes: the kill counts for the Hero who landed it.
 10. Purpose: Heroes fight smarter enemies while they play; Villains win by taking the Heroes out.
-11. An optional round mode (good for dungeons) next to free play; host options for Villain lives, Hero respawns,
+11. An optional round mode (good for dungeons) next to Open world (first called free play); host options for Villain lives, Hero respawns,
     the number of Villains, friendly fire, bonus life, rounds on/off with goal and length.
 12. The spirit is a fairy and flies (it replaces the unseen spirit of answer 1).
 13. The fairy passes through doors, not walls, without opening or unlocking them.

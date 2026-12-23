@@ -37,6 +37,19 @@ coop::protocol::HvSide SideOf(std::uint8_t player);
 coop::protocol::HvSide MyPick();
 coop::protocol::HvSide PickOf(std::uint8_t player);
 bool RoundRunning();
+// `line` (its English) is a win or loss of Heroes vs Villains and "Banners and fanfares" is off: the chat's history
+// only, not the banner. Any thread.
+bool BannerOff(std::string_view line);
+// The mode is in force and no round runs (Open world, or between rounds). Any thread.
+bool FreePlay();
+// This game saw the last boss beaten (CoopNgPlus::TakeBeaten): told to the server in an Open world match, which tells
+// everyone once. The hook's thread.
+void GameBeaten(coop::host::Session& session);
+// Tests only (OOT_COOP_TEST=1 and OOT_COOP_TEST_HV_BEAT=1): true once, 15 seconds into an Open world match.
+bool TestBeat();
+// The respawns or lives a player has left, or this game's own (CoopHvSide::Book::Left). Any thread.
+std::uint8_t RespawnsLeft(std::uint8_t player);
+std::uint8_t MyRespawnsLeft();
 // Of `players`, the Heroes (CoopHvSide::Book::Heroes). Any thread.
 std::size_t Heroes(std::size_t players);
 

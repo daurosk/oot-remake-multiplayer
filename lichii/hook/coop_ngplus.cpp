@@ -45,6 +45,7 @@ struct Glue {
     std::atomic<std::uint32_t> packed{0};  // level | unlocked << 8 | hearts << 16, for any thread
     std::uint64_t cursor = 0;              // the game's event requests read so far (the hook's thread)
     std::uint64_t beaten_at = 0;
+    bool beaten_new = false;  // TakeBeaten
     std::int32_t hearts_said = -1;
     bool test_done = false;
     bool new_file = false;    // this file began with the game's opening (IsNewFileOpening) since the title
@@ -301,6 +302,7 @@ void Frame(CoopHook::EmulatorMemory& memory, bool in_game, bool may_give, bool t
     };
     if (beaten && (g.beaten_at == 0 || now_us - g.beaten_at >= kBeatenAgainUs)) {
         g.beaten_at = now_us;
+        g.beaten_new = true;
         const auto max_life = read_max();
         std::lock_guard lock(g.mutex);
         const Saved was = g.saved;
@@ -390,5 +392,7 @@ std::vector<std::string> TakeLines() {
     std::lock_guard lock(g.mutex);
     return std::exchange(g.lines, {});
 }
+
+bool TakeBeaten() { return std::exchange(TheGlue().beaten_new, false); }
 
 }  // namespace CoopNgPlus

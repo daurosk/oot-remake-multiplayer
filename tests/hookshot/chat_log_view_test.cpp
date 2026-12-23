@@ -737,6 +737,13 @@ TEST_CASE("chat log P3: FLAG OFF = 0.14.2's routing: notices on the banner, ever
     CHECK(cl::RouteOf(notice, false, false) == cl::Route{true, false, false});
 }
 
+TEST_CASE("heroes villains: with Banners and fanfares off a win is in the chat's history only") {
+    ui::ChatIn won{"The Heroes beat the game!", true, 0, 0};
+    CHECK(cl::RouteOf(won, true, true).banner);
+    won.quiet = true;
+    for (const bool log : {false, true}) CHECK(cl::RouteOf(won, true, log) == cl::Route{});
+}
+
 TEST_CASE("chat log P3: log on: the room's chat and ours in the log, a private line to us in the chat window only") {
     const ui::ChatIn all{"Saria: hi", false, 0, 0};
     const ui::ChatIn own{"you: hi", false, 0, 0, false, false};

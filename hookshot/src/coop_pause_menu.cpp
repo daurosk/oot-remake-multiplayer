@@ -336,8 +336,8 @@ const std::vector<Command>& Commands() {
          "Picks your side when Heroes vs Villains is on. A Villain takes over enemies."},
         {"/side <name> hero or villain",
          "Host only, with Sides: Host assigns. /side #2 villain picks by number."},
-        {"/round", "Says the Heroes vs Villains round: the time left, or who won."},
-        {"/round start, /round stop", "The host only: starts a round for everyone, or ends it with no winner."},
+        {"/round", "Says the Heroes vs Villains round: the time left, or who won. Open world has no rounds."},
+        {"/round start, /round stop", "The host only, in Rounds: starts a round for everyone, or ends it with no winner."},
         {"/malice", "Says your Malice as a Villain: how many raises you hold."},   // (coop_hv_malice.h)
         {"/raise", "As a Villain's spirit: raises one more of the enemy beside you, as Y does."},
         {"/hv start, /hv start alone, /hv stop",
@@ -940,7 +940,10 @@ void Menu::TrialFeatsLines(std::vector<Line>& out) const {
     }
 }
 
-int Menu::HvPages() const { return kHvPages; }
+int Menu::HvPages() const {
+    const bool guest = Guest() || RoleOf(session_) == Role::kHostNow;   // (as Lines(): the values in force)
+    return (guest ? session_.hv : options_.hv).rounds ? kHvPages : kHvPages - 1;   // (Open world: no Rounds page)
+}
 
 int Menu::HvSetupPages() const {
     const int players = std::max<int>(1, static_cast<int>(session_.sides.size()));
@@ -1047,7 +1050,7 @@ void Menu::HvSetupLines(std::vector<Line>& out, bool guest) const {
         out.push_back({rules, Act::kHvPreset,
                        help("Sets the values at once. Casual: the usual. Hunt: tougher Villains. Match: rounds.")});
         out.push_back({PageRow("More rules", ""), Act::kOpenHvRules,
-                       "Every value: lives, respawns, rounds, ambush protection, Malice, names."});
+                       "Every value: match type, lives, respawns, ambush protection, Malice, names."});
         if (guest) {
             const std::string why = HvFirstFail(false);
             out.push_back({Action(running ? "Running" : "Start", "", true), Act::kHvStart,
@@ -1191,10 +1194,13 @@ void Menu::HvLines(std::vector<Line>& out, bool guest) const {
         out.push_back({r, act, help(what)});
     };
     // Pages of at most 7 rows, the Page row first (Find a game's): the page turns with Left, Right or A.
-    const int page = std::clamp(hv_page_, 0, HvPages() - 1);
+    int page = std::clamp(hv_page_, 0, HvPages() - 1);
     out.push_back({Choice("Page", std::to_string(page + 1) + "/" + std::to_string(HvPages())), Act::kHvPage,
                    "Left and Right (or A) turn the page of Heroes vs Villains values."});
+    if (!s.rounds && page >= 2) ++page;   // (Open world: the Rounds page is left out)
     if (page == 0) {
+        choice("Match type", s.rounds ? "Rounds" : "Open world", Act::kHvRounds,
+               "Open world: Heroes play the game, Villains try to stop them; no score, no clock. Rounds: timed, a side wins.");
         choice("Villains", s.villains == 0 ? std::string("Automatic") : std::to_string(s.villains), Act::kHvVillains,
                "How many may be Villains at once (1 to 15). Automatic: one for every two Heroes. Lowered: the newest "
                "Villains become Heroes.");
@@ -1207,7 +1213,7 @@ void Menu::HvLines(std::vector<Line>& out, bool guest) const {
                s.hero_respawns == proto::kHvByMode ? std::string("Automatic") : count(s.hero_respawns),
                Act::kHvRespawns,
                "How often a Hero may come back after being taken out (0 to 20, or Unlimited). Automatic: unlimited "
-               "in free play, 3 in rounds.");
+               "in Open world, 3 in Rounds.");
         toggle("Friendly fire", s.friendly_fire, Act::kHvFriendlyFire,
                "On: Heroes can hurt each other. Villains never hurt each other.");
         choice("Bonus life", std::to_string(s.bonus_pct) + "%", Act::kHvBonus,
@@ -1265,10 +1271,12 @@ void Menu::HvLines(std::vector<Line>& out, bool guest) const {
         }
         toggle("Hearts for a banish", s.banish_hearts, Act::kHvHearts,
                "Heroes near a beaten Villain's enemy get some hearts back.");
-        toggle("Round score", s.score, Act::kHvScore,
-               "At a round's end, who banished Villains and who was taken out.");
+        if (s.rounds) {
+            toggle("Round score", s.score, Act::kHvScore,
+                   "At a round's end, who banished Villains and who was taken out.");
+        }
         toggle("Banners and fanfares", s.fanfare, Act::kHvFanfare,
-               "The game's own banner and sound for a banish and a round's end.");
+               "Open world: a banner when the Heroes or the Villains win. Off: only in the chat's history.");
         return;
     }
     if (page == 4) {   // what the sides can do to, and see of, each other
@@ -1292,9 +1300,7 @@ void Menu::HvLines(std::vector<Line>& out, bool guest) const {
                "How long a taken enemy holds still before the Villain can move it (0 to 3 seconds).");
         return;
     }
-    toggle("Rounds", s.rounds, Act::kHvRounds,
-           "Off: free play, no score. On: the host starts a round (/round start); the Heroes or the Villains win it.");
-    if (!s.rounds) return;
+    // Rounds only: how a round is won, and the host's Start round
     choice("Round goal", s.goal == proto::RoundGoal::banish ? "Banish" : "Survive", Act::kHvGoal,
            "Survive: the Heroes win if one is up when the time runs out. Banish: the Heroes win when every Villain "
            "has lost every life.");
@@ -3998,7 +4004,7 @@ void Menu::Change(Act act, int step) {
         switch (act) {
         case Act::kHv: flip(s.on); break;
         case Act::kHvFriendlyFire: flip(s.friendly_fire); break;
-        case Act::kHvRounds: flip(s.rounds); break;
+        case Act::kHvRounds: s.rounds = !s.rounds; break;   // (a two-value choice: Left and Right both change it)
         case Act::kHvInfection: flip(s.infection); break;
         case Act::kHvGoal:
             s.goal = s.goal == coop::protocol::RoundGoal::survive ? coop::protocol::RoundGoal::banish

@@ -3346,6 +3346,10 @@ public:
             CoopNgPlus::Frame(*memory, reading.has_value(), !report.connected || report.hosting,  // host or alone
                               CoopSave::OnTitle(), report.connected ? session_.get() : nullptr);
         }
+        const bool beaten = CoopNgPlus::TakeBeaten();
+        if (report.connected && (beaten || CoopHvSideGame::TestBeat())) {  // Heroes vs Villains, Open world: the Heroes' win
+            CoopHvSideGame::GameBeaten(*session_);
+        }
         for (auto& line : CoopNgPlus::TakeLines()) {
             chat_.Add(std::move(line), true);
         }

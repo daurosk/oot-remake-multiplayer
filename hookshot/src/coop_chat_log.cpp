@@ -133,7 +133,7 @@ std::vector<Row> Plan(const std::deque<Line>& lines, std::uint64_t now_ms, const
 Route RouteOf(const ui::ChatIn& line, bool talk_mode, bool log_mode) {
     Route r;
     if (line.notice) {
-        r.banner = true;
+        r.banner = !line.quiet;
     } else if (!log_mode || (line.whisper && !line.mine)) {
         (talk_mode ? r.talk : r.banner) = true;
     } else {

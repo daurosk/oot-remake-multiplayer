@@ -28,6 +28,10 @@ using namespace coop::protocol;
 
 namespace {
 
+// Ganon, the last boss: his row in the games' boss table (lichii/hook/coop_boss_beaten.cpp) and his scene.
+constexpr std::uint8_t kLastBoss = 9;
+constexpr std::string_view kLastBossScene = "FinalBattleField";
+
 // design-perma-ban-0144: a Steam account as the ban list keeps it (hashed with the host's key: the list gives none away).
 std::string steam_hash(const HostIdentity& ids, std::uint64_t member) {
   std::uint8_t b[8];
@@ -1281,7 +1285,11 @@ void Session::dispatch_player_message(ConnectionId id, Connection& c, std::uint8
   }
   if (const auto* round = std::get_if<RoundState>(&message)) {
     HvResult r;
-    if (!hv_.round_from(host_ && *host_ == id, static_cast<std::uint8_t>(round->phase), now_us, r, c.scene)) ++stats_.hv_dropped;
+    const bool host = host_ && *host_ == id;
+    const bool beaten = round->phase == RoundPhase::ended && round->winner == RoundWinner::heroes;
+    const bool taken = beaten ? hv_.beaten(host, c.number, now_us, r)
+                              : hv_.round_from(host, static_cast<std::uint8_t>(round->phase), now_us, r, c.scene);
+    if (!taken) ++stats_.hv_dropped;
     hv_send(r);
     return;
   }
@@ -1669,6 +1677,13 @@ void Session::dispatch_player_message(ConnectionId id, Connection& c, std::uint8
     } else if (boss_beaten_.size() < 64 && boss_beaten_.emplace(std::pair{death->boss, death->scene}, kept).second) {
       log("boss " + std::to_string(death->boss) + " died in " + death->scene + " (player " + std::to_string(c.number) +
           "'s game took its death): kept for players who join");
+    }
+    // Heroes vs Villains, Open world: the last boss's death is the Heroes' win, whichever game took it (the host's may
+    // be far from the fight, and a guest's hears of it by no flag of its own). Taken as the host's word: the game of a
+    // Villain in the fight may be the one that took the death. Once a match (beaten).
+    if (death->scene == c.scene && death->boss == kLastBoss && death->scene == kLastBossScene) {
+      HvResult r;
+      if (hv_.beaten(true, c.number, now_us, r)) hv_send(r);
     }
   }
   ledger_take(c, message, now_us);  // bsc-scenes-ledger

@@ -14977,6 +14977,39 @@ TEST_CASE("heroes villains: off while the session is a race") {
   CHECK(sides[0].players[1].reason == SideReason::mode_off);
 }
 
+TEST_CASE("heroes villains: Open world: a guest's kill of the last boss is the win at once, told once") {
+  Harness h;
+  h.join(1, "Link");
+  h.join(2, "Zelda");
+  h.join(3, "Saria");
+  h.receive(1, ModSettings{0, {{"coop", "heroes_villains", "on"}}}, kChannelSession);
+  h.receive(3, SidePick{1}, kChannelSession);  // 3 a Villain
+  hv_start(h, {1, 2, 3});
+  h.receive(1, sample_in("Field"), kChannelPlayerSamples);  // the host is outside the fight
+  const auto wins = [&h](ConnectionId to) {
+    int n = 0;
+    for (const RoundState& r : messages_to<RoundState>(h, to)) {
+      n += r.phase == RoundPhase::ended && r.winner == RoundWinner::heroes ? 1 : 0;
+    }
+    return n;
+  };
+  const BossScene death{0, "FinalBattleField", 9, BossSceneKind::outro_start, {}};
+  h.clear();
+  h.receive(2, death, kChannelSession);  // not in that scene: no proof
+  CHECK(wins(1) == 0);
+  h.receive(2, sample_in("FinalBattleField"), kChannelPlayerSamples);
+  h.receive(2, death, kChannelSession);
+  CHECK(wins(1) == 1);
+  CHECK(wins(2) == 1);
+  h.receive(2, death, kChannelSession);
+  RoundState word;
+  word.phase = RoundPhase::ended;
+  word.winner = RoundWinner::heroes;
+  h.receive(1, word, kChannelSession);  // the host's own word, later
+  CHECK(wins(1) == 1);
+  CHECK(wins(2) == 1);
+}
+
 TEST_CASE("horse hits: in Heroes vs Villains a ridden horse goes by the sides") {
   Harness h;
   pvp_three(h, false);

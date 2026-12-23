@@ -135,6 +135,10 @@ class HeroesVillains {
   // `scene`: the host's, which a round with "area" is bound to. A setup started in a place (place()): the round's
   // area is that place, and it starts only while the host stands there.
   bool round_from(bool host, std::uint8_t phase, std::uint64_t now_us, HvResult& r, const std::string& scene = {});
+  // ROUND_STATE {ended, the Heroes} from a player: its game saw the last boss beaten. Open world only (Rounds off), from
+  // a Hero or the host; false: dropped. The first in a match is told to everyone, once; nothing is kept as the phase,
+  // so a later joiner is told no win.
+  bool beaten(bool host, std::uint8_t player, std::uint64_t now_us, HvResult& r);
   // The scene a player's game is in.
   void place(std::uint8_t player, const std::string& scene);
   // The running round's scene; empty: anywhere.
@@ -211,6 +215,11 @@ class HeroesVillains {
   bool apply_wants(std::uint64_t now_us);
   void end_round(protocol::RoundWinner w, std::uint64_t now_us, HvResult& r);
   void check_end(std::uint64_t now_us, HvResult& r);
+  // Open world: no Hero is up or still down (its Game Over comes first) and none has a respawn left, told once
+  // (ROUND_STATE {ended, the Villains}); the respawns are full again once a Hero is up. The match goes on.
+  void check_open(std::uint64_t now_us, HvResult& r);
+  // Open world's end of a kind: ROUND_STATE {ended, w} to all, then the phase as it is (none).
+  void tell_once(protocol::RoundWinner w, std::uint64_t now_us, HvResult& r);
   std::uint8_t villains() const;  // (a dropped one whose place is kept too)
   std::size_t here(protocol::HvSide side) const;  // the players of that side whose game is in
   // How many may be Villains: the host's number, or (auto) one for every two Heroes, at least one.
@@ -228,6 +237,8 @@ class HeroesVillains {
   std::uint64_t order_ = 0;
   protocol::RoundPhase phase_ = protocol::RoundPhase::none;
   protocol::RoundWinner winner_ = protocol::RoundWinner::none;
+  bool won_ = false;      // Open world: this match's win was told
+  bool stopped_ = false;  // Open world: every Hero was taken out, none is up since
   std::uint64_t round_end_us_ = 0;
   std::uint64_t round_told_us_ = 0;
 };

@@ -167,10 +167,27 @@ TEST_CASE("hv side: a round starts, nears its end, is won, and a stop") {
     b.OnRound(r, 1);
     r.phase = proto::RoundPhase::none;
     CHECK(b.OnRound(r, 1) == std::vector<std::string>{"The host stopped the round."});
-    CHECK(b.RoundLine(false).find("free play") != std::string::npos);
+    CHECK(b.RoundLine(false).find("Open world") != std::string::npos);
     r.phase = proto::RoundPhase::ended;  // a host's stop as the server tells it
     b.OnRound(r, 1);
     CHECK(b.RoundLine(true).find("over, no winner") != std::string::npos);
+}
+
+TEST_CASE("heroes villains: Open world tells the win and the loss once, a joiner nothing") {
+    CoopHvSide::Book b;
+    proto::RoundState r;   // (what a joiner gets, before or after the win)
+    CHECK(b.OnRound(r, 1, false).empty());
+    r.phase = proto::RoundPhase::ended;
+    r.winner = proto::RoundWinner::heroes;
+    CHECK(b.OnRound(r, 1, false) == std::vector<std::string>{"The Heroes beat the game!"});
+    CHECK(b.OnRound({}, 1, false).empty());
+    r.winner = proto::RoundWinner::villains;
+    CHECK(b.OnRound(r, 2, false) == std::vector<std::string>{"The Villains stopped the Heroes!"});
+    CHECK(b.OnRound({}, 2, false).empty());
+    // Both are the lines "Banners and fanfares" keeps off the banner; a round's own end is not.
+    CHECK(CoopHvSide::MatchLine("The Heroes beat the game!"));
+    CHECK(CoopHvSide::MatchLine("The Villains stopped the Heroes!"));
+    CHECK_FALSE(CoopHvSide::MatchLine("The host stopped the round."));
 }
 
 TEST_CASE("heroes villains: the difficulty line counts the Heroes") {

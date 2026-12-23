@@ -20,7 +20,7 @@ namespace coop::protocol {
 
 inline constexpr std::string_view kHvModId = "coop";
 inline constexpr std::uint8_t kHvUnlimited = 255;  // a count with no limit (as ROUND_STATE's kRoundUnlimited)
-inline constexpr std::uint8_t kHvByMode = 254;     // Hero respawns not set: unlimited in free play, 3 in rounds
+inline constexpr std::uint8_t kHvByMode = 254;     // Hero respawns not set: unlimited in Open world, 3 in rounds
 inline constexpr std::uint8_t kHvRoundRespawns = 3;
 inline constexpr std::uint16_t kHvMaliceRaise = 100;  // one raise, in Malice points
 inline constexpr std::uint16_t kHvMaliceMax = kMaxMalicePoints;  // a Villain's meter holds three
@@ -42,7 +42,7 @@ struct HvSettings {
   std::uint8_t hero_respawns = kHvByMode;     // hv_hero_respawns: 0 to 20, "unlimited"
   std::uint16_t bonus_pct = 100;          // hv_bonus_pct: 0 to 400 (% of the enemy's own max life)
   bool friendly_fire = false;             // hv_friendly_fire: Hero to Hero hits
-  bool rounds = false;                    // hv_rounds: off is free play
+  bool rounds = false;                    // hv_rounds, the Match type: off is Open world
   RoundGoal goal = RoundGoal::survive;    // hv_round_goal: "survive" / "banish"
   std::uint8_t round_min = 10;            // hv_round_min: 2 to 60
   std::uint8_t eject_s = 10;              // hv_eject_s: 0 to 60, the cooldown after the taken enemy died
@@ -121,7 +121,7 @@ inline constexpr std::array<std::string_view, 46> kHvKinds = {
     "Enemy_DeadHand"};
 bool hv_kind(std::string_view actor);
 
-// The rules presets (the setup page's Rules row): 0 Casual (the defaults), 1 Hunt (free play, tougher Villains), 2 Match
+// The rules presets (the setup page's Rules row): 0 Casual (the defaults), 1 Hunt (Open world, tougher Villains), 2 Match
 // (rounds). A preset sets every value but the mode itself and who picks the sides. No wire key: the row reads which one
 // the values are (hv_preset_of: -1 for Custom).
 inline constexpr const char* kHvPresetNames[] = {"Casual", "Hunt", "Match"};

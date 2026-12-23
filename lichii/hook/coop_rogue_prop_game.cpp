@@ -70,6 +70,7 @@ Out Props::Step(const Walk& walk) {
     now_ms_ = walk.now_ms;
     session_ = walk.session;
     owner_ = walk.run.owner;
+    look_ = {walk.scene, walk.link, walk.floor};
     if (list_.Scene(walk.scene)) {
         tested_.clear();  // (its unload took them; a probe cut off begins again)
         doomed_.clear();
@@ -186,6 +187,7 @@ void Props::Reset() {
     std::lock_guard lock(mutex_);
     list_.Reset();
     standing_.clear();
+    look_ = {};
     doom_standing_.clear();
     doomed_.clear();
     events_.clear();
@@ -297,14 +299,34 @@ void Props::SetVersions(std::vector<std::uint8_t> versions) {
     versions_ = std::move(versions);
 }
 
-std::vector<Event> Props::TakeEvents() {
+namespace {
+// The ones of `only` (none: all) out of `from`, in order.
+template <typename T, typename KindOf>
+std::vector<T> TakeOf(std::vector<T>& from, Kind only, KindOf kind_of) {
+    if (only == Kind::none) return std::exchange(from, {});
+    std::vector<T> out;
+    std::erase_if(from, [&](const T& t) {
+        if (kind_of(t) != only) return false;
+        out.push_back(t);
+        return true;
+    });
+    return out;
+}
+}  // namespace
+
+std::vector<Event> Props::TakeEvents(Kind only) {
     std::lock_guard lock(mutex_);
-    return std::exchange(events_, {});
+    return TakeOf(events_, only, [](const Event& e) { return e.prop.kind; });
 }
 
-std::vector<Gone> Props::TakeGone() {
+std::vector<Gone> Props::TakeGone(Kind only) {
     std::lock_guard lock(mutex_);
-    return std::exchange(gone_, {});
+    return TakeOf(gone_, only, [](const Gone& g) { return g.kind; });
+}
+
+Look Props::LastLook() const {
+    std::lock_guard lock(mutex_);
+    return look_;
 }
 
 void Props::OnEliteDeath(const Point& at, std::uint64_t key, bool champion) {

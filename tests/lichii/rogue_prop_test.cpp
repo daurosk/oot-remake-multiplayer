@@ -363,6 +363,25 @@ TEST_CASE("rogue prop: a pot we delete beside our Link is nobody's break, a brok
     CHECK(gone[0].by == 1);
 }
 
+TEST_CASE("rogue prop: a feature takes its own kind's events, the others' stay for theirs") {
+    Game g;
+    REQUIRE(g.props.Make(Kind::pot, Mode::shared, rp::kPot, {0, 0, 0}) != 0);
+    REQUIRE(g.props.Make(Kind::chest, Mode::shared, rp::kChestSmall, {9, 0, 0}) != 0);
+    g.walk.gone = {{Kind::chest, std::string(rp::kChestSmall), 9, 1, {9, 0, 0}, 0, false, 0x90},
+                   {Kind::pot, std::string(rp::kPot), 8, 1, {0, 0, 0}, 1, true, 0x80}};
+    g.Step();
+    g.walk.gone.clear();
+    g.Run(3);
+    const auto pots = g.props.TakeEvents(Kind::pot);
+    REQUIRE(pots.size() == 1);
+    CHECK(pots[0].prop.kind == Kind::pot);
+    CHECK(g.props.TakeEvents(Kind::pot).empty());
+    REQUIRE(g.props.TakeEvents(Kind::chest).size() == 1);
+    REQUIRE(g.props.TakeGone(Kind::pot).size() == 1);
+    CHECK(g.props.TakeGone().size() == 1);
+    CHECK(g.props.LastLook().scene == g.walk.scene);
+}
+
 TEST_CASE("rogue prop: an elite's death waits for its feature") {
     Game g;
     g.props.OnEliteDeath({1, 2, 3}, 7, true);

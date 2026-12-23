@@ -117,6 +117,13 @@ struct EliteDeath {
     bool champion = false;
 };
 
+// Where our Link stands and the arena's floor points (its markers, then the learned ones).
+struct Look {
+    std::string scene;
+    std::optional<CoopRogueSpawn::Player> link;
+    std::vector<Marker> floor;
+};
+
 class Props {
 public:
     static constexpr float kDropM = 0.5f;              // a pot is made this far up and settles by its own physics
@@ -149,10 +156,13 @@ public:
     // The other players' trial_me versions, whenever they change (the run's module). Until it said, a session has none.
     void SetVersions(std::vector<std::uint8_t> versions);
     bool Allowed() const;
-    std::vector<Event> TakeEvents();
-    std::vector<Gone> TakeGone();
+    // Of one kind, the others' left for their own feature (none: every kind).
+    std::vector<Event> TakeEvents(Kind only = Kind::none);
+    std::vector<Gone> TakeGone(Kind only = Kind::none);
     void OnEliteDeath(const Point& at, std::uint64_t key, bool champion);
     std::vector<EliteDeath> TakeEliteDeaths();
+    // The last walk as a feature places by it (the module's frame is not the walk's).
+    Look LastLook() const;
 
     // ---- the hand test ----
     // "/trial props", "/trial props clear": queued, the answer. Nothing: another line. Any thread.
@@ -210,6 +220,7 @@ private:
     mutable std::mutex mutex_;
     CoopRogueProp::List list_;
     std::vector<Shared> standing_;
+    Look look_;
     std::vector<std::uint64_t> doom_standing_;
     std::set<std::uint64_t> doomed_;  // (a session) asked of the game's delete, the sync's Gone not here yet
     std::vector<Event> events_;

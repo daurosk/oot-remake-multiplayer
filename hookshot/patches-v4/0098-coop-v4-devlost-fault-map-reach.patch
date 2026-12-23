@@ -1,0 +1,344 @@
+coop: v4 fault map reaches back minutes and says what lies around an address in no known range
+
+Base: Longshot v4.3.0 (19d540587) + patches-v4 0001-0097. Apply with: git apply hookshot/patches-v4/0098-coop-v4-devlost-fault-map-reach.patch
+
+Rows 2147 and 2262 (a Radeon Pro W5700 on AMD's Windows driver): 'device lost', 'read invalid', 'in no known range' twice. That
+says little: at 58 unbinds a second 0086's ring of 256 reached back 4 s, and a 32 MB block given back 8 to 25 s before the loss
+was out of its reach. reports/rca-devlost-w5700-r3-0153.md, section 3: the cause is not proven; this is a record only, with
+RX_VK_FAULT_MAP=1 only, and changes nothing the renderer does.
+- gpu/vk/fault_map.h: the ring keeps 16384 unbinds (~4.7 min at that rate), made when the map starts (~1 MB; without the map
+  nothing is made). Memory for it not there: the unbinds are only counted and the line says 'the last 0 kept'.
+- 'vk: device fault: map: N ranges live, ... (the last 16384 kept, the ring reaches back T ms[, every one so far]; ...)'.
+- 'vk: device fault: map: live by type: buffer N (M MB), image ..., memory ..., driver object ..., object ...; U unbinds of no live
+  range; S binds inside a sparse mirror': what this driver reports at all. A bind that starts in a live sparse mirror (0094's
+  Mirrors) is counted in the callback.
+- 'in no known range; nearest live below: <type> <tag> <size> bytes, ends G bytes under; above: <type> <tag>, starts G bytes over'.
+  The three other forms are as before.
+- gpu/vk/vk_draw.cpp: the buffers read by raw device address (the mesh fallback's, with no bounds check) carry a tag where they are
+  made: 'mesh args', 'mesh records', 'mesh payload', 'mesh census', 'recording arena'.
+Cost, with the map on: one look over the sparse mirrors a bind (a mutex never held over a Vulkan call), one compare an unbind, ~1 MB.
+The neighbours and the counts are worked out at the loss alone, under the same try_lock. Unset: a thread-local tag set and put back
+where such a buffer is made.
+Tests: oot-remake-multiplayer tools/hookshot/tests/test_devlost_fault_map_v4.py. Renderer only: rebuilds the exe, no game site.
+diff --git a/gpu/vk/fault_map.h b/gpu/vk/fault_map.h
+index 238f264be..0d7ce061c 100644
+--- a/gpu/vk/fault_map.h
++++ b/gpu/vk/fault_map.h
+@@ -2,11 +2,13 @@
+ // record could place; reports/rca-devlost-one-game-0144.md, Diagnostic P2) The fault-address map, with RX_VK_FAULT_MAP=1 only
+ // (the kit sets it for the starts after a crash record whose reason is 'device lost'): VK_EXT_device_address_binding_report
+ // tells a debug-utils messenger of every GPU address range bound and unbound (vk_main.cpp fault_map_start). The table keeps the
+-// live ranges and a ring of the last 256 unbound, each with the give-back site the freeing thread was in (Scope, set by our
++// live ranges and a ring of the last 16384 unbound (row 2262: 256 reached back 4 s, less than the block given back before the
++// loss; made when the map starts, ~1 MB), each with the give-back site the freeing thread was in (Scope, set by our
+ // free sites: compaction, target pool, shadows, mirrors, imports, BC scratch, staging arenas, the reaper's queue), the
+ // recording value and the time. device_fault_report (vk_draw.cpp) names each faulting address by one of four forms:
+ //   in live <type> <tag> +off of <size> bytes | in a range unbound N ms / M recordings ago by <tag> |
+-//   B bytes past the end of live <type> <tag> | in no known range
++//   B bytes past the end of live <type> <tag> | in no known range, with the nearest live range on either side
++// and two lines of counts before them: how far back the ring reaches, the live ranges by type (what this driver reports at all).
+ // Locks: one mutex of the table's own, held for a map insert or erase in the callback (never pools_mu or VMA's); the report
+ // takes it with try_lock (the thread that lost the device may be inside a bind): held, the line says so. Cost: one callback
+ // per bind and unbind (allocation time), nothing per draw or frame. Header only: tested on its own.
+@@ -15,8 +17,11 @@
+ #include <chrono>
+ #include <cstdint>
+ #include <cstdio>
++#include <cstring>
+ #include <map>
++#include <memory>
+ #include <mutex>
++#include <new>
+ #include <vector>
+ 
+ namespace fault_map {
+@@ -52,7 +57,7 @@ struct Unbound {
+     uint64_t value = 0;         // (the newest recording's value then)
+     int64_t ms = 0;
+ };
+-constexpr uint32_t kRing = 256;
++constexpr uint32_t kRing = 16384;   // (~4.7 min at row 2262's 58 unbinds a second)
+ constexpr uint64_t kPastEnd = 1ull << 20;   // (up to 1 MB past a live range's end is named as past its end)
+ constexpr size_t kLive = size_t(1) << 18;   // (the live ranges kept at most, ~20 MB: a driver whose unbinds miss their binds stops there)
+ 
+@@ -66,15 +71,40 @@ struct Found {
+     uint64_t ago_recs = 0;       // (unbound)
+     bool also_unbound = false;   // (live: the address was also in a range unbound since it was bound again)
+     Unbound u;                   // (also_unbound's)
++    bool has_below = false, has_above = false;
++    Range below, above;          // (none: the live range ending nearest under the address, and the one starting nearest over it)
++};
++/// The table's counts at the loss. The kinds' bytes are the ranges' own: a buffer and the memory under it both count
++struct Counts {
++    struct Kind {
++        const char* name = "object";
++        size_t n = 0;
++        uint64_t bytes = 0;
++    };
++    size_t live = 0;
++    uint64_t binds = 0, unbinds = 0, full = 0;
++    uint64_t unmatched = 0;      // (unbinds of a base and size no live range had)
++    uint64_t in_mirror = 0;      // (binds inside a live sparse mirror: whether the driver reports sparse binds)
++    uint32_t ring = 0;           // (unbinds the ring holds at most)
++    int64_t reach_ms = 0;        // (the oldest one kept: how long ago)
++    Kind kinds[5];               // (buffer, image, memory, driver object, every other)
+ };
+ 
+ inline bool contains(const Range& r, uint64_t a) { return a >= r.base && a - r.base < r.size; }
+ 
+ class Table {
+ public:
+-    void bind(uint64_t base, uint64_t size, const char* type, const char* tag) {
++    /// (fault_map_start, before the messenger) The ring's memory; its size, 0 when there is none (the unbinds then only counted)
++    uint32_t start() {
++        std::lock_guard lk(mu_);
++        if (!ring_) ring_.reset(new (std::nothrow) Unbound[kRing]);
++        return ring_ ? kRing : 0;
++    }
++    /// in_mirror: the range starts inside a live sparse mirror (Mirrors::holds)
++    void bind(uint64_t base, uint64_t size, const char* type, const char* tag, bool in_mirror = false) {
+         std::lock_guard lk(mu_);
+         binds_++;
++        if (in_mirror) in_mirror_++;
+         if (live_.size() >= kLive) {   // (the table full: counted, not kept)
+             full_++;
+             return;
+@@ -85,14 +115,17 @@ public:
+     void unbind(uint64_t base, uint64_t size, const char* type, const char* by, uint64_t value, int64_t ms) {
+         std::lock_guard lk(mu_);
+         Range r{base, size, type, nullptr};
++        bool matched = false;
+         const auto [a, b] = live_.equal_range(base);
+         for (auto it = a; it != b; ++it)
+             if (it->second.size == size) {
+                 r = it->second;
+                 live_.erase(it);
++                matched = true;
+                 break;
+             }
+-        ring_[unbinds_ % kRing] = Unbound{r, by, value, ms};
++        if (!matched) unmatched_++;
++        if (ring_) ring_[unbinds_ % kRing] = Unbound{r, by, value, ms};
+         unbinds_++;
+     }
+     /// What addr lay in: the smallest live range holding it, else the newest unbound one, else a live range it is just past
+@@ -114,7 +147,7 @@ public:
+             }
+         }
+         const Unbound* gone = nullptr;
+-        const uint64_t kept = unbinds_ < kRing ? unbinds_ : kRing;
++        const uint64_t kept = this->kept();
+         for (uint64_t i = 0; i < kept && !gone; i++) {   // (newest first)
+             const Unbound& u = ring_[(unbinds_ - 1 - i) % kRing];
+             if (contains(u.r, addr)) gone = &u;
+@@ -134,21 +167,34 @@ public:
+             f.hit = Hit::past_end, f.r = *below, f.off = addr - (below->base + below->size);
+             return f;
+         }
++        if (below) f.has_below = true, f.below = *below;
++        if (const auto up = live_.upper_bound(addr); up != live_.end()) f.has_above = true, f.above = up->second;
+         return f;
+     }
+-    /// (the counts, for the report's first line; try_lock as find)
+-    bool counts(size_t* live, uint64_t* binds, uint64_t* unbinds, uint64_t* full) {
++    /// (the counts, for the report's first lines; try_lock as find)
++    bool counts(Counts* c, int64_t ms_now) {
+         std::unique_lock lk(mu_, std::try_to_lock);
+         if (!lk.owns_lock()) return false;
+-        *live = live_.size(), *binds = binds_, *unbinds = unbinds_, *full = full_;
++        *c = Counts{};
++        c->live = live_.size(), c->binds = binds_, c->unbinds = unbinds_, c->full = full_;
++        c->unmatched = unmatched_, c->in_mirror = in_mirror_, c->ring = ring_ ? kRing : 0;
++        if (const uint64_t k = kept()) c->reach_ms = ms_now - ring_[(unbinds_ - k) % kRing].ms;
++        static constexpr const char* names[5] = {"buffer", "image", "memory", "driver object", "object"};
++        for (size_t i = 0; i < 5; i++) c->kinds[i].name = names[i];
++        for (const auto& [base, r] : live_) {
++            size_t i = 0;
++            while (i < 4 && std::strcmp(r.type, names[i])) i++;
++            c->kinds[i].n++, c->kinds[i].bytes += r.size;
++        }
+         return true;
+     }
+ 
+ private:
++    uint64_t kept() const { return !ring_ ? 0 : unbinds_ < kRing ? unbinds_ : kRing; }
+     std::mutex mu_;
+     std::multimap<uint64_t, Range> live_;
+-    Unbound ring_[kRing];
+-    uint64_t binds_ = 0, unbinds_ = 0, full_ = 0;
++    std::unique_ptr<Unbound[]> ring_;   // (kRing of them, made at the map's start)
++    uint64_t binds_ = 0, unbinds_ = 0, full_ = 0, unmatched_ = 0, in_mirror_ = 0;
+ };
+ 
+ inline Table& table() {
+@@ -187,6 +233,13 @@ public:
+             if (b.changed && !b.unbound) b.unbound = ms;
+         }
+     }
++    /// (the binds' callback) Whether the address lies in a live sparse mirror. No Vulkan call is made with this mutex held
++    bool holds(uint64_t addr) {
++        std::lock_guard lk(mu_);
++        for (const auto& [buffer, m] : live_)
++            if (addr >= m.base && addr - m.base < m.size) return true;
++        return false;
++    }
+     void gone(uint64_t buffer) {
+         std::lock_guard lk(mu_);
+         live_.erase(buffer);
+@@ -237,6 +290,21 @@ inline Mirrors& mirrors() {
+ inline const char* named(const char* tag) { return tag ? tag : "an untagged site"; }   // (who unbound)
+ inline const char* site(const char* tag) { return tag ? tag : "(untagged)"; }          // (who bound)
+ 
++/// The report's two lines of counts
++inline int counts_line(char* s, size_t n, const Counts& c) {
++    return snprintf(s, n, "vk: device fault: map: %zu ranges live, %llu bound and %llu unbound so far (the last %u kept, the ring reaches "
++                    "back %lld ms%s; %llu bound past a full table)", c.live, (unsigned long long)c.binds, (unsigned long long)c.unbinds,
++                    c.ring, (long long)c.reach_ms, c.unbinds <= c.ring ? ", every one so far" : "", (unsigned long long)c.full);
++}
++inline int kinds_line(char* s, size_t n, const Counts& c) {
++    const auto mb = [&](int i) { return (unsigned long long)(c.kinds[i].bytes >> 20); };
++    return snprintf(s, n, "vk: device fault: map: live by type: %s %zu (%llu MB), %s %zu (%llu MB), %s %zu (%llu MB), %s %zu (%llu MB), "
++                    "%s %zu (%llu MB); %llu unbinds of no live range; %llu binds inside a sparse mirror",
++                    c.kinds[0].name, c.kinds[0].n, mb(0), c.kinds[1].name, c.kinds[1].n, mb(1), c.kinds[2].name, c.kinds[2].n, mb(2),
++                    c.kinds[3].name, c.kinds[3].n, mb(3), c.kinds[4].name, c.kinds[4].n, mb(4), (unsigned long long)c.unmatched,
++                    (unsigned long long)c.in_mirror);
++}
++
+ /// The report's line for one faulting address (starts "vk: device fault: map:", which the crash record's tail takes)
+ inline int line(char* s, size_t n, uint64_t addr, const Found& f) {
+     const unsigned long long a = (unsigned long long)addr;
+@@ -259,8 +327,23 @@ inline int line(char* s, size_t n, uint64_t addr, const Found& f) {
+     case Hit::busy:
+         return snprintf(s, n, "vk: device fault: map: %#llx not read (the table was held by a bind at the loss)", a);
+     case Hit::none:
+-    default:
+-        return snprintf(s, n, "vk: device fault: map: %#llx in no known range", a);
++    default: {
++        int k = snprintf(s, n, "vk: device fault: map: %#llx in no known range; nearest live below: ", a);
++        const auto more = [&](int w) { k = k < 0 || w < 0 ? -1 : k + w; };
++        const auto left = [&] { return k >= 0 && (size_t)k < n ? n - (size_t)k : 0; };
++        const auto at = [&] { return left() ? s + k : nullptr; };
++        if (f.has_below)
++            more(snprintf(at(), left(), "%s %s %llu bytes, ends %llu bytes under", f.below.type, site(f.below.tag),
++                          (unsigned long long)f.below.size, (unsigned long long)(addr - (f.below.base + f.below.size))));
++        else
++            more(snprintf(at(), left(), "none"));
++        if (f.has_above)
++            more(snprintf(at(), left(), "; above: %s %s, starts %llu bytes over", f.above.type, site(f.above.tag),
++                          (unsigned long long)(f.above.base - addr)));
++        else
++            more(snprintf(at(), left(), "; above: none"));
++        return k;
++    }
+     }
+ }
+ 
+diff --git a/gpu/vk/vk_draw.cpp b/gpu/vk/vk_draw.cpp
+index 319ea1266..5e19edeb5 100644
+--- a/gpu/vk/vk_draw.cpp
++++ b/gpu/vk/vk_draw.cpp
+@@ -1002,6 +1002,7 @@ VkBufferUsageFlags seg_arena_usage() {
+ }
+ /// One more arena buffer of `bytes` at the end of r's (false: not made, nothing changed)
+ bool seg_arena_add(RecordingRes& r, uint64_t bytes) {
++    const fault_map::Scope map_site("recording arena");   // (Squadala, row 2262: the fault map's tag, a buffer read by raw address)
+     RecordingRes::Arena a{VK_NULL_HANDLE, nullptr, bytes, 0};
+     if (!create_device_buffer(bytes, seg_arena_usage(), a.buffer, a.alloc, true) || !a.buffer) {
+         if (a.buffer || a.alloc) destroy_buffer(a.buffer, a.alloc);
+@@ -8960,13 +8961,13 @@ void device_fault_report() {
+     // (Squadala, rows 1716 1618 1542: with RX_VK_FAULT_MAP=1, what each address lay in: fault_map.h. The table is read with
+     // try_lock: the thread that lost the device may be inside a bind)
+     if (fault_map::on.load(std::memory_order_relaxed)) {
+-        size_t live = 0;
+-        uint64_t binds = 0, unbinds = 0, full = 0;
+-        if (fault_map::table().counts(&live, &binds, &unbinds, &full))
+-            logf("vk: device fault: map: %zu ranges live, %llu bound and %llu unbound so far (the last %u kept; %llu bound past a full table)",
+-                 live, (unsigned long long)binds, (unsigned long long)unbinds, fault_map::kRing, (unsigned long long)full);
+         const uint64_t value = fault_map::recording.load(std::memory_order_relaxed);
+         const int64_t ms = fault_map::now_ms();
++        if (fault_map::Counts c; fault_map::table().counts(&c, ms)) {
++            char s[512];
++            fault_map::counts_line(s, sizeof s, c), logf("%s", s);
++            fault_map::kinds_line(s, sizeof s, c), logf("%s", s);
++        }
+         for (const auto& a : addrs) {
+             if (a.addressType == VK_DEVICE_FAULT_ADDRESS_TYPE_NONE_EXT) continue;
+             char s[512];
+@@ -13657,6 +13658,7 @@ uint64_t mesh_args_address = 0;   // (its device address: a task program reads i
+ // first of draws that have none
+ bool mesh_args_ready() {
+     static const bool ok = [] {
++        const fault_map::Scope map_site("mesh args");   // (Squadala: the fault map's tag, a buffer read by raw address)
+         void* mapped = nullptr;
+         if (!create_buffer((uint64_t)kMeshArgs * 16,
+                            VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, true,
+@@ -13749,6 +13751,7 @@ MeshCensus& mesh_census() {
+ }
+ bool mesh_census_ready() {
+     static const bool ok = [] {
++        const fault_map::Scope map_site("mesh census");   // (Squadala: the fault map's tag, a buffer read by raw address)
+         MeshCensus& c = mesh_census();
+         const uint64_t bytes = (uint64_t)kCensusRows * Shader::Backend::SPIRV::MESH_CENSUS_ROW_WORDS * 4;
+         void* mapped = nullptr;
+@@ -14225,6 +14228,7 @@ bool fallback_buffers_of(const Program& p, FallbackBuffers*& out) {
+         // left out, which is how every other impossible fallback case already reads
+         // (and 4096 bytes past them: RX_VK_FALLBACK_OVERLAP's slices are each a header and the fixed area >> shift, which the
+         // area, never under MESH_FALLBACK_RECORD_WORDS (mesh_area.h kFirstWords), holds but for their headers; fallback_overlap.h)
++        const fault_map::Scope map_site("mesh records");   // (Squadala: the fault map's tag, a buffer read by raw address)
+         if (!create_buffer(bytes + 4096, usage | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, false, f.records, f.records_mem, &mapped, false, 16))
+             return grown ? grown_failed("its records") : false;
+         f.records_address = fallback_buffer_address(f.records);
+@@ -14241,6 +14245,7 @@ bool fallback_buffers_of(const Program& p, FallbackBuffers*& out) {
+     }
+     if (payload) {
+         // (TRANSFER_SRC: the meshlets left out are copied out of it, fallback_dropped)
++        const fault_map::Scope map_site("mesh payload");   // (Squadala: the fault map's tag, a buffer read by raw address)
+         if (!create_buffer(payload, usage | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false, f.payload, f.payload_mem, &mapped)) {
+             drop_records();
+             return grown ? grown_failed("its payload") : false;
+@@ -14283,6 +14288,7 @@ bool fallback_slot_buffers_of(const Program& p, FallbackBuffers*& out, uint32_t
+     f.records_bytes = first->records_bytes, f.area_words = first->area_words;
+     f.warp_counters_cleared = first->warp_counters_cleared;
+     if (need) {
++        const fault_map::Scope map_site("mesh payload");   // (Squadala: the fault map's tag, a buffer read by raw address)
+         void* mapped = nullptr;
+         if (!create_buffer(need, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                                      VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+@@ -14341,6 +14347,7 @@ bool batch_records_of(int j, uint64_t bytes, BatchRecords& out) {
+     for (; seen < j; seen++) {
+         uint64_t used = 0, allowed = 0;
+         if (!vram_usage(&used, &allowed) || !mesh_area::affordable(bytes, used, allowed)) return false;
++        const fault_map::Scope map_site("mesh records");   // (Squadala: the fault map's tag, a buffer read by raw address)
+         BatchRecords r;
+         void* mapped = nullptr;
+         const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+diff --git a/gpu/vk/vk_main.cpp b/gpu/vk/vk_main.cpp
+index 2e56f1725..6054e3964 100644
+--- a/gpu/vk/vk_main.cpp
++++ b/gpu/vk/vk_main.cpp
+@@ -443,7 +443,7 @@ VKAPI_ATTR VkBool32 VKAPI_CALL fault_map_message(VkDebugUtilsMessageSeverityFlag
+         const char* what = (b->flags & VK_DEVICE_ADDRESS_BINDING_INTERNAL_OBJECT_BIT_EXT) ? "driver object"
+                            : data->objectCount && data->pObjects ? fault_map_object(data->pObjects[0].objectType) : "object";
+         if (b->bindingType == VK_DEVICE_ADDRESS_BINDING_TYPE_BIND_EXT)
+-            fault_map::table().bind(b->baseAddress, b->size, what, fault_map::tag());
++            fault_map::table().bind(b->baseAddress, b->size, what, fault_map::tag(), fault_map::mirrors().holds(b->baseAddress));
+         else
+             fault_map::table().unbind(b->baseAddress, b->size, what, fault_map::tag(),
+                                       fault_map::recording.load(std::memory_order_relaxed), fault_map::now_ms());
+@@ -467,6 +467,7 @@ void fault_map_start(bool device_ext, VkBool32 feature) {
+                          VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+     ci.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_DEVICE_ADDRESS_BINDING_BIT_EXT;   // (the address-binding messages alone)
+     ci.pfnUserCallback = fault_map_message;
++    const uint32_t ring = fault_map::table().start();   // (its memory before the first message)
+     VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;   // (lives as long as the process, as the instance)
+     const VkResult r = create ? create(dev.instance, &ci, nullptr, &messenger) : VK_ERROR_EXTENSION_NOT_PRESENT;
+     if (r != VK_SUCCESS) {
+@@ -475,7 +476,7 @@ void fault_map_start(bool device_ext, VkBool32 feature) {
+     }
+     fault_map::on.store(true, std::memory_order_relaxed);
+     logf("vk: fault map: on (the GPU address ranges bound and the last %u unbound, named at a device fault; RX_VK_FAULT_MAP)",
+-         fault_map::kRing);
++         ring);
+ }
+ }  // namespace
+ 

@@ -23,6 +23,7 @@
 #include "coop_boss_beaten.h"
 #include "coop_caller_orders.h"
 #include "coop_boss_native.h"
+#include "coop_event_result.h"  // fix/fallback-boss-late-room-0152: PlayedHash
 #include "coop_event_refused.h"  // design-pause-run-v2 phase 3: BossEventHolds
 #include "coop_boss_scenes.h"
 #include "coop_boss_watch.h"
@@ -746,6 +747,11 @@ bool Glue::Scenes(Core::System& system, std::uint64_t main, const Local& local, 
         if (sb->room != nullptr) {
             here.boss_made = CoopObjects::LastBossAlive(sb->appear);  // row 361
             here.boss_gone = CoopObjects::LastBossGone(sb->appear);
+            // fix/fallback-boss-late-room-0152: read as the requester's own played check reads it (coop_hook.cpp).
+            if (const std::string_view ask = CoopBossScenes::Bosses()[sb->row].intro_asks[0]; !ask.empty()) {
+                CoopHook::EmulatorMemory memory(system.ApplicationMemory(), main);
+                here.appear_played = coop::host::GameFlags(memory).get_bool(CoopEventResult::PlayedHash(ask));
+            }
             if (sb->appear.size() > 1) {
                 // fix-twinrova-wipe-catch-up-0153: the sisters appear, the fused Twinrova (Bodies' first) comes later.
                 here.boss_later = CoopObjects::LastBossOnWalk(sb->bodies.first(1));

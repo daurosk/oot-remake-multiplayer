@@ -2123,6 +2123,102 @@ TEST_CASE("build-boss-rally-pd: a member with no boss made during an intro is pu
     }
 }
 
+// fix/fallback-boss-late-room-0152 (reported 2026-12-23, King Dodongo, guest first): the member whose save has the appear
+// setting played was put in the room at T, its ask then dropped as played: no boss, no intro.
+TEST_CASE("fix/fallback-boss-late-room-0152: a shared start never puts a Link in the room when his save has the appear played") {
+    const auto start_of = [](std::uint8_t b, std::uint8_t from) {
+        const auto* room = CoopBoss::RoomByIndex(b);
+        proto::BossScene start = Scene(from, b, proto::BossSceneKind::intro_start,
+                                       Vec{room->centre_x, room->y_low + 1.0f, room->centre_z}, std::string(room->scene));
+        start.start_in_ms = 250;
+        return start;
+    };
+    const auto at_door = [](std::uint8_t b, std::uint8_t self, std::optional<bool> played) {
+        const auto* door = CoopBossDoor::RowFor(b);
+        REQUIRE(door != nullptr);
+        Local l = At(CoopBossDoor::StandFor(*door, self), self, false, std::string(CoopBoss::RoomByIndex(b)->scene));
+        l.others = true;
+        l.rtt_ms = 100;
+        l.boss_made = false;
+        l.boss_door = true;
+        l.boss_door_open = true;
+        l.appear_played = played;
+        return l;
+    };
+    // Every boss whose appear setting is asked by name (all but Gohma, placed, and Barinade, no such setting).
+    for (const std::uint8_t b : {1, 3, 4, 5, 6, 7}) {
+        CAPTURE(int{b});
+        const CoopBossScenes::Boss& boss = CoopBossScenes::Bosses()[b];
+        const Vec inside = CoopBoss::ArrivalFor(*CoopBoss::RoomByIndex(b), 1);
+        // Guest first, the host's save has it played (his room entered before, a wipe, or the boss beaten: the same flag);
+        // and host first, the guest's save has it played.
+        for (const auto& [from, self] : {std::pair<std::uint8_t, std::uint8_t>{2, 1}, {1, 2}}) {
+            CAPTURE(int{self});
+            const auto run = [&](bool door_entry) {
+                Director d;
+                d.SetDoorEntry(door_entry);
+                const Local l = at_door(b, self, true);
+                REQUIRE(CoopBossScenes::InArea(boss, *l.scene, std::nullopt, *l.scene, *l.position));
+                d.Receive(start_of(b, from));
+                std::size_t stands = 0, chats = 0, door_asks = 0;
+                for (std::uint64_t t = 1'000'000; t <= 40'000'000; t += 100'000) {
+                    if (t == 20'000'000) {
+                        proto::BossScene end = start_of(b, from);
+                        end.kind = proto::BossSceneKind::intro_end;
+                        end.start_in_ms = 0;
+                        d.Receive(end);
+                    }
+                    const Actions o = d.Tick(l, {}, t);
+                    CHECK_FALSE(o.play);  // (never the setting: it would be dropped as played)
+                    if (o.move_to) {
+                        ++stands;
+                        CHECK(Same(*o.move_to, *l.position));  // only the stand at the door, never into the room
+                    }
+                    chats += o.chat.size();
+                    door_asks += o.door_ask ? 1 : 0;
+                }
+                CHECK(d.phase(b) == Phase::fight);
+                // v0.15.1's way in: the door's own event, else the walk-in line.
+                CHECK(stands == (door_entry ? 1 : 0));
+                CHECK(door_asks == (door_entry ? 1 : 0));
+                CHECK(chats == 1);
+            };
+            run(true);
+            run(false);
+        }
+        // Both new (or unread): the shared start as it was, in the room and the setting asked there.
+        for (const std::optional<bool> played : {std::optional<bool>{false}, std::optional<bool>{}}) {
+            Director d;
+            d.Receive(start_of(b, 2));
+            Local l = at_door(b, 1, played);
+            d.Tick(l, {}, 1'000'000);
+            Actions o = d.Tick(l, {}, 1'160'000);
+            REQUIRE(o.move_to);
+            CHECK(Same(*o.move_to, inside));
+            CHECK_FALSE(o.door_ask);
+            l.position = *o.move_to;
+            o = d.Tick(l, {}, 1'500'000);
+            CHECK(o.play == std::optional<std::string>(std::string(boss.intro_asks[0])));
+        }
+        // Our game has the boss (played, he stands here): the intro flow at T with the others, as before.
+        Director d;
+        d.Receive(start_of(b, 2));
+        Local l = at_door(b, 1, true);
+        l.boss_made = true;
+        d.Tick(l, {}, 1'000'000);
+        CHECK(d.Tick(l, {}, 1'160'000).play == std::optional<std::string>(std::string(boss.intro)));
+    }
+    // The starter's own save has it played: its held ask still starts the area together (its room asked it).
+    Director a;
+    Local la = FireAt(VolvRoom(), 1);
+    la.boss_made = false;
+    la.appear_played = true;
+    a.Tick(la, {}, 1'000'000);
+    const Actions o = a.Tick(la, {Request{"SageOfFire_BossAppear", false}}, 1'050'000);
+    REQUIRE(o.send.size() == 1);
+    CHECK(o.send[0].start_in_ms == 250);
+}
+
 TEST_CASE("build-boss-rally-pd: a non-starter's intro end never ends the starter's") {
     // Host 22354-22355 (rc-0151-2): player 2's own short event ended and the host's intro was to be cut.
     Director a;

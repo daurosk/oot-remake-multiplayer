@@ -545,6 +545,14 @@ void Director::Join(std::uint8_t b, Kind kind, const Local& local, std::uint64_t
     if (const CoopBoss::Room* room = RoomOf(boss);
         kind == Kind::intro && room != nullptr && local.scene == room->scene &&
         !CoopBoss::MayMoveIn(*room, local.boss_made)) {
+        if (f.start_at != 0 && local.appear_played == true) {
+            // fix/fallback-boss-late-room-0152: our save has the appear setting played (his room entered before, a wipe,
+            // or him beaten): our ask of it would be dropped as played, after the move put our Link in a room with no
+            // boss. No shared start for our game then: the rules without one (the door entry or the walk-in line below).
+            f.start_at = 0;
+            out.log.push_back(std::string(boss.intro) + ": " + std::string(boss.intro_asks[0]) +
+                              " is played in our save already, it makes no boss here: not put in the room");
+        }
         if (f.start_at != 0 && !boss.intro_asks[0].empty()) {
             // build-boss-rally-pd (design-boss-rally-0151 part 4, guest 21775): a shared start: our Link is put at
             // its spot inside the room and our game asks the intro setting there (the one ask that makes the boss

@@ -180,6 +180,10 @@ struct Local {
     // trip to the server (nothing: unknown).
     bool others = false;
     std::optional<std::uint32_t> rtt_ms;
+    // fix/fallback-boss-late-room-0152: whether our game has the played flag of the room's appear setting
+    // (Boss::intro_asks[0]) set: the requester drops an ask of it by name then (Requester::Expire), so it makes no boss
+    // here (nothing: unread, or a boss with no such setting).
+    std::optional<bool> appear_played = std::nullopt;
 };
 
 // One of our game's own event requests since the last tick.

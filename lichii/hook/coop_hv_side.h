@@ -69,6 +69,8 @@ public:
     // Of `players`, those who are not Villains (at least 1): what the automatic difficulty counts.
     // Everyone while the mode is not in force.
     std::size_t Heroes(std::size_t players, bool on = true) const;
+    // The respawns (a Villain: the lives) the server says `player` has left; 0 for a player it has not told of.
+    std::uint8_t Left(std::uint8_t player) const;
     bool Running() const { return round_.phase == coop::protocol::RoundPhase::running; }
 
     // The answer to "/side" and "/round" alone (`mode_on`: the host has Heroes vs Villains on).

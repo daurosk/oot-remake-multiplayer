@@ -153,6 +153,13 @@ proto::HvSide Book::SideOf(std::uint8_t player) const {
     return Valid(player) ? sides_[player] : proto::HvSide::hero;
 }
 
+std::uint8_t Book::Left(std::uint8_t player) const {
+    for (const proto::RoundEntry& e : round_.players) {
+        if (e.player == player) return e.left;
+    }
+    return 0;
+}
+
 proto::HvSide Book::SideInForce(std::uint8_t player, bool on) const {
     return on ? SideOf(player) : proto::HvSide::hero;
 }

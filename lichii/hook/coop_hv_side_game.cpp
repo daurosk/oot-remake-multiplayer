@@ -227,6 +227,20 @@ bool RoundRunning() {
     return g.book.Running();
 }
 
+bool FreePlay() { return CoopHvMode::InForce().on && !RoundRunning(); }
+
+std::uint8_t RespawnsLeft(std::uint8_t player) {
+    Glue& g = TheGlue();
+    std::lock_guard lock(g.mutex);
+    return g.book.Left(player);
+}
+
+std::uint8_t MyRespawnsLeft() {
+    Glue& g = TheGlue();
+    std::lock_guard lock(g.mutex);
+    return g.book.Left(g.self);
+}
+
 std::size_t Heroes(std::size_t players) {
     const bool on = CoopHvMode::InForce().on;
     Glue& g = TheGlue();

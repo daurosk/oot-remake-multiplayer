@@ -76,6 +76,8 @@ struct Game {
     bool give_up = false;  // row 330: A held (downed)
     bool game_over = false;       // row 350: the game's Game Over saved (one frame: Step clears it)
     bool villain = false;         // Heroes vs Villains
+    bool hv_free_play = false;    // Heroes vs Villains, no round running
+    std::uint8_t respawns_left = 0;
     bool boss_fight = false;      // design-dbno-boss-revive-grow-0142: CoopBoss::Fighting
     bool boss_spectate = false;   // design-boss-owner-model-0144 P5: the fight with boss_down_spectate on
     Input::Run run{};             // design-rogue-core P1c: a Trial of Courage run (wave_start: one frame)
@@ -110,6 +112,8 @@ struct Game {
         in.give_up = give_up;
         in.game_over = std::exchange(game_over, false);
         in.villain = villain;
+        in.hv_free_play = hv_free_play;
+        in.respawns_left = respawns_left;
         in.boss_fight = boss_fight;
         in.boss_spectate = boss_spectate;
         in.run = run;
@@ -2161,6 +2165,76 @@ TEST_CASE("dbno hv: with only a Villain up a Hero gets the lone player's Game Ov
     CHECK(o.watching == 0);
     CHECK(d.beside_asks == 0);
     CHECK_FALSE(o.can_give_up);
+}
+
+// The human's rule (docs/heroes-villains.md "Down but not out with Villains"): in free play the Game Over comes only
+// once no Hero has a respawn left. Three players: Hero 1 with one respawn left, Hero 3 with none, Villain 2.
+TEST_CASE("dbno hv: in free play every Hero down is no Game Over while one has a respawn left") {
+    auto hero = [](std::uint8_t n, State state, std::uint8_t left) {
+        Teammate t = Mate(n, {1, 0, 0}, state);
+        t.respawns_left = left;
+        return t;
+    };
+    // Hero 1's game: the last one up, so downed (not the game's own death), then back at the entrance.
+    Game a;
+    a.hv_free_play = true;
+    a.respawns_left = 1;
+    a.team = {VillainMate(2), hero(3, State::downed, 0)};
+    CHECK(a.Step().guard == Guard::last_stand);
+    a.Down();
+    REQUIRE(a.machine.Now() == State::downed);
+    // Hero 3's game: down, nothing left.
+    Game c;
+    c.hv_free_play = true;
+    c.team = {VillainMate(2), hero(1, State::up, 1)};
+    c.Step();
+    c.Down();
+    c.team[1].state = State::downed;
+
+    a.entrance_result = CoopDbno::Moved::none;  // the move takes a while
+    a.Run(CoopDbno::kWipeGraceUs + kFrame);
+    CHECK(a.machine.Now() == State::spectating);
+    CHECK(a.entrance_asks == 1);
+    CHECK(a.sent.back().state == State::spectating);  // the server spends the respawn on this
+    c.Run(CoopDbno::kWipeGraceUs);
+    // The count falls to 0 a moment before the state comes.
+    a.respawns_left = 0;
+    c.team[1].respawns_left = 0;
+    c.Run(kS);
+    c.team[1].state = State::spectating;
+    a.Run(5 * kS);
+    c.Run(5 * kS);
+    CHECK(a.machine.Now() == State::spectating);
+    CHECK_FALSE(a.Saw(Event::wiped));
+    CHECK(c.machine.Now() == State::downed);
+    CHECK_FALSE(c.Saw(Event::wiped));
+    a.pending = CoopDbno::Moved::done;
+    a.Step();
+    CHECK(a.machine.Now() == State::up);
+    CHECK(a.Saw(Event::respawned));
+
+    // Hero 1 up, then down again: no Hero has a respawn left now, so the Game Over, in both games.
+    c.team[1].state = State::up;
+    c.Run(kS);
+    c.team[1].state = State::downed;
+    c.Run(CoopDbno::kWipeGraceUs + kFrame);
+    CHECK(c.machine.Now() == State::out);
+    CHECK(c.Saw(Event::wiped));
+    a.Run(CoopDbno::kMercyUs);
+    CHECK(a.Step().guard == Guard::off);  // the last one up: the game's own death
+
+    // A game that never comes back does not hold the others for good.
+    Game d;
+    d.hv_free_play = true;
+    d.rules.bleed_s = 10;
+    d.team = {hero(1, State::up, 1)};
+    d.Step();
+    d.Down();
+    d.team[0].state = State::downed;
+    d.Run(CoopDbno::kRespawnHoldUs - kS);
+    CHECK(d.machine.Now() == State::spectating);
+    d.Run(2 * kS);
+    CHECK(d.machine.Now() == State::out);
 }
 
 TEST_CASE("dbno hv: a Villain spirit beside a Hero changes nothing: watch and come up beside the Hero (issue 423)") {

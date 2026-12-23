@@ -414,7 +414,9 @@ setting:
   taken out player's own game gets them up at once (`coop_dbno.h`: a Villain is never down).
 - **Down but not out with Villains**: Villains are never counted as "up" (a spirit revives nobody and is no one to
   come up beside). When every Hero is down at once, DBNO's out (state 2, every game's Game Over) is kept in free play
-  only if no Hero has a respawn left; in a round, the round ends with Villains winning instead of the Game Over, and
+  only if no Hero has a respawn left: a Hero with one comes back at the entrance after three seconds with nobody up
+  (the last Hero up is downed too, not killed), and a Hero with none waits for them, a minute at most. With Hero
+  respawns unlimited there is no such Game Over in free play. In a round, the round ends with Villains winning instead of the Game Over, and
   everyone comes back up (rule in `coop_dbno.h`, a pure change with its test).
 - Counting is the server's: it sees each `DBNO_STATE` (a Hero's move to spectating spends a respawn) and each
   `POSSESS_STATE` died (spends a Villain life), and sends `ROUND_STATE` (584).

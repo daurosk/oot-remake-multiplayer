@@ -37,6 +37,11 @@ coop::protocol::HvSide SideOf(std::uint8_t player);
 coop::protocol::HvSide MyPick();
 coop::protocol::HvSide PickOf(std::uint8_t player);
 bool RoundRunning();
+// The mode is in force and no round runs (free play). Any thread.
+bool FreePlay();
+// The respawns or lives a player has left, or this game's own (CoopHvSide::Book::Left). Any thread.
+std::uint8_t RespawnsLeft(std::uint8_t player);
+std::uint8_t MyRespawnsLeft();
 // Of `players`, the Heroes (CoopHvSide::Book::Heroes). Any thread.
 std::size_t Heroes(std::size_t players);
 

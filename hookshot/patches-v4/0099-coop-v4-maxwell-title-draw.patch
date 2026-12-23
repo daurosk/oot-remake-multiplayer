@@ -1,0 +1,152 @@
+coop: v4 first-generation Maxwell cards no longer lose the device in the title's Deku Tree web draw
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0098. Apply with: git apply hookshot/patches-v4/0099-coop-v4-maxwell-title-draw.patch
+
+fix-devlost-gtx750-boot-0152 (rows 2323 to 2326: one GTX 750 Ti, NVIDIA 582.78, Windows, four losses in 30 minutes, each after
+a 10 s wait at the title). The one record with checkpoints stopped between program b37500e0e1cae0f5 and program 1f108061cd75b0f0;
+the first draw of program dc5db6b9f2ab0da3 (the Deku Tree's BC4 web), right after its three textures' uploads, is in between.
+A Quadro M1200 on Windows (Longshot issue 3371) stops between the same two, and a GTX 960M on Windows (issue 2982) passes the
+title with that one program left out. Longshot ends the pass before that draw already (its PR 2730: a Quadro M2000M that lost
+the device there reached the forest and the tree with the draw kept), but for that one device ID and on Linux alone.
+- gpu/vk/gpu_arch.h is_maxwell_gm10x: GM107 and GM108 by PCI device ID.
+- gpu/vk/device_policy.h maxwell_bc4_pass_split: every GM107 / GM108 on NVIDIA's own driver, Windows too. Other cards: no change.
+- gpu/vk/vk_draw.cpp checkpoints_report: with no checkpoint given back (rows 2323 and 2326), the programs new this run, the newest
+  first (checkpoint_new_programs), as a loss after New Game (issue 2982) has no name yet.
+- gpu/vk/tests/device: the checks follow.
+Why the driver fails on that draw is not known, and the split has not been seen on Windows.
+Renderer only: rebuilds the exe, no game site. Solo and co-op alike.
+
+diff --git a/gpu/vk/device_policy.h b/gpu/vk/device_policy.h
+index 569dbb258..edde32293 100644
+--- a/gpu/vk/device_policy.h
++++ b/gpu/vk/device_policy.h
+@@ -630,9 +630,11 @@ struct DevicePolicy {
+     // found, so whether Mesa's driver or a GPU without mesh shaders needs it wants a run. split_before_draw. Read
+     // (vk_replay.cpp part_ends_before_draw)
+     bool split_before_draw = false;
+-    // Quadro M2000M (Maxwell, 0x13b0): a pass boundary before program 0xdc5db6b9f2ab0da3 repeatedly kept
+-    // the title-to-tree scene running in local tests with the draw retained. The Xid 31 root cause is unconfirmed;
+-    // keep this workaround scoped to the tested device, driver and Linux.
++    // First-generation Maxwell (GM107 / GM108), NVIDIA's own driver: a pass boundary before program 0xdc5db6b9f2ab0da3
++    // repeatedly kept the title-to-tree scene running on a Quadro M2000M (0x13b0, Linux) with the draw retained. The Xid 31
++    // root cause is unconfirmed. (Squadala, patch 0099: was that one card on Linux. The same draw hangs the family on Windows:
++    // a GTX 960M passes the title with it left out (issue 2982), and a Quadro M1200 (issue 3371) and a GTX 750 Ti (rows
++    // 2323 to 2326) stop between the same two markers around it. The split itself has not been seen on Windows.)
+     bool maxwell_bc4_pass_split = false;
+     // Off by default: large GPU ASTC uploads split across bounded submissions (RX_VK_ASTC_CHUNK_MPX), avoiding the one
+     // long upload submission that had Windows reset integrated AMD GPUs on Kokiri Forest's terrain arrays.
+@@ -957,7 +959,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
+     p.compute_builds_serial = f.driver_id == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS;
+     p.pcache_fetch_lock = f.windows && f.intel();
+     p.split_before_draw = f.intel();
+-    p.maxwell_bc4_pass_split = !f.windows && f.driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY && f.device_id == 0x13b0;
++    p.maxwell_bc4_pass_split = f.driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY && is_maxwell_gm10x(f.device_id);
+     p.astc_on_cpu = false;
+     p.inline_deku_web_loads = f.nvidia();
+     p.networks_left_out = !f.nvidia();
+diff --git a/gpu/vk/gpu_arch.h b/gpu/vk/gpu_arch.h
+index 049a53e77..3687a2468 100644
+--- a/gpu/vk/gpu_arch.h
++++ b/gpu/vk/gpu_arch.h
+@@ -194,6 +194,14 @@ inline GpuArch classify_gpu_arch(uint32_t vendor_id, uint32_t device_id, const c
+     return GpuArch::Unknown;
+ }
+ 
++// (Squadala, patch 0099) First-generation Maxwell, GM107 and GM108, by NVIDIA's PCI device IDs (GTX 745 / 750 / 750 Ti, GTX 850M
++// to 960M, 830M to 940MX, MX110 / MX130, Quadro K620 to K2200, M500M to M2000M, M520 / M620 / M1200). Second-generation
++// Maxwell (GM20x: GTX 950 to 980 Ti, from 0x13c0) is not in it. Not a GpuArch of its own: the rules that ask arch() keep their answers
++inline bool is_maxwell_gm10x(uint32_t device_id) {
++    return (device_id >= 0x1340u && device_id <= 0x13BDu && device_id != 0x13ADu && device_id != 0x13AEu) ||
++           device_id == 0x174Du || device_id == 0x174Eu || device_id == 0x1789u || device_id == 0x179Cu;
++}
++
+ inline bool is_rdna3(uint32_t vendor_id, uint32_t device_id, const char* device_name) {
+     return vendor_id == 0x1002 && classify_gpu_arch(vendor_id, device_id, device_name) == GpuArch::AmdRdna3;
+ }
+diff --git a/gpu/vk/tests/device/device_policy.cpp b/gpu/vk/tests/device/device_policy.cpp
+index 0d4077cb6..6aa5537aa 100644
+--- a/gpu/vk/tests/device/device_policy.cpp
++++ b/gpu/vk/tests/device/device_policy.cpp
+@@ -488,7 +488,7 @@ static int run_case(const char*) {
+     std::printf("RULE 0 %lld\n", ([](const auto& f) { const auto p = device_policy(f); if constexpr (requires { p.maxwell_bc4_pass_split; }) return (long long)p.maxwell_bc4_pass_split; else return 0LL; }([] { DeviceFacts f{}; f.vendor_id = 0x10DE; f.device_id = 0x13b0; f.driver_id = VK_DRIVER_ID_NVIDIA_PROPRIETARY; return f; }())));
+     std::printf("RULE 1 %lld\n", ([](const auto& f) { const auto p = device_policy(f); if constexpr (requires { p.maxwell_bc4_pass_split; }) return (long long)p.maxwell_bc4_pass_split; else return 0LL; }([] { DeviceFacts f{}; f.vendor_id = 0x10DE; f.device_id = 0x13b0; f.driver_id = VK_DRIVER_ID_MESA_NVK; return f; }())));
+     std::printf("RULE 2 %lld\n", (long long)[] { DeviceFacts f{}; f.device_id = 0x13b0; f.driver_id = VK_DRIVER_ID_NVIDIA_PROPRIETARY; f.windows = true; return device_policy(f).maxwell_bc4_pass_split; }());
+-    std::printf("RULE 3 %lld\n", (long long)[] { DeviceFacts f{}; f.device_id = 0x13b1; f.driver_id = VK_DRIVER_ID_NVIDIA_PROPRIETARY; return device_policy(f).maxwell_bc4_pass_split; }());
++    std::printf("RULE 3 %lld\n", (long long)[] { DeviceFacts f{}; f.device_id = 0x13c2; f.driver_id = VK_DRIVER_ID_NVIDIA_PROPRIETARY; return device_policy(f).maxwell_bc4_pass_split; }());
+     std::printf("RULE 4 %lld\n", mbs(policy_rule::cap_spare_max(0)));
+     std::printf("RULE 5 %lld\n", mbs(policy_rule::cap_spare_max(6656 * policy_rule::kMB)));
+     std::printf("RULE 6 %lld\n", mbs(policy_rule::cap_spare_max(6656 * policy_rule::kMB + 1)));
+@@ -796,8 +796,8 @@ struct WantRule { const char* expr; long long value; };
+ static const std::vector<WantRule> kRules = {
+     {"([](const auto& f) { const auto p = device_policy(f); if constexpr (requires { p.maxwell_bc4_pass_split; }) return (long long)p.maxwell_bc4_pass_split; else return 0LL; }([] { DeviceFacts f{}; f.vendor_id = 0x10DE; f.device_id = 0x13b0; f.driver_id = VK_DRIVER_ID_NVIDIA_PROPRIETARY; return f; }()))", 1},
+     {"([](const auto& f) { const auto p = device_policy(f); if constexpr (requires { p.maxwell_bc4_pass_split; }) return (long long)p.maxwell_bc4_pass_split; else return 0LL; }([] { DeviceFacts f{}; f.vendor_id = 0x10DE; f.device_id = 0x13b0; f.driver_id = VK_DRIVER_ID_MESA_NVK; return f; }()))", 0},
+-    {"(long long)[] { DeviceFacts f{}; f.device_id = 0x13b0; f.driver_id = VK_DRIVER_ID_NVIDIA_PROPRIETARY; f.windows = true; return device_policy(f).maxwell_bc4_pass_split; }()", 0},
+-    {"(long long)[] { DeviceFacts f{}; f.device_id = 0x13b1; f.driver_id = VK_DRIVER_ID_NVIDIA_PROPRIETARY; return device_policy(f).maxwell_bc4_pass_split; }()", 0},
++    {"(long long)[] { DeviceFacts f{}; f.device_id = 0x13b0; f.driver_id = VK_DRIVER_ID_NVIDIA_PROPRIETARY; f.windows = true; return device_policy(f).maxwell_bc4_pass_split; }()", 1},
++    {"(long long)[] { DeviceFacts f{}; f.device_id = 0x13c2; f.driver_id = VK_DRIVER_ID_NVIDIA_PROPRIETARY; return device_policy(f).maxwell_bc4_pass_split; }()", 0},
+     {"mbs(policy_rule::cap_spare_max(0))", -1},
+     {"mbs(policy_rule::cap_spare_max(6656 * policy_rule::kMB))", 32},
+     {"mbs(policy_rule::cap_spare_max(6656 * policy_rule::kMB + 1))", -1},
+diff --git a/gpu/vk/tests/device/gpu_arch.cpp b/gpu/vk/tests/device/gpu_arch.cpp
+index 96f9682fb..545affe41 100644
+--- a/gpu/vk/tests/device/gpu_arch.cpp
++++ b/gpu/vk/tests/device/gpu_arch.cpp
+@@ -102,6 +102,11 @@ TEST_CASE("each GPU's architecture") {
+         CHECK(is_rdna2(c.vendor, c.device, c.name) == (got == GpuArch::AmdRdna2));
+         CHECK(is_rdna1(c.vendor, c.device, c.name) == (got == GpuArch::AmdRdna1));
+     }
++    // (Squadala, patch 0099) GM107 and GM108, and the Maxwell and Kepler cards beside them that are not
++    for (const uint32_t id : {0x1340u, 0x134Du, 0x137Au, 0x1380u, 0x1381u, 0x1392u, 0x139Bu, 0x13B0u, 0x13B6u, 0x13BDu, 0x174Du, 0x179Cu})
++        CHECK(is_maxwell_gm10x(id));
++    for (const uint32_t id : {0x0000u, 0x1187u, 0x128Bu, 0x13AEu, 0x13C0u, 0x13C2u, 0x1401u, 0x1430u, 0x17C8u, 0x1C82u, 0x1D01u, 0x2204u})
++        CHECK(!is_maxwell_gm10x(id));
+     CHECK(std::string(gpu_arch_name(GpuArch::AmdRdna2)) == "amd_rdna2");
+     CHECK(std::string(gpu_arch_name(GpuArch::Unknown)) == "unknown");
+ }
+diff --git a/gpu/vk/vk_draw.cpp b/gpu/vk/vk_draw.cpp
+index 5e3bbe0a6..b4fa12f04 100644
+--- a/gpu/vk/vk_draw.cpp
++++ b/gpu/vk/vk_draw.cpp
+@@ -8770,6 +8770,25 @@ void checkpoint_draw_line(const Checkpoint& k) {
+     logf("vk:     its draw: %u %s, x %u, target %ux%u; ray tracing in its shader: %s; the program's first draw this run: %s",
+          k.grid[0], unit, k.grid[1], k.grid[2] & 0xFFFF, k.grid[2] >> 16, rt, k.first ? "yes" : "no");
+ }
++const char* checkpoint_kind(char c);
++/// (Squadala, patch 0099) NVIDIA's driver gave no checkpoint back (2 of 3 losses of a GTX 750 Ti, rows 2323 and 2326), so nothing
++/// names the work the GPU was in: the programs that drew or ran for the first time this run, the newest first, from the last
++/// 16384 markers. A program new on the screen right before a loss is the first to ask about. Notes only
++void checkpoint_new_programs() {
++    const uint32_t last = checkpoint_n.load();
++    int said = 0;
++    for (uint32_t back = 0; back < 16384 && back < last && said < 12; back++) {
++        const uint32_t seq = last - back;
++        const Checkpoint k = checkpoints[(seq - 1) & 0xFFFF];
++        if (k.seq != seq || !k.first) continue;
++        if (!said++) logf("vk: device lost: no checkpoint came back; the programs new this run, the newest first (last marker %u, frame %llu):",
++                          last, (unsigned long long)texture_frame_no());
++        logf("vk:   new: marker %u (%s %016llx, frame %llu)", k.seq, checkpoint_kind(k.kind), (unsigned long long)k.prog,
++             (unsigned long long)k.frame);
++        checkpoint_draw_line(k);
++    }
++    if (!said) logf("vk: device lost: no checkpoint came back, and no program was new in the last markers (last marker %u)", last);
++}
+ const char* checkpoint_kind(char c) {
+     return c == 'd' ? "draw of program" : c == 'c' ? "dispatch of program" : c == 'i' ? "INDIRECT dispatch of program"
+          : c == 'm' ? "mirror sync of pool"
+@@ -9096,6 +9115,7 @@ void checkpoints_report() {
+     std::vector<VkCheckpointDataNV> cps(n, VkCheckpointDataNV{VK_STRUCTURE_TYPE_CHECKPOINT_DATA_NV});
+     vkGetQueueCheckpointDataNV(dev.queue, &n, cps.data());
+     logf("vk: device lost: %u checkpoints (%u markers set)", n, checkpoint_n.load());
++    if (!n && checkpoints_on()) checkpoint_new_programs();   // (Squadala, patch 0099)
+     watched();
+     for (const VkCheckpointDataNV& c : cps) {
+         const uint32_t i = (uint32_t)(uintptr_t)c.pCheckpointMarker - 1;
+@@ -16134,7 +16154,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
+     if (dev.policy.maxwell_bc4_pass_split && cp->key == 0xdc5db6b9f2ab0da3ull) {
+         static std::atomic<bool> told{false};
+         if (!told.exchange(true, std::memory_order_relaxed))
+-            logf("vk: Quadro M2000M: ending the pass before Deku Tree BC4 web draw %016llx",
++            logf("vk: first-generation Maxwell: ending the pass before Deku Tree BC4 web draw %016llx",
+                  (unsigned long long)cp->key);
+         end_pass(cmd);
+     }

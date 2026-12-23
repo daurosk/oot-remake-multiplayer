@@ -689,6 +689,8 @@ jobs:
         run: python tools/tests/test_v4_devlost_amd_clock_fault_info.py -v
       - name: Longshot v4 patch 0095 (device-lost report names the stopped draw, timeout or fault on NVIDIA) content tests
         run: python tools/tests/test_v4_devlost_nv_draw_facts.py -v
+      - name: Longshot v4 patch 0099 (first-generation Maxwell cards at the title, new programs named after a loss) content tests
+        run: python tools/tests/test_v4_maxwell_title_draw.py -v
       - name: Longshot v4 patch 0092 (renderer symbol check reads the module's version table, not nm) content tests
         run: python tools/tests/test_v4_vk_symbol_check.py -v
       # No game files in CI (never uploaded): the tests that need them skip, and this prints how many ("ran 0, skipped N")

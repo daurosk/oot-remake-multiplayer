@@ -100,6 +100,23 @@ TEST_CASE("hit replay: run under the caller's own lock, as the Mover's Step does
     CHECK(r.ReplayedId(kLife) == 0xffffffffu);
 }
 
+TEST_CASE("weak point: a judged shot's hit names the way it flew, any other keeps the stand-in's") {
+    const auto way_of = [](std::optional<std::array<float, 3>> way) {
+        CoopHitReplay::Replayer r;
+        FakeGuest g = WithCopy();
+        CoopHitReplay::Hit h;
+        h.actor = kActor;
+        h.way = way;
+        r.Add(h, 1000);
+        REQUIRE(r.Run(g, 1050, [](std::uint64_t) { return true; }).size() == 1);
+        return g.Get<std::array<float, 3>>(kLife + 0x288);
+    };
+    std::array<float, 3> stand_in{};
+    std::memcpy(stand_in.data(), &CoopHitReplay::kHitTemplate[CoopHitReplay::kRecWay], 12);
+    CHECK(way_of(std::nullopt) == stand_in);
+    CHECK(way_of(std::array<float, 3>{0.0f, 1.0f, 0.0f}) == std::array<float, 3>{0.0f, 1.0f, 0.0f});
+}
+
 TEST_CASE("hit replay: a late hit or a gone actor is dropped, nothing written") {
     CoopHitReplay::Replayer r;
     FakeGuest g = WithCopy();

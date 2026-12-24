@@ -53,6 +53,7 @@
 #include "coop_rogue_prop.h"
 #include "coop_copy_delay.h"
 #include "coop_show_delay.h"
+#include "coop_weak_point.h"
 
 namespace CoopObjects {
 
@@ -192,6 +193,8 @@ struct Seen {
     // Where a boss copy's own new hit landed (its game's hit record, +0x27c; IsBoss only, never one we replayed,
     // checked near the boss): sent with our DAMAGE so the owner's replay lands there (boss-intro).
     std::optional<coop::protocol::Vec3> hit_at{};
+    // design-boss-weak-points-0153: a boss of ours with a weak bone (CoopWeakPoint::WeakBone): where that bone is now.
+    std::optional<coop::protocol::Vec3> weak_bone{};
     // Since the last walk its Life component took a hit (CoopHitReplay::MovesSince, replay-handle-0122): own_hit for
     // a new record id (+0x1b94) not of our replay (our game's own hit: our Link's sword, arrow, bomb), replay_hit when
     // its step took our replay (the Replayer's own table). A fall while a replay waits is the replay landing only
@@ -418,6 +421,10 @@ struct LifeWrite {
     // its hit record), not handed to them within kStunReplayUs: `record` replayed through the game's own damage
     // step with no life (`hurt` 0), so our game's AI makes the one stun (its look and animation go out as ours).
     bool stun = false;
+    // design-boss-weak-points-0153 (with `stun`): another player's shot our own boss judges now (JudgeShots), and the
+    // way it flew. Its guard's look back is not stretched by kStunReplayUs: it was not kept waiting.
+    bool judged = false;
+    std::optional<coop::protocol::Vec3> way{};
 };
 
 // Shared: enemies, animals (a cucco is Animal_Cucco), townspeople (Npc_, but
@@ -1536,6 +1543,12 @@ public:
     // ai-stuns: another player's shot copy hit near here (CoopProjectiles::TheShotHits). A copy stunned there shows
     // the stun but asks nothing: the thrower's game asks for the enemy.
     void SetShotHitNear(BlastNear near) { shot_hit_near_ = std::move(near); }
+    // design-boss-weak-points-0153 phase 2, before Tick: other players' shots that ended as a hit here (each once).
+    void SetShotEnds(std::vector<CoopWeakPoint::ShotEnd> ends) { shot_ends_ = std::move(ends); }
+    std::size_t ShotsJudged() const { return shots_judged_; }
+    // The hit record of a shot kind (tests give their own; the game's: CoopWeakPoint::RecordOf).
+    using ShotRecord = std::function<std::optional<CoopHitReplay::Record>(CoopProjectiles::Kind)>;
+    void SetShotRecord(ShotRecord of) { shot_record_ = std::move(of); }
     static constexpr std::uint64_t kBlastCreditUs = 2'000'000;
     std::size_t BlastDrops() const { return blast_drops_; }  // drops kept back so far
 
@@ -2558,6 +2571,11 @@ private:
         // (OpenLately). Kept for every boss; asked only for ours.
         std::deque<std::pair<std::uint64_t, bool>> own_guard;
         std::uint64_t own_guard_read_us = 0;  // B-OPEN: the time of our last read of it
+        // design-boss-weak-points-0153: our own boss's weak bone lately; per player the time of their last judged shot
+        // and of their last DAMAGE (one hit, not two).
+        CoopWeakPoint::BoneTrack weak_bone;
+        std::map<std::uint8_t, std::uint64_t> judged_at;
+        std::map<std::uint8_t, std::uint64_t> damage_at;
         std::uint64_t react_at = 0;  // a copy: our last hit on it, or the owner's replayed, or its own stun (kHitNoWakeUs)
         // design-enemy-sync phase 4 (step 1): a copy's new hit id of our own game's with no fall (a stun), when seen
         // and its hit record; a DAMAGE 0 with that record goes out kZeroHitWaitUs later unless a fall came.
@@ -2789,6 +2807,12 @@ private:
     // design-enemy-sync phase 4 (step 3): the stuns other games said to us (DAMAGE 0) whose kStunReplayUs is over:
     // replayed on our own enemy when it is still ours and no hand-over is pending, else dropped (Apply).
     void ReplayStuns(std::uint8_t self, std::uint64_t now_us, std::vector<LifeWrite>& writes);
+    // design-boss-weak-points-0153 phase 2: another player's shot that ended at our own boss's weak bone is one hit of
+    // that shot's kind for our game's damage step, which judges it (shut or open). One per shot; a DAMAGE of the same
+    // player within CoopWeakPoint::kSameHitUs is the same hit. Not while the boss is stunned (his hits then go as before).
+    void JudgeShots(std::uint8_t self, std::uint64_t now_us, std::vector<LifeWrite>& writes);
+    // Where player `number` stands, when heard lately.
+    std::optional<coop::protocol::Vec3> PlaceOf(std::uint8_t number, std::uint64_t now_us);
     // fix-boss-stun-0152: the stun animation a boss or part shows as last read, its own or its boss's (a hit on
     // Barinade's part stuns Barinade); empty: none.
     std::string StunShownBy(const Object& o) const;
@@ -3297,6 +3321,9 @@ private:
     void CountMost(std::uint64_t now_us);
     BlastNear blast_near_;
     BlastNear shot_hit_near_;
+    std::vector<CoopWeakPoint::ShotEnd> shot_ends_;  // SetShotEnds
+    std::size_t shots_judged_ = 0;
+    ShotRecord shot_record_ = &CoopWeakPoint::RecordOf;
     std::size_t blast_drops_ = 0;
     std::size_t status_ticks_ = 0;  // design-enemy-status-looks P1: condition ticks kept back
 

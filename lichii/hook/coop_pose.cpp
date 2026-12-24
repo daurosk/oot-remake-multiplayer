@@ -910,6 +910,56 @@ std::optional<BoneTable> BoneTableOf(CoopPuppet::Guest& guest, std::uint64_t act
     return t;
 }
 
+std::optional<Vec3> BoneFinder::Place(CoopPuppet::Guest& guest, std::uint64_t actor, std::string_view name) {
+    const auto s = actor != 0 ? FindSkeleton(guest, actor) : std::nullopt;
+    if (!s) {
+        return std::nullopt;
+    }
+    if (s->object != object_ || s->resource != resource_ || name != name_) {
+        const auto table = BoneTableOf(guest, actor);
+        if (!table) {
+            return std::nullopt;  // (not all there yet: looked for again)
+        }
+        object_ = s->object;
+        resource_ = s->resource;
+        name_ = std::string(name);
+        chain_.clear();
+        const auto found = std::find(table->names.begin(), table->names.end(), name_);
+        int at = found == table->names.end() ? -1 : static_cast<int>(found - table->names.begin());
+        while (at >= 0 && chain_.size() < table->names.size()) {
+            chain_.push_back(static_cast<std::uint16_t>(at));
+            at = table->parents[static_cast<std::size_t>(at)];
+        }
+        std::reverse(chain_.begin(), chain_.end());
+    }
+    Vec3 at{};
+    Rows turn{};
+    if (chain_.empty() || !guest.Read(actor + CoopPuppet::addr::kActorPosition, at.data(), 12) ||
+        !guest.Read(actor + CoopPuppet::addr::kActorRotation, turn.data(), 36)) {
+        return std::nullopt;
+    }
+    for (const std::uint16_t bone : chain_) {
+        LocalMtx m{};
+        if (!guest.Read(s->local + std::uint64_t{bone} * sizeof(LocalMtx), &m, sizeof m)) {
+            return std::nullopt;
+        }
+        const Rows r = RowsOf(m);
+        Rows next{};
+        for (std::size_t i = 0; i < 3; ++i) {
+            for (std::size_t j = 0; j < 3; ++j) {
+                at[i] += turn[3 * i + j] * m.translation[j];
+                for (std::size_t k = 0; k < 3; ++k) {
+                    next[3 * i + j] += turn[3 * i + k] * r[3 * k + j];
+                }
+                next[3 * i + j] *= m.scale[j];
+            }
+        }
+        turn = next;
+    }
+    return std::isfinite(at[0]) && std::isfinite(at[1]) && std::isfinite(at[2]) ? std::optional<Vec3>(at)
+                                                                               : std::nullopt;
+}
+
 // The local player's actor, as coop::host::PlayerReader finds it (addresses.hpp).
 std::uint64_t FindPlayer(CoopPuppet::Guest& guest, std::uint64_t main_base) {
     std::uint64_t scene = 0, table = 0, array = 0, manager = 0, must = 0;

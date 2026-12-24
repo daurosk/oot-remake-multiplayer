@@ -235,6 +235,19 @@ struct BoneTable {
     std::vector<int> parents;
 };
 std::optional<BoneTable> BoneTableOf(CoopPuppet::Guest& guest, std::uint64_t actor);
+// design-boss-weak-points-0153 (reads only): where the bone `name` of `actor` is in the world now: the actor's place and
+// turn, then each local transform from the root bone down to it. The way there is found once per skeleton object.
+// nullopt: no such bone or not read.
+class BoneFinder {
+public:
+    std::optional<Vec3> Place(CoopPuppet::Guest& guest, std::uint64_t actor, std::string_view name);
+
+private:
+    std::uint64_t object_ = 0;
+    std::uint64_t resource_ = 0;
+    std::string name_;
+    std::vector<std::uint16_t> chain_;  // root first; empty: the skeleton has no such bone
+};
 // fix-ocarina-puppet-upside-down-0143 (reads only): bone `bone`'s local rotation in `actor`'s skeleton now, and the
 // newest one heard of player `number`'s skeleton `skeleton` (Track::Fill's newest, unblended); nullopt not read.
 std::optional<Quat> LocalRotation(CoopPuppet::Guest& guest, std::uint64_t actor, std::uint16_t bone);

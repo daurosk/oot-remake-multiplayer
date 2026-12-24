@@ -34,6 +34,7 @@
 #include "coop_pose.h"  // anim-sync-all P2: CopyTarget
 #include "coop_projectiles.h"
 #include "coop_puppet.h"
+#include "coop_weak_point.h"
 
 namespace Core {
 class System;
@@ -212,6 +213,11 @@ public:
     // before the first Tick (the network thread reads it).
     void SetBombShare(bool on) { bomb_share_ = on; }
     bool BombShare() const { return bomb_share_; }
+    // design-boss-weak-points-0153, present thread, before Tick: our own King Dodongo inhaling (nullopt: not). Another
+    // player's bomb in front of his mouth is then taken with the bomb share's own hand-over (coop_weak_point.h).
+    void SetMouth(std::optional<CoopWeakPoint::Mouth> mouth) { mouth_ = std::move(mouth); }
+    // Other players' shots that ended as a hit since the last call, each told once.
+    std::vector<CoopWeakPoint::ShotEnd> TakeShotEnds() { return std::exchange(shot_ends_, {}); }
     // Present thread, before Tick: the pouch's "Bomb" count (a stash).
     void SetPouch(std::optional<int> count, std::uint64_t now_us) { pouch_.Read(count, now_us); }
     // fix-owner5b-u4, present thread, before Tick: the pouch's "Bombchu" count (a bombchu put away).
@@ -502,6 +508,11 @@ private:
         // Refused (or no answer): not asked again until its animation stops
         // saying Lifted (our Link let go of it).
         bool refused = false;
+        // design-boss-weak-points-0153: `taking` for our inhaling boss (not our Link's lift: never held here), and a
+        // take of that kind refused (not asked again for this bomb).
+        bool mouth = false;
+        bool mouth_refused = false;
+        Vec3 way{};  // its velocity when its owner's remove came (Track::Stop clears the track's)
         std::optional<coop::protocol::HandoverState> adopt;
         Vec3 Position() const { return track.Empty() ? Vec3{} : track.Last().position; }
     };
@@ -519,6 +530,8 @@ private:
     // handed copy, and a sample of our own for an answer.
     void Bombs(std::uint8_t self, std::uint64_t now_us, std::vector<coop::protocol::Message>& send);
     void Adopt(std::uint64_t now_us);
+    // design-boss-weak-points-0153: BOMB_TAKE for the copies in front of our inhaling boss.
+    void MouthTakes(std::uint64_t now_us, std::vector<coop::protocol::Message>& send);
     coop::protocol::ObjectState StateOf(const Own& m, std::uint64_t now_us) const;
     std::optional<float> FuseOf(const Own& m, std::uint64_t now_us) const;
 
@@ -606,6 +619,8 @@ private:
 
     // Phase 2 (bomb share).
     std::atomic<bool> bomb_share_{false};
+    std::optional<CoopWeakPoint::Mouth> mouth_;               // SetMouth
+    std::vector<CoopWeakPoint::ShotEnd> shot_ends_;           // TakeShotEnds
     std::vector<coop::protocol::Message> bomb_inbox_;  // under inbox_mutex_
     CoopBombShare::Takes takes_;
     CoopBombShare::PouchWatch pouch_;

@@ -4043,6 +4043,9 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             NoteOwnGuard(o.own_guard, now_us, (*s.guard & coop::protocol::object_guard::takes_no_hit) != 0);  // B-OPEN
             o.own_guard_read_us = now_us;
         }
+        if (s.weak_bone) {
+            o.weak_bone.Note(*s.weak_bone, now_us);
+        }
         o.brain = s.brain;
         if (s.brain) {
             o.brain_in.reset();  // row 149: our own values are sent from here on
@@ -4666,6 +4669,9 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         if (s->guard) {
             NoteOwnGuard(o.own_guard, now_us, (*s->guard & coop::protocol::object_guard::takes_no_hit) != 0);  // B-OPEN
             o.own_guard_read_us = now_us;
+        }
+        if (s->weak_bone) {
+            o.weak_bone.Note(*s->weak_bone, now_us);
         }
         o.brain = s->brain;
         if (s->brain) {
@@ -7188,6 +7194,19 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                 }
                 continue;
             }
+            if (damage->player_number != self && IsBossOrPart(o->name)) {
+                // design-boss-weak-points-0153: one hit, not two. Their shot was judged by our boss already (JudgeShots):
+                // the stun of that same hit is dropped; a DAMAGE that takes life is never dropped (a judged shot takes none).
+                o->damage_at[damage->player_number] = std::max<std::uint64_t>(now_us, 1);
+                const auto judged = o->judged_at.find(damage->player_number);
+                if (damage->amount == 0 && judged != o->judged_at.end() &&
+                    CoopWeakPoint::SameHit(judged->second, now_us)) {
+                    notes_.emplace_back("boss shot judge: P" + std::to_string(damage->player_number) +
+                                        "'s stun on its copy of our " + o->name +
+                                        " is the shot judged here just now: one hit, dropped");
+                    continue;
+                }
+            }
             if (damage->amount == 0) {
                 // design-enemy-sync phase 4 (step 3): another game's stun on its copy of our enemy. The server hands
                 // the enemy to the stunner when it can (session.cpp ai-stuns), whose game then makes the stun; if
@@ -7428,6 +7447,7 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
         }
     }
     ReplayStuns(self, now_us, writes);
+    JudgeShots(self, now_us, writes);
 }
 
 void Sync::Guards(std::uint64_t now_us, std::vector<GuardWant>& out) const {
@@ -7706,6 +7726,79 @@ void Sync::ReplayStuns(std::uint8_t self, std::uint64_t now_us, std::vector<Life
                             " was not handed over in 300 ms (cooldown, far, busy): its hit replayed here" +
                             (place ? std::string(" where it landed") : std::string(" at its origin (no hit place)")) +
                             ", our game makes the stun");
+    }
+}
+
+std::optional<proto::Vec3> Sync::PlaceOf(std::uint8_t number, std::uint64_t now_us) {
+    std::lock_guard lock(inbox_mutex_);
+    const auto place = places_.find(number);
+    if (place == places_.end()) {
+        return std::nullopt;
+    }
+    const std::uint64_t at = place->second.second;
+    return (at <= now_us ? now_us - at : at - now_us) < kPlaceStaleUs ? std::optional<proto::Vec3>(place->second.first)
+                                                                     : std::nullopt;
+}
+
+void Sync::JudgeShots(std::uint8_t self, std::uint64_t now_us, std::vector<LifeWrite>& writes) {
+    for (const CoopWeakPoint::ShotEnd& end : std::exchange(shot_ends_, {})) {
+        if (end.player == 0 || end.player == self) {
+            continue;
+        }
+        Object* boss = nullptr;
+        std::optional<CoopWeakPoint::BoneTrack::Match> at;
+        for (auto& [address, o] : objects_) {
+            const auto owner = owners_.find(o.id);
+            if (CoopWeakPoint::WeakBone(o.name).empty() || owner == owners_.end() || owner->second.player != self ||
+                !o.life || *o.life <= 0 || o.dead_at != 0 || !o.reacts || !hurt_) {
+                continue;
+            }
+            const auto hit = o.weak_bone.Hit(end.at, now_us, OpenWindowUs(end.player));
+            if (hit && (!at || hit->off < at->off)) {
+                boss = &o;
+                at = hit;
+            }
+        }
+        if (boss == nullptr) {
+            continue;  // it ended somewhere else: nothing of ours
+        }
+        Object& o = *boss;
+        const std::string who = "boss shot judge: P" + std::to_string(end.player) + "'s shot at our " + o.name + "'s " +
+                                std::string(CoopWeakPoint::WeakBone(o.name));
+        const auto said = o.damage_at.find(end.player);
+        const auto record = shot_record_(end.kind);
+        const char* why = !record ? "no hit record of its kind known"
+                          : !StunShownBy(o).empty() ? "it is stunned already"
+                          : said != o.damage_at.end() && CoopWeakPoint::SameHit(said->second, now_us)
+                              ? "their DAMAGE of that hit came first"
+                          : o.asked_at != 0 && now_us >= o.asked_at && now_us - o.asked_at < kAskPendingUs
+                              ? "a hand-over is pending"
+                              : nullptr;
+        if (why != nullptr) {
+            notes_.emplace_back(who + ": not judged here (" + why + ")");
+            continue;
+        }
+        LifeWrite w;
+        w.address = o.address;
+        w.life = *o.life;  // (no life change: the hit alone)
+        w.stun = true;
+        w.judged = true;
+        w.hitter = end.player;
+        w.record = record;
+        w.hit_at = at->at;
+        w.way = end.way;
+        w.from = PlaceOf(end.player, now_us);
+        CoopBossAim::TheBoard().HitBy(o.address, end.player, now_us);
+        o.judged_at[end.player] = std::max<std::uint64_t>(now_us, 1);
+        o.stun_watch_until = now_us + kStunWatchUs;
+        o.stun_watch_from = end.player;
+        o.fight_until = now_us + kFightUs;
+        ++shots_judged_;
+        writes.push_back(std::move(w));
+        char text[112];
+        std::snprintf(text, sizeof text, ": %.2f m off it %u ms ago: one hit for our game to judge (%s)", double(at->off),
+                      static_cast<unsigned>(at->ago_us / 1000), end.way ? "its own way" : "no way known");
+        notes_.emplace_back(who + text);
     }
 }
 

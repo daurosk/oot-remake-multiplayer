@@ -4254,6 +4254,27 @@ public:
             }
             return camera && CoopCopyAwake::InView(camera->clip_from_world, at);
         });
+        {
+            // design-boss-weak-points-0153: our own King Dodongo inhaling (for the spawn walk's bomb take), and the other
+            // players' shots that ended since the last walk, for our own bosses to judge.
+            std::optional<CoopWeakPoint::Mouth> mouth;
+            for (const auto& s : seen) {
+                if (CoopWeakPoint::EatsBombs(s.name) && s.animation && CoopWeakPoint::Inhales(s.animation->name) &&
+                    s.rotation && sync_.Ours(s.address).value_or(false) && (!s.life || s.life->life > 0)) {
+                    const auto& m = *s.rotation;  // (rows of 3: he faces along the third column)
+                    mouth = CoopWeakPoint::Mouth{s.position, {m[2], m[5], m[8]}};
+                }
+            }
+            CoopWeakPoint::TheMouth().Note(mouth, CoopEvery::NowUs());
+            static const bool judge = [] {
+                const bool on = CoopWeakPoint::KeyOn(std::getenv("LICHII_COOP_BOSS_SHOT_JUDGE"));
+                LOG_INFO(Core, "coop: objects: another player's shot at our boss's weak point: {}",
+                         on ? "judged by our game" : "left to its DAMAGE (LICHII_COOP_BOSS_SHOT_JUDGE=0)");
+                return on;
+            }();
+            auto ends = CoopWeakPoint::TheShotEnds().Take();
+            sync_.SetShotEnds(judge ? std::move(ends) : std::vector<CoopWeakPoint::ShotEnd>{});
+        }
         sync_.Tick(*scene, self, server_now_us, seen, send, writes);
         CoopObstacleEnd::TheEnder().Want(obstacle_end_on_ ? sync_.EndAsks(server_now_us)
                                                           : std::vector<CoopObstacleEnd::Ask>{},
@@ -5889,6 +5910,8 @@ public:
     };
     std::vector<OwnMob> own_mobs_;
     CoopStatus::Probe status_probe_;  // design-enemy-status-looks P0a: the bodies' bad conditions, log only
+    CoopPose::BoneFinder weak_bones_;  // design-boss-weak-points-0153: our boss's weak bone
+    int weak_bone_lines_ = 0;
     CoopWeakPointLog::FlagReader weak_point_flags_;  // build-boss-weak-points-p0-0152: bosses' own flags, log only
     bool ocarina_probe_on_ = false;           // issue 152: LICHII_COOP_OCARINA_PROBE=1
     CoopOcarina::OcarinaProbe ocarina_probe_;
@@ -8377,6 +8400,10 @@ private:
                         weak_point_guard = hg;
                     }
                 }
+                if (const auto bone = CoopWeakPoint::WeakBone(s.name); !bone.empty() && sync_.Ours(a).value_or(false)) {
+                    ReaderGuest g(r);
+                    s.weak_bone = weak_bones_.Place(g, a, bone);  // design-boss-weak-points-0153
+                }
                 // fix-copy-asleep-hit-doubled-0144: what its Life step took of a kept change, read before its life.
                 s.kept_taken = KeptTaken(r, a);
                 // Its life, read between two reads of its hit id (NewHits).
@@ -8528,6 +8555,7 @@ private:
                     s.shots = CoopBossShots::TheTable().OwnerShots(a, CoopEvery::NowUs());  // PR #335: its shots, ours
                     if (own_hit_life) {
                         s.hit_at = NewOwnHitAt(r, a, *own_hit_life, s.position, own_hit_took_life);
+                        NoteWeakBoneHit(r, a, *own_hit_life, s);  // log line only
                     } else if (CoopBossNative::TheTable().OwnShotNear(s.position)) {
                         // Issue 150: our shot's weak-point hit that took no life (no hit id moved):
                         // a copy runs its own reaction, the stun (the boss's own AI; NoteOwnShotEnd).
@@ -8930,6 +8958,28 @@ private:
                                              s.hit_ours.value_or(false), shot ? static_cast<int>(shot->cause) : -1,
                                              words, (*s.hit_record)[CoopHitReplay::kRecStrength],
                                              r.Get<s32>(life + kHitAmount).value_or(0));
+    }
+    // The same: a new hit of our own game's on a boss with a weak bone (design-boss-weak-points-0153): how far from that
+    // bone it landed and the record's direction words, so the bone's place and the judged hit can be checked. Capped.
+    void NoteWeakBoneHit(Reader& r, u64 a, u64 life, const Seen& s) {
+        const auto name = CoopWeakPoint::WeakBone(s.name);
+        if (name.empty() || !s.hit_at || !sharing_ || weak_bone_lines_ >= 60) {
+            return;
+        }
+        ++weak_bone_lines_;
+        ReaderGuest guest(r);
+        const auto bone = weak_bones_.Place(guest, a, name);
+        const auto way = r.Get<std::array<float, 3>>(life + kHitRecord + 4 * CoopHitReplay::kRecWay)
+                             .value_or(std::array<float, 3>{});
+        const auto from = r.Get<std::array<float, 3>>(life + kHitRecord + 4 * CoopHitReplay::kRecFrom)
+                              .value_or(std::array<float, 3>{});
+        LOG_INFO(Core, "coop: weak point: hit place on {}: {:.2f} {:.2f} {:.2f}, its {} at {}, along {:.2f} {:.2f} {:.2f}, "
+                       "from {:.2f} {:.2f} {:.2f}",
+                 s.name, (*s.hit_at)[0], (*s.hit_at)[1], (*s.hit_at)[2], name,
+                 bone ? fmt::format("{:.2f} {:.2f} {:.2f} ({:.2f} m off)", (*bone)[0], (*bone)[1], (*bone)[2],
+                                    CoopWeakPoint::Apart(*bone, *s.hit_at))
+                      : std::string("? (not read)"),
+                 way[0], way[1], way[2], from[0], from[1], from[2]);
     }
     // The same: a boss or part as this walk read it (its guard, its own weak-point flags, its hit record's ids).
     void NoteWeakPoint(Reader& r, u64 a, const Seen& s, const CoopBossNative::HitGuard& hg) {
@@ -11010,8 +11060,9 @@ private:
             // B-OPEN, a stun with no life (Gohma's eye): the game skips its record while the boss takes no hit, so a
             // stun their copy took while ours was open goes in through the invincibility too.
             // (a stun is replayed kStunReplayUs after its DAMAGE came: the look back is that much longer)
+            // (a judged shot did not wait: design-boss-weak-points-0153)
             if (!late_open_off && sync_.OpenLately(w.address, w.hitter, share_now_us_,
-                                                   CoopObjects::Sync::kStunReplayUs)) {
+                                                   w.judged ? 0 : CoopObjects::Sync::kStunReplayUs)) {
                 guard = ReadHitGuard(r, w.address);  // only a boss keeps a guard history: no read for the rest
                 through_guard = guard.read && guard.TakesNoHit();
             }
@@ -11096,6 +11147,7 @@ private:
                 h.at = {(*w.hit_at)[0], (*w.hit_at)[1], (*w.hit_at)[2]};
                 h.exact = true;
             }
+            h.way = w.way;  // design-boss-weak-points-0153: the way a judged shot flew
             h.record = w.record;  // protocol 14: the hit that happened there (kHitTemplate when not sent)
             h.from = r.Get<std::array<float, 3>>(player + kActorPosition).value_or(h.at);
             if (w.from) {

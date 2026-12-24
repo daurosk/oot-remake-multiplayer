@@ -2808,6 +2808,155 @@ proto::HandoverState HandedTo(std::uint64_t at, std::optional<float> fuse, std::
 
 }  // namespace
 
+// design-boss-weak-points-0153 phase 1.
+TEST_CASE("weak point: our inhaling boss takes another player's bomb once, it is ours, in nobody's hands, one explosion") {
+    const CoopWeakPoint::Mouth mouth{{10.0f, 0.0f, -4.0f}, {0.0f, 0.0f, 1.0f}};
+    BombRun run;
+    run.sync.SetLink(proto::Vec3{40.0f, 0.0f, 2.0f});  // our Link is nowhere near
+    run.sync.SetBombShare(true);
+    run.Tick();
+    const std::uint64_t key = TheirBomb(run);
+    CHECK(Of<proto::BombTake>(run.send).empty());  // he does not inhale
+    run.sync.SetMouth(mouth);
+    run.Tick({BombAt(0x9000, "Bomb_Blink")});
+    REQUIRE(Of<proto::BombTake>(run.send).size() == 1);
+    REQUIRE(run.CopyOf(key) != nullptr);
+    CHECK_FALSE(run.CopyOf(key)->place);  // left to his pull from here on
+    CHECK_FALSE(run.CopyOf(key)->setter);
+    run.Tick({BombAt(0x9000, "Bomb_Blink")});
+    CHECK(Of<proto::BombTake>(run.send).empty());  // once
+    const std::uint64_t handed_at = run.now;
+    run.sync.Receive(Wire(HandedTo(handed_at, 2.0f), 1));
+    run.Tick({BombAt(0x9000, "Bomb_Blink")});
+    CHECK(run.sync.Mine() == 1);
+    CHECK(run.CopyOf(key)->act == Act::release);
+    const auto samples = Of<proto::ObjectSample>(run.send);
+    REQUIRE(samples.size() == 1);
+    REQUIRE(samples[0].state.state);
+    CHECK((*samples[0].state.state & proto::object_state::held) == 0);
+    // Eaten: it leaves the list, one remove, exploded.
+    run.live.erase(key);
+    std::size_t removes = 0;
+    for (int i = 0; i < 6; ++i) {
+        run.Tick();
+        for (const auto& r : Of<proto::ObjectRemove>(run.send)) {
+            ++removes;
+            CHECK(r.reason == proto::RemoveReason::exploded);
+        }
+    }
+    CHECK(removes == 1);
+    CoopBombShare::TheOwnBombs().Clear();
+}
+
+TEST_CASE("weak point: no take from behind him, of a held bomb, with the share off, or twice after a refusal") {
+    const CoopWeakPoint::Mouth mouth{{10.0f, 0.0f, -4.0f}, {0.0f, 0.0f, 1.0f}};
+    {
+        BombRun run;
+        run.sync.SetBombShare(true);
+        run.Tick();
+        TheirBomb(run);
+        run.sync.SetMouth(CoopWeakPoint::Mouth{mouth.at, {0.0f, 0.0f, -1.0f}});
+        run.Tick({BombAt(0x9000, "Bomb_Blink")});
+        CHECK(Of<proto::BombTake>(run.send).empty());
+    }
+    {
+        BombRun run;  // (share off)
+        run.Tick();
+        TheirBomb(run);
+        run.sync.SetMouth(mouth);
+        run.Tick({BombAt(0x9000, "Bomb_Blink")});
+        CHECK(run.send.empty());
+    }
+    {
+        BombRun run;
+        run.sync.SetBombShare(true);
+        run.Tick();
+        const std::uint64_t key = TheirBomb(run);
+        run.sync.SetMouth(mouth);
+        run.Tick({BombAt(0x9000, "Bomb_Blink")});
+        REQUIRE(Of<proto::BombTake>(run.send).size() == 1);
+        proto::BombAnswer no;
+        no.id = kTheirs;
+        no.refusal = proto::BombRefusal::kept;
+        run.sync.Receive(no);
+        run.Tick({BombAt(0x9000, "Bomb_Blink")});
+        REQUIRE(run.CopyOf(key) != nullptr);
+        CHECK(run.CopyOf(key)->place);  // back at its thrower's place
+        run.Tick({BombAt(0x9000, "Bomb_Blink")});
+        CHECK(Of<proto::BombTake>(run.send).empty());
+    }
+    {
+        // Pulled out and still in its thrower's hands: theirs.
+        BombRun run;
+        run.sync.SetBombShare(true);
+        run.Tick();
+        const std::uint64_t key = TheirBomb(run);
+        proto::ObjectSample held;
+        held.id = kTheirs;
+        held.state.time = {run.now, 1};
+        held.state.position = proto::Vec3{10.0f, 1.0f, 2.0f};
+        held.state.state = proto::object_state::held;
+        run.sync.Receive(Wire(held, 1));
+        run.live.erase(key);
+        run.sync.SetMouth(mouth);
+        run.Tick();
+        for (const Copy& c : run.copies) run.live[c.key] = 0x9100;
+        run.Tick({BombAt(0x9100, "Bomb_Blink")});
+        CHECK(Of<proto::BombTake>(run.send).empty());
+    }
+}
+
+TEST_CASE("weak point: a copy that went off here before its owner's remove came is not asked for") {
+    BombRun run;
+    run.sync.SetBombShare(true);
+    run.Tick();
+    const std::uint64_t key = TheirBomb(run);
+    run.live.erase(key);  // it went by itself: its place is still in front of him
+    run.sync.SetMouth(CoopWeakPoint::Mouth{{10.0f, 0.0f, -4.0f}, {0.0f, 0.0f, 1.0f}});
+    run.Tick();
+    run.Tick();
+    CHECK(Of<proto::BombTake>(run.send).empty());
+}
+
+TEST_CASE("weak point: our Link lifts a bomb our boss had asked for: it is held") {
+    BombRun run;
+    run.sync.SetBombShare(true);
+    run.Tick();
+    TheirBomb(run);
+    run.sync.SetMouth(CoopWeakPoint::Mouth{{10.0f, 0.0f, -4.0f}, {0.0f, 0.0f, 1.0f}});
+    run.Tick({BombAt(0x9000, "Bomb_Blink")});
+    REQUIRE(Of<proto::BombTake>(run.send).size() == 1);
+    run.Tick({BombAt(0x9000, "Lifted")});
+    CHECK(Of<proto::BombTake>(run.send).empty());  // asked once
+    run.sync.Receive(Wire(HandedTo(run.now, 2.0f), 1));
+    run.Tick({BombAt(0x9000, "Lifted")});
+    CHECK(run.sync.Mine() == 1);
+    const auto samples = Of<proto::ObjectSample>(run.send);
+    REQUIRE(samples.size() == 1);
+    REQUIRE(samples[0].state.state);
+    CHECK((*samples[0].state.state & proto::object_state::held) != 0);
+    CoopBombShare::TheOwnBombs().Clear();
+}
+
+TEST_CASE("weak point: a taken bomb that went off at its thrower's first is blown here at once, as without the take") {
+    BombRun run;
+    run.sync.SetBombShare(true);
+    run.Tick();
+    const std::uint64_t key = TheirBomb(run);
+    run.sync.SetMouth(CoopWeakPoint::Mouth{{10.0f, 0.0f, -4.0f}, {0.0f, 0.0f, 1.0f}});
+    run.Tick({BombAt(0x9000, "Bomb_Blink")});
+    REQUIRE(Of<proto::BombTake>(run.send).size() == 1);
+    proto::ObjectRemove gone;
+    gone.id = kTheirs;
+    gone.reason = proto::RemoveReason::exploded;
+    gone.position = proto::Vec3{10.0f, 1.0f, 2.0f};
+    run.sync.Receive(Wire(gone, 1));
+    run.Tick({BombAt(0x9000, "Bomb_Blink")});
+    REQUIRE(run.CopyOf(key) != nullptr);
+    CHECK(run.CopyOf(key)->act == Act::explode);
+    CHECK(run.CopyOf(key)->place);
+}
+
 TEST_CASE("bomb share: off (the default), a lifted copy asks for nothing and hand-overs are left alone") {
     BombRun run;
     run.Tick();

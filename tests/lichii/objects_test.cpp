@@ -13402,6 +13402,100 @@ std::vector<LifeWrite> StunWrites(const Step& step) {
 }
 }  // namespace
 
+// design-boss-weak-points-0153 phase 2: the owner's game judges another player's shot at its boss's eye.
+namespace {
+struct EyeRun {
+    Sync sync;
+    proto::ObjectId id{};
+    std::uint64_t now = 0;
+
+    explicit EyeRun(std::uint8_t owner = 1, const char* name = "Enemy_DungeonBoss_Gohma") {
+        sync.SetHurt(true);
+        sync.SetShotRecord([](CoopProjectiles::Kind kind) {
+            return kind == CoopProjectiles::Kind::seed ? std::optional(StunRecord()) : std::nullopt;
+        });
+        seen = Enemy(0x200, 0x11, 20, 0.0f, name);
+        seen.weak_bone = proto::Vec3{0.0f, 12.0f, 1.0f};
+        Walk();
+        id = *sync.IdOf(0x200);
+        Own(sync, id, owner, 4);
+        Walk();
+        Walk();
+        sync.TakeNotes();
+    }
+    Seen seen;
+    Step Walk() {
+        now += 50 * kMs;
+        return Tick(sync, now, {seen}, 1);
+    }
+    std::vector<LifeWrite> Shot(proto::Vec3 at, std::uint8_t player = 2,
+                                CoopProjectiles::Kind kind = CoopProjectiles::Kind::seed) {
+        sync.SetShotEnds({{proto::ObjectId{proto::ObjectKind::made, player, 9}, player, kind, at,
+                           proto::Vec3{0.0f, 1.0f, 0.0f}}});
+        return StunWrites(Walk());
+    }
+    std::vector<LifeWrite> TheirStun() {
+        proto::Damage damage;
+        damage.player_number = 2;
+        damage.id = id;
+        damage.epoch = 4;
+        damage.hit_record = StunRecord();
+        sync.Receive(damage);
+        std::vector<LifeWrite> out;
+        for (int i = 0; i < 12; ++i) {
+            for (const LifeWrite& w : StunWrites(Walk())) out.push_back(w);
+        }
+        return out;
+    }
+};
+const proto::Vec3 kEye{0.2f, 12.0f, 1.0f};
+}  // namespace
+
+TEST_CASE("weak point: another player's shot at our Gohma's eye is one hit for our game, never two") {
+    EyeRun run;
+    const auto writes = run.Shot(kEye);
+    REQUIRE(writes.size() == 1);
+    CHECK(writes[0].judged);
+    CHECK(writes[0].hitter == 2);
+    CHECK(writes[0].life == 20);  // no life of its own: our game decides
+    REQUIRE(writes[0].record);
+    CHECK(*writes[0].record == StunRecord());
+    REQUIRE(writes[0].hit_at);
+    CHECK((*writes[0].hit_at)[1] == doctest::Approx(12.0f));
+    REQUIRE(writes[0].way);
+    CHECK(run.sync.ShotsJudged() == 1);
+    CHECK(StunWrites(run.Walk()).empty());  // once
+    CHECK(run.TheirStun().empty());         // the same hit as their copy took it: dropped
+    CHECK(Said(run.sync, "one hit, dropped"));
+    // Later: a hit of its own again.
+    CHECK(run.TheirStun().size() == 1);
+}
+
+TEST_CASE("weak point: their DAMAGE of the hit came first: the shot is not judged on top") {
+    EyeRun run;
+    proto::Damage damage;
+    damage.player_number = 2;
+    damage.id = run.id;
+    damage.epoch = 4;
+    damage.hit_record = StunRecord();
+    run.sync.Receive(damage);
+    run.Walk();
+    for (const LifeWrite& w : run.Shot(kEye)) {
+        CHECK_FALSE(w.judged);
+    }
+    CHECK(run.sync.ShotsJudged() == 0);
+}
+
+TEST_CASE("weak point: not judged: a miss, another's boss, another boss, our own shot, no record of its kind") {
+    CHECK(EyeRun().Shot({0.0f, 3.0f, 1.0f}).empty());  // the wall under it
+    CHECK(EyeRun(2).Shot(kEye).empty());               // P2's own Gohma: their game judges
+    CHECK(EyeRun(1, "Enemy_DungeonBoss_Dodongo").Shot(kEye).empty());
+    CHECK(EyeRun().Shot(kEye, 1).empty());
+    EyeRun nut;
+    CHECK(nut.Shot(kEye, 2, CoopProjectiles::Kind::nut).empty());
+    CHECK(Said(nut.sync, "no hit record of its kind known"));
+}
+
 TEST_CASE("objects: phase 4 (N4): our hit with no fall on a copy is a stun: DAMAGE 0 with its hit record") {
     const proto::HitRecord rec = StunRecord();
     Sync copy;

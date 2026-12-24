@@ -59,7 +59,7 @@ $script:ProblemRoutine = 'coop: mods: .+ \([^()\s]+ [^()]*\): (?:on|off)(?:, gam
     'coop: boss aim guess: |coop: objects: look guess: |coop: enemy form: form (shot|water|wall|root) guess: |' +
     'coop: navi: our Npc_Navi (?:is not on the actor list|is not out), sending NAVI_SAMPLE \(not sent\)\s*$|coop: drops: asked for the drops of .+ \(not sent\)\s*$|coop: objects: rolled \S+ shared as made \d+ \(not sent\)\s*$|' +
     'coop: ocarina heard: .*: note, not sent \(our command is not playing the Ocarina\)\s*$|' +
-    'coop: objects: boss copy anim .*\bgave up 0, own asks refused 0\b|' +
+    'coop: objects: boss copy anim .*\bgave up 0, own asks refused (?:0\b|\d+;.*: extrapolated 0%, starved 0%;)|' +
     'coop: boss aim: \S+ not steered \(N4 failed: .*\): one owner, it goes at the owner''s Link\s*$|' +
     # quiet-mod-label-refused-0152 (row 2194): a code mod's own bad label call, a note for the mod's author
     'coop: mod [a-z0-9][a-z0-9._-]{0,47}: label_set refused: .*\(said once\)\s*$|' +

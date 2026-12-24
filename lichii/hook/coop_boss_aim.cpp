@@ -60,6 +60,9 @@ Keeper::Said Keeper::See(std::uint64_t boss, std::uint64_t now_us, const Seen& s
         s.active_at = now_us;
         if (seen.at) s.moved_from = seen.at;
     }
+    if (seen.flies && seen.quiet) {
+        s.active_at = now_us;  // an event or its stun is no flight: no target is put back in one
+    }
     if (seen.actor_target) {
         s.held = true;
         s.lost_at = 0;

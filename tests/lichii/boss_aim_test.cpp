@@ -465,6 +465,19 @@ TEST_CASE("boss aim keeper: a boss whose wait is a flight idles though it moves,
     CHECK(flew.refill);
     REQUIRE(flew.avoided);
     CHECK(*flew.avoided == 0);
+    // An event or his stun is no flight: nothing is put back in one, and the time counts anew after it.
+    Keeper k;
+    Keeper::Seen seen;
+    seen.sign = 7;
+    seen.actor_target = true;
+    seen.aimed = 0;
+    seen.flies = true;
+    (void)k.See(kBoss, 0, seen);
+    seen.quiet = true;
+    CHECK_FALSE(k.See(kBoss, CoopBossAim::kIdleFlyUs, seen).refill);
+    seen.quiet = false;
+    CHECK_FALSE(k.See(kBoss, 2 * CoopBossAim::kIdleFlyUs - 1, seen).idle);
+    CHECK(k.See(kBoss, 2 * CoopBossAim::kIdleFlyUs, seen).refill);
     // A boss that walks acts by moving, as before.
     const auto walked = flight(false);
     CHECK_FALSE(walked.idle);

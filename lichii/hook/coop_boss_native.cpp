@@ -743,6 +743,7 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                         e.handover = e.wanted;
                     }
                     e.restart_action.reset();
+                    EndKnock(e);  // (made ours again later, its move starting over must not read as this knock-down)
                     // (put_action stays: our copy's body still runs that move; a new owner whose state names
                     // the same one, its old owner's, is not asked it again)
                     e.rechoose = false;
@@ -1535,6 +1536,17 @@ bool Table::OnActionVerb(std::uint64_t bsa, const Request& request, bool changed
         }
         if (e->event_held) {
             return false;  // our event's move, not the fight's
+        }
+        if (!own && (e->knock_waits || e->knock_taken != 0) &&
+            (e->dying || Get<std::int32_t>(request, addr::kReqVerb) == addr::kInterruptDie)) {
+            // Killed while a knock-down waits or while he lies there: his death's move starts now, and our ask, still
+            // waiting, must not cut it.
+            if (e->knock_waits) {
+                e->restart_action.reset();
+                e->restart_unsent = false;
+            }
+            EndKnock(*e);
+            Note(e->name + ": knock-down: ended by his death");
         }
         if (!own && (e->knock_waits || e->knock_taken != 0)) {
             // fix-phantom-return-stall-0152 (Entry::knock_waits): its AI's own ask while a knock-down waits or plays.
@@ -2886,6 +2898,14 @@ void Table::ArmKnock(Entry& e) {
     e.restart_unsent = true;
     e.knock_waits = true;
     e.knock_since = steps_;
+    e.knock_busy = 0;
+    e.knock_taken = 0;
+    e.knock_fell = false;
+}
+
+void Table::EndKnock(Entry& e) {
+    e.knock_waits = false;
+    e.knock_since = 0;
     e.knock_busy = 0;
     e.knock_taken = 0;
     e.knock_fell = false;

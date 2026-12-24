@@ -209,6 +209,7 @@ inline constexpr std::uint16_t kReqStartOver = 0x100;
 // fix-phantom-ganon-rally-0152: ActionVerb InterruptWeakPointHit (the game's enum): the fall of Phantom Ganon
 // ('DownTimeReaction_*') and Ganondorf ('LightBallDamage_*') when a returned ball hits them.
 inline constexpr std::int32_t kInterruptWeakPointHit = 139;
+inline constexpr std::int32_t kInterruptDie = 141;  // its death's move: never held for a knock-down
 inline constexpr std::size_t kReqNode = 0x58;     // the asking AI node
 // Row 222 part 2: our request block holds the request, then a pool of the owner's variation names (plug strings,
 // each written once into its own slot and never moved: the game may keep a plug pointer past the request).
@@ -1725,6 +1726,7 @@ private:
     bool LeavesPlace(const Entry& e) const;  // its place is its own now (our event, its death, own_until)
     static void AskMove(Entry& e, std::int32_t verb);  // TestMove, KnockDown
     void ArmKnock(Entry& e);  // fix-phantom-return-stall-0152 (Entry::knock_waits)
+    static void EndKnock(Entry& e);  // ... over: its death, another game's now, or a move of another cause to start over
     void SetRestart(Entry& e);            // row 178: its put move starts over as ours (Publish, EndSession)
     void Keep(Entry& e, std::variant<BossBrain, BossAction> what);
     void MakeLate(Entry& e);              // its skipped ones of the last kLookBackSteps, to make

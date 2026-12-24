@@ -10191,6 +10191,63 @@ TEST_CASE("native boss: fix-phantom-return-stall-0152: a knock-down holds its AI
     CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(112, kNode), true, false, std::nullopt, nullptr, &answer));
 }
 
+// Killed while the knock-down waits, or while he lies there: his death's move is never held or cut by ours.
+TEST_CASE("native boss: fix-phantom-return-stall-0152: his death's move ends a knock-down") {
+    FakeGuest g;
+    const std::int32_t brain = 14;
+    g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    const auto next_ask = [&](Table& t) {
+        auto c = t.Step(g, false, 0, kMain);
+        if (c && c->function == kMain + addr::kMalloc) {
+            c = t.Step(g, true, kBlock, kMain);
+        }
+        return c;
+    };
+    std::uint64_t answer = addr::kActionTaken;
+    for (const bool lies : {false, true}) {
+        CAPTURE(lies);
+        Table t;
+        t.SetOn(true, true);
+        t.Publish({Phantom(Role::owner)});
+        CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(7, kNode), true, false));
+        REQUIRE(t.KnockDown(kActor));
+        if (lies) {
+            REQUIRE(next_ask(t));
+            (void)t.Step(g, true, addr::kActionTaken, kMain);
+            REQUIRE(t.Totals().knock_taken == 1);
+            Boss down = Phantom(Role::owner);
+            down.animation = "DownTimeReaction_Loop";
+            t.Publish({down});
+        }
+        CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(addr::kInterruptDie, kNode), true, false, std::nullopt, nullptr,
+                                   &answer));
+        CHECK_FALSE(next_ask(t));  // nothing of ours over his death
+    }
+}
+
+TEST_CASE("native boss: fix-phantom-return-stall-0152: a knock-down does not outlive its owner") {
+    FakeGuest g;
+    const std::int32_t brain = 14;
+    g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    Table t;
+    t.SetOn(true, true);
+    t.Publish({Phantom(Role::owner)});
+    CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(7, kNode), true, false));
+    REQUIRE(t.KnockDown(kActor));
+    auto c = t.Step(g, false, 0, kMain);
+    if (c && c->function == kMain + addr::kMalloc) {
+        c = t.Step(g, true, kBlock, kMain);
+    }
+    REQUIRE(c);
+    (void)t.Step(g, true, addr::kActionTaken, kMain);
+    REQUIRE(t.Totals().knock_taken == 1);
+    t.Publish({Phantom(Role::copy)});  // another player's game owns him now
+    t.Publish({Phantom(Role::owner)});  // and ours again
+    std::uint64_t answer = addr::kActionTaken;
+    CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(112, kNode), true, false, std::nullopt, nullptr, &answer));
+    CHECK(answer == addr::kActionTaken);  // its AI's start is not held
+}
+
 // fix-phantom-ganon-rally-0152: the returned ball's knock-down, asked of our own boss as the game asks a move.
 TEST_CASE("native boss: fix-phantom-ganon-rally-0152: a knock-down asks InterruptWeakPointHit of our own boss alone") {
     FakeGuest g;

@@ -80,6 +80,36 @@ Memory AtPeace() {
 
 G::Gate Gate(const Memory& m, std::uint64_t target = kLink) { return G::ReadGate(m.Reader(), kBoss, target, kKeys); }
 
+constexpr std::uint64_t kTeam = 0xc0000, kSense = 0xd0000, kPlaces = 0xe0000;
+constexpr std::uint32_t kLinkId = 0x6b8, kCopyId = 0x7b5;
+
+// r6: the slot as the game's own update leaves it for our Link (gb2a-pgB B 16552: byte 0x2, he attacks).
+Memory UpToDate() {
+    Memory m = AtPeace();
+    const std::uint64_t slot = kTarget + A::kSlots;
+    m.Put<std::uint8_t>(slot + A::kSlotForbid, 0x2);
+    m.Put<std::uint32_t>(slot + A::kSlotActorId, kLinkId);
+    m.Put<float>(slot + A::kSlotSinceUpdate, 0.0f);
+    m.Put<float>(slot + A::kSlotSinceSet, 120.0f);
+    m.Put<std::uint8_t>(slot + A::kSlotAffiliation, 3);
+    for (int i = 0; i < 3; ++i) {
+        m.Put<std::uint8_t>(slot + A::kSlotModes + i, 0);
+        m.Put<float>(slot + A::kSlotPos + 4 * i, 1.0f + i);
+        m.Put<float>(slot + A::kSlotAttackPos + 4 * i, 2.0f + i);
+    }
+    m.Put<std::uint32_t>(kLink + A::kActorId, kLinkId);
+    m.Put<std::uint32_t>(kLink + A::kActorState, 4);
+    m.Put<std::uint64_t>(kLinkParts + A::kComponentTeam, kTeam);
+    m.Put<std::uint32_t>(kTeam + A::kTeamValue, 3);
+    m.Put<std::uint64_t>(kLinkParts + A::kComponentSense, kSense);
+    m.Put<std::uint32_t>(kSense + A::kSenseFlags, 0);
+    m.Put<std::uint64_t>(kLinkParts + A::kComponentPlaces, kPlaces);
+    m.Put<std::uint32_t>(kPlaces + A::kPlacesCount, 1);
+    m.Put<std::uint32_t>(kPlaces + A::kPlacesOff, 0);
+    m.Put<std::uint32_t>(kPlaces + A::kPlacesSkip, 0);
+    return m;
+}
+
 }  // namespace
 
 TEST_CASE("attack gate: our Link with leave to attack and his ball asleep is open") {
@@ -194,4 +224,83 @@ TEST_CASE("attack gate: one line at first, at a change, and every 5 s") {
     auto back = w.Step(t + G::kSayEveryUs + 1, kBoss, name, Gate(m), "ours");
     REQUIRE(back);
     CHECK(back->find("(first)") != std::string::npos);
+}
+
+// fix-phantom-no-attack-r6-0152 (LOG BUILD). Gate runs 1 and 2 (g2d1-pgA1, gb2a-pgB): both older checks open in every
+// line after the bad falls and no attack; his sequence's node 59 waits on IsTargetInfoUpToDate first.
+TEST_CASE("attack gate r6: target info not up to date closes it before the other two checks") {
+    Memory m = UpToDate();
+    CHECK(G::Verdict(Gate(m)) == G::Closed::open);
+    CHECK(G::Text(Gate(m), "ours").find("info up to date") != std::string::npos);
+    CHECK(G::Text(Gate(m), "ours").find("NO UPDATE") == std::string::npos);
+    m.Put<float>(kTarget + A::kSlots + A::kSlotSinceUpdate, 0.5f);
+    const auto g = Gate(m);
+    CHECK(G::Verdict(g) == G::Closed::stale);
+    CHECK(G::Text(g, "ours").find("CLOSED by his target info") != std::string::npos);
+    // It is asked first: a forbidden target or a flying ball does not hide it.
+    m.Put<std::uint8_t>(kTarget + A::kSlots + A::kSlotForbid, 0x1);
+    m.Put<std::uint8_t>(kRecords + A::kRecordState, 2);
+    CHECK(G::Verdict(Gate(m)) == G::Closed::stale);
+    // A slot with no actor target (kind 0) is not judged by it.
+    m.Put<std::uint8_t>(kTarget + A::kSlots + A::kSlotKind, 0);
+    CHECK(G::Verdict(Gate(m)) != G::Closed::stale);
+}
+
+TEST_CASE("attack gate r6: the first of the game's update checks that fails is named, in the game's order") {
+    Memory m = UpToDate();
+    const std::uint64_t slot = kTarget + A::kSlots;
+    const auto why = [&m] {
+        const auto g = Gate(m);
+        return G::StaleWhy(g.info, g.kind, g.forbid);
+    };
+    CHECK(why().empty());
+    SUBCASE("the link was set to another actor and the slot kept the old id (a put-back by the link alone)") {
+        m.Put<std::uint32_t>(kLink + A::kActorId, kCopyId);
+        CHECK(why().find("another actor's") != std::string::npos);
+        CHECK(G::Text(Gate(m), "copy P1").find("slot id 0x6b8 its actor's 0x7b5 (ANOTHER)") != std::string::npos);
+        // It comes before the later checks.
+        m.Put<std::uint8_t>(slot + A::kSlotModes + 1, 0x4);
+        CHECK(why().find("another actor's") != std::string::npos);
+    }
+    SUBCASE("its actor's state") {
+        m.Put<std::uint32_t>(kLink + A::kActorState, 6);
+        CHECK(why().find("state is not 2 to 5") != std::string::npos);
+    }
+    SUBCASE("its actor's side") {
+        m.Put<std::uint32_t>(kTeam + A::kTeamValue, 1);
+        CHECK(why().find("side is not the slot's") != std::string::npos);
+    }
+    SUBCASE("the slot's own switch: (b & 5) == 4, and bit 0 apart") {
+        m.Put<std::uint8_t>(slot + A::kSlotModes + 1, 0x6);
+        CHECK(why().find("switches its update off") != std::string::npos);
+        m.Put<std::uint8_t>(slot + A::kSlotModes + 1, 0x5);
+        CHECK(why().find("bit 0") != std::string::npos);
+        m.Put<std::uint8_t>(slot + A::kSlotModes + 1, 0x2);
+        CHECK(why().empty());
+    }
+    SUBCASE("no target actor") {
+        const auto g = Gate(m, 0);
+        CHECK(G::StaleWhy(g.info, g.kind, g.forbid).find("not read") != std::string::npos);
+    }
+}
+
+TEST_CASE("attack gate r6: the times and places ride a line and never make one") {
+    Memory m = UpToDate();
+    const std::uint64_t slot = kTarget + A::kSlots;
+    m.Put<float>(slot + A::kSlotSinceUpdate, 10.0f);
+    G::Watch w;
+    const auto first = w.Step(0, 1, "boss", Gate(m), "ours");
+    REQUIRE(first);
+    CHECK(first->find("[since update 10.0, since set 120.0, pos 1.0 2.0 3.0, attack pos 2.0 3.0 4.0]") != std::string::npos);
+    m.Put<float>(slot + A::kSlotSinceUpdate, 40.0f);
+    m.Put<float>(slot + A::kSlotPos, 9.0f);
+    CHECK_FALSE(w.Step(1'000'000, 1, "boss", Gate(m), "ours"));
+    const auto later = w.Step(G::kSayEveryUs, 1, "boss", Gate(m), "ours");
+    REQUIRE(later);
+    CHECK(later->find("since update 40.0") != std::string::npos);
+    // Up to date again is a change, said at once.
+    m.Put<float>(slot + A::kSlotSinceUpdate, 0.0f);
+    const auto healed = w.Step(G::kSayEveryUs + 1, 1, "boss", Gate(m), "ours");
+    REQUIRE(healed);
+    CHECK(healed->find("attack OPEN") != std::string::npos);
 }

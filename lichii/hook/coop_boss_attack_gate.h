@@ -18,6 +18,19 @@
 //    the actor's word +0x30 has none of 0x10000 and 0x280000) or, with the entry's s32 at +0x24 not negative, one
 //    whose handle holds and whose state is 3.
 // Which of the two is closed after his fall was not in the logs of 2026-12-24 (g445-pgA): this line says it.
+//
+// fix-phantom-no-attack-r6-0152 (still a LOG BUILD): gate run 1 and 2 had both checks open and no attack. Read again
+// from the same file, with each node's inputs: node 16 (and so 17, the ask of the selector) takes output 0 of node 4,
+// isForbidAttackPermission; node 59, which holds the flight branch (ForcedResult 0 = busy), takes output 1,
+// IsTargetInfoUpToDate, through the file's expression 0 (a logical NOT). So there is a THIRD wait, asked first:
+// 0. He flies on while his target info is NOT up to date. The query (main+0x2aee698) answers "up to date" when the
+//    slot's f32 at +0xc8 is 0.0. Only the game's slot update writes 0 there (main+0x37eac0), on the same path that
+//    stores the attack place and sets bit 1 of +0xdc a little later (main+0x37f018); every frame it does not get
+//    there adds the frame's time (main+0x37b350, 0x37f3a0). Bit 1 clear for good = that path is not run.
+//    The update's checks before it, in order: the slot's link holds an actor whose +0x458 equals the slot's +0x00 and
+//    whose state is 2 to 5 (main+0x37a9e0); its +0xd8 equals the actor's (else the game sets the slot anew,
+//    main+0x88efe0); the actor's team [[actor+0x270]+0x130]+0x28 equals the slot's +0xdf; the slot's +0x12d is not
+//    (b & 5) == 4. The line names the first that fails.
 #pragma once
 
 #include <cstddef>
@@ -66,6 +79,24 @@ inline constexpr std::uint32_t kActorAsleepB = 6;
 inline constexpr std::uint32_t kActorBusyBit = 0x10000;
 inline constexpr std::uint32_t kActorBusyBits = 0x280000;
 inline constexpr std::uint8_t kRecordReserved = 3;
+// fix-phantom-no-attack-r6-0152: what the game's update of a Target slot reads before it calls the slot up to date
+// (main+0x37b2c0 -> 0x37a9e0 -> 0x37e980; the query's IsTargetInfoUpToDate is slot+0xc8 == 0.0, main+0x2aee698).
+inline constexpr std::uint64_t kSlotActorId = 0x00;       // u32: must equal its actor's +0x458 (main+0x37ac08)
+inline constexpr std::uint64_t kSlotPos = 0x20;           // 3 x f32
+inline constexpr std::uint64_t kSlotAttackPos = 0x74;     // 3 x f32, stored with bit 1 of +0xdc (main+0x37f018)
+inline constexpr std::uint64_t kSlotSinceUpdate = 0xc8;   // f32: set 0 by the update (main+0x37eac0), else += dt
+inline constexpr std::uint64_t kSlotAffiliation = 0xdf;   // u8: must equal its actor's team (main+0x37ea2c)
+inline constexpr std::uint64_t kSlotSinceSet = 0x124;     // f32
+inline constexpr std::uint64_t kSlotModes = 0x12c;        // u8 x 3: +0x12c, +0x12d ((b & 5) == 4: no update, main+0x37eaa4), +0x12e
+inline constexpr std::uint64_t kActorId = 0x458;          // u32
+inline constexpr std::uint64_t kComponentTeam = 0x130;    // its +0x28 u32: the team (6: none)
+inline constexpr std::uint64_t kTeamValue = 0x28;
+inline constexpr std::uint64_t kComponentSense = 0x1c0;   // its +0x20 u32: main+0x37b2e0 sets bits 5|6 of +0xdc from it
+inline constexpr std::uint64_t kSenseFlags = 0x20;
+inline constexpr std::uint64_t kComponentPlaces = 0x128;  // the attack place's lookup (main+0x78d930)
+inline constexpr std::uint64_t kPlacesOff = 0x848;        // u32: a set bit 0 = no place 0
+inline constexpr std::uint64_t kPlacesSkip = 0x858;       // u32
+inline constexpr std::uint64_t kPlacesCount = 0x868;      // u32: 0 = no place
 }  // namespace addr
 
 // murmur3 of the selector's keys (Phantom Ganon's and Ganondorf's PickConditionShootableRest).
@@ -100,7 +131,33 @@ struct Ball {
 // PickConditionShootableRest(key, 1) as the game answers it.
 bool AtRest(const Ball& b);
 
+// fix-phantom-no-attack-r6-0152: the third wait of his action sequence (node 59: Fly / Turn go on while NOT
+// IsTargetInfoUpToDate) and each value the game's slot update checks on its way to "up to date".
+struct Info {
+    bool read = false;            // the slot's part was read
+    std::uint32_t slot_id = 0;    // slot+0x00
+    float since_update = 0.0f;    // slot+0xc8 (0 = up to date)
+    float since_set = 0.0f;
+    std::uint8_t affiliation = 0;
+    std::uint8_t modes[3]{};      // +0x12c, +0x12d, +0x12e
+    float pos[3]{};
+    float attack_pos[3]{};
+    bool actor = false;           // the target's part was read
+    std::uint32_t actor_id = 0;   // target+0x458
+    std::uint32_t actor_state = 0;
+    bool team_read = false;
+    std::uint32_t team = 0;
+    bool sense_read = false;
+    std::uint32_t sense = 0;
+    bool places_read = false;
+    std::uint32_t places = 0, places_off = 0, places_skip = 0;
+};
+// The first of the game's checks that keeps the slot from being updated, in the game's order; "" when none of the
+// read ones does.
+std::string StaleWhy(const Info& i, std::uint8_t kind, std::uint8_t forbid);
+
 struct Gate {
+    Info info;
     bool slot = false;           // his Target slot 0 was read
     std::uint8_t kind = 0;
     std::uint8_t forbid = 0;     // the whole u8; bit 0 is what his node reads
@@ -114,12 +171,14 @@ struct Gate {
 // Reads the gate of `boss`; `target` is his slot 0's actor as the caller resolved it (0 none).
 Gate ReadGate(const Reader& read, std::uint64_t boss, std::uint64_t target, std::span<const std::uint32_t> keys);
 
-enum class Closed : std::uint8_t { unread, open, permission, ball, both };
+enum class Closed : std::uint8_t { unread, open, permission, ball, both, stale };
 const char* ClosedText(Closed c);
 // Which check is closed. The ball counts for kKeyLightBall only (the pick of his basic attack).
 Closed Verdict(const Gate& g);
 // The values, no time in it (the watch compares it).
 std::string Text(const Gate& g, std::string_view who);
+// The values that move every frame (times, places): said with a line, never a reason for one.
+std::string Moving(const Gate& g);
 
 // One line when a boss's text changes (kSayGapUs apart at least, a new verdict at once) and every kSayEveryUs.
 class Watch {

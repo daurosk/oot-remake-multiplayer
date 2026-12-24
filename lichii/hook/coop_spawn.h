@@ -222,6 +222,9 @@ public:
     // design-boss-weak-points-0153, present thread, before Tick: our own King Dodongo inhaling (nullopt: not). Another
     // player's bomb in front of his mouth is then taken with the bomb share's own hand-over (coop_weak_point.h).
     void SetMouth(std::optional<CoopWeakPoint::Mouth> mouth) { mouth_ = std::move(mouth); }
+    // fix-king-dodongo-bomb-eaten-0152, after Tick: the live bombs taken for his mouth (asked for, then ours), for
+    // his bomb slot (coop_weak_point.h). A bomb our Link lifted is not one.
+    std::vector<CoopWeakPoint::MouthBomb> MouthBombs() const;
     // Other players' shots that ended as a hit since the last call, each told once.
     std::vector<CoopWeakPoint::ShotEnd> TakeShotEnds() { return std::exchange(shot_ends_, {}); }
     // Present thread, before Tick: the pouch's "Bomb" count (a stash).
@@ -458,6 +461,7 @@ private:
         // checks it is still the same actor).
         std::uint16_t epoch = 0;
         bool taken = false;
+        bool mouth = false;  // fix-king-dodongo-bomb-eaten-0152: taken for our boss's mouth (Remote::mouth)
         std::optional<std::uint64_t> blow_at;
         bool blown = false;
         std::uint64_t vtable = 0;

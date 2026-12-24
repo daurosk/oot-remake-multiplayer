@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <deque>
 #include <mutex>
 #include <optional>
@@ -105,6 +106,115 @@ inline MouthBoard& TheMouth() {
     static MouthBoard board;
     return board;
 }
+
+// ---- his bomb slot (fix-king-dodongo-bomb-eaten-0152)
+//
+// Read from the game's code (main dump, capstone). His inhale's node ExecuteDodongoVacuumBomb (run main+0x268efa0)
+// pulls a body in his 'GeneralSensor' only when its actor has the tag Bomb, is not bound (bit 6 of its +0x276) AND is
+// the actor of his own Target slot 5: [[boss+0x270]+0x418]+0x618, kind +0x742 == 2, compared by main+0x30612e0 (the
+// slot's id against the actor's +0x458). Only then is DodongoCommon_IsVacuumBomb set. Slot 5 is filled by his brain's
+// DungeonBossDodongo.PerceptionSetTargetBomb alone, whose filter wants "player interacted"
+// (QueryPerceptionFilterConditionIsPlayerInteracted, main+0x2a98b30: bit 14 of the perceived actor's flags), which a
+// bomb our Link pulled out has. A bomb taken from another player was made by our game and never in our Link's hands:
+// his brain does not pick it, his inhale does not pull it and it falls against him (rc run 5e18df442: 0 of 6 eaten,
+// IsVacuumBomb 0, a hit record by Item_Bomb). His eating (ExecuteDodongoCommonBombEatCheck, main+0x268e770) asks for
+// no target, so only the pull is missing.
+// So a bomb taken for his mouth is put in slot 5 as his brain would have, with the game's own ActorLink::Set and
+// SetTargetInfo (CoopBossAim::Refiller, slot 0's refill). His brain keeps a target it did not find itself while that
+// is alive (brain root: TargetNotFound -> QueryIsTargetAlive), and a pick of its own is never written over.
+// LICHII_COOP_BOSS_BOMB_TARGET=0: nothing is written; the lines stay.
+inline constexpr std::size_t kBombSlot = 5;
+inline constexpr std::uint64_t kTargetSlots = 0x28;      // CoopBossWatch::aim_addr::kSlots
+inline constexpr std::uint64_t kTargetSlotSize = 0x130;  // ... kSlotSize
+inline constexpr std::uint64_t BombSlotAt(std::uint64_t target_component) {
+    return target_component + kTargetSlots + kBombSlot * kTargetSlotSize;
+}
+
+// A bomb taken for his mouth: its actor here, its id, and whether the hand-over is done (ours) or still asked for.
+struct MouthBomb {
+    std::uint64_t actor = 0;
+    std::uint64_t id = 0;
+    bool ours = false;
+    bool operator==(const MouthBomb&) const = default;
+};
+
+// The bombs taken for his mouth, noted by the spawn walk, read by the boss frame while fresh (CoopEvery::NowUs).
+class MouthBombs {
+public:
+    static constexpr std::uint64_t kFreshUs = 200'000;
+    void Note(std::vector<MouthBomb> bombs, std::uint64_t now_us) {
+        std::lock_guard lock(mutex_);
+        bombs_ = std::move(bombs);
+        at_us_ = now_us;
+    }
+    std::vector<MouthBomb> Now(std::uint64_t now_us) const {
+        std::lock_guard lock(mutex_);
+        return now_us >= at_us_ && now_us - at_us_ <= kFreshUs ? bombs_ : std::vector<MouthBomb>{};
+    }
+
+private:
+    mutable std::mutex mutex_;
+    std::vector<MouthBomb> bombs_;
+    std::uint64_t at_us_ = 0;
+};
+inline MouthBombs& TheMouthBombs() {
+    static MouthBombs board;
+    return board;
+}
+
+// The bomb to put in his bomb slot: none while the slot names a live actor (his own pick, or ours already there);
+// else a bomb that is ours before one still asked for.
+inline std::optional<MouthBomb> PickForSlot(std::uint64_t slot_actor, const std::vector<MouthBomb>& bombs) {
+    if (slot_actor != 0) {
+        return std::nullopt;
+    }
+    std::optional<MouthBomb> pick;
+    for (const MouthBomb& b : bombs) {
+        if (b.actor != 0 && (!pick || (b.ours && !pick->ours))) {
+            pick = b;
+        }
+    }
+    return pick;
+}
+
+// What his bomb slot holds, said when it changes (capped): one more game run shows whose pick it is.
+class BombSlotLog {
+public:
+    static constexpr std::size_t kLines = 80;
+    std::optional<std::string> Step(std::uint8_t kind, std::uint64_t slot_actor, const std::vector<MouthBomb>& bombs) {
+        if (said_ && kind == kind_ && slot_actor == actor_) {
+            return std::nullopt;
+        }
+        said_ = true;
+        kind_ = kind;
+        actor_ = slot_actor;
+        if (lines_ >= kLines) {
+            return std::nullopt;
+        }
+        ++lines_;
+        char text[160];
+        std::string what = "no live actor";
+        if (slot_actor != 0) {
+            std::snprintf(text, sizeof text, "his brain's own pick (actor 0x%llx)",
+                          static_cast<unsigned long long>(slot_actor));
+            what = text;
+            for (const MouthBomb& b : bombs) {
+                if (b.actor == slot_actor) {
+                    std::snprintf(text, sizeof text, "the taken bomb #0x%llx (%s)",
+                                  static_cast<unsigned long long>(b.id), b.ours ? "ours" : "asked for");
+                    what = text;
+                }
+            }
+        }
+        return "his bomb slot (Target slot 5): kind " + std::to_string(kind) + ", " + what;
+    }
+
+private:
+    bool said_ = false;
+    std::uint8_t kind_ = 0;
+    std::uint64_t actor_ = 0;
+    std::size_t lines_ = 0;
+};
 
 // ---- shots
 

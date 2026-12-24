@@ -28,6 +28,7 @@
 #include "coop_boss_watch.h"
 #include "coop_aim_leave.h"  // fix-phantom-ganon-rally-0152
 #include "coop_boss_aim.h"  // design-boss-target-steer-0142 phase 1
+#include "coop_weak_point.h"  // fix-king-dodongo-bomb-eaten-0152: his bomb slot
 #include "coop_boss_rally.h"  // design-boss-rally-0151 P-C
 #include "coop_hv_mode.h"  // a Villain is no target of a rally ball
 #include "coop_hv_side_game.h"
@@ -1038,6 +1039,13 @@ CoopBossAim::Refiller& TheRefiller() {
     static CoopBossAim::Refiller refiller;
     return refiller;
 }
+// fix-king-dodongo-bomb-eaten-0152: the same steps for King Dodongo's bomb slot (coop_weak_point.h "his bomb slot";
+// calc thread only), and whether the call AimFrame returned last was its step (AimCallDone's answer goes there).
+CoopBossAim::Refiller& TheMouthRefiller() {
+    static CoopBossAim::Refiller refiller;
+    return refiller;
+}
+bool g_mouth_call = false;
 
 // design-boss-rally-0151 P-C: whom a boss with a ball rally goes at between its balls (calc thread only).
 CoopBossRally::FirstPick& TheFirstPick() {
@@ -1470,7 +1478,10 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
                                       const std::map<std::uint64_t, std::uint64_t>& slot_links,
                                       const std::map<std::uint64_t, std::uint64_t>& signs,
                                       const std::map<std::uint64_t, std::optional<bool>>& attacks) {
-    if (g_forget_refill.exchange(false)) TheRefiller().Forget();
+    if (g_forget_refill.exchange(false)) {
+        TheRefiller().Forget();
+        TheMouthRefiller().Forget();
+    }
     if (aim_forget.exchange(false, std::memory_order_acq_rel)) {
         TheAimPolicy().Forget();  // phase 1
         TheFirstPick().Forget();
@@ -2115,6 +2126,99 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
     });
     return call;
 }
+
+// fix-king-dodongo-bomb-eaten-0152 (coop_weak_point.h "his bomb slot"): our King Dodongo's inhale pulls only the bomb
+// in his Target slot 5, which his brain fills with a bomb our own Link pulled out. A bomb taken from another player
+// for his mouth is put there with the game's own calls, one a frame, when no other call of this frame goes. What the
+// slot holds is said when it changes, with the key off too.
+void MouthSlotFrame(CoopPuppet::Guest& guest, std::uint64_t main_base,
+                    const std::vector<std::pair<std::uint64_t, std::string>>& bosses,
+                    std::optional<CoopPuppet::Call>& call) {
+    namespace A = CoopBossWatch::aim_addr;
+    static const bool on = [] {
+        const bool key = CoopWeakPoint::KeyOn(std::getenv("LICHII_COOP_BOSS_BOMB_TARGET"));
+        LOG_INFO(Core, "coop: weak point: a bomb taken for our King Dodongo's mouth: {}",
+                 key ? "put in his bomb slot (Target slot 5), so his inhale pulls it"
+                     : "not put in his bomb slot (LICHII_COOP_BOSS_BOMB_TARGET=0)");
+        return key;
+    }();
+    static CoopWeakPoint::BombSlotLog slot_log;
+    static std::uint64_t said_bomb = 0;
+    static std::uint32_t said_refilled = 0;
+    static std::size_t lines = 0;
+    g_mouth_call = false;
+    const std::uint64_t now_us = CoopEvery::NowUs();
+    std::uint64_t boss = 0, slot_at = 0;
+    for (const auto& [key, name] : bosses) {
+        std::uint64_t table = 0, target = 0;
+        if (!CoopWeakPoint::EatsBombs(name) || !CoopActorLive::LiveIn(guest, key) ||
+            !guest.Read(key + A::kActorComponents, &table, 8) || table == 0 ||
+            !guest.Read(table + A::kComponentTarget, &target, 8) || target == 0) {
+            continue;
+        }
+        boss = key;
+        slot_at = CoopWeakPoint::BombSlotAt(target);
+        break;
+    }
+    const auto read = [&guest](std::uint64_t a, void* o, std::size_t n) { return guest.Read(a, o, n); };
+    if (boss != 0) {
+        std::array<std::uint8_t, A::kSlotSize> slot{};
+        if (!guest.Read(slot_at, slot.data(), slot.size())) return;
+        std::uint64_t record = 0;
+        std::uint32_t generation = 0;
+        std::memcpy(&record, &slot[A::kSlotLinkRecord], 8);
+        std::memcpy(&generation, &slot[A::kSlotLinkGeneration], 4);
+        const std::uint8_t kind = slot[A::kSlotKind];
+        const std::uint64_t holds = CoopBossWatch::SlotLinkActor(kind, record, generation, read).value_or(0);
+        auto bombs = CoopWeakPoint::TheMouthBombs().Now(now_us);
+        std::erase_if(bombs, [&guest](const CoopWeakPoint::MouthBomb& b) { return !CoopActorLive::LiveIn(guest, b.actor); });
+        if (const auto line = slot_log.Step(kind, holds, bombs)) LOG_INFO(Core, "coop: weak point: {}", *line);
+        const bool inhales = CoopWeakPoint::TheMouth().Now(now_us).has_value();
+        if (const auto pick = CoopWeakPoint::PickForSlot(holds, bombs); pick && inhales) {
+            if (on) TheMouthRefiller().Ask(boss, slot_at, 0, pick->actor, now_us);
+            if (said_bomb != pick->actor && lines < CoopWeakPoint::BombSlotLog::kLines) {
+                said_bomb = pick->actor;
+                ++lines;
+                LOG_INFO(Core, "coop: weak point: bomb slot: the taken bomb #{:#x} (actor {:#x}, {}) is before our inhaling "
+                         "King Dodongo and his brain has not picked it (slot kind {}, no live actor): {}",
+                         pick->id, pick->actor, pick->ours ? "ours" : "asked for", kind,
+                         on ? "put in his bomb slot" : "left (LICHII_COOP_BOSS_BOMB_TARGET=0): his inhale will not pull it");
+            }
+        }
+    }
+    if (call) return;  // this frame's call is another's: ours goes next frame
+    std::string said;
+    const auto write = [&guest](std::uint64_t a, const void* i, std::size_t n) { return guest.Write(a, i, n); };
+    // The ask's addresses against this frame's: our boss's slot, and the bomb while its actor lives.
+    const auto resolve = [&](std::uint64_t asked_boss, std::uint8_t) {
+        const std::uint64_t bomb = TheMouthRefiller().AskedActor();
+        return CoopBossAim::Refiller::Now{asked_boss == boss ? slot_at : 0,
+                                          bomb != 0 && CoopActorLive::LiveIn(guest, bomb) ? bomb : 0};
+    };
+    if (const auto step = TheMouthRefiller().Next(main_base, now_us, resolve, read, write, &said)) {
+        CoopPuppet::Call c;
+        c.function = step->function;
+        c.x[0] = step->x[0];
+        c.x[1] = step->x[1];
+        c.x[2] = step->x[2];
+        call = c;
+        g_mouth_call = true;
+    }
+    if (!said.empty() && lines < CoopWeakPoint::BombSlotLog::kLines) {
+        ++lines;
+        if (const auto at = said.find("slot 0"); at != std::string::npos) said.replace(at, 6, "his bomb slot");
+        if (const auto at = said.find("the player"); at != std::string::npos) said.replace(at, 10, "the bomb");
+        LOG_INFO(Core, "coop: weak point: bomb slot: {}", said);
+    }
+    if (const std::uint32_t n = TheMouthRefiller().Refilled(); n != said_refilled) {
+        said_refilled = n;
+        if (lines < CoopWeakPoint::BombSlotLog::kLines) {
+            ++lines;
+            LOG_INFO(Core, "coop: weak point: bomb slot: the taken bomb is in his bomb slot ({} so far): his inhale pulls "
+                     "it while it is in his reach (DodongoCommon_IsVacuumBomb=1, then 'BombEat')", n);
+        }
+    }
+}
 }  // namespace
 
 // design-boss-target-steer-0142 phase 0 (proof N1-N3; coop_boss_watch.h AimWatch): read, once a calc frame. Phase 1
@@ -2122,6 +2226,10 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
 // of this frame (ActorLink::Set), and its hits on other players' real-Player copies go to their games.
 // G1: the game call AimFrame returned came back (x0): the refill's malloc gives its block, each step its next.
 void AimCallDone(std::uint64_t result) {
+    if (std::exchange(g_mouth_call, false)) {
+        TheMouthRefiller().Done(result);  // fix-king-dodongo-bomb-eaten-0152: his bomb slot's step
+        return;
+    }
     TheRefiller().Done(result);
 }
 
@@ -2241,6 +2349,7 @@ std::optional<CoopPuppet::Call> AimFrame(CoopPuppet::Guest& guest, std::uint64_t
     const auto contacts = CoopBossWatch::TheAimContacts().Take();
     std::optional<CoopPuppet::Call> call;
     if (AimOn()) call = Steer(guest, main_base, link, reads, copy_reads, bodies, contacts, slot_links, signs, attacks);
+    MouthSlotFrame(guest, main_base, bosses, call);  // fix-king-dodongo-bomb-eaten-0152
     if (lone) reads.clear();  // G1: the keeper's only
     for (auto& r : reads) r.reasserts = TheAimGate().Reasserts(r.key);  // fix-boss-target-t1b-0151: the end line's
     std::vector<std::string> lines;

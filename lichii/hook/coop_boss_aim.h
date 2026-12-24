@@ -318,6 +318,7 @@ public:
                                    const Write& write, std::string* said = nullptr);
     void Done(std::uint64_t result);  // the call of this frame came back (x0)
     Step Pending() const { return pending_; }
+    std::uint64_t AskedActor() const { return ask_ ? ask_->actor : 0; }  // 0: no ask
     std::uint64_t Block() const { return block_; }
     std::uint32_t Refilled() const { return refilled_; }
     void Forget() {  // the block stays (one per session)

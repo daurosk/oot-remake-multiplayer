@@ -1446,6 +1446,7 @@ void Sync::Adopt(std::uint64_t now_us) {
         m.rotation = r.rotation;
         m.epoch = r.adopt->epoch;
         m.taken = true;
+        m.mouth = r.mouth;
         m.held = m.sent_held = r.taking && !r.mouth;  // (taken for our boss's mouth: in nobody's hands)
         m.blow_at = r.mouth ? r.blow_at : CoopBombShare::BlowAt(r.adopt->state);
         if (!m.blow_at) {
@@ -1843,6 +1844,21 @@ std::set<std::uint64_t> Director::RogueAddresses(const std::map<std::uint64_t, s
     for (const auto& [key, actor] : live) {
         if ((key & kRogueKeyBit) != 0 && actor != 0) {
             out.insert(actor);
+        }
+    }
+    return out;
+}
+
+std::vector<CoopWeakPoint::MouthBomb> Sync::MouthBombs() const {
+    std::vector<CoopWeakPoint::MouthBomb> out;
+    for (const auto& [address, m] : mine_) {
+        if (m.mouth && !m.blown && !m.held && address != 0) {
+            out.push_back({address, static_cast<std::uint64_t>(m.id.value), true});
+        }
+    }
+    for (const auto& [id, r] : copies_) {
+        if (r.mouth && (r.taking || r.adopt) && !r.removed && !r.held && !r.blasted && r.address != 0) {
+            out.push_back({r.address, static_cast<std::uint64_t>(id.value), false});
         }
     }
     return out;
@@ -3632,6 +3648,7 @@ public:
         }
         sync_.SetMouth(mouth_take_ ? CoopWeakPoint::TheMouth().Now(CoopEvery::NowUs()) : std::nullopt);
         sync_.Tick(*scene, self, now_us, seen, live, send, copies);
+        CoopWeakPoint::TheMouthBombs().Note(sync_.MouthBombs(), CoopEvery::NowUs());  // for his bomb slot
         for (const auto& end : sync_.TakeShotEnds()) {
             CoopWeakPoint::TheShotEnds().Add(end);
         }

@@ -2873,6 +2873,86 @@ TEST_CASE("weak point: a bomb taken in flight keeps flying: placed until it is o
     CoopBombShare::TheOwnBombs().Clear();
 }
 
+TEST_CASE("weak point: a bomb taken for his mouth is named for his bomb slot, asked for and then ours") {
+    // fix-king-dodongo-bomb-eaten-0152: his inhale pulls only the bomb in his own bomb slot (coop_weak_point.h).
+    BombRun run;
+    run.sync.SetLink(proto::Vec3{40.0f, 0.0f, 2.0f});
+    run.sync.SetBombShare(true);
+    run.Tick();
+    const std::uint64_t key = TheirBomb(run, 0.6f);
+    CHECK(run.sync.MouthBombs().empty());  // theirs, not asked for: his slot is left alone
+    run.sync.SetMouth(CoopWeakPoint::Mouth{{10.0f, 0.0f, -8.0f}, {0.0f, 0.0f, 1.0f}});
+    std::size_t takes = 0;
+    float s = 0.033f;
+    std::uint16_t n = 2;
+    while (takes == 0 && s < 0.4f) {
+        s += 0.033f;
+        Fly(run, s, n++);
+        run.Tick({BombAt(0x9000, "Bomb_Blink")});
+        takes += Of<proto::BombTake>(run.send).size();
+    }
+    REQUIRE(takes == 1);
+    auto bombs = run.sync.MouthBombs();
+    REQUIRE(bombs.size() == 1);
+    CHECK(bombs[0].actor == 0x9000);
+    CHECK(bombs[0].id == kTheirs.value);
+    CHECK_FALSE(bombs[0].ours);
+    s += 0.033f;
+    proto::HandoverState handed = HandedTo(run.now, 0.4f);
+    handed.state.position = FlightAt(s);
+    run.sync.Receive(Wire(handed, 1));
+    const Copy* c = nullptr;
+    for (int walks = 0; walks < 12; ++walks) {
+        run.Tick({BombAt(0x9000, "Bomb_Blink")});
+        c = run.CopyOf(key);
+        REQUIRE(c != nullptr);
+        REQUIRE(run.sync.MouthBombs().size() == 1);  // never out of the list between the two
+        if (c->act == Act::release) break;
+    }
+    REQUIRE(c->act == Act::release);
+    bombs = run.sync.MouthBombs();
+    REQUIRE(bombs.size() == 1);
+    CHECK(bombs[0].actor == 0x9000);
+    CHECK(bombs[0].ours);
+    CoopBombShare::TheOwnBombs().Clear();
+}
+
+TEST_CASE("weak point: a bomb our Link lifted, or one refused, is not named for his bomb slot") {
+    const CoopWeakPoint::Mouth mouth{{10.0f, 0.0f, -4.0f}, {0.0f, 0.0f, 1.0f}};
+    {
+        BombRun run;
+        run.sync.SetBombShare(true);
+        run.Tick();
+        TheirBomb(run);
+        run.now += 500 * kMs;
+        run.sync.SetMouth(mouth);
+        run.Tick({BombAt(0x9000, "Bomb_Blink")});
+        REQUIRE(Of<proto::BombTake>(run.send).size() == 1);
+        run.Tick({BombAt(0x9000, "Lifted")});
+        run.sync.Receive(Wire(HandedTo(run.now, 2.0f), 1));
+        run.Tick({BombAt(0x9000, "Lifted")});
+        CHECK(run.sync.Mine() == 1);
+        CHECK(run.sync.MouthBombs().empty());  // in our Link's hands: his own throw makes it his brain's pick
+        CoopBombShare::TheOwnBombs().Clear();
+    }
+    {
+        BombRun run;
+        run.sync.SetBombShare(true);
+        run.Tick();
+        TheirBomb(run);
+        run.now += 500 * kMs;
+        run.sync.SetMouth(mouth);
+        run.Tick({BombAt(0x9000, "Bomb_Blink")});
+        REQUIRE(Of<proto::BombTake>(run.send).size() == 1);
+        proto::BombAnswer no;
+        no.id = kTheirs;
+        no.refusal = proto::BombRefusal::kept;
+        run.sync.Receive(no);
+        run.Tick({BombAt(0x9000, "Bomb_Blink")});
+        CHECK(run.sync.MouthBombs().empty());
+    }
+}
+
 TEST_CASE("weak point: a bomb is not asked for before its flight was seen, one lying still is") {
     BombRun run;
     run.sync.SetBombShare(true);

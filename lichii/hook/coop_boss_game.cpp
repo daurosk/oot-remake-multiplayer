@@ -1220,6 +1220,7 @@ void Asks(bool session, bool event_running) {
             const auto pre_battle = CoopObjects::LastBossPreBattle(Bodies(room));
             const bool own_event = pre_battle && CoopBossNative::TheTable().CopyInOwnEvent(Bodies(room));
             TheGlue().scenes.NoteWait(room.index, pre_battle, own_event, now_us);
+            TheGlue().scenes.NoteOwnerShows(room.index, CoopObjects::LastBossOwnerShows(Bodies(room)));
         }
         using Owed = CoopBossScenes::Director::Owed;
         // fix-gohma-no-drop-0152: her Appear is owed to the fight. Our own boss out of her wait, unhurt, with no Appear

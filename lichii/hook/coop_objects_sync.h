@@ -1928,6 +1928,12 @@ public:
     // find and intro and every other game's copy follows it.
     void NoteOwnFind(std::uint64_t address, std::uint64_t now_us);
     static constexpr std::uint64_t kCeilingFindKeepUs = 3'000'000;
+    // fix-gohma-second-in-0152: an event of our game walks our copy of a boss out of its owner's wait ('Walk_Start').
+    // Until it is back in that wait nothing it does is a find of our Link or a claim (NoteOwnFind, the chase rules), at
+    // most this long after the event, so a copy that never gets back cannot keep our player from starting her.
+    static constexpr std::uint64_t kEventLeftoverUs = 10'000'000;
+    // Every boss copy another player owns, by address: the animation of its owner's last own sample.
+    std::vector<std::pair<std::uint64_t, std::string>> BossOwnerAnimations() const;
     static constexpr std::uint64_t kWakeLatchUs = 1'200'000;
     // Present thread (row 169): the boss copies read in a stun of their own this walk (their own game's stun
     // animation, the owner's last one not a stun: the reading that asks the hand-over, issue 150), every walk while
@@ -2713,6 +2719,7 @@ private:
         std::uint64_t brain_want_at = 0; // issue 101: its own brain asked for another phase (NoteOwnBrainWant)
         std::uint64_t starter_claim_at = 0;  // fix-gohma-one-starter-0152: claimed as its cutscene's starter since (0: not)
         bool starter_claim_said = false;     // ... and "not given" was said
+        std::uint64_t event_left_at = 0; // fix-gohma-second-in-0152: our event last ran, not back in its wait since (0: is)
         std::uint64_t own_find_at = 0;   // fix-gohma-start-0144: a boss copy's own AI left its owner's wait (NoteOwnFind)
         std::uint64_t owner_anim_since = 0;  // the owner's animation (base name) is this one since
         // Row 392: `received` holds only our hand-over stand-in (where the copy stood here when it changed hands),

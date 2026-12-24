@@ -106,10 +106,10 @@ TEST_CASE("boss scenes: the first game's intro plays in every game of the area, 
     proto::BossScene start = out.send[0];
     start.player_number = 1;  // as the server relays it
 
-    // B stands before the door: plays it too and is moved into the room.
+    // B stands before the door: moved into the room, whose own door event plays it (fix-gohma-second-in-0152).
     b.Receive(start);
     out = b.Tick(Copy(At(kBeforeDoor, 2)), {}, 1'100'000);
-    CHECK(out.play == std::optional<std::string>("Dm_Deku_BossIn"));
+    CHECK_FALSE(out.play);
     REQUIRE(out.move_to);
     CHECK(CoopBossScenes::InRoom(CoopBossScenes::Bosses()[kGohma], kDeku, std::nullopt, kDeku, *out.move_to));
     CHECK(out.chat.empty());
@@ -132,10 +132,10 @@ TEST_CASE("boss scenes: every intro ends when the starter's ends, one skipping a
     proto::BossScene start = a.Tick(At(kInRoom, 1, true), Took("Dm_Deku_BossIn"), 1'000'000).send.at(0);
     start.player_number = 1;
     b.Receive(start);
-    CHECK(b.Tick(Copy(At(kInRoom, 2)), {}, 1'100'000).play);
-    b.Tick(At(kInRoom, 2, true), Took("Dm_Deku_BossIn"), 1'200'000);  // B's game took it (our ask)
+    CHECK_FALSE(b.Tick(Copy(At(kInRoom, 2)), {}, 1'100'000).play);
+    b.Tick(At(kInRoom, 2, true), Took("Dm_Deku_BossIn"), 1'200'000);  // B's own door event
 
-    SUBCASE("the starter ends first: B's is skipped") {
+    SUBCASE("the starter ends first: the fight is on, B's door event ends by itself (Volvagia's is skipped, below)") {
         Actions out = a.Tick(At(kInRoom, 1, false), {}, 20'000'000);
         REQUIRE(out.send.size() == 1);
         proto::BossScene end = out.send[0];
@@ -143,11 +143,9 @@ TEST_CASE("boss scenes: every intro ends when the starter's ends, one skipping a
         end.player_number = 1;
         b.Receive(end);
         out = b.Tick(At(kInRoom, 2, true), {}, 20'100'000);
-        CHECK(out.skip);
+        CHECK_FALSE(out.skip);
         CHECK(b.phase(kGohma) == Phase::fight);
-        CHECK_FALSE(b.Tick(At(kInRoom, 2, true), {}, 20'200'000).skip);  // every 0.5 s
-        CHECK(b.Tick(At(kInRoom, 2, true), {}, 20'700'000).skip);
-        CHECK_FALSE(b.Tick(At(kInRoom, 2, false), {}, 20'800'000).skip);  // gone
+        CHECK_FALSE(b.Tick(At(kInRoom, 2, true), {}, 20'700'000).skip);
     }
     SUBCASE("B skips alone: nothing is sent, B waits for the starter's") {
         Actions out = b.Tick(At(kInRoom, 2, false), {}, 5'000'000);
@@ -184,9 +182,9 @@ TEST_CASE("boss scenes: a late arrival goes straight into the fight") {
     b.Tick(At(kFar, 2), {}, 20'000'000);
     CHECK(b.phase(kGohma) == Phase::fight);
 
-    SUBCASE("walks in: its own intro is skipped at once, nothing sent") {
+    SUBCASE("walks in: its own door event plays out, nothing sent") {
         Actions out = b.Tick(At(kInRoom, 2, true), Took("Dm_Deku_BossIn"), 30'000'000);
-        CHECK(out.skip);
+        CHECK_FALSE(out.skip);
         CHECK(out.send.empty());
     }
     SUBCASE("stands before the door: moved in, a few tries") {
@@ -197,7 +195,7 @@ TEST_CASE("boss scenes: a late arrival goes straight into the fight") {
         CHECK(b.Tick(At(kBeforeDoor, 2), {}, 36'200'000).move_to);
         CHECK_FALSE(b.Tick(At(kBeforeDoor, 2), {}, 39'300'000).move_to);  // 3 tries
     }
-    SUBCASE("a game that never heard the start: told the fight is on, and skips") {
+    SUBCASE("a game that never heard the start: told the fight is on") {
         Director late;
         proto::BossScene own = late.Tick(At(kInRoom, 3, true), Took("Dm_Deku_BossIn"), 30'000'000).send.at(0);
         own.player_number = 3;
@@ -208,7 +206,7 @@ TEST_CASE("boss scenes: a late arrival goes straight into the fight") {
         CHECK(told.kind == proto::BossSceneKind::intro_end);
         told.player_number = 2;
         late.Receive(told);
-        CHECK(late.Tick(At(kInRoom, 3, true), {}, 30'200'000).skip);
+        CHECK_FALSE(late.Tick(At(kInRoom, 3, true), {}, 30'200'000).skip);
         CHECK(late.phase(kGohma) == Phase::fight);
     }
 }
@@ -306,8 +304,9 @@ TEST_CASE("boss scenes: the settings a boss's own logic asks start its intro and
     proto::BossScene start = out.send[0];
     start.player_number = 1;
     b.Receive(start);
-    // The joiner plays the intro's own flow (the movie), not the setting that would run the fight's start again.
-    CHECK(b.Tick(Copy(At(kBeforeDoor, 2)), {}, 1'100'000).play == std::optional<std::string>("Dm_Deku_BossIn"));
+    // Neither the setting that would run the fight's start again nor its flow is asked of the joiner: its own door's
+    // event plays the flow (fix-gohma-second-in-0152).
+    CHECK_FALSE(b.Tick(Copy(At(kBeforeDoor, 2)), {}, 1'100'000).play);
 
     out = a.Tick(At(kInRoom, 1, true), Took("InsideTheDekuTree_BossDie"), 100'000'000);
     REQUIRE(out.send.size() == 1);
@@ -831,11 +830,13 @@ TEST_CASE("boss scenes: fix-boss-intro-unmade-0143: no intro where our game has 
         CHECK(out.send.empty());  // no intro_start: nobody else is asked to play it again
         CHECK(c.phase(kVolvagia) == Phase::fight);
     }
-    SUBCASE("Gohma (placed) and the rows with no room are played as before") {
+    SUBCASE("Gohma (placed): moved in, her door's event plays it, and the rows with no room are played as before") {
         Director c;
         proto::BossScene g = Scene(1, kGohma, proto::BossSceneKind::intro_start, kInRoom);
         c.Receive(g);
-        CHECK(c.Tick(Copy(At(kBeforeDoor, 2)), {}, 1'100'000).play == std::optional<std::string>("Dm_Deku_BossIn"));
+        const Actions moved = c.Tick(Copy(At(kBeforeDoor, 2)), {}, 1'100'000);
+        CHECK_FALSE(moved.play);
+        CHECK(moved.move_to);
         Director e;
         const Vec there{0.0f, 0.0f, 0.0f};
         e.Receive(Scene(1, kGanondorf, proto::BossSceneKind::intro_start, there, "InsideGanonCastle_Dungeon"));
@@ -956,13 +957,13 @@ TEST_CASE("boss scenes: the boss's own start of the fight is never skipped (play
     Actions out = b.Tick(At(kInRoom, 1, true), Took("InsideTheDekuTree_BossAppear"), 11'000'000);
     CHECK_FALSE(out.skip);
     CHECK_FALSE(b.Tick(At(kInRoom, 1, true), {}, 11'200'000).skip);
-    // The flow itself, late: still skipped as before.
+    // The flow itself, late: part of her room's own door event, never skipped (fix-gohma-second-in-0152).
     Director late;
     late.Receive(Scene(2, kGohma, proto::BossSceneKind::intro_start, kInRoom));
     late.Tick(At(kFar, 1), {}, 1'000'000);
     late.Receive(Scene(2, kGohma, proto::BossSceneKind::intro_end, kInRoom));
     late.Tick(At(kFar, 1), {}, 20'000'000);
-    CHECK(late.Tick(At(kInRoom, 1, true), Took("Dm_Deku_BossIn"), 30'000'000).skip);
+    CHECK_FALSE(late.Tick(At(kInRoom, 1, true), Took("Dm_Deku_BossIn"), 30'000'000).skip);
 }
 
 TEST_CASE("boss scenes: a follower's own BossAppear plays out when the starter's intro ends") {
@@ -1170,12 +1171,13 @@ TEST_CASE("fix-ganon-p2-black-0144: a mid-fight stage change is never skipped (G
         }
     }
     SUBCASE("a boss's intro flow is still skipped as before") {
+        constexpr const char* kStage = "GohmaStage";
         Director b;
-        b.Receive(Scene(2, kGohma, proto::BossSceneKind::intro_start, kInRoom));
-        b.Tick(At(kInRoom, 1), {}, 1'000'000);
-        b.Tick(At(kInRoom, 1, true), Took("Dm_Deku_BossIn"), 1'200'000);
-        b.Receive(Scene(2, kGohma, proto::BossSceneKind::intro_end, kInRoom));
-        CHECK(b.Tick(At(kInRoom, 1, true), {}, 20'000'000).skip);
+        b.Receive(Scene(2, kGohma, proto::BossSceneKind::intro_start, kInRoom, kStage));
+        b.Tick(At(kInRoom, 1, false, kStage), {}, 1'000'000);
+        b.Tick(At(kInRoom, 1, true, kStage), Took("Dm_Deku_BossIn"), 1'200'000);
+        b.Receive(Scene(2, kGohma, proto::BossSceneKind::intro_end, kInRoom, kStage));
+        CHECK(b.Tick(At(kInRoom, 1, true, kStage), {}, 20'000'000).skip);
     }
 }
 
@@ -2711,21 +2713,23 @@ TEST_CASE("fix-audit-low-0152: an owner far from the boss room is not made to st
 }
 
 TEST_CASE("the design C3: the starter's end skips ours only if both started within 2 s") {
-    const proto::BossScene start = Scene(1, kGohma, proto::BossSceneKind::intro_start, kInRoom);
-    const proto::BossScene end = Scene(1, kGohma, proto::BossSceneKind::intro_end, kInRoom);
+    // (GohmaStage: in her own room it is part of the door's event and never skipped, fix-gohma-second-in-0152)
+    constexpr const char* kStage = "GohmaStage";
+    const proto::BossScene start = Scene(1, kGohma, proto::BossSceneKind::intro_start, kInRoom, kStage);
+    const proto::BossScene end = Scene(1, kGohma, proto::BossSceneKind::intro_end, kInRoom, kStage);
     Director b;
     b.Receive(start);
-    b.Tick(At(kInRoom, 2), {}, 1'000'000);
-    b.Tick(At(kInRoom, 2, true), Took("Dm_Deku_BossIn"), 1'200'000);
+    b.Tick(At(kInRoom, 2, false, kStage), {}, 1'000'000);
+    b.Tick(At(kInRoom, 2, true, kStage), Took("Dm_Deku_BossIn"), 1'200'000);
     b.Receive(end);
-    Actions out = b.Tick(At(kInRoom, 2, true), {}, 20'000'000);
+    Actions out = b.Tick(At(kInRoom, 2, true, kStage), {}, 20'000'000);
     CHECK(out.skip);
     Director c;
     c.Receive(start);
-    c.Tick(At(kFar, 3), {}, 1'000'000);  // elsewhere: not played
-    c.Tick(At(kInRoom, 3, true), Took("Dm_Deku_BossIn"), 6'000'000);  // its own, 5 s later
+    c.Tick(At(kFar, 3, false, "HyruleField"), {}, 1'000'000);  // elsewhere: not played
+    c.Tick(At(kInRoom, 3, true, kStage), Took("Dm_Deku_BossIn"), 6'000'000);  // its own, 5 s later
     c.Receive(end);
-    out = c.Tick(At(kInRoom, 3, true), {}, 20'000'000);
+    out = c.Tick(At(kInRoom, 3, true, kStage), {}, 20'000'000);
     CHECK_FALSE(out.skip);
     CHECK(c.phase(kGohma) == Phase::fight);
     CHECK(std::any_of(out.log.begin(), out.log.end(),
@@ -2733,28 +2737,30 @@ TEST_CASE("the design C3: the starter's end skips ours only if both started with
 }
 
 TEST_CASE("the design C4: a cutscene our game played within 60 s is skipped at once, never started again") {
+    // (GohmaStage: in her own room it is part of the door's event and never skipped, fix-gohma-second-in-0152)
+    constexpr const char* kStage = "GohmaStage";
     Director a;
-    a.Tick(At(kInRoom, 1, true), Took("Dm_Deku_BossIn"), 1'000'000);
-    a.Tick(At(kInRoom, 1, true), {}, 1'200'000);
-    Actions out = a.Tick(At(kInRoom, 1, false), {}, 30'000'000);  // ours ended
+    a.Tick(At(kInRoom, 1, true, kStage), Took("Dm_Deku_BossIn"), 1'000'000);
+    a.Tick(At(kInRoom, 1, true, kStage), {}, 1'200'000);
+    Actions out = a.Tick(At(kInRoom, 1, false, kStage), {}, 30'000'000);  // ours ended
     REQUIRE(out.send.size() == 1);
     a.Receive(proto::BossHeart{2, kGohma, true, 16});  // (beaten: its fight is over here)
-    a.Tick(At(kInRoom, 1, false), {}, 31'000'000);
+    a.Tick(At(kInRoom, 1, false, kStage), {}, 31'000'000);
     CHECK(a.phase(kGohma) == Phase::done);
     // A reload in the room plays it again 20 s later: skipped, nobody told, no new fight.
-    out = a.Tick(At(kInRoom, 1, true), Took("Dm_Deku_BossIn"), 50'000'000);
+    out = a.Tick(At(kInRoom, 1, true, kStage), Took("Dm_Deku_BossIn"), 50'000'000);
     CHECK(out.send.empty());
     CHECK(a.phase(kGohma) == Phase::done);
-    out = a.Tick(At(kInRoom, 1, true), {}, 50'500'000);
+    out = a.Tick(At(kInRoom, 1, true, kStage), {}, 50'500'000);
     CHECK(out.skip);
     // Past 60 s it is a new fight as before.
     Director d;
-    d.Tick(At(kInRoom, 1, true), Took("Dm_Deku_BossIn"), 1'000'000);
-    d.Tick(At(kInRoom, 1, true), {}, 1'200'000);
-    d.Tick(At(kInRoom, 1, false), {}, 30'000'000);
+    d.Tick(At(kInRoom, 1, true, kStage), Took("Dm_Deku_BossIn"), 1'000'000);
+    d.Tick(At(kInRoom, 1, true, kStage), {}, 1'200'000);
+    d.Tick(At(kInRoom, 1, false, kStage), {}, 30'000'000);
     d.Receive(proto::BossHeart{2, kGohma, true, 16});
-    d.Tick(At(kInRoom, 1, false), {}, 31'000'000);
-    out = d.Tick(At(kInRoom, 1, true), Took("Dm_Deku_BossIn"), 95'000'000);
+    d.Tick(At(kInRoom, 1, false, kStage), {}, 31'000'000);
+    out = d.Tick(At(kInRoom, 1, true, kStage), Took("Dm_Deku_BossIn"), 95'000'000);
     REQUIRE(out.send.size() == 1);
     CHECK(out.send[0].kind == proto::BossSceneKind::intro_start);
 }
@@ -3890,7 +3896,7 @@ TEST_CASE("fix-gohma-one-starter-0152: our skipped door cutscene uses up no Appe
     CHECK(d.AppearOwed(kGohma, false).what == What::ask);         // fix-gohma-no-drop-0152: unhurt: still owed
 }
 
-TEST_CASE("fix-gohma-one-starter-0152: her owner's door cutscene is not skipped at the starter's end, a copy's is") {
+TEST_CASE("fix-gohma-one-starter-0152: her door cutscene is not skipped at the starter's end") {
     for (const bool ours : {true, false}) {
         CAPTURE(ours);
         Local l = GohmaAt(ours, true);
@@ -3899,13 +3905,12 @@ TEST_CASE("fix-gohma-one-starter-0152: her owner's door cutscene is not skipped 
         d.Receive(Scene(1, kGohma, proto::BossSceneKind::intro_start, kInRoom));
         Local before = l;
         before.event = false;
-        // fix-gohma-no-drop-0152: her drop flow is never played on her own body; a copy's is, and is skipped.
-        CHECK(d.Tick(before, {}, 1'000'000).play.has_value() == !ours);
-        d.Tick(l, ours ? std::vector<Request>{Request{"Dm_Deku_BossIn", true, true}} : Took("Dm_Deku_BossIn"),
-               1'200'000);  // ours: our own door's event (the room's ShutIn); a copy's: our game took our ask
+        // fix-gohma-no-drop-0152, fix-gohma-second-in-0152: her drop flow is never asked by name, ours or a copy.
+        CHECK_FALSE(d.Tick(before, {}, 1'000'000).play);
+        d.Tick(l, {Request{"Dm_Deku_BossIn", true, true}}, 1'200'000);  // our own door's event (the room's ShutIn)
         d.Receive(Scene(1, kGohma, proto::BossSceneKind::intro_end, kInRoom));
         const Actions out = d.Tick(l, {}, 9'000'000);
-        CHECK(out.skip == !ours);
+        CHECK_FALSE(out.skip);
     }
 }
 
@@ -3917,7 +3922,7 @@ TEST_CASE("fix-gohma-no-drop-0152: run2's order: a joiner's door cutscene is nev
     d.Receive(Scene(2, kGohma, proto::BossSceneKind::intro_start, kInRoom));
     const Actions out = d.Tick(GohmaAt(true), {}, 1'000'000);
     CHECK_FALSE(out.play);
-    CHECK(Logged(out, "not played here: in her own room it is her drop from the ceiling, and she is ours"));
+    CHECK(Logged(out, "not played here: in her own room our own door's event plays it, and her drop is her owner's ask (she is ours"));
     d.Tick(GohmaAt(true, true), {Request{"Dm_Deku_BossIn", true, true}}, 1'200'000);  // our own door's event
     d.NoteWait(kGohma, true);                                                         // 'Sleep'
     d.Receive(Scene(2, kGohma, proto::BossSceneKind::intro_end, kInRoom));
@@ -3931,10 +3936,10 @@ TEST_CASE("fix-gohma-no-drop-0152: run2's order: a joiner's door cutscene is nev
         u.Receive(Scene(2, kGohma, proto::BossSceneKind::intro_start, kInRoom));
         CHECK_FALSE(u.Tick(At(kInRoom, 1), {}, 1'000'000).play);
     }
-    SUBCASE("a body known to be another player's is played the movie as before") {
+    SUBCASE("nor on a body known to be another player's: our own door's event plays it (fix-gohma-second-in-0152)") {
         Director c;
         c.Receive(Scene(2, kGohma, proto::BossSceneKind::intro_start, kInRoom));
-        CHECK(c.Tick(GohmaAt(false), {}, 1'000'000).play == std::optional<std::string>("Dm_Deku_BossIn"));
+        CHECK_FALSE(c.Tick(GohmaAt(false), {}, 1'000'000).play);
     }
     SUBCASE("a boss with no Appear row is played as before, ours too") {
         Director o;
@@ -4002,6 +4007,107 @@ TEST_CASE("fix-gohma-no-drop-0152: run5's order: handed over in the middle of a 
         d.Tick(At(kFar, 1), {}, 6'000'000);
         d.NoteWait(kGohma, false);
         CHECK(d.AppearOwedOurs(kGohma, false, false).what == What::none);
+    }
+}
+
+TEST_CASE("fix-gohma-second-in-0152: second through her door: our door event alone plays her intro and is not skipped") {
+    // gohma-4313-run3, player 2 (B15108-16295): the flow asked by name waited behind the room's ShutIn; the skip at the
+    // starter's end hit ShutIn (its flag never set, asked again) and the flow then ran a second time.
+    for (const bool ours : {false, true}) {
+        CAPTURE(ours);
+        Director d;
+        d.Receive(Scene(2, kGohma, proto::BossSceneKind::intro_start, kInRoom));
+        CHECK_FALSE(d.Tick(GohmaAt(ours), {}, 1'000'000).play);
+        d.Tick(GohmaAt(ours, true), {Request{"Dm_Deku_BossIn", true, true}}, 2'000'000);  // our own door's event
+        d.Receive(Scene(2, kGohma, proto::BossSceneKind::intro_end, kInRoom));
+        for (std::uint64_t t = 5'000'000; t <= 9'000'000; t += 500'000) {
+            const Actions out = d.Tick(GohmaAt(ours, true), {}, t);
+            CHECK_FALSE(out.skip);
+            CHECK_FALSE(out.play);
+        }
+        CHECK(d.phase(kGohma) == Phase::fight);
+        d.Tick(GohmaAt(ours), {}, 10'000'000);
+        CHECK(d.AppearDue(kGohma));  // her drop is still to come
+    }
+    // Seen as asked by name all the same (not found by the search): still our door's event, not skipped (review).
+    Director n;
+    n.Receive(Scene(2, kGohma, proto::BossSceneKind::intro_start, kInRoom));
+    n.Tick(GohmaAt(false), {}, 1'000'000);
+    n.Tick(GohmaAt(false, true), Took("Dm_Deku_BossIn"), 1'200'000);
+    n.Receive(Scene(2, kGohma, proto::BossSceneKind::intro_end, kInRoom));
+    const Actions kept = n.Tick(GohmaAt(false, true), {}, 5'000'000);
+    CHECK_FALSE(kept.skip);
+    CHECK(Logged(kept, "but it is our own door's event, which ends by itself: not skipped"));
+    // Another boss's intro is skipped as before, every 0.5 s until it is gone.
+    Local in = FireAt(VolvRoom(), 2, true);
+    in.boss_made = true;
+    proto::BossScene end = Scene(1, kVolv, proto::BossSceneKind::intro_start, VolvRoom(), kFire);
+    Director w;
+    w.Receive(end);
+    w.Tick(in, {}, 1'000'000);
+    w.Tick(in, Took("Dm_FireTemple_BossIn"), 1'100'000);
+    end.kind = proto::BossSceneKind::intro_end;
+    w.Receive(end);
+    CHECK(w.Tick(in, {}, 5'000'000).skip);
+    CHECK_FALSE(w.Tick(in, {}, 5'200'000).skip);
+    CHECK(w.Tick(in, {}, 5'600'000).skip);
+    in.event = false;
+    CHECK_FALSE(w.Tick(in, {}, 6'200'000).skip);
+}
+
+TEST_CASE("fix-gohma-second-in-0152: a player back in the middle of her fight, made her owner, asks no second drop") {
+    using What = Director::Owed::What;
+    Director d;
+    d.Tick(GohmaAt(false), {}, 1'000'000);
+    SUBCASE("her fight was on when we came in") {
+        d.NoteWait(kGohma, true);                      // our fresh copy's own body, before the owner's state came
+        d.NoteOwnerShows(kGohma, "");                  // (her owner's sample not here yet)
+        d.NoteOwnerShows(kGohma, "Walk");
+        d.NoteWait(kGohma, false);
+        d.Tick(GohmaAt(true), {}, 2'000'000);          // the other pressed Try Again: ours now
+        d.NoteOwnerShows(kGohma, "Walk");
+        CHECK(d.AppearOwedOurs(kGohma, false, false).what == What::none);
+    }
+    SUBCASE("we saw her wait, and her owner's game played the drop") {
+        d.NoteWait(kGohma, true);
+        d.NoteOwnerShows(kGohma, "Pre_Battle_Ceiling_Wait");
+        d.NoteOwnerShows(kGohma, "C01-Enemy_DungeonBoss_Gohma-A-0");
+        d.NoteOwnerShows(kGohma, "Walk");
+        d.NoteWait(kGohma, false);
+        d.Tick(GohmaAt(true), {}, 2'000'000);
+        CHECK(d.AppearOwedOurs(kGohma, false, false).what == What::none);
+        d.NoteOwnerShows(kGohma, "Sleep");             // the next try: owed again
+        d.NoteOwnerShows(kGohma, "CeilingMove");
+        CHECK(d.AppearOwedOurs(kGohma, false, false).what == What::ask);
+    }
+    SUBCASE("the door's cutscene shows the same animations, then she waits: owed") {
+        d.NoteWait(kGohma, true);
+        d.NoteOwnerShows(kGohma, "C02-Enemy_DungeonBoss_Gohma-A-0");
+        d.NoteOwnerShows(kGohma, "Pre_Battle_Ceiling_Wait");
+        d.Tick(GohmaAt(true), {}, 2'000'000);
+        d.NoteWait(kGohma, false);
+        d.NoteOwnerShows(kGohma, "CeilingMove");
+        CHECK(d.AppearOwedOurs(kGohma, false, false).what == What::ask);
+    }
+    SUBCASE("her owner left in the middle of the drop, which our game never took: still owed (review)") {
+        d.NoteWait(kGohma, true);
+        d.NoteOwnerShows(kGohma, "Pre_Battle_Ceiling_Wait");
+        d.NoteOwnerShows(kGohma, "C01-Enemy_DungeonBoss_Gohma-A-0");
+        d.Tick(GohmaAt(true), {}, 2'000'000);
+        d.NoteWait(kGohma, false);
+        d.NoteOwnerShows(kGohma, "CeilingMove");  // our own body now
+        CHECK(d.AppearOwedOurs(kGohma, false, false).what == What::ask);
+    }
+    SUBCASE("out of her room it is forgotten (a retry)") {
+        d.NoteOwnerShows(kGohma, "Walk");
+        d.Tick(At(kFar, 1), {}, 2'000'000);
+        d.NoteWait(kGohma, std::nullopt);
+        d.Tick(GohmaAt(true), {}, 3'000'000);
+        d.NoteWait(kGohma, true);
+        d.NoteOwnerShows(kGohma, "Sleep");
+        d.NoteWait(kGohma, false);
+        d.NoteOwnerShows(kGohma, "CeilingMove");
+        CHECK(d.AppearOwedOurs(kGohma, false, false).what == What::ask);
     }
 }
 

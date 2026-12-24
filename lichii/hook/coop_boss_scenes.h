@@ -412,6 +412,10 @@ public:
     // fix-gohma-one-starter-0152: `own_event`: our copy runs its own because of our event (the door's cutscene walks
     // it: 'Walk_Start'). "Not in her wait" then, or within kOwnEventStaleUs after it, says nothing of her fight.
     void NoteWait(std::uint8_t boss, std::optional<bool> pre_battle, bool own_event = false, std::uint64_t now_us = 0);
+    // fix-gohma-second-in-0152: every frame, the animation `boss` plays in her OWNER's game (ours: our own body's; a
+    // copy: its owner's last sample; empty: not known). Whether her drop was played is thus known in every game, not only
+    // where an Appear was taken: a player back in the middle of her fight, made her owner, asked her drop again.
+    void NoteOwnerShows(std::uint8_t boss, std::string_view animation);
     static constexpr std::uint64_t kOwnEventStaleUs = 1'000'000;  // (put back into its owner's state, and read again)
     // fix-gohma-retry-freeze-0152: nobody stays locked in her drop. Her own Appear asked through our COPY holds our
     // Link while that copy plays it (the find, then C01 to C03: 21 s). A copy that never leaves its pre-battle
@@ -612,6 +616,10 @@ private:
     std::array<std::uint32_t, kBossCount> in_{};    // bit: player number (0: our own Link)
     std::array<std::optional<bool>, kBossCount> wait_{};  // NoteWait's last reading in this visit
     std::array<bool, kBossCount> waited_{};  // ... and whether one said "in her wait" in this visit
+    // NoteOwnerShows, in this visit: she waits; an event's animation came after (her drop, or the door's cutscene); her
+    // fight followed it in that owner's game (dropped); first seen past her wait.
+    enum class HerStart : std::uint8_t { unknown, waits, dropping, dropped, on_already };
+    std::array<HerStart, kBossCount> her_start_{};
     std::array<bool, kBossCount> wait_now_{};  // NoteWait's newest reading is "a pre-battle animation" (kAppearHangUs)
     std::array<std::uint64_t, kBossCount> own_event_at_{};  // NoteWait's own_event, last
     std::array<std::uint32_t, kBossCount> near_{};  // ... said in_room only

@@ -1192,9 +1192,8 @@ public:
                 }
                 const auto rest = rests.find(a);
                 const bool gives = rest == rests.end() || Sync::GivesOwnPlayBack(w->second.first, rest->second);
-                if (replay && !gives) {
-                    LOG_INFO(Core, "coop: objects: {:#x} became ours: its own AI's '{}' is its rest: not played over "
-                                   "its move (fix-plant-stays-hidden-0152)", a, w->second.first);
+                if (replay && !gives && SteadyMs() - w->second.second <= kWakeReplayMs && rest_wakes_.size() < 64) {
+                    rest_wakes_.emplace_back(a, w->second.first);  // (said at the next frame, if it would have played)
                 }
                 if (replay && gives && SteadyMs() - w->second.second <= kWakeReplayMs && wakes_.size() < 64) {
                     wakes_.push_back({a, w->second.first});
@@ -1555,6 +1554,7 @@ public:
                 work_node_starts_ = std::exchange(node_starts_, {});
             }
             next_node_start_ = 0;
+            work_rest_wakes_ = std::exchange(rest_wakes_, {});
             Unalias(guest);
             work_wakes_ = std::exchange(wakes_, {});
             next_wake_ = 0;
@@ -1680,6 +1680,13 @@ public:
         if (!after_call && aim_) {
             if (auto c = AimStep(guest)) {
                 return c;
+            }
+        }
+        for (const auto& [actor, name] : std::exchange(work_rest_wakes_, {})) {
+            const u64 controller = Alive(guest, actor) ? Controller(guest, actor) : 0;
+            if (controller != 0 && SlotName(guest, controller) != name) {
+                LOG_INFO(Core, "coop: objects: {:#x} became ours: its own AI's '{}' is its rest: not played over "
+                               "its move (fix-plant-stays-hidden-0152)", actor, name);
             }
         }
         while (next_wake_ < work_wakes_.size() && block_ != 0) {
@@ -2725,6 +2732,9 @@ private:
     // Issue 157: the animation each copy's own AI last chose that we put
     // back (name, steady ms), and the ones to give back once it is ours.
     static constexpr u64 kWakeReplayMs = 8000;
+    // fix-plant-stays-hidden-0152: rest animations not given back (Release), for the log line alone.
+    std::vector<std::pair<u64, std::string>> rest_wakes_;
+    std::vector<std::pair<u64, std::string>> work_rest_wakes_;
     std::unordered_map<u64, std::pair<std::string, u64>> wanted_;
     std::unordered_map<u64, std::string> shown_;  // the owner's animation each copy's slot 0 last showed
     struct Wake {
@@ -12097,6 +12107,7 @@ private:
         for (const u64 a : CoopBossAsk::TheBook().TakeHeldAppears()) {
             sync_.NoteOwnFind(a, now_us);
         }
+        NoteBossOwners(sync_.BossOwnerAnimations());  // fix-gohma-second-in-0152
         // design-sync-smoothness-0152 P0: every copy place drawn this frame, for the "coop: smooth:" line.
         for (const PoseWrite& w : poses) {
             CoopSmoothStats::Instance().Draw(w.address, w.position, w.velocity, w.past_newest, w.starved, w.still,
@@ -13939,6 +13950,7 @@ std::vector<Seen> g_bosses;
 std::vector<std::uint64_t> g_bosses_ours;  // the bosses of g_bosses our game owns (boss-intro)
 std::map<std::string, BossOwnership, std::less<>> g_boss_last;  // the last ownership reading per boss (BossOurs)
 BossLives g_boss_lives;  // the last reading per boss body this scene, and its delete request (BossAliveKept)
+std::vector<std::pair<std::uint64_t, std::string>> g_boss_shows;  // copies: their owner's animation (NoteBossOwners)
 std::string g_boss_scene;  // the scene g_boss_lives is of
 std::uint64_t g_bosses_at = 0;
 constexpr std::uint64_t kBossesFreshUs = 1'500'000;
@@ -14091,6 +14103,29 @@ std::optional<bool> LastBossPreBattle(std::span<const std::string_view> bodies) 
         return std::nullopt;
     }
     return BossPreBattle(g_bosses, bodies);
+}
+
+void NoteBossOwners(std::vector<std::pair<std::uint64_t, std::string>> shows) {
+    std::lock_guard lock(g_bosses_mutex);
+    g_boss_shows = std::move(shows);
+}
+
+std::string LastBossOwnerShows(std::span<const std::string_view> bodies) {
+    std::lock_guard lock(g_bosses_mutex);
+    const std::uint64_t now = CoopEvery::NowUs();
+    if (g_bosses_at == 0 || now < g_bosses_at || now - g_bosses_at > kBossesFreshUs) {
+        return {};
+    }
+    for (const Seen& s : g_bosses) {
+        if (std::find(bodies.begin(), bodies.end(), s.name) == bodies.end()) continue;
+        for (const auto& [address, animation] : g_boss_shows) {
+            if (address == s.address) return animation;
+        }
+        if (s.animation && std::find(g_bosses_ours.begin(), g_bosses_ours.end(), s.address) != g_bosses_ours.end()) {
+            return s.animation->name;
+        }
+    }
+    return {};
 }
 
 } // namespace CoopObjects

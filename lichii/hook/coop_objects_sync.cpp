@@ -3485,11 +3485,26 @@ void Sync::NoteOwnFind(std::uint64_t address, std::uint64_t now_us) {
     if (!waits) {
         return;  // a fight's own other move: the owner's verbs drive it, nothing to claim
     }
+    if (o.event_left_at != 0) {
+        return;  // fix-gohma-second-in-0152: what our event left it in, not our Link (asked again once it waits)
+    }
     if (o.own_find_at == 0 || now_us < o.own_find_at || now_us - o.own_find_at > kCeilingFindKeepUs) {
         notes_.emplace_back("bosses: " + o.name + ": our game's own AI found our Link while its owner's waits on "
                             "the ceiling: claimed for our game, its fight starts here (fix-gohma-start-0144)");
     }
     o.own_find_at = std::max<std::uint64_t>(now_us, 1);
+}
+
+std::vector<std::pair<std::uint64_t, std::string>> Sync::BossOwnerAnimations() const {
+    std::vector<std::pair<std::uint64_t, std::string>> out;
+    for (const auto& [address, o] : objects_) {
+        const auto owner = owners_.find(o.id);
+        if (IsBoss(o.name) && owner != owners_.end() && owner->second.player != 0 && owner->second.player != self_ &&
+            !o.received_seed && !o.received.empty() && o.received.back().animation) {
+            out.emplace_back(address, o.received.back().animation->name);
+        }
+    }
+    return out;
 }
 
 std::optional<float> Sync::LureDistance(const proto::Vec3& at) const {
@@ -5675,6 +5690,19 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         // server, so it stays with us.
         // Issue 191: a guard too, but only for a reaction to our Link
         // (IsGuardReaction), never its patrol, and from further.
+        // fix-gohma-second-in-0152 (kEventLeftoverUs)
+        if (IsBoss(o.name)) {
+            if (in_event_) {
+                o.event_left_at = std::max<std::uint64_t>(now_us, 1);
+            } else if (o.event_left_at != 0 &&
+                       ((o.animation && WaitsUnfoundOnCeiling(o.name, o.animation->name)) ||
+                        now_us >= o.event_left_at + kEventLeftoverUs)) {
+                o.event_left_at = 0;
+                o.took_over_at = 0;  // (its own plays put back since are the event's too)
+            }
+        }
+        const bool leftover = o.event_left_at != 0 && !o.received.empty() && o.received.back().animation &&
+                              WaitsUnfoundOnCeiling(o.name, o.received.back().animation->name);
         if ((o.reacts || o.guard) && player_) {
             const float wake_m = o.reacts ? kWakeM : kGuardWakeM;
             const auto owner = owners_.find(o.id);
@@ -5739,7 +5767,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                                             "'s body near our Link: not held as our fight (the chase rule hands it on)");
                     }
                 }
-            } else if (wake_ && owner != owners_.end() && owner->second.player != 0 &&
+            } else if (wake_ && !leftover && owner != owners_.end() && owner->second.player != 0 &&
                        !OwnerEventKeeps(o, now_us) &&  // S2: our copy's own logic runs; the owner keeps it
                        // fix-forest-painting-enemies-0144: a painting's Poe is never woken to us by our own picture
                        // manager (it leaves the painting OUR Link is near): its owner's manager picks the painting
@@ -5782,7 +5810,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             // above may never show (too high, or its AI held). Flagged
             // targeting, the server hands it to us (issue 101) and our
             // game's own AI drops it on our Link.
-            if (wake_ && o.reacts && owner != owners_.end() && owner->second.player != 0 &&
+            if (wake_ && !leftover && o.reacts && owner != owners_.end() && owner->second.player != 0 &&
                 owner->second.player != self && now_seen.contains(address) && !o.received.empty() &&
                 now_us >= o.received.back().time && now_us - o.received.back().time <= kPoseStaleUs &&
                 o.received.back().animation && WaitsOnCeilingForLink(o.name, o.received.back().animation->name) &&

@@ -250,6 +250,10 @@ bool LastBossLaterIsBoss(std::span<const std::string_view> first, std::span<cons
 std::optional<bool> LastBossHurt(std::span<const std::string_view> bodies);
 // The same walk: whether the boss is still in its pre-battle phase (BossPreBattle).
 std::optional<bool> LastBossPreBattle(std::span<const std::string_view> bodies);
+// The same walk: the animation the boss plays in its owner's game (ours: our body's; a copy: its owner's last sample,
+// NoteBossOwners); empty when not known.
+std::string LastBossOwnerShows(std::span<const std::string_view> bodies);
+void NoteBossOwners(std::vector<std::pair<std::uint64_t, std::string>> shows);
 // Whether our game owned the dungeon's boss in the last walk (nothing when it is not seen, or the walk is stale).
 std::optional<bool> LastBossOurs(std::span<const std::string_view> bodies);
 // The boss bodies our game is not ready to own (its intro not played here);

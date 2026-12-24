@@ -6011,6 +6011,43 @@ TEST_CASE("objects: fix-gohma-start-0144: a copy Gohma whose own AI found our Li
     CHECK_FALSE(run(true, "Pre_Battle_Ceiling_Wait", 2, "Enemy_Gohma_Larva"));  // no boss
 }
 
+TEST_CASE("objects: fix-gohma-second-in-0152: what our own event left a copy Gohma doing is no find and no claim") {
+    // gohma-4313-run3 B16205: after our door event the copy played 'Walk_Start' under an owner in her ceiling wait.
+    auto run = [&](bool event, bool back, bool find, std::uint64_t until = 4000) {
+        Sync sync;
+        sync.SetPlayer(proto::Vec3{6.0f, 0.0f, 0.0f});  // (not under her; near the walking copy: B16205, 3 m up)
+        auto seen = [&](const std::string& plays) {
+            Seen s = Acting(0x100, 0x11, 2, 0.0f, plays, "Enemy_DungeonBoss_Gohma");
+            s.position[1] = plays == "Walk_Start" ? 3.0f : 13.0f;
+            return s;
+        };
+        Tick(sync, 0, {seen("Pre_Battle_Ceiling_Wait")});
+        const proto::ObjectId id = *sync.IdOf(0x100);
+        Own(sync, id, 2);
+        bool claimed = false;
+        for (std::uint64_t t = 10; t < until; t += 66) {
+            proto::ObjectSample s = OwnerSample(id, 2, t * kMs, 0.0f, 2, "Pre_Battle_Ceiling_Wait");
+            s.state.position = proto::Vec3{0.0f, 13.0f, 0.0f};
+            sync.Receive(s);
+            sync.SetEvent(event && t < 700, t * kMs);
+            const bool walks = event && t >= 300 && !(back && t >= 1500);
+            if (walks) sync.NoteTakeover(0x100, t * kMs, "Walk_Start");
+            if (find && t >= 800) sync.NoteOwnFind(0x100, t * kMs);
+            for (const auto& p : All<proto::ObjectPresent>(
+                     Tick(sync, t * kMs, {seen(walks ? "Walk_Start" : "Pre_Battle_Ceiling_Wait")}))) {
+                claimed = claimed || (t >= 700 && (p.objects[0].flags & kTargeting) != 0);
+            }
+        }
+        return claimed;
+    };
+    CHECK_FALSE(run(true, false, false));  // still walking after our event: the chase rule claims nothing
+    CHECK_FALSE(run(true, false, true));   // ... nor does its AI's other move
+    CHECK_FALSE(run(true, true, false));   // back in her wait, nobody looked up
+    CHECK(run(true, true, true));          // back in her wait and our Link looks up: she is given to us
+    CHECK(run(false, false, true));        // no event of ours: a look-up as before
+    CHECK(run(true, false, true, 14000));  // never back in her wait: a look-up counts again after kEventLeftoverUs
+}
+
 TEST_CASE("objects: fix-gohma-one-starter-0152: the starter of her door cutscene claims her while she waits, never else") {
     auto run = [&](bool starts, const std::string& owners, std::uint8_t owner = 2,
                    const char* name = "Enemy_DungeonBoss_Gohma", bool heard = true) {

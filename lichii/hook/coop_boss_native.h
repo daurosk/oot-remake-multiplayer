@@ -836,6 +836,8 @@ struct Counts {
     // brain verb's ask is newer (late_busy_stale); another late move, or a holder we never saw, asks it again next
     // frame (late_busy_again), at most kBusyAsks times, then it is said and dropped as before.
     std::uint64_t late_busy_again = 0;
+    // fix-enemy-late-move-busy-r2-0152: late moves that waited for their slot (LateHeld), each counted once.
+    std::uint64_t late_held = 0;
     std::uint64_t action_refused = 0;
     // Row 222 part 2: the owner's action requests whose variation we keep to send (plain or a plug name); a copy's
     // put-ins named by the owner's variation (plain: no plug; a name: our pooled string), by its own AI's as before
@@ -922,6 +924,10 @@ class Table {
 public:
     // Row 222: the frames a copy's own ask of the owner's move keeps the owner's repeats of that move out.
     static constexpr std::uint64_t kOwnMoveSteps = 30;
+    // fix-enemy-late-move-busy-r2-0152: a late move waits this many steps for a slot that took a request, with no
+    // sign that its game stopped updating it (a holder no wrap saw taking it every frame); then kBusyAsks, then said.
+    static constexpr std::uint64_t kLateHoldSteps = 120;
+    static constexpr std::uint64_t kLateHeldNotes = 8;  // the first waits said in the log (its wait and its end)
     static constexpr int kBusyAsks = 3;  // row 211: an owner's move answered busy, asked again on this many frames
     // B3 (design-b3-skulltula 3.3): a copy's put-in of the owner's move that was not taken, with no later change of
     // the owner's, is asked again every kHealSteps frames, at most kHealTries times per owner's state (wanted seq).
@@ -1769,6 +1775,8 @@ private:
         std::map<std::int32_t, OursTook> ours_took;
         std::uint64_t late_busy_step = ~std::uint64_t{0};
         int late_busy_asks = 0;
+        // fix-enemy-late-move-busy-r2-0152: the step its front late move began to wait for its slot (LateHeld).
+        std::optional<std::uint64_t> late_held_since = std::nullopt;
         // Per slot, the move its own AI last asked as a copy and was not held (PlanMadeOurs's own_ask_same, every
         // boss, row 361; Twinrova hand-over: own_ask_other), and the own start held now (OnActionVerb's answer): its slot, verb, first step, asks again.
         std::map<std::int32_t, std::int32_t> own_last_verb;
@@ -2019,7 +2027,7 @@ private:
     bool allocating_ = false;
     enum class Pending : std::uint8_t { none, malloc, pool, brain, action, late, rechoose, restart, after_attack, show } pending_ = Pending::none;
     // Row 190: the game's answer to an action request of ours (counted; the first few said).
-    void NoteAnswer(const char* what, std::uint64_t result, bool is_action);
+    void NoteAnswer(const char* what, std::uint64_t result, bool is_action, const std::string& facts = {});
     std::uint64_t pending_bsa_ = 0;  // the copy whose change pending_ is (brain, action, late)
     bool pending_stand_ = false;     // design-boss-softlocks-0144 P3: pending_ (rechoose) is ThroneWatch's stand-up
     // pending_bsa_'s asked change: out of its queue (made) or asked again; late_ran: a late move the game ran
@@ -2028,6 +2036,14 @@ private:
     void NoteGameAsk(Entry& e, const Request& request);  // its AI's ask the game runs: game_asks
     // fix-enemy-move-heal-residual-0142: a heal's try is due: true while the move holding its slot runs on (wait).
     bool HealHeld(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e);
+    // fix-enemy-late-move-busy-r2-0152: action slot `slot` took a request (addr::kRecordTookRequest) and its game does
+    // not update the enemy now (CopyAwake on its actor as it is now, ours or a copy): every ask is answered busy.
+    bool SlotStopped(CoopPuppet::Guest& guest, std::uint64_t bsa, std::int32_t slot) const;
+    // Whether the front late move waits (nothing asked, no try of kBusyAsks spent): only the enemy's own update frees
+    // its slot, and our steps go on without it (asleep, a far model, a pause of its update after a hit), so tries
+    // counted in steps were all spent on one old request. Not waiting when the busy answer decides the move
+    // (Pending::late: our request of this step, its AI's ask of this or the last one). No end while SlotStopped.
+    bool LateHeld(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e);
     std::string HealGiveUpFacts(CoopPuppet::Guest& guest, std::uint64_t bsa, const Entry& e) const;  // (its give-up line)
 };
 

@@ -556,8 +556,10 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                         Note(after + "it asked nothing since, planned as any take-over");
                     }
                 }
-                if (b.role == Role::owner && !from_hit) {
-                    e.own_late.clear();  // (only a hit's are made as ours: Step's owner part)
+                if (!from_hit && (b.role == Role::owner || e.role == Role::owner)) {
+                    // (only a hit's are made as ours: Step's owner part; fix-enemy-late-move-busy-r2-0152: and one still
+                    // waiting (LateHeld) when another game takes the enemy over is that game's to decide)
+                    e.own_late.clear();
                 }
                 e.own_hit_first.reset();
                 e.own_hit_last.reset();
@@ -1956,6 +1958,51 @@ std::string Table::HealGiveUpFacts(CoopPuppet::Guest& guest, std::uint64_t bsa, 
            "; our Link " + near;
 }
 
+bool Table::SlotStopped(CoopPuppet::Guest& guest, std::uint64_t bsa, std::int32_t slot) const {
+    if (!TookRequestSinceUpdate(guest, bsa, slot).value_or(false)) {
+        return false;
+    }
+    std::uint64_t actor = 0;
+    if (!guest.Read(bsa + addr::kBsaActor, &actor, sizeof actor) || actor == 0) {
+        return false;
+    }
+    std::uint32_t state = 0;
+    std::uint32_t mask = 0;
+    const bool have_state = guest.Read(actor + addr::kActorState, &state, sizeof state);
+    const bool have_mask = guest.Read(actor + addr::kActorRequestMask, &mask, sizeof mask);
+    return !CopyAwake(have_state ? std::optional(state) : std::nullopt, have_mask ? std::optional(mask) : std::nullopt);
+}
+
+bool Table::LateHeld(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e) {
+    const auto* late = std::get_if<BossAction>(&e.own_late.front());
+    if (late == nullptr || !TookRequestSinceUpdate(guest, bsa, late->slot).value_or(false)) {
+        if (e.late_held_since && late != nullptr && counts_.late_held <= kLateHeldNotes) {
+            Note(e.name + ": its own move made late (verb " + std::to_string(late->verb) + ") goes in now: its slot is free after " +
+                 std::to_string(steps_ - *e.late_held_since) + " frames");
+        }
+        e.late_held_since.reset();
+        return false;  // (a brain verb takes no slot; a free slot, or a record not read: asked now)
+    }
+    const auto ours = e.ours_took.find(late->slot);
+    if (ours != e.ours_took.end() && ours->second.step == steps_ &&
+        (!ours->second.late || ours->second.verb == late->verb)) {
+        return false;
+    }
+    const auto ask = e.game_asks.find(late->slot);
+    if (ask != e.game_asks.end() && steps_ - ask->second.second <= 1 &&
+        ask->second.first != addr::kVerbModelOnlyLod) {
+        return false;
+    }
+    if (!e.late_held_since) {
+        e.late_held_since = steps_;
+        if (++counts_.late_held <= kLateHeldNotes) {
+            Note(e.name + ": its own move made late (verb " + std::to_string(late->verb) +
+                 ") waits: its slot holds a request its game has not run yet (update " + UpdateText(guest, bsa) + ")");
+        }
+    }
+    return steps_ - *e.late_held_since < kLateHoldSteps || SlotStopped(guest, bsa, late->slot);
+}
+
 std::string AsleepHow(std::optional<std::uint32_t> state, const SleepRead& sleep, std::optional<float> apart) {
     const auto padded = [](std::uint32_t v, std::size_t digits) {
         std::string h = Hex(v).substr(2);
@@ -2698,6 +2745,7 @@ void Table::Keep(Entry& e, std::variant<BossBrain, BossAction> what) {
 
 void Table::MakeLate(Entry& e) {
     e.late_busy_asks = 0;
+    e.late_held_since.reset();
     for (auto& s : e.skipped) {
         if (steps_ - s.step <= kLookBackSteps) {
             e.own_late.push_back(std::move(s.what));
@@ -2709,6 +2757,7 @@ void Table::MakeLate(Entry& e) {
 void Table::MakeLateSince(Entry& e, std::uint64_t since) {
     // (the hit is seen up to a few frames late, as an event: kLookBackSteps before it count too)
     e.late_busy_asks = 0;
+    e.late_held_since.reset();
     for (auto& s : e.skipped) {
         if (s.step + kLookBackSteps >= since) {
             e.own_late.push_back(std::move(s.what));
@@ -3502,6 +3551,9 @@ bool Table::StepOne(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e, std::
             if (!e.own_late.empty() && !e.dying && e.late_busy_step == steps_) {
                 return false;  // (its late move was answered busy this step: next frame, still before the rest)
             }
+            if (!e.own_late.empty() && !e.dying && LateHeld(guest, bsa, e)) {
+                return false;  // (its slot took a request before its last update: asked once it updates)
+            }
             if (!e.own_late.empty() && !e.dying) {
                 // design-enemy-sync phase 6 (Publish's from_hit): made ours soon after our own hit or stun on it,
                 // the asks its AI made since are made now, as ours (the wraps keep them: every copy gets them).
@@ -3553,6 +3605,11 @@ bool Table::StepOne(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e, std::
                     return true;
                 }
                 e.after_attack_at = 0;  // (a block it cannot write: her re-choice as before)
+            }
+            if (e.restart_action && !e.dying && !e.knock_waits && SlotStopped(guest, bsa, e.restart_action->slot)) {
+                // fix-enemy-late-move-busy-r2-0152: the same hold for its move started over: asked once, so a busy
+                // answer lost it. (A knock-down waits by its own rule, kKnockAskSteps.)
+                return false;
             }
             if (e.restart_action && !e.dying && !(e.knock_waits && e.knock_busy_step == steps_)) {
                 // (fix-phantom-return-fall-r2-0152: a knock-down answered busy this step waits for the next frame.)
@@ -3675,7 +3732,8 @@ bool Table::StepOne(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e, std::
         e.shown = false;
         e.held = true;
         e.drift = 0;
-        if (!e.own_late.empty() && e.late_busy_step != steps_) {  // (answered busy this step: next frame)
+        // (answered busy this step: next frame; its slot held since before its last update: once it updates)
+        if (!e.own_late.empty() && e.late_busy_step != steps_ && !LateHeld(guest, bsa, e)) {
             bool made = false;
             auto c = Ask(guest, e, bsa, e.own_late.front(), main_base, &made);
             if (made && !c) {
@@ -4105,7 +4163,9 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                 // one (a late move is a skipped ask of before), and the slot runs one move: the late one is stale,
                 // dropped quietly, its body never ran it (own_action_ran untouched).
                 const auto ask = e->game_asks.find(late->slot);
-                if (ask != e->game_asks.end() && steps_ - ask->second.second <= 1) {
+                // (fix-enemy-late-move-busy-r2-0152: the game's far-distance move is no choice of its AI: not stale)
+                if (ask != e->game_asks.end() && steps_ - ask->second.second <= 1 &&
+                    ask->second.first != addr::kVerbModelOnlyLod) {
                     const bool same = ask->second.first == late->verb;
                     ++(same ? counts_.late_busy_own_runs : counts_.late_busy_stale);
                     Made(true, same);
@@ -4122,7 +4182,10 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                     break;
                 }
             }
-            NoteAnswer("its own move made late", result, late != nullptr);
+            NoteAnswer("its own move made late", result, late != nullptr,
+                       late == nullptr ? std::string()
+                                       : " (verb " + std::to_string(late->verb) + "; update " +
+                                             UpdateText(guest, pending_bsa_) + ")");
             Made(true, result == addr::kActionTaken);  // (a brain verb's x0 is no answer: late is null, not read)
             break;
         }
@@ -4254,7 +4317,7 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
     return std::nullopt;
 }
 
-void Table::NoteAnswer(const char* what, std::uint64_t result, bool is_action) {
+void Table::NoteAnswer(const char* what, std::uint64_t result, bool is_action, const std::string& facts) {
     // (the lock is held; pending_bsa_ still names the boss) Only the action request has an answer (the brain
     // verb's x0 is not one).
     if (!is_action || result == addr::kActionTaken) {
@@ -4265,7 +4328,7 @@ void Table::NoteAnswer(const char* what, std::uint64_t result, bool is_action) {
     if (++n <= 8) {
         const Entry* e = Find(pending_bsa_);
         Note((e != nullptr ? e->name : std::string("a boss")) + ": " + what + " was not taken by the game (" +
-             std::to_string(result) + (busy ? ": its slot had taken a request this frame)" : ")"));
+             std::to_string(result) + (busy ? ": its slot had taken a request this frame)" : ")") + facts);
     }
 }
 
@@ -4313,6 +4376,7 @@ void Table::Made(bool made, bool late_ran) {
         }
         e->own_late.pop_front();
         e->late_busy_asks = 0;  // (the next late move has its own kBusyAsks)
+        e->late_held_since.reset();
     }
 }
 

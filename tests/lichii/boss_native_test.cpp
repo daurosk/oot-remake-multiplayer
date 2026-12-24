@@ -7442,6 +7442,185 @@ void RecordTook(FakeGuest& g, bool took) {
 }
 }  // namespace
 
+// fix-enemy-late-move-busy-r2-0152: a late move whose slot took a request before the enemy's last update. Only that
+// update frees the slot, and our steps go on without it: the tries were all spent on one old request.
+namespace {
+void LateMove(Table& t, FakeGuest& g, bool made_ours) {  // its late 30 is due from the next step on
+    t.SetOn(true, true);
+    t.Publish({Gohma(Role::copy)});
+    t.Receive(kActor, BossBsa{3, 4, std::nullopt, {}});
+    const std::int32_t at = 4;
+    g.Write(kBsa + addr::kBsaBrainVerb, &at, 4);
+    CHECK_FALSE(t.Step(g, false, 0, kMain));
+    CHECK(t.OnActionVerb(kBsa, GameRequest(30, kNode), true, false));
+    if (made_ours) {
+        t.NoteOwnHit(kActor);
+        CHECK_FALSE(t.Step(g, false, 0, kMain));
+        t.Publish({Gohma(Role::owner)});
+        REQUIRE(t.Totals().made_ours_late == 1);
+    } else {
+        t.SetEvent(true);
+    }
+    t.TakeNotes();
+}
+void ActorReads(FakeGuest& g, std::uint32_t state, std::uint32_t mask) {
+    const std::uint64_t actor = kActor;
+    g.Write(kBsa + addr::kBsaActor, &actor, sizeof actor);
+    g.Write(kActor + addr::kActorState, &state, sizeof state);
+    g.Write(kActor + addr::kActorRequestMask, &mask, sizeof mask);
+}
+int LateNotTaken(Table& t) {
+    int n = 0;
+    for (const std::string& s : t.TakeNotes()) {
+        n += s.find("its own move made late was not taken") != std::string::npos ? 1 : 0;
+    }
+    return n;
+}
+// The step (1 on) our caller asks the action function, the block's allocation answered on the way; 0: not asked.
+std::uint64_t StepsToLate(Table& t, FakeGuest& g, std::uint64_t steps) {
+    for (std::uint64_t i = 1; i <= steps; ++i) {
+        auto c = t.Step(g, false, 0, kMain);
+        if (c && c->function == kMain + addr::kMalloc) {
+            c = t.Step(g, true, kBlock, kMain);
+        }
+        if (c) {
+            CHECK(c->function == kMain + addr::kRequestActionVerb);
+            return i;
+        }
+    }
+    return 0;
+}
+void LateWhileStopped(bool made_ours, std::uint32_t state, std::uint32_t mask) {
+    Table t;
+    FakeGuest g;
+    LateMove(t, g, made_ours);
+    RecordTook(g, true);
+    ActorReads(g, state, mask);
+    CHECK(StepsToLate(t, g, 3 * Table::kLateHoldSteps) == 0);  // no try spent, however long it is not updated
+    CHECK(t.Totals().late_held == 1);
+    const auto said = [&t](const char* what) {
+        int n = 0;
+        for (const std::string& s : t.TakeNotes()) {
+            n += s.find(what) != std::string::npos ? 1 : 0;
+        }
+        return n;
+    };
+    CHECK(said("its own move made late (verb 30) waits") == 1);  // (once; and no "not taken" line, below)
+    CHECK(t.Totals().action_slot_busy == 0);
+    ActorReads(g, 4, 0);
+    RecordTook(g, false);  // it updates again
+    REQUIRE(StepsToLate(t, g, 1) == 1);
+    CHECK(said("its own move made late (verb 30) goes in now: its slot is free after") == 1);
+    CHECK(g.Get<std::int32_t>(kBlock + addr::kReqVerb) == 30);
+    CHECK_FALSE(t.Step(g, true, addr::kActionTaken, kMain));
+    CHECK(t.Totals().late_busy_again == 0);
+    CHECK(LateNotTaken(t) == 0);
+}
+}  // namespace
+
+TEST_CASE("native boss: fix-enemy-late-move-busy-r2: a late move waits while its game does not update the enemy") {
+    SUBCASE("our event, its update gated") { LateWhileStopped(false, 4, 0x80); }
+    SUBCASE("made ours, its update gated") { LateWhileStopped(true, 4, 0x80); }
+    SUBCASE("made ours, a far model") { LateWhileStopped(true, 4, 0x1); }
+    SUBCASE("made ours, asleep") { LateWhileStopped(true, 6, 0); }
+}
+
+TEST_CASE("native boss: fix-enemy-late-move-busy-r2: a slot always taken by a holder never seen: tried, then said once") {
+    Table t;
+    FakeGuest g;
+    LateMove(t, g, true);
+    RecordTook(g, true);
+    ActorReads(g, 4, 0);  // (updated: no sign of a stop)
+    CHECK(StepsToLate(t, g, Table::kLateHoldSteps) == 0);
+    for (int i = 0; i <= Table::kBusyAsks; ++i) {
+        REQUIRE(StepsToLate(t, g, 1) == 1);
+        CHECK_FALSE(t.Step(g, true, addr::kActionSlotBusy, kMain));
+    }
+    CHECK(LateNotTaken(t) == 1);
+    CHECK(StepsToLate(t, g, 5) == 0);  // (out of its queue)
+}
+
+TEST_CASE("native boss: fix-enemy-late-move-busy-r2: its AI's own choice as it updates again: the waiting one is stale") {
+    Table t;
+    FakeGuest g;
+    LateMove(t, g, true);
+    RecordTook(g, true);
+    ActorReads(g, 4, 0x80);
+    CHECK(StepsToLate(t, g, 40) == 0);
+    ActorReads(g, 4, 0);
+    CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(31, kNode), true, false));  // its update: its AI's 31 takes the slot
+    REQUIRE(StepsToLate(t, g, 1) == 1);
+    CHECK_FALSE(t.Step(g, true, addr::kActionSlotBusy, kMain));
+    CHECK(t.Totals().late_busy_stale == 1);
+    CHECK(LateNotTaken(t) == 0);
+    CHECK(StepsToLate(t, g, 5) == 0);
+}
+
+TEST_CASE("native boss: fix-enemy-late-move-busy-r2: its move started over as ours waits while its game does not update it") {
+    FakeGuest g;
+    const std::int32_t brain = 6;
+    g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    auto rush = ActionFromRequest(GameRequest(9, 0));
+    REQUIRE(rush);
+    rush->flags = 0;
+    Table t;
+    t.SetOn(true, true);
+    t.Publish({Phantom(Role::copy)});
+    CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(9, kNode), true, false));
+    t.Receive(kActor, BossBsa{3, 6, rush, {}});
+    REQUIRE(StepsToLate(t, g, 1) == 1);
+    CHECK_FALSE(t.Step(g, true, addr::kActionTaken, kMain));
+    t.Publish({Phantom(Role::owner)});
+    RecordTook(g, true);
+    ActorReads(g, 4, 0x80);
+    CHECK(StepsToLate(t, g, 60) == 0);
+    CHECK(t.Totals().owner_restarted == 0);
+    RecordTook(g, false);
+    REQUIRE(StepsToLate(t, g, 1) == 1);
+    CHECK(g.Get<std::int32_t>(kBlock + addr::kReqVerb) == 9);
+    CHECK_FALSE(t.Step(g, true, addr::kActionTaken, kMain));
+    CHECK(t.Totals().owner_restarted == 1);
+}
+
+TEST_CASE("native boss: fix-enemy-late-move-busy-r2: a waiting late move is gone once another player's game runs the enemy") {
+    Table t;
+    FakeGuest g;
+    LateMove(t, g, true);
+    RecordTook(g, true);
+    ActorReads(g, 4, 0x80);
+    CHECK(StepsToLate(t, g, 40) == 0);
+    t.Publish({Gohma(Role::copy)});  // the enemy we are far from: the player near it takes it over
+    t.Receive(kActor, BossBsa{9, 4, std::nullopt, {}});
+    ActorReads(g, 4, 0);
+    RecordTook(g, false);
+    CHECK_FALSE(t.Step(g, false, 0, kMain));
+    SUBCASE("our event later: the old move does not play") {
+        t.SetEvent(true);
+        CHECK(StepsToLate(t, g, 5) == 0);
+    }
+    SUBCASE("made ours again after our hit, nothing asked since: not taken for a late move of that hit") {
+        t.NoteOwnHit(kActor);
+        CHECK_FALSE(t.Step(g, false, 0, kMain));
+        t.Publish({Gohma(Role::owner)});
+        CHECK(t.Totals().made_ours_late == 1);  // (the first time only)
+    }
+}
+
+TEST_CASE("native boss: fix-enemy-late-move-busy-r2: the far-distance move in its slot does not make a late move stale") {
+    Table t;
+    FakeGuest g;
+    LateMove(t, g, true);
+    CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(addr::kVerbModelOnlyLod, kNode), true, false));
+    RecordTook(g, true);
+    ActorReads(g, 4, 0);
+    CHECK(StepsToLate(t, g, 3) == 0);
+    RecordTook(g, false);
+    REQUIRE(StepsToLate(t, g, 1) == 1);
+    CHECK(g.Get<std::int32_t>(kBlock + addr::kReqVerb) == 30);
+    CHECK_FALSE(t.Step(g, true, addr::kActionTaken, kMain));
+    CHECK(t.Totals().late_busy_stale == 0);
+}
+
 TEST_CASE("native boss: fix-enemy-heal-hold-verb40: no update holds verb 40 past kHealHoldSteps: waits, asks once it updates") {
     Table t;
     t.SetOn(true, true);

@@ -5658,6 +5658,179 @@ TEST_CASE("native boss: fix-boss-change-window-0144: a slot's repeat after anoth
     CHECK(t.OwnerState(kActor)->seq == again + 1);
 }
 
+// repeat-window: the owner's AI asks its move again with changed 0 while the place it aims at moves (each a change).
+Request MovedAsk(std::int32_t verb, float x, std::int32_t slot = 0) {
+    Request r = PlainAsk(verb, kNode);
+    std::memcpy(r.data() + addr::kReqPlaces, &x, 4);
+    std::memcpy(r.data() + addr::kReqSlot, &slot, 4);
+    return r;
+}
+
+std::vector<std::uint32_t> SeqsOf(const BossBsa& s) {
+    std::vector<std::uint32_t> out;
+    for (const BossChange& c : s.recent) {
+        out.push_back(c.seq);
+    }
+    return out;
+}
+
+TEST_CASE("native boss: repeat-window: a start stays in the sample while its place moves 20 times") {
+    Table owner;
+    owner.SetOn(true, true);
+    owner.Publish({Gohma(Role::owner)});
+    Table copy;
+    copy.SetOn(true, true);
+    copy.Publish({Gohma(Role::copy)});
+    FakeGuest g;
+    CHECK_FALSE(owner.OnActionVerb(kBsa, PlainAsk(40, kNode), true, false));  // seq 1
+    CHECK_FALSE(copy.OnActionVerb(kBsa, PlainAsk(40, kNode), true, false));   // (its own AI's: its node)
+    CHECK_FALSE(copy.OnActionVerb(kBsa, PlainAsk(41, kNode), true, false));
+    copy.Receive(kActor, *owner.OwnerState(kActor));
+    PutIns(copy, g);
+    CHECK_FALSE(owner.OnActionVerb(kBsa, GameRequest(41, kNode), true, false));  // seq 2: a bite, and no sample yet
+    for (int i = 1; i <= 20; ++i) {
+        CHECK_FALSE(owner.OnActionVerb(kBsa, MovedAsk(41, 10.0f + static_cast<float>(i)), false, false));
+    }
+    const auto s = owner.OwnerState(kActor);
+    REQUIRE(s);
+    CHECK(s->seq == 22);
+    CHECK(SeqsOf(*s) == std::vector<std::uint32_t>{1, 2, 22});  // the start, and only the newest place
+    REQUIRE(s->recent.size() >= 2);
+    const auto* start = std::get_if<BossAction>(&s->recent[1].what);
+    REQUIRE(start != nullptr);
+    CHECK(start->changed);
+    const auto* newest = std::get_if<BossAction>(&s->recent.back().what);
+    REQUIRE(newest != nullptr);
+    REQUIRE(newest->places[0]);
+    CHECK((*newest->places[0])[0] == 30.0f);
+    REQUIRE(s->action);
+    CHECK(*s->action == *newest);
+    // The copy, which had only seq 1, joins over the gap: the bite is made, no start from the state now.
+    copy.Receive(kActor, *s);
+    CHECK(copy.Totals().resyncs == 0);
+    const auto made = PutIns(copy, g);
+    REQUIRE_FALSE(made.empty());
+    CHECK(made.front() == 41);
+    // A second, equal bite is a change of its own and stays too, with its own newest place.
+    CHECK_FALSE(owner.OnActionVerb(kBsa, GameRequest(41, kNode), true, false));  // seq 23
+    for (int i = 1; i <= 20; ++i) {
+        CHECK_FALSE(owner.OnActionVerb(kBsa, MovedAsk(41, 50.0f + static_cast<float>(i)), false, false));
+    }
+    CHECK(SeqsOf(*owner.OwnerState(kActor)) == std::vector<std::uint32_t>{1, 2, 22, 23, 43});
+    copy.Receive(kActor, *owner.OwnerState(kActor));
+    CHECK(copy.Totals().resyncs == 0);
+}
+
+TEST_CASE("native boss: repeat-window: two slots whose places move in turn keep both starts and both newest places") {
+    Table t;
+    t.SetOn(true, true);
+    t.Publish({Twinrova(Role::owner)});
+    const auto start = [](std::int32_t verb, std::int32_t slot) {
+        Request r = GameRequest(verb, kNode);
+        std::memcpy(r.data() + addr::kReqSlot, &slot, 4);
+        return r;
+    };
+    t.OnActionVerb(kBsa, start(41, 0), true, false);   // seq 1
+    t.OnActionVerb(kBsa, start(134, 1), true, false);  // seq 2
+    for (int i = 1; i <= 20; ++i) {
+        t.OnActionVerb(kBsa, MovedAsk(41, 100.0f + static_cast<float>(i), 0), false, false);
+        t.OnActionVerb(kBsa, MovedAsk(134, 200.0f + static_cast<float>(i), 1), false, false);
+    }
+    const auto s = t.OwnerState(kActor);
+    REQUIRE(s);
+    REQUIRE(SeqsOf(*s) == std::vector<std::uint32_t>{1, 2, 41, 42});
+    CHECK((*std::get<BossAction>(s->recent[2].what).places[0])[0] == 120.0f);
+    CHECK((*std::get<BossAction>(s->recent[3].what).places[0])[0] == 220.0f);
+    // A brain change between two places stays, and in its order.
+    t.OnBrainVerb(kBsa, 18, false, false);  // seq 43
+    t.OnActionVerb(kBsa, MovedAsk(41, 130.0f, 0), false, false);
+    CHECK(SeqsOf(*t.OwnerState(kActor)) == std::vector<std::uint32_t>{1, 2, 42, 43, 44});
+}
+
+TEST_CASE("native boss: repeat-window: a replaced place takes its variation entry with it") {
+    Table t;
+    t.SetOn(true, true);
+    t.Publish({Gohma(Role::owner)});
+    std::optional<BossVariants> v;
+    t.OnActionVerb(kBsa, GameRequest(41, kNode), true, false);  // seq 1
+    for (int i = 1; i <= 20; ++i) {
+        t.OnActionVerb(kBsa, MovedAsk(41, 10.0f + static_cast<float>(i)), false, false);
+    }
+    const auto s = t.OwnerState(kActor, &v);
+    REQUIRE(s);
+    REQUIRE(v);
+    std::vector<std::uint32_t> seqs;
+    for (const BossVariant& x : v->recent) {
+        seqs.push_back(x.seq);
+    }
+    CHECK(seqs == SeqsOf(*s));
+    CHECK(seqs == std::vector<std::uint32_t>{1, 21});
+    CHECK(ActionVariantOf(*s, v) == std::string{});
+}
+
+TEST_CASE("native boss: repeat-window: a new owner never replaces the old owner's changes") {
+    Table a;
+    a.SetOn(true, true);
+    a.Publish({Gohma(Role::owner)});
+    a.OnActionVerb(kBsa, GameRequest(41, kNode), true, false);  // seq 1
+    for (int i = 1; i <= 5; ++i) {
+        a.OnActionVerb(kBsa, MovedAsk(41, 10.0f + static_cast<float>(i)), false, false);  // up to seq 6
+    }
+    const auto ours = a.OwnerState(kActor);
+    REQUIRE(ours);
+    Table b;
+    b.SetOn(true, true);
+    b.Publish({Gohma(Role::copy)});
+    b.Receive(kActor, *ours);
+    b.Publish({Gohma(Role::owner)});
+    for (int i = 1; i <= 20; ++i) {
+        b.OnActionVerb(kBsa, MovedAsk(41, 50.0f + static_cast<float>(i)), false, false);
+    }
+    const auto theirs = b.OwnerState(kActor);
+    REQUIRE(theirs);
+    // The old owner's two, the new owner's first ask (always a change) and its newest place.
+    CHECK(SeqsOf(*theirs) == std::vector<std::uint32_t>{1, 6, 7, 26});
+    CHECK(ContinuesChain(*ours, *theirs));
+    a.Publish({Gohma(Role::copy)});
+    a.Receive(kActor, *theirs);
+    CHECK(a.Totals().resyncs == 0);
+}
+
+TEST_CASE("native boss: repeat-window: a hand-over goes on when only our newest place was replaced since") {
+    // Player 3 held the old owner's seq 22 (a place), the new owner had its seq 24 (22 and 23 replaced), then moved on.
+    BossAction start = PlainAction(41, true);
+    start.flags = addr::kReqStartOver;
+    const auto place = [](float x) {
+        BossAction a = PlainAction(41, false);
+        (*a.places[0])[0] = x;
+        return a;
+    };
+    BossBsa ours;
+    ours.seq = 22;
+    ours.action = place(1.0f);
+    ours.recent = {BossChange{20, start}, BossChange{22, place(1.0f)}};
+    BossBsa theirs;
+    theirs.seq = 25;
+    theirs.action = PlainAction(42, true);
+    theirs.recent = {BossChange{20, start}, BossChange{24, place(2.0f)}, BossChange{25, PlainAction(42, true)}};
+    CHECK(ContinuesChain(ours, theirs));
+    // No newer place of that move, or nothing of ours in it: not this chain.
+    BossBsa none = theirs;
+    none.recent.erase(none.recent.begin() + 1);
+    CHECK_FALSE(ContinuesChain(ours, none));
+    BossBsa other = theirs;
+    other.recent.front().seq = 19;
+    CHECK_FALSE(ContinuesChain(ours, other));
+    // It had only seq 21 of the old owner's: 21 and its own first ask (22) are none of ours.
+    BossBsa behind = theirs;
+    behind.recent = {BossChange{20, start}, BossChange{21, start}, BossChange{24, place(2.0f)}};
+    CHECK_FALSE(ContinuesChain(ours, behind));
+    // Our newest was a start: it is never replaced, so they did not have it.
+    BossBsa begun = ours;
+    begun.recent.back().what = start;
+    CHECK_FALSE(ContinuesChain(begun, theirs));
+}
+
 TEST_CASE("native boss: B3: an owner's repeats still count as its AI acting (row 149's stall check)") {
     Table t;
     t.SetOn(true, true);

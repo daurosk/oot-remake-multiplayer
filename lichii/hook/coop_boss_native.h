@@ -319,6 +319,17 @@ constexpr bool IsRepeat(const BossAction& last, const std::optional<std::string>
            now.flags == last.flags && now.places == last.places && now.extra == last.extra &&
            now_variant == last_variant;
 }
+// repeat-window: `now` asks `last`'s move again (IsRepeat), but its places or extra pair may have moved (the AI aims at
+// a player who walks), and `last` may be the start (kReqStartOver). A change (the copies need the newest place), but
+// only the newest such ask of a move counts: it replaces the one before in BossBsa::recent (Table::OnActionVerb).
+constexpr bool IsMovedRepeat(const BossAction& last, const std::optional<std::string>& last_variant,
+                             const BossAction& now, const std::optional<std::string>& now_variant) {
+    BossAction there = last;
+    there.flags = static_cast<std::uint16_t>(there.flags & ~addr::kReqStartOver);
+    there.places = now.places;
+    there.extra = now.extra;
+    return IsRepeat(there, last_variant, now, now_variant);
+}
 
 // Row 222 part 2 (component 24): a boss move's variation is its request's plug name. The game runs the command
 // '<verb's name>:<plug>' (no plug: the plain command; main+0xbe070): Twinrova's ranged attack is plain for Fire and
@@ -357,7 +368,8 @@ std::optional<std::string> ActionVariantOf(const BossBsa& state, const std::opti
 // (`ours`: our own state as its old owner, or the old owner's last state as a copy). A new owner counts on from the
 // last state it had of the old owner, so its change at our newest seq is ours (the same change) when it had all of
 // ours; then every change after it is new and is made in order, not collapsed into a resync. Any change both hold
-// that differs (it had not had all of ours): not this chain.
+// that differs (it had not had all of ours): not this chain. repeat-window: our newest change may be gone from theirs
+// when it was a move asked again and the old owner replaced it by a newer one (IsMovedRepeat).
 bool ContinuesChain(const BossBsa& ours, const BossBsa& theirs);
 
 enum class Role : std::uint8_t { owner, copy };
@@ -1768,6 +1780,9 @@ private:
         struct SlotAsk {
             BossAction action;
             std::optional<std::string> variant;
+            // repeat-window: this ask's seq in mine.recent when it is a moved repeat (IsMovedRepeat; 0: a start or our
+            // first ask, never replaced): the next one replaces it, so 8 moved places do not push the start out.
+            std::uint32_t moved_seq = 0;
         };
         std::map<std::int32_t, SlotAsk> mine_slot_asks;
         // B3 (3.3): copy: the game took put_action (its answer); the heal's asks of it for wanted->seq heal_seq, and

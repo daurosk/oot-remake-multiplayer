@@ -389,9 +389,19 @@ bool ContinuesChain(const BossBsa& ours, const BossBsa& theirs) {
     if (theirs.seq < ours.seq || ours.recent.empty() || ours.recent.back().seq != ours.seq) {
         return false;
     }
+    // repeat-window: our newest was a move asked again: the old owner may have replaced it by a newer ask of that move
+    // (after ours in theirs) before the new owner's last state of it.
+    const auto* last = std::get_if<BossAction>(&ours.recent.back().what);
+    const bool may_go = last != nullptr && !last->changed && (last->flags & addr::kReqStartOver) == 0;
     bool newest = false;
+    bool common = false;
+    bool replaced = false;
+    bool other = false;  // (theirs holds one we never had: its own, or it had not had all of ours)
     for (const BossChange& c : theirs.recent) {
         if (c.seq > ours.seq) {
+            const auto* a = std::get_if<BossAction>(&c.what);
+            replaced = replaced || (may_go && a != nullptr && !a->changed && a->slot == last->slot &&
+                                    a->verb == last->verb && a->flags == last->flags);
             continue;
         }
         const auto it = std::find_if(ours.recent.begin(), ours.recent.end(),
@@ -400,10 +410,14 @@ bool ContinuesChain(const BossBsa& ours, const BossBsa& theirs) {
             if (!(*it == c)) {
                 return false;
             }
+            common = true;
             newest = newest || c.seq == ours.seq;
+        } else if (c.seq > ours.recent.front().seq) {
+            other = true;
         }
     }
-    return newest;  // (their change at our newest seq is ours: nothing between is missing)
+    // Their change at our newest seq is ours, or it was replaced and an older one is ours: nothing between is missing.
+    return newest || (common && replaced && !other);
 }
 
 void Table::Note(std::string line) {
@@ -1674,9 +1688,21 @@ bool Table::OnActionVerb(std::uint64_t bsa, const Request& request, bool changed
                 ++e->hold_asks;  // (its AI is acting: the stall check, Hold)
                 return false;
             }
-            e->mine_slot_asks[a->slot] = Entry::SlotAsk{*a, variant};
+            const bool moved = last != e->mine_slot_asks.end() &&
+                               IsMovedRepeat(last->second.action, last->second.variant, *a, variant);
+            if (moved && last->second.moved_seq != 0) {
+                // repeat-window: only the newest place of a move counts: the one before goes, with its variation.
+                const std::uint32_t old = last->second.moved_seq;
+                std::erase_if(e->mine.recent, [&](const BossChange& c) { return c.seq == old; });
+                std::erase_if(e->mine_variants, [&](const BossVariant& v) { return v.seq == old; });
+            }
+            const std::int32_t slot = a->slot;
+            e->mine_slot_asks[slot] = Entry::SlotAsk{*a, variant};
             e->mine.action = *a;
             Record(*e, std::move(*a));
+            if (moved) {
+                e->mine_slot_asks[slot].moved_seq = e->mine.seq;
+            }
             std::erase_if(e->mine_variants, [&](const BossVariant& v) {
                 return e->mine.recent.empty() || v.seq < e->mine.recent.front().seq;  // (gone from recent)
             });

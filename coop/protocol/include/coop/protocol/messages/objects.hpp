@@ -175,6 +175,8 @@ inline constexpr std::uint8_t kMaxSlotIndex = 31;
 // - recent holds the newest kMaxBossChanges changes, oldest first, in every
 //   sample, so a lost sample loses none and a copy makes every change once,
 //   in the owner's order.
+//   A move asked again with only its places moved replaces the one before it
+//   (a new seq, the older entry gone): a gap in the seqs is no lost change.
 // - brain_verb and action are the state now (the verb the owner's boss has,
 //   the last action asked): where a copy starts (it joined, the owner
 //   changed, or it missed more than recent holds), and what it is put back

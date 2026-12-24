@@ -58,6 +58,9 @@ async function opened(game: FakeGame, fake: Fake): Promise<void> {
   await game.frames(4);
 }
 
+/** The mod's window (it gives no title: the engine names it by the mod) */
+const squadala = (game: FakeGame) => game.ui.windows()[0];
+
 const inputs = (fake: Fake, ev?: string) => fake.got.filter((m) => m.t === "input" && (!ev || m.ev === ev));
 
 export default {
@@ -151,6 +154,27 @@ export default {
     assert.ok(Math.abs(pic.height - 320) < 1 && pic.y + pic.height <= screenH, `the picture whole on a long page: ${JSON.stringify(pic)}`);
   },
 
+  // fix-bugreport-page-look-0152: the game showed through the rows, the right side was cut, "Squadala: Squadala"
+  "the window has a back, one title, and the same margin left and right": async (game, assert) => {
+    const fake = await connected(game);
+    await opened(game, fake);
+    const w = game.ui.windows()[0];
+    const win = game.ui.find({ kind: "Window" });
+    const back = game.ui.look(win).background as number[];
+    assert.deepEqual(back, game.ui.color("$surface"), "the theme's own surface");
+    assert.ok(back[3] > 0.95, `no game through it: ${back}`);
+    assert.ok(!w.title, `no title of ours: the engine writes the mod's name, and "name: title" with one: ${w.title}`);
+    assert.equal(w.y, 24, "at the top, over the game's hearts");
+    const h0 = w.height;
+    const rows = game.ui.layout(game.ui.find({ kind: "Scroll" }));
+    const left = rows.x - w.x, right = w.x + w.width - (rows.x + rows.width);
+    assert.ok(right >= 16 && Math.abs(left - right) < 1, `margins ${left} and ${right}`);
+    fake.send({ ...PAGE, rev: 2, rows: PAGE.rows.slice(0, 1) });   // (a shorter page: the window does not move)
+    await game.frames(4);
+    const w2 = game.ui.windows()[0];
+    assert.ok(w2.height < h0 && w2.y === 24, `${w2.height} of ${h0}, at ${w2.y}`);
+  },
+
   // design-ingame-bug-report-0153
   "the report key takes a picture, tells the module, and closes the window it opened": async (game, assert) => {
     const fake = await connected(game);
@@ -205,6 +229,10 @@ export default {
     await game.frames(4);
     const box = game.ui.layout(game.ui.find({ kind: "Canvas" }));
     assert.ok(Math.abs(box.width - 288) < 1 && Math.abs(box.height - 162) < 1, `its size: ${JSON.stringify(box)}`);
+    // (fix-bugreport-page-look-0152: rows that only touched showed the window between them, a grid; none outside)
+    const drawn = game.ui.canvas(game.ui.find({ kind: "Canvas" })) as unknown as { y: number; h: number }[];
+    assert.ok(drawn.length >= h && drawn[0].h > 3, `a row reaches under the next: ${JSON.stringify(drawn[0])}`);
+    assert.ok(drawn.every((d) => d.y + d.h <= 162), "inside the canvas");
     fake.send({ t: "preview", tab: 0, w: 0, h: 0, rgb: "" });
     await game.frames(4);
     assert.equal(game.ui.findAll({ kind: "Canvas" }).length, 0, "gone");
@@ -263,7 +291,7 @@ export default {
   "want open: the window shows the tabs, the page's rows, its help and prompts; show is sent": async (game, assert) => {
     const fake = await connected(game);
     await opened(game, fake);
-    const w = game.ui.window("Squadala");
+    const w = squadala(game);
     assert.ok(w && w.open && w.focused);
     assert.ok(fake.got.some((m) => m.t === "show" && m.tab === 0));
     const t = game.ui.text();
@@ -324,12 +352,12 @@ export default {
     game.ui.nav("back");
     await game.frames(4);
     assert.equal(inputs(fake, "back").length, 1);
-    assert.ok(game.ui.window("Squadala")?.open, "taken: open again");
+    assert.ok(squadala(game)?.open, "taken: open again");
     fake.backTaken = 0;
     game.ui.nav("back");
     await game.frames(4);
     assert.equal(inputs(fake, "back").length, 2);
-    assert.ok(!game.ui.window("Squadala")?.open, "not taken: closed");
+    assert.ok(!squadala(game)?.open, "not taken: closed");
     assert.ok(fake.got.some((m) => m.t === "hide" && m.tab === 0));
   },
 
@@ -354,7 +382,7 @@ export default {
     await opened(game, fake);
     fake.send({ t: "want", what: "close" });
     await game.frames(3);
-    assert.ok(!game.ui.window("Squadala")?.open);
+    assert.ok(!squadala(game)?.open);
     assert.equal(inputs(fake, "back").length, 0);
     assert.deepEqual(fake.got.filter((m) => m.t === "hide").map((m) => m.tab), [0], "the module hears that its page is gone");
     await opened(game, fake);
@@ -485,7 +513,7 @@ export default {
     await opened(game, fake);
     fake.send({ t: "want", what: "longshot" });
     await game.frames(3);
-    assert.ok(game.ui.window("Squadala")?.open, "the window stays");
+    assert.ok(squadala(game)?.open, "the window stays");
     assert.equal(inputs(fake).length, 0, "no press of the module's");
   },
 
@@ -516,7 +544,7 @@ export default {
     assert.equal(answers.length, 1);
     assert.equal(answers[0].answer, "no");
     assert.equal(inputs(fake, "back").length, 0, "B on the question is not the module's Back");
-    assert.ok(game.ui.window("Squadala")?.open, "the window stays, on its page");
+    assert.ok(squadala(game)?.open, "the window stays, on its page");
     fake.send({ t: "want", what: "restart", how: "longshot", text: "Restart the game now?" });
     await game.frames(3);
     game.ui.press("Restart now");

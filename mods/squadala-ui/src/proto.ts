@@ -219,7 +219,7 @@ export function shapePoints(shape: number[], size: number): number[][] | null {
   return pts;
 }
 
-/** The live picture's place (`rect`, row 0019): the game's picture right of a window docked at the start edge,
+/** The live picture's place (`rect`, row 0019): the game's picture right of the window at the start edge,
  *  `windowWidth` virtual px wide, on a screen `screenWidth` x `screenHeight` px with `scale` px a virtual px. Fractions
  *  of the picture (y down) and its width over its height; null before the screen is known. */
 export function liveRect(windowWidth: number, screen: { width: number; height: number; scale: number } | null):

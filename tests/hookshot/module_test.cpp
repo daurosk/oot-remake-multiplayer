@@ -2753,6 +2753,18 @@ TEST_CASE("hookshot: F1 in free play opens co-op's - menu, elsewhere Longshot's 
     CHECK(tab.find("View::k") == std::string::npos);   // (G3b: the old views are gone, one home per thing)
 }
 
+TEST_CASE("hookshot: the party list waits while any tab of the Squadala window shows (fix-bugreport-page-look-0152)") {
+    const std::string pause = ReadFile(kRepo / "hookshot" / "src" / "coop_pause.cpp");
+    CHECK(pause.find("g_window_shown = g_shown_any.load() || g_tab_shown[kLobbyTab] || g_tab_shown[kModsTab];") != std::string::npos);
+    const std::string hook = ReadFile(kRepo / "hookshot" / "src" / "coop_hookshot.cpp");
+    const std::size_t step = hook.find("void PartyStep(");
+    REQUIRE(step != std::string::npos);
+    const std::string body = hook.substr(step, hook.find("\n}\n", step) - step);
+    const std::size_t wait = body.find("if (CoopPause::WindowShown()) blocks.clear(), own.clear();");
+    CHECK(wait != std::string::npos);
+    CHECK(wait < body.find("hud.Step("));
+}
+
 TEST_CASE("hookshot: the bridge's menu pages open where a player has them: F1's rule (C #145, f9f3b9c26 gate)") {
     // host170's `menu main` and test_menu_pages' `menu open PAGE` in free play wanted Longshot's co-op tab, which
     // Longshot's menu does not carry then (LongshotTabs 0) and whose want it drops (vk_menu.cpp coop_want < coop_tabs):

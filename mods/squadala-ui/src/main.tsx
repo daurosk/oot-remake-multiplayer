@@ -1,5 +1,5 @@
-// The Squadala window (design-longshot4-ui section 2.1): co-op's tabs as the module says them, in a window docked at
-// the screen's start edge. The mod is a renderer with no co-op logic: it connects to the module's endpoint
+// The Squadala window (design-longshot4-ui section 2.1): co-op's tabs as the module says them, in a window at the
+// screen's top left. The mod is a renderer with no co-op logic: it connects to the module's endpoint
 // (proto.ts endpoints), draws each `page`, and sends the player's presses back as `input` (hos_coop_menu_input).
 //
 // Selection (open point 2): the module owns `selected`; the engine owns the focus. Each row is one focus stop with a
@@ -34,7 +34,6 @@ import { handle } from "./mods.ts";
 import type { FromModule, InputEv, Page, Picture, Preview, Row, Strip } from "./proto.ts";
 
 const MOD_VERSION = "0.1.0";
-const TITLE = "Squadala";
 const RETRY_SECONDS = 2;
 // Rounds of endpoints with no module answering before the window stops saying "Connecting" and says co-op is not in this
 // game (fix-linux-no-mp-menu-fr-0141): the bridge loads the module at the game's first frame and its endpoint is up
@@ -48,16 +47,21 @@ const CELL = 3;             // (virtual px a cell of the report's small picture:
 const PREVIEW_ROOM = 480;   // (virtual px: a body shorter than this has no room for it)
 const CHROME = 8;           // (virtual px the window's border adds round its body)
 // fix-owner-rando-menu-cut-off-0152: a page taller than the screen ran off its bottom (the randomizer's settings: the
-// rows below Shops never showed, nothing scrolled to them). A docked window is as tall as its body and the engine only
-// clamps its top to the screen (crates/ui core.rs: a Window docked at the start edge, 24 px in), so the body is held
+// rows below Shops never showed, nothing scrolled to them). A window is as tall as its body and the engine only
+// clamps its top to the screen (crates/ui core.rs), so the body is held
 // to the screen's height: the window's edge room, its title bar (crates/ui layout.rs TITLE_BAR) and its border taken
 // off, and the page's rows scroll in what is left (PageView), the selected row kept in view.
-const EDGE = 24;
+const EDGE = 24;            // (the window's room to the screen's edges)
+const WIDTH = 720;
 const TITLE_BAR = 54;
 const ROOM_LEAST = 320;     // (virtual px: a body never held smaller than this, whatever the screen says)
 
 const s = styles({
-  body: { flexDirection: "column", gap: 12, padding: 16, size: { width: 720 } },
+  // fix-bugreport-page-look-0152: a Window draws no fill of its own (only its title bar), so the game showed through the
+  // rows; and with no padding given the engine puts 24 px round the body (crates/ui layout.rs WINDOW_PAD), which pushed a
+  // body as wide as the window past its right edge, where it was cut. The body's own padding is the one margin.
+  window: { background: "$surface", padding: 0 },
+  body: { flexDirection: "column", gap: 12, padding: 16, size: { width: WIDTH } },
   // (the tabs and the page shrink into the body's room; only the rows' Scroll gives way, never the help or prompts)
   fill: { flexDirection: "column", flexShrink: 1, minSize: { height: 0 } },
   rows: { flexDirection: "column", gap: 4, flexShrink: 1, minSize: { height: 0 } },
@@ -266,7 +270,7 @@ let bodyWidth = 0;    // (the window's body, virtual px, as laid out)
 let roomSeen = 0;     // (the body's room the window was last drawn with: bodyRoom())
 
 /** The body's room on this screen, virtual px: the screen's height (1080, more on a picture narrower than 16:9) less
- *  the docked window's edge room above and below, its title bar and its border */
+ *  the window's edge room above and below, its title bar and its border */
 export function bodyRoom(sc: { width: number; height: number; scale: number } | null): number {
   const h = sc && sc.height > 0 && sc.scale > 0 ? sc.height / sc.scale : 1080;
   return Math.max(ROOM_LEAST, Math.floor(h - 2 * EDGE - TITLE_BAR - CHROME));
@@ -377,7 +381,9 @@ function render(): void {
 
 function Squadala(_: { v: number }): UiNode {
   return (
-    <Window title={TITLE} dock="start" closeOn={closeKey} onClose={onClosed}>
+    // (no title: the engine writes the mod's own name, "Squadala", and "Squadala: " before a title. At the top, not
+    // docked in the middle: there the game's hearts stood half over the title bar, and each page moved the window)
+    <Window x={EDGE} y={EDGE} width={WIDTH} style={s.window} closeOn={closeKey} onClose={onClosed}>
       <Column style={[s.body, { maxSize: { height: (roomSeen = bodyRoom(screen())) } }]} onLayout={(size) => {
         if (size.width !== bodyWidth) {
           bodyWidth = size.width;
@@ -435,7 +441,12 @@ function PreviewView({ tab, preview: p }: { tab: number; preview: State["preview
   if (!p || p.tab !== tab || bodyRoom(screen()) < PREVIEW_ROOM) return null;
   return (
     <Canvas style={[s.keep, { size: { width: p.w * CELL, height: p.h * CELL }, alignSelf: "center" }]} onDraw={(d) => {
-      for (const c of p.strips) d.rect({ x: c.x * CELL, y: c.y * CELL, w: c.n * CELL, h: CELL, fill: c.color });
+      // (each strip a little over the next one's place, which is drawn after it: with edges that only touch, the smoothed
+      // edges let the window through as a grid of lines)
+      for (const c of p.strips) {
+        const x = c.x * CELL, y = c.y * CELL;
+        d.rect({ x, y, w: Math.min(c.n * CELL + 1, p.w * CELL - x), h: Math.min(CELL + 1, p.h * CELL - y), fill: c.color });
+      }
     }} />
   );
 }

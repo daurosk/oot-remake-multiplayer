@@ -2598,6 +2598,8 @@ void PartyStep(NativeGame& game, void* ctx, std::uint64_t now) {
         menu_up = g_party.game_menu_up;
     }
     if (PartyTest() && !menu_up) blocks = CoopPartyHud::TestBlocks(now), own = CoopPartyHud::TestOwn();
+    // (the Squadala window lies over the list's place: the list waits while it is open, as under the game's own menu)
+    if (CoopPause::WindowShown()) blocks.clear(), own.clear();
     // Double defence (design-race-hearts-dd): each block has what that player's own game said (MOD_DATA
     // coop/defence, set where the blocks are built). In co-op the flag is shared, so our own also counts for everyone
     // (as before, and for a 0.13.0 player who says nothing); race mode shares no flag: only what each one said.

@@ -82,7 +82,8 @@ the mod's second key (`report`, F7 by default) takes Longshot's own screenshot (
 the mods' windows) and sends `report` with the file's path, or null; the module opens its Report a problem page (also a
 row of the first page), answers with `preview` (the picture at 96x54, base64 RGB; `w` 0 = none) and on Send writes
 `coop-player/<id>/` in Longshot's bug-reports folder (`coop_player_report.h`; format: `tests/fixtures/player-report`), which
-the kit sends. Logs: `coop: player report ...`. The window docks at the screen's start, opens
+the kit sends. Logs: `coop: player report ...`. The window stands at the screen's top left on the theme's `$surface`
+(a Longshot window has no fill of its own), and the party list waits while it is open (`CoopPause::WindowShown`); it opens
 when the module wants it (the title's Multiplayer rows: Host, Join, Settings) or on its key (**Open Squadala**, F2 by default), with co-op's
 tabs in free play too (`CoopMenuTabsRule::WindowTabs`; only Longshot's own menu has none there), and B or
 Esc is the module's Back (the window stays when Back went somewhere, closes when not). Logs: `coop: Squadala window:

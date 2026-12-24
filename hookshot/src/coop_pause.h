@@ -77,6 +77,9 @@ void WantClose();
 void WantMultiplayerTab();
 // One of co-op's tabs shows in Longshot's menu now (HOS_COOP_MENU_SHOW .. _HIDE). Any thread, no co-op lock.
 bool TabShown();
+// One of co-op's tabs shows in the Squadala window now, whichever: the party list, which lies where the window is, waits
+// (fix-bugreport-page-look-0152). Any thread, no co-op lock.
+bool WindowShown();
 
 // The window's keys and characters (Unicode) while the tab types into a
 // field: true when taken. Hookshot's own keys (F1, Insert) are never taken.

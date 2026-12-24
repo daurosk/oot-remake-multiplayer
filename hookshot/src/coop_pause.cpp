@@ -3453,6 +3453,7 @@ constexpr int kTabsMax = 3;
 // they only go through these (coop_menu_handoff.h). Tick carries the presses out and publishes the pages.
 static CoopMenuHandoff::Handoff g_handoff[kTabsMax];
 static bool g_tab_shown[kTabsMax] = {};   // (Tick only) the Lobby and Mods tabs: SHOW came and no HIDE since
+static std::atomic<bool> g_window_shown{false};   // any of the three (WindowShown)
 
 int Tabs() {
     return CoopModsTab::Available() ? 3 : 2;
@@ -3834,6 +3835,7 @@ static void MenuStep() {
             }
         }
     }
+    g_window_shown = g_shown_any.load() || g_tab_shown[kLobbyTab] || g_tab_shown[kModsTab];
 }
 
 void Tick() {
@@ -3950,6 +3952,10 @@ void WantMultiplayerTab() {
 
 bool TabShown() {
     return g_shown_any.load();
+}
+
+bool WindowShown() {
+    return g_window_shown.load();
 }
 
 // Ctrl and Shift held now. Windows: GetKeyState. Linux: the game's own SDL (SDL2 or SDL3, the library the game

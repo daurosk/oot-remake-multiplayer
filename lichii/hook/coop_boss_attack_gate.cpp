@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// fix-phantom-no-attack-r5-0152 (LOG BUILD): see coop_boss_attack_gate.h.
+// fix-phantom-no-attack-r5-0152 (LOG BUILD): see coop_boss_attack_gate.h. r6: the third wait (target info up to date).
 #include "coop_boss_attack_gate.h"
 
 #include <algorithm>
@@ -101,8 +101,24 @@ Gate ReadGate(const Reader& read, std::uint64_t boss, std::uint64_t target, std:
         const std::uint64_t slot = component + addr::kSlots;
         g.slot = Get(read, slot + addr::kSlotKind, g.kind) && Get(read, slot + addr::kSlotForbid, g.forbid) &&
                  Get(read, slot + addr::kSlotPermission, g.permission);
+        Info& i = g.info;
+        i.read = Get(read, slot + addr::kSlotActorId, i.slot_id) && Get(read, slot + addr::kSlotSinceUpdate, i.since_update) &&
+                 Get(read, slot + addr::kSlotSinceSet, i.since_set) && Get(read, slot + addr::kSlotAffiliation, i.affiliation) &&
+                 read(slot + addr::kSlotModes, i.modes, sizeof i.modes) && read(slot + addr::kSlotPos, i.pos, sizeof i.pos) &&
+                 read(slot + addr::kSlotAttackPos, i.attack_pos, sizeof i.attack_pos);
     }
     g.target = target;
+    if (std::uint64_t tp = 0; target != 0 && Get(read, target + addr::kActorComponents, tp) && tp != 0) {
+        Info& i = g.info;
+        i.actor = Get(read, target + addr::kActorId, i.actor_id) && Get(read, target + addr::kActorState, i.actor_state);
+        std::uint64_t part = 0;
+        if (Get(read, tp + addr::kComponentTeam, part) && part != 0) i.team_read = Get(read, part + addr::kTeamValue, i.team);
+        if (Get(read, tp + addr::kComponentSense, part) && part != 0) i.sense_read = Get(read, part + addr::kSenseFlags, i.sense);
+        if (Get(read, tp + addr::kComponentPlaces, part) && part != 0) {
+            i.places_read = Get(read, part + addr::kPlacesCount, i.places) && Get(read, part + addr::kPlacesOff, i.places_off) &&
+                            Get(read, part + addr::kPlacesSkip, i.places_skip);
+        }
+    }
     std::uint64_t target_parts = 0, balance = 0;
     if (target != 0 && Get(read, target + addr::kActorComponents, target_parts) && target_parts != 0 &&
         Get(read, target_parts + addr::kComponentBalance, balance) && balance != 0) {
@@ -125,6 +141,7 @@ const char* ClosedText(Closed c) {
     case Closed::permission: return "CLOSED by his target's attack permission (his ball is at rest)";
     case Closed::ball: return "CLOSED by his ball (not at rest; his target may be attacked)";
     case Closed::both: return "CLOSED by both (his target's attack permission and his ball)";
+    case Closed::stale: return "CLOSED by his target info (NOT up to date: his flight node waits on it, node 59)";
     }
     return "?";
 }
@@ -132,6 +149,9 @@ const char* ClosedText(Closed c) {
 Closed Verdict(const Gate& g) {
     const auto ball = std::find_if(g.balls.begin(), g.balls.end(), [](const Ball& b) { return b.key == kKeyLightBall; });
     if (!g.slot || ball == g.balls.end()) return Closed::unread;
+    // The game's query: IsTargetInfoUpToDate = the slot's +0xc8 is 0.0 (main+0x2aee698); his sequence's node 59 holds
+    // his flight while it is not, before either other check is asked.
+    if (g.info.read && g.kind == 2 && g.info.since_update != 0.0f) return Closed::stale;
     const bool forbidden = (g.forbid & 0x1) != 0;
     const bool rest = AtRest(*ball);
     return forbidden ? (rest ? Closed::permission : Closed::both) : rest ? Closed::open : Closed::ball;
@@ -157,6 +177,37 @@ std::string Text(const Gate& g, std::string_view who) {
             s += b;
         }
     }
+    if (g.info.read) {
+        const Info& i = g.info;
+        char b[260];
+        std::snprintf(b, sizeof b, " | info %s; slot id %#x", i.since_update == 0.0f ? "up to date" : "NOT up to date",
+                      i.slot_id);
+        s += b;
+        if (i.actor) {
+            std::snprintf(b, sizeof b, " its actor's %#x (%s) state %u", i.actor_id,
+                          i.actor_id == i.slot_id ? "same" : "ANOTHER", i.actor_state);
+            s += b;
+        }
+        std::snprintf(b, sizeof b, ", side %u", i.affiliation);
+        s += b;
+        if (i.team_read) {
+            std::snprintf(b, sizeof b, " its actor's %u", i.team);
+            s += b;
+        }
+        std::snprintf(b, sizeof b, ", modes +0x12c %#x +0x12d %#x +0x12e %#x", i.modes[0], i.modes[1], i.modes[2]);
+        s += b;
+        if (i.sense_read) {
+            std::snprintf(b, sizeof b, ", sense %#x", i.sense);
+            s += b;
+        }
+        if (i.places_read) {
+            std::snprintf(b, sizeof b, ", places %u off %#x skip %#x", i.places, i.places_off, i.places_skip);
+            s += b;
+        } else if (i.actor) {
+            s += ", no places part";
+        }
+        if (const std::string why = StaleWhy(i, g.kind, g.forbid); !why.empty()) s += ": NO UPDATE: " + why;
+    }
     if (g.balls.empty()) s += " | no ball key in his Shooter";
     for (const Ball& b : g.balls) {
         char t[200];
@@ -181,6 +232,31 @@ std::string Text(const Gate& g, std::string_view who) {
     return s;
 }
 
+std::string StaleWhy(const Info& i, std::uint8_t kind, std::uint8_t forbid) {
+    (void)forbid;
+    if (!i.read || kind != 2) return "";
+    // main+0x37a9e0: the slot's actor, its id and its state.
+    if (!i.actor) return "the slot's actor is not read (gone, or no link)";
+    if (i.actor_id != i.slot_id) return "the slot's id is another actor's than its link's (main+0x37ac08)";
+    if (i.actor_state < 2 || i.actor_state > 5) return "its actor's state is not 2 to 5 (main+0x37ab40, 0x37ac18)";
+    // main+0x37ea20: the team.
+    if (i.team_read && (i.team == 6 || i.team != i.affiliation)) return "its actor's side is not the slot's (main+0x37ea2c)";
+    // main+0x37eaa4: the slot's own switch.
+    if ((i.modes[1] & 0x5) == 0x4) return "the slot's +0x12d switches its update off (main+0x37eaa4)";
+    if ((i.modes[1] & 0x1) != 0) return "the slot's +0x12d bit 0 sends its update by main+0x37f0b0 (not read further)";
+    return "";
+}
+
+std::string Moving(const Gate& g) {
+    if (!g.info.read) return "";
+    const Info& i = g.info;
+    char b[200];
+    std::snprintf(b, sizeof b, " [since update %.1f, since set %.1f, pos %.1f %.1f %.1f, attack pos %.1f %.1f %.1f]",
+                  i.since_update, i.since_set, i.pos[0], i.pos[1], i.pos[2], i.attack_pos[0], i.attack_pos[1],
+                  i.attack_pos[2]);
+    return b;
+}
+
 std::optional<std::string> Watch::Step(std::uint64_t now_us, std::uint64_t key, const std::string& name, const Gate& g,
                                        std::string_view who) {
     Seen& s = seen_[key];
@@ -195,7 +271,7 @@ std::optional<std::string> Watch::Step(std::uint64_t now_us, std::uint64_t key, 
     s.closed = closed;
     s.said_us = now_us;
     s.said = true;
-    return "boss gate: " + name + ": " + s.text + " (" + why + ")";
+    return "boss gate: " + name + ": " + s.text + Moving(g) + " (" + why + ")";
 }
 
 void Watch::Forget(std::span<const std::uint64_t> alive) {

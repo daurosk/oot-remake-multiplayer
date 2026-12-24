@@ -1090,6 +1090,14 @@ foreach ($l in @(
     '[hos host] coop: bosses: Boss_Goma: copy key eyeState (0x1a2b): 40 put back, 3 lag pairs, 33 catch-ups, 1 uncancelled, 0 refused'
 )) { Check ((Get-ProblemKind $l) -eq 'problem') "row 2267 problem: $l" }
 
+# fix-problem-filter-boss-asked-0152 (row 2368): the event ask note is routine; a longer line still counts.
+$asked = '[hos host] coop: boss: the game asked the event '
+foreach ($l in @(
+    '''Dm_SY_BancChangeArrive_InsideTheDekuTree_01'' (not taken)',
+    '''InsideTheDekuTree_BossArea_ShutIn'' (not taken): refused by co-op'
+)) { Check ((Get-ProblemKind ($asked + $l)) -eq '') "row 2368 routine: $l" }
+Check ((Get-ProblemKind ($asked + '''InsideTheDekuTree_BossArea_ShutIn'' (not taken): our game failed')) -eq 'problem') 'row 2368: a longer line counts'
+
 # tooling-problem-filter-run-teleport-0152 (row 2316): the designed refusal is routine; other teleport refusals count.
 Check ((Get-ProblemKind '[hos host] coop: rogue: /teleport refused: a run is on') -eq '') 'row 2316 routine'
 foreach ($l in @(

@@ -726,20 +726,39 @@ inline Pad ReviverPadFor(const Pad& in, bool strip_open) {
 // may be up (`menu`). Under the menu the read goes whole: B is the menu's back and close. Only a B the revive had taken
 // before the menu came up stays kept from the game until let go: given then, it would read as a new press and shut the
 // menu just opened. With no menu: ReviverPadFor beside a downed teammate, else the read as it is. Pad thread only.
+// fix-down-menu-held-press-0152: a downed or spectating player's A and B the same (StepDown): the rules kept them from
+// the game (DownedPad, SpectatorPad), so one held as the menu comes up would shut it or pick a row. One object for both,
+// one of the two steps on every read: a button kept stays kept when we go down or are brought up under the menu.
 class UpPad {
 public:
     Pad Step(const Pad& in, bool reviver, bool menu, bool strip_open) {
         const bool b = (in.buttons & pad::revive) != 0;
         if (menu) {
-            taken_ = taken_ && b;
-            return taken_ ? ReviverPad(in) : in;
+            return UnderMenu(in);
         }
-        taken_ = reviver && b && !strip_open;
+        kept_ = reviver && b && !strip_open ? pad::revive : 0;
         return reviver ? ReviverPadFor(in, strip_open) : in;
     }
 
+    // Downed or spectating (`state`). `menu`: a game menu, or a run's page; the read is whole under it but for the A / B
+    // held from before. While `own_event` the game had the read whole: nothing was kept, so nothing is a new press.
+    Pad StepDown(State state, bool own_event, const Pad& in, bool game_crawl, bool menu) {
+        if (menu) {
+            return UnderMenu(DownOrWatchPad(state, own_event, in, game_crawl, true));
+        }
+        kept_ = own_event ? 0 : in.buttons & (pad::a | pad::b);
+        return DownOrWatchPad(state, own_event, in, game_crawl);
+    }
+
 private:
-    bool taken_ = false;  // the B held now was taken for the revive with no menu up
+    Pad UnderMenu(const Pad& in) {
+        kept_ &= in.buttons;  // (let go: the next press is the menu's)
+        Pad out = in;
+        out.buttons &= ~kept_;
+        return out;
+    }
+
+    std::uint64_t kept_ = 0;  // held now, and kept from the game since before the menu came up
 };
 
 // --- What the screen shows ---

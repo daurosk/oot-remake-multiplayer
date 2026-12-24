@@ -421,6 +421,7 @@ struct DownPad {
     std::optional<pk::Chosen> chosen;
     CoopDbno::State state = CoopDbno::State::downed;
     CoopDbno::MenuPress a;   // (A as the rules read it: give up, next player)
+    CoopDbno::UpPad pad;     // (what the pick and the game get of the read)
     CoopDbno::Pad game;      // what the game got
     bool rules_a = false;
 
@@ -432,7 +433,8 @@ struct DownPad {
         const bool page = p.Open();
         const bool down = state != CoopDbno::State::up;
         rules_a = a.Step((buttons & CoopDbno::pad::a) != 0, page && down);
-        const CoopDbno::Pad cut = CoopDbno::DownOrWatchPad(state, false, in, false, page);
+        const CoopDbno::Pad cut =
+            down ? pad.StepDown(state, false, in, false, page) : pad.Step(in, false, false, false);
         std::int32_t s[4] = {cut.stick[0], cut.stick[1], cut.stick[2], cut.stick[3]};
         game.buttons = p.OnPad(cut.buttons, s, now + pk::kGuardMs, chosen, pk::Raw{buttons, x});
         for (int i = 0; i < 4; ++i) game.stick[i] = s[i];

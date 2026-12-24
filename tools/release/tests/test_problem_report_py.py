@@ -2826,6 +2826,15 @@ class IntendedRefusalLines(unittest.TestCase):  # tool-problem-filter-refusals-0
             self.assertEqual(pr.line_kind(line), "problem", line)
 
 
+class BossAskedEventLine(unittest.TestCase):  # fix-problem-filter-boss-asked-0152 (row 2368)
+    def test_event_ask_note_is_routine_longer_line_counts(self):
+        asked = "[hos host] coop: boss: the game asked the event "
+        for tail in ("'Dm_SY_BancChangeArrive_InsideTheDekuTree_01' (not taken)",
+                     "'InsideTheDekuTree_BossArea_ShutIn' (not taken): refused by co-op"):
+            self.assertEqual(pr.line_kind(asked + tail), "", tail)
+        self.assertEqual(pr.line_kind(asked + "'InsideTheDekuTree_BossArea_ShutIn' (not taken): our game failed"), "problem")
+
+
 class SteamLobbyRefusedLine(unittest.TestCase):
     def test_refused_lobby_is_context_other_steam_failures_count(self):
         why = "Steam did not let this game into that lobby (a wrong code, the host left, or not friends)"

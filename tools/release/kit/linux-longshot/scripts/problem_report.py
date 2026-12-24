@@ -123,6 +123,8 @@ PROBLEM_ROUTINE = re.compile(
     # tool-problem-filter-refusals-0152 (row 2305): the test script's hit out of a boss's reach; one intro per fight
     r"coop: test hit \S+ 0x[0-9a-f]+: refused, out of reach: |"
     r"coop: boss: \S+: our game asked it again \d+ s after it ended here, not taken \(refused at the request\): one intro per fight(?: \(asked as [^)]*\))?\s*$|"
+    # fix-problem-filter-boss-asked-0152 (row 2368): a note of each event the game asks for, not a failure
+    r"coop: boss: the game asked the event '[^']*' \(not taken\)(?:: refused by co-op)?\s*$|"
     # tooling-problem-filter-zzl-0152 (row 2267): link-down navi notes, a fall rescue refused while down, the boss aim's own fallback
     r"coop: navi state: ours type \d+ lock \d+ hidden \d+ target (?:none|P\d+ \([^)]*\)), sending NAVI_STATE \(not sent\)\s*$|"
     r"coop: navi: our Npc_Navi is out at [-\d. ]+ from our Link, sending NAVI_SAMPLE \(not sent\)\s*$|"

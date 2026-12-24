@@ -3005,3 +3005,72 @@ TEST_CASE("fix-revive-b-in-menu-0153: a teammate coming into reach under the men
     r.Read(true, false);
     CHECK_FALSE(r.out.holding);
 }
+
+// ---- fix-down-menu-held-press-0152: downed or watching, an A or B held as a menu opens is no new press for it ----
+TEST_CASE("fix-down-menu-held-press-0152: downed or watching, an A or B held as the menu opens stays out until let go") {
+    namespace pad = CoopDbno::pad;
+    for (const auto state : {State::downed, State::spectating}) {
+        for (const std::uint64_t button : {pad::a, pad::b}) {
+            CoopDbno::UpPad p;
+            CoopDbno::Pad in;
+            in.buttons = button | kPadR | kPadUp | pad::minus;
+            in.stick = {12000, -3000, 500, 7};
+            // No menu: the rules' pad, as before.
+            CHECK(p.StepDown(state, false, in, false, false) == CoopDbno::DownOrWatchPad(state, false, in));
+            CHECK(p.StepDown(state, false, in, true, false) == CoopDbno::DownOrWatchPad(state, false, in, true));
+            // The menu comes up over the held button: kept from it; R, the D-pad and the whole sticks work.
+            CoopDbno::Pad want = in;
+            want.buttons &= ~button;
+            for (int i = 0; i < 3; ++i) CHECK(p.StepDown(state, false, in, false, true) == want);
+            // The other of the two is a new press: the menu's at once.
+            CoopDbno::Pad both = in;
+            both.buttons |= pad::a | pad::b;
+            CHECK(p.StepDown(state, false, both, false, true).buttons == (both.buttons & ~button));
+            // Let go and pressed again: the menu's.
+            CHECK(p.StepDown(state, false, want, false, true) == want);
+            CHECK(p.StepDown(state, false, in, false, true) == in);
+            CHECK(p.StepDown(state, false, in, false, true) == in);
+            // Held over the close: the rules' pad; the menu up once more over it: kept again.
+            CHECK((p.StepDown(state, false, in, false, false).buttons & button) == 0);
+            CHECK(p.StepDown(state, false, in, false, true) == want);
+        }
+    }
+}
+
+TEST_CASE("fix-down-menu-held-press-0152: a button the game had already, or first pressed in the menu, goes on") {
+    namespace pad = CoopDbno::pad;
+    CoopDbno::Pad none, in;
+    in.buttons = pad::a | pad::b;
+    for (const auto state : {State::downed, State::spectating}) {
+        CoopDbno::UpPad p;
+        CHECK(p.StepDown(state, false, none, false, false) == none);
+        CHECK(p.StepDown(state, false, in, false, true) == in);  // pressed in the menu: at once
+        // Our own event had the read whole: the held button is no new press.
+        CoopDbno::UpPad event;
+        CHECK(event.StepDown(state, true, in, false, false) == in);
+        CHECK(event.StepDown(state, false, in, false, true) == in);
+        // Up with nobody down in reach the game had it too; we go down under the menu.
+        CoopDbno::UpPad fell;
+        CHECK(fell.Step(in, false, false, false) == in);
+        CHECK(fell.Step(in, false, true, false) == in);
+        CHECK(fell.StepDown(state, false, in, false, true) == in);
+    }
+}
+
+TEST_CASE("fix-down-menu-held-press-0152: a kept button stays kept when we go down or are brought up under the menu") {
+    namespace pad = CoopDbno::pad;
+    CoopDbno::Pad in;
+    in.buttons = pad::a | pad::b;
+    // The revive's B, the menu, then down: still kept; A was the game's.
+    CoopDbno::UpPad fell;
+    CHECK(fell.Step(in, true, false, false).buttons == pad::a);
+    CHECK(fell.Step(in, true, true, false).buttons == pad::a);
+    CHECK(fell.StepDown(State::downed, false, in, false, true).buttons == pad::a);
+    // Down with both held, the menu, then revived under it: both kept until let go.
+    CoopDbno::UpPad rose;
+    CHECK(rose.StepDown(State::downed, false, in, false, false).buttons == 0);
+    CHECK(rose.StepDown(State::downed, false, in, false, true).buttons == 0);
+    CHECK(rose.Step(in, false, true, false).buttons == 0);
+    CHECK(rose.Step(CoopDbno::Pad{}, false, true, false).buttons == 0);
+    CHECK(rose.Step(in, false, true, false) == in);
+}

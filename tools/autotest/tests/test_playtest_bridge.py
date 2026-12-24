@@ -741,7 +741,7 @@ class PlayerServer(unittest.TestCase):
         "[hos 00:00:01] vk: noise coop: ignore\n"
         "[hos 00:00:02] coop: connected to 203.0.113.7:5000 as \"Zelda99\" (name=Zelda99)\n"
         "[hos 00:00:03] coop: fine line, nothing wrong\n"
-        "[hos 00:00:04] coop: save: refused to write the host's save into C:\\Users\\zachb\\Downloads\\x\n"
+        "[hos 00:00:04] coop: save: refused to write the host's save into C:\\Users\\samplename\\Downloads\\x\n"
         "[hos 00:00:05] coop: look: the look worker's pass failed (no pose): tried again\n"
         "plain error line without the module prefix\n"
         "[hos 00:00:06] coop: peer [2001:db8::1]:5000 sent resync for 0x80123456 password=hunter2\n")
@@ -766,7 +766,7 @@ class PlayerServer(unittest.TestCase):
         out = g.call("check_logs", {"names": ["Zelda99"]})
         self.assertEqual((out["verdict"], out["flagged"], out["read"]), ("flagged", 3, 5))   # 5 coop lines, 3 flagged
         text = "\n".join(x["line"] for x in out["lines"])
-        for secret in ("203.0.113.7", "5000", "Zelda99", "zachb", "2001:db8", "0x80123456", "hunter2", "[hos"):
+        for secret in ("203.0.113.7", "5000", "Zelda99", "samplename", "2001:db8", "0x80123456", "hunter2", "[hos"):
             self.assertNotIn(secret, text, secret)
         self.assertIn("<user>", text)
         self.assertIn("<ip>", text)

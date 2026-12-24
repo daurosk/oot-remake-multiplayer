@@ -994,7 +994,8 @@ Pad OnPad(const Pad& in, bool menu, bool page) {
     // A on a row is never next player or give up, B never a revive, and one held over the menu's close is no new press
     // until let go (MenuPress). With no menu the buttons as they are held, as before.
     // (owner-trial-pick-while-downed-0152: a run's open pick or result card is such a menu)
-    const bool menu_down = (menu || page) && (mode == PadMode::downed || mode == PadMode::spectating);
+    const bool down_or_watch = mode == PadMode::downed || mode == PadMode::spectating;
+    const bool menu_down = (menu || page) && down_or_watch;
     // fix-revive-b-in-menu-0153: B the same for an up player beside a downed teammate: under the menu it is the menu's
     // back and close, never the revive hold (one under way ends as the menu comes up); UpPad gives the game the read.
     const bool menu_b = menu || menu_down;
@@ -1008,26 +1009,30 @@ Pad OnPad(const Pad& in, bool menu, bool page) {
     const bool b = page_b.Step((in.buttons & pad::revive) != 0, page);
     g.revive_button.store(gate.Step(b_press.Step((in.buttons & pad::revive) != 0, menu_b) && b, strip_open),
                           std::memory_order_relaxed);
-    static UpPad up_pad;  // (pad thread only; stepped on every read so a B let go while down is not kept)
-    const Pad up = up_pad.Step(in, mode == PadMode::reviver, menu, strip_open);
+    // What the game gets by our state; stepped once on every read, so a button let go meanwhile is not kept.
+    static UpPad up_pad;  // (pad thread only)
+    const Pad out = down_or_watch
+                        ? up_pad.StepDown(mode == PadMode::downed ? State::downed : State::spectating,
+                                          g.own_event_pad.load(std::memory_order_acquire), in,
+                                          mode == PadMode::downed && Body::TheCrawl().GameCrawl(), menu_down)
+                        : up_pad.Step(in, mode == PadMode::reviver, menu, strip_open);
     if (menu_down) {
-        // The whole read to the game (the - menu's R reaches the Map's sequence, + menu rows move); no crawl from the
-        // stick that moves the menu's cursor. Before the U13 Ocarina pulse: no put-away B into a menu.
+        // The whole read to the game (the - menu's R reaches the Map's sequence, + menu rows move), but for an A or B
+        // held from before the menu (fix-down-menu-held-press-0152: no new press for it); no crawl from the stick that
+        // moves the menu's cursor. Before the U13 Ocarina pulse: no put-away B into a menu.
         if (mode == PadMode::downed) {
             Body::TheCrawl().NoteStick(0.0f, 0.0f,
                                        static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
                                                                       std::chrono::steady_clock::now().time_since_epoch())
                                                                       .count()));
         }
-        return DownOrWatchPad(mode == PadMode::downed ? State::downed : State::spectating,
-                              g.own_event_pad.load(std::memory_order_acquire), in, false, true);
+        return out;
     }
-    if ((mode == PadMode::downed || mode == PadMode::spectating) && g.ocarina_down.load(std::memory_order_acquire)) {
+    if (down_or_watch && g.ocarina_down.load(std::memory_order_acquire)) {
         // U13: the game's B puts the free Ocarina away (its event ends); then the down's own pad.
         return DownedOcarinaPad(in, g.ocarina_reads.fetch_add(1, std::memory_order_relaxed));
     }
-    switch (mode) {
-    case PadMode::downed: {
+    if (mode == PadMode::downed) {
         // Rows 44 + 337 (patch 0055): the whole left stick (before DownedPad) steers the game's crawl (TurnAxis).
         constexpr float kFullStick = 32767.0f;  // (HID_JOYSTICK_MAX, coop_testinput.h kStickMax)
         Body::TheCrawl().NoteStick(
@@ -1035,17 +1040,8 @@ Pad OnPad(const Pad& in, bool menu, bool page) {
             static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
                                            std::chrono::steady_clock::now().time_since_epoch())
                                            .count()));
-        return DownOrWatchPad(State::downed, g.own_event_pad.load(std::memory_order_acquire), in,
-                              Body::TheCrawl().GameCrawl());
     }
-    case PadMode::reviver:
-        return up;
-    case PadMode::spectating:
-        return DownOrWatchPad(State::spectating, g.own_event_pad.load(std::memory_order_acquire), in);
-    case PadMode::game:
-        break;
-    }
-    return up;
+    return out;
 }
 
 }  // namespace CoopDbno

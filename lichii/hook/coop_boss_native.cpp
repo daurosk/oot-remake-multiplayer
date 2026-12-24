@@ -2695,6 +2695,15 @@ std::vector<std::uint64_t> Table::Actors() const {
     return out;
 }
 
+std::vector<std::uint64_t> Table::FloorBodies() const {
+    std::lock_guard lock(mutex_);
+    std::vector<std::uint64_t> out;
+    for (const auto& [bsa, e] : by_bsa_) {
+        if (e.actor != 0 && e.floor_due) out.push_back(e.actor);
+    }
+    return out;
+}
+
 std::vector<Table::CopyVerb> Table::CopyBrainVerbs() const {
     std::lock_guard lock(mutex_);
     std::vector<CopyVerb> out;
@@ -3402,6 +3411,9 @@ bool Table::StepOne(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e, std::
         e.read_brain = now;  // bsc-watch (CopyBrainVerbs): this read, kept
         SwitchOwnAsks(e, now);
     }
+    std::int32_t slot0 = 0;
+    e.floor_due = read && ShownByAppear(e.name) && !e.dying && !e.event_held &&
+                  guest.Read(addr::ActionVerbAt(bsa, 0), &slot0, sizeof slot0) && FloorBodyDue(e.name, now, slot0);
     if (e.start_hold && steps_ - e.start_hold->asked > kOwnStartLapseSteps) {
         EndStartHold(e, "its AI asks it no more");
     }

@@ -190,6 +190,11 @@ except the split shots below.
     there. The owner's Appear is now asked on for a few frames on a copy, and a copy that is in the ball half (the
     owner's Fly, verb 7) and was not shown there yet runs his Appear once, then the owner's move again: after the phase
     change, for a late joiner, after an event and with a new owner. Log: `show: ...`. Not proven in game yet.
+  - **The floor holds him in every game** (fix-phantom-owner-floor-0152, `FloorBodyDue`, `CoopBossGuard` `Want::floor`): his
+    hurt move (134) turns off the contact of his controller's own body, and only that move's PhaseChange step turns it on
+    again (his Appear leaves that body out). A copy never reached that step, so a game that took him over later let him
+    fall through the floor in every fall. In the ball half's Fly the game's own request is now taken off that body, ours
+    or a copy, by the game's own setter. Log: `guard: boss ... his controller body ... given back`. Not proven in game yet.
   - **A return after its ball ended asks no reflect** (fix-phantom-only-flies-r4-0152, `CoopBossShooterTable::Table::NotFlying`):
     the game's reflect request writes its asked state into any record, also one whose ball is asleep, and Phantom Ganon
     picks his attack only while his one ball is at rest (`PickConditionShootableRest`), else he only flies. A record

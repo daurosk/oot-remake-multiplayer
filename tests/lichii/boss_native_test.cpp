@@ -2310,6 +2310,37 @@ struct SkyGame {
 };
 }  // namespace
 
+TEST_CASE("native boss: fix-phantom-owner-floor-0152: his controller body is due its contact in the ball half's Fly only") {
+    for (const Role role : {Role::copy, Role::owner}) {
+        CAPTURE(static_cast<int>(role));
+        SkyGame s("Enemy_DungeonBoss_PhantomGanon", role);
+        const auto due = [&s](std::int32_t brain, std::int32_t verb) {
+            s.g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+            s.g.Write(addr::ActionVerbAt(kBsa, 0), &verb, 4);
+            s.t.Step(s.g, false, 0, kMain);
+            return s.t.FloorBodies() == std::vector<std::uint64_t>{kActor};
+        };
+        CHECK_FALSE(due(12, 4));     // he rides in his paintings: no contact, as the game wants it
+        CHECK_FALSE(due(12, 134));   // his hurt move
+        CHECK_FALSE(due(14, 134));   // ... and its PhaseChange, whose own step comes here
+        CHECK(due(14, 7));           // the ball half
+        CHECK_FALSE(due(14, 139));   // his fall and his rush sweep with that body: the game's own requests
+        CHECK_FALSE(due(14, 116));
+        CHECK(due(14, 7));           // (each Fly again: made ours in the middle of any move, A -> B -> A)
+        // Handed over while he flies: still due, in both directions.
+        s.t.Publish({Boss{kActor, kBsa, role == Role::copy ? Role::owner : Role::copy, "Enemy_DungeonBoss_PhantomGanon", 2}});
+        CHECK(due(14, 7));
+        s.t.SetDying({"Enemy_DungeonBoss_PhantomGanon"});
+        CHECK_FALSE(due(14, 7));     // his death is the game's
+    }
+    SkyGame dorf("Enemy_DungeonBoss_Ganondorf");
+    const std::int32_t brain = 14, fly = 7;
+    dorf.g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    dorf.g.Write(addr::ActionVerbAt(kBsa, 0), &fly, 4);
+    dorf.t.Step(dorf.g, false, 0, kMain);
+    CHECK(dorf.t.FloorBodies().empty());  // (no move of another boss leaves that body without its contact)
+}
+
 TEST_CASE("native boss: fix-phantom-guest-invisible-0152: the owner's Appear runs past its first step on a copy") {
     SkyGame s;
     s.Owner(1, 96);

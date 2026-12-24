@@ -136,3 +136,53 @@ TEST_CASE("design-boss-owner-model-0144 P2: the key off lets go, a copy gone fro
     u.Set({{0x9000, true}});
     CHECK(Frame(u, g).empty());
 }
+
+// fix-phantom-owner-floor-0152: Phantom Ganon's hurt move left the game's no-hit on his controller's own body in a game
+// that held him as a copy: no floor held him once that game owned him.
+TEST_CASE("boss guard: fix-phantom-owner-floor-0152: the controller body gets its contact back, nothing else does") {
+    FakeGuest g;
+    Boss(g);
+    // [[[[[[actor+0x270]+0x50]+0x20]+0x10]+8]+0x20] = body 0xb2 (slot 2).
+    g.Put<std::uint64_t>(kTable + ga::kComponentPhysics, 0x6000);
+    g.Put<std::uint64_t>(0x6000 + ga::kPhysicsBodies, 0x6100);
+    g.Put<std::uint64_t>(0x6100 + ga::kBodiesCct, 0x6200);
+    g.Put<std::uint64_t>(0x6200 + ga::kCctController, 0x6300);
+    g.Put<std::uint64_t>(0x6300 + ga::kControllerBody, 0xb2);
+    for (int i = 0; i < 4; ++i) {
+        g.Put<std::uint32_t>(kValues + 4 * i, i == 1 ? 0 : 1);  // the game's no-hit on every body
+    }
+    Table t;
+    t.Set({{kActor, false}});
+    CHECK(Frame(t, g).empty());  // not due (his painting half, his hurt move): the game's, left alone
+    CHECK(g.Get<std::uint32_t>(kValues + 4 * 2) == 1u);
+
+    Table::Want due{kActor};
+    due.floor = true;
+    t.SetOn(false);  // (LICHII_COOP_BOSS_COPY_BOARD=0 is about the held copies, not this)
+    t.Set({due});
+    auto calls = Frame(t, g);
+    REQUIRE(calls.size() == 1);
+    CHECK(calls[0].function == kMain + ga::kNoHitSetter);
+    CHECK(calls[0].x[0] == 0xb2);
+    CHECK(calls[0].x[1] == 0);
+    CHECK(g.Get<std::uint32_t>(kValues + 4 * 2) == 0u);
+    CHECK(g.Get<std::uint32_t>(kValues) == 1u);  // (his sensors are the game's own matter)
+    CHECK(g.Get<std::uint32_t>(kValues + 4 * 3) == 1u);
+    CHECK(t.Totals().floors == 1);
+    CHECK(t.TakeNotes().size() == 1);
+    CHECK(Frame(t, g).empty());  // it has its contact (an owner whose own game ran the step, solo): no call
+    CHECK(t.TakeNotes().empty());
+
+    // Another requester holds it too (an invincibility, our own hold): only the hurt move's bit goes, no call.
+    g.Put<std::uint32_t>(kValues + 4 * 2, 3u);
+    CHECK(Frame(t, g).empty());
+    CHECK(g.Get<std::uint32_t>(kValues + 4 * 2) == 2u);
+
+    // A chain that does not read, or a body the map does not have: nothing done.
+    g.Put<std::uint32_t>(kValues + 4 * 2, 1u);
+    g.Put<std::uint64_t>(0x6300 + ga::kControllerBody, 0xb9);
+    CHECK(Frame(t, g).empty());
+    g.Put<std::uint64_t>(0x6200 + ga::kCctController, 0);
+    CHECK(Frame(t, g).empty());
+    CHECK(g.Get<std::uint32_t>(kValues + 4 * 2) == 1u);
+}

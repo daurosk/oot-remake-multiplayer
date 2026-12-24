@@ -42,6 +42,11 @@ inline constexpr std::uint64_t kNoHitValues = 0x28;
 inline constexpr std::uint64_t kNoHitSlots = 0x34;
 inline constexpr std::int32_t kNoHitMaxSlots = 1024;
 inline constexpr std::uint64_t kNoHitSetter = 0x158d40;  // main+: (body, flag) (CoopFormAnchor::kNoHitSetter)
+// The actor's controller's own rigid body, as OneshotChangeForceNoHitMode reaches it when its IgnoreCharactorCtrl is 0
+// (main+0x295f10c..574): [[[[[[actor+0x270]+0x50]+0x20]+0x10]+8]+0x20].
+inline constexpr std::uint64_t kComponentPhysics = 0x50, kPhysicsBodies = 0x20, kBodiesCct = 0x10;
+inline constexpr std::uint64_t kCctController = 0x8, kControllerBody = 0x20;
+inline constexpr std::uint32_t kGameNoHit = 1u;  // that node's own requester bit
 }  // namespace addr
 
 // LICHII_COOP_BOSS_COPY_BOARD's text (fallback key boss_copy_board): on unless "0" or "off".
@@ -59,11 +64,15 @@ public:
         // fix-rally-ball-dies-on-copy-0152: another player's body here (not a boss copy), closed while a rally ball
         // flies in our game (CoopBossRally::BallPass).
         bool player = false;
+        // fix-phantom-owner-floor-0152: its controller body must have its contact now (CoopBossNative::FloorBodyDue): the
+        // game's own request (bit 0) still on it is taken off, as the hurt move's PhaseChange step does.
+        bool floor = false;
     };
     struct Counts {
         std::uint64_t closes = 0;  // a copy held unhittable with its owner's
         std::uint64_t opens = 0;   // let go again
         std::uint64_t calls = 0;   // setter calls made (a value left or came back to 0)
+        std::uint64_t floors = 0;  // controller bodies given their contact back (Want::floor)
     };
 
     // Present thread, every frame (coop_objects Place): every boss and part the walk knows; one left out is gone (its
@@ -84,6 +93,7 @@ private:
         std::uint64_t value_at = 0;
     };
     static std::vector<Slot> SlotsOf(CoopPuppet::Guest& guest, std::uint64_t actor);
+    static std::uint64_t ControllerBody(CoopPuppet::Guest& guest, std::uint64_t actor);  // 0: none read
     void Frame(CoopPuppet::Guest& guest, std::uint64_t main_base);
 
     mutable std::mutex mutex_;

@@ -53,6 +53,19 @@ std::vector<Table::Slot> Table::SlotsOf(CoopPuppet::Guest& guest, std::uint64_t 
     return out;
 }
 
+std::uint64_t Table::ControllerBody(CoopPuppet::Guest& guest, std::uint64_t actor) {
+    std::uint64_t at = actor;
+    for (const std::uint64_t step : {addr::kActorComponents, addr::kComponentPhysics, addr::kPhysicsBodies,
+                                     addr::kBodiesCct, addr::kCctController, addr::kControllerBody}) {
+        std::uint64_t next = 0;
+        if (at == 0 || !guest.Read(at + step, &next, sizeof next)) {
+            return 0;
+        }
+        at = next;
+    }
+    return at;
+}
+
 void Table::Frame(CoopPuppet::Guest& guest, std::uint64_t main_base) {
     std::uint64_t actor = 0;  // (whose call: one left from an earlier frame goes only while its actor is known)
     const auto call = [&](std::uint64_t body, std::uint64_t flag) {
@@ -77,6 +90,22 @@ void Table::Frame(CoopPuppet::Guest& guest, std::uint64_t main_base) {
     });
     for (const Want& w : wants_) {
         actor = w.actor;
+        if (w.floor && main_base != 0) {
+            const std::uint64_t body = ControllerBody(guest, w.actor);
+            for (const Slot& s : body != 0 ? SlotsOf(guest, w.actor) : std::vector<Slot>{}) {
+                std::uint32_t was = 0;
+                if (s.body != body || !guest.Read(s.value_at, &was, sizeof was) || (was & addr::kGameNoHit) == 0 ||
+                    !guest.Fetch32(s.value_at, 0, addr::kGameNoHit, &was) || (was & addr::kGameNoHit) == 0) {
+                    continue;
+                }
+                if ((was & ~addr::kGameNoHit) == 0) {
+                    call(body, 0);  // (no other requester: contact on again)
+                }
+                ++counts_.floors;
+                notes_.push_back("boss " + Hex(w.actor) + ": his controller body " + Hex(body) + " still had no contact "
+                                 "from his hurt move (requests " + Hex(was) + "): given back, the floor holds him");
+            }
+        }
         const bool close = on_ && w.closed && main_base != 0;
         auto mine = ours_.find(w.actor);
         if (!close && mine == ours_.end()) {

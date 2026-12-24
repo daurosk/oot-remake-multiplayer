@@ -11885,6 +11885,11 @@ private:
             for (const auto& w : guards) {
                 wants.push_back({w.address, w.closed});
             }
+            // fix-phantom-owner-floor-0152: ours or a copy, his controller body has its contact in the ball half.
+            for (const u64 a : CoopBossNative::TheTable().FloorBodies()) {
+                const auto it = std::find_if(wants.begin(), wants.end(), [a](const auto& w) { return w.actor == a; });
+                (it != wants.end() ? *it : wants.emplace_back(CoopBossGuard::Table::Want{a})).floor = true;
+            }
             // fix-rally-ball-dies-on-copy-0152: a rally ball passes through the other players' bodies here.
             // fix-phantom-ball-wrong-player-0152: each with its place: held only while a shot ball is near it.
             std::vector<CoopBossRally::BallPass::Body> others;

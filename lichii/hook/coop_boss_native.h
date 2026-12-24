@@ -433,6 +433,21 @@ constexpr bool ShownByAppear(std::string_view name) { return name == "Enemy_Dung
 constexpr bool PaintingHalfMove(std::int32_t verb) {
     return verb == 4 || verb == kAppearVerb || verb == 96 || verb == 115 || verb == 134;
 }
+// fix-phantom-owner-floor-0152: Phantom Ganon fell through the floor in every fall, in a game that had held him as a copy
+// when he left the paintings (rc-selftest-0152 gb2a-pgB: A 4 of 4 falls, B, whose own game ran that move, 0 of 3). His
+// controller's own rigid body had its contact off. His hurt move (134) turns it off at its start and in its Disappear
+// (PhantomGanon.action.interruptsmalldamage [3], [31], [33]: OneshotChangeForceNoHitMode, IsNoHit 1,
+// IgnoreCharactorCtrl 0; disappearbackwards [11], [13] too), and in his whole AI only that move's PhaseChange step gives
+// it back ([5], IsNoHit 0, IgnoreCharactorCtrl 0): his Appear leaves that body out (OneShotAppearOrDisappear [5],
+// IgnoreCharactorCtrl 1). A copy runs one update of the hurt move, so [5] never came: nothing held him in his fall's
+// state 1 (the module's own floor test is a ray: 'DownTimeReaction_Landing' played, then he went on down). A copy is
+// placed by us, so it showed only once that game owned him, and for the rest of the fight. So in the ball half's Fly
+// (its brain verb, as his utility.root [5] tests it, and Fly in slot 0: no part of the hurt move or of his rush's sweep)
+// that body has its contact, whoever owns him and however he came there (CoopBossGuard, Want::floor).
+inline constexpr std::int32_t kSkyBrainVerb = 14;
+constexpr bool FloorBodyDue(std::string_view name, std::int32_t brain_verb, std::int32_t slot0_verb) {
+    return ShownByAppear(name) && brain_verb == kSkyBrainVerb && slot0_verb == kSkyFlyVerb;
+}
 bool StallJudged(std::string_view animation, std::optional<std::int32_t> life,
                  std::optional<bool> own_attack = std::nullopt);
 // design-boss-owner-model-0144 P1c idle watch (Table::StillWatch, out of a take-over's window): it judges a fight move
@@ -1050,6 +1065,9 @@ public:
         std::uint32_t put_backs = 0;  // its drift rule's put-backs so far (rca-lizalfos-end-died-verb-drift-0144)
     };
     std::vector<CopyVerb> CopyBrainVerbs() const;
+    // fix-phantom-owner-floor-0152: the bosses, ours or copies, whose controller body must have its contact now
+    // (FloorBodyDue, as each one's last step read it).
+    std::vector<std::uint64_t> FloorBodies() const;
     // Our game took a hit of its own on this copy that took no life (the Objects walk: its Life's last hit id
     // moved, not to one we replayed, and OwnHitTookLife is false; or our shot ended at it; or, `stun`, its own stun
     // plays here, row 169: Sync::TakeOwnStuns, every walk while it plays). design-enemy-sync phase 6: no own time
@@ -1420,6 +1438,7 @@ private:
         bool have_mine = false;
         // Copy: the owner's latest, and its changes still to make here.
         std::optional<BossBsa> wanted;
+        bool floor_due = false;  // fix-phantom-owner-floor-0152: FloorBodyDue at its last step (StepOne)
         std::optional<std::int32_t> read_brain;  // bsc-watch: the brain verb its last step read (StepOne)
         std::optional<BossVariants> wanted_variants;  // row 222 part 2: the owner's, with `wanted`
         // Owner (row 222 part 2): the variations of our action changes in mine.recent, and of our action now.

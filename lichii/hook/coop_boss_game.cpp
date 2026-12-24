@@ -1898,7 +1898,7 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
                 fly_wait = true;
                 LOG_INFO(Core, "coop: boss aim: {} flew {} s at {} with no attack (its flight waits on the game's "
                          "attack permission for its target): its target is put back with the game's SetTargetInfo",
-                         r.actor, CoopBossAim::kIdleFlyUs / 1'000'000,
+                         r.actor, said.idle_us / 1'000'000,
                          !said.avoided ? std::string("nobody") : *said.avoided == 0 ? std::string("our Link")
                                                                                     : "P" + std::to_string(*said.avoided));
             }

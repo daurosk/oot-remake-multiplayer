@@ -55,6 +55,9 @@ Keeper::Said Keeper::See(std::uint64_t boss, std::uint64_t now_us, const Seen& s
         now_us - s.aimed_at >= kAimSettledUs) {
         s.acted_at_idle = true;
     }
+    if (fresh || seen.sign != s.sign || seen.hit || (seen.flies && seen.quiet)) {
+        s.fly_pushed = false;  // fix-phantom-return-fall-r2-0152: it acted: the next flight has its whole wait
+    }
     if (fresh || seen.sign != s.sign || seen.hit || moved) {
         s.sign = seen.sign;
         s.active_at = now_us;
@@ -68,8 +71,14 @@ Keeper::Said Keeper::See(std::uint64_t boss, std::uint64_t now_us, const Seen& s
         s.lost_at = 0;
         s.lost_said = false;
         s.refill_at = 0;
-        if (now_us - s.active_at >= (seen.flies ? kIdleFlyUs : kIdleUs)) {
+        const std::uint64_t idle_us = !seen.flies ? kIdleUs
+                                      : s.fly_pushed ? kIdleFlyAgainUs
+                                      : seen.aimed && *seen.aimed != 0 ? kIdleFlyCopyUs
+                                      : kIdleFlyUs;
+        if (now_us - s.active_at >= idle_us) {
             said.idle = true;
+            said.idle_us = idle_us;
+            s.fly_pushed = seen.flies;
             said.refill = seen.flies;  // its target put back whole, by the game's own SetTargetInfo (Refiller)
             said.avoided = seen.aimed;
             s.avoid = seen.aimed;

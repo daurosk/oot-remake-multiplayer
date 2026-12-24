@@ -484,6 +484,39 @@ TEST_CASE("boss aim keeper: a boss whose wait is a flight idles though it moves,
     CHECK_FALSE(walked.refill);
 }
 
+// fix-phantom-return-fall-r2-0152 (g173-pg B: waits of 107, 71, 48, 32 s): a flight at another player's copy is judged
+// sooner, and a put-back that no act follows is made again soon, not a whole wait later.
+TEST_CASE("boss aim keeper: a flight at a copy waits less, and an unanswered put-back is made again soon") {
+    using CoopBossAim::Keeper;
+    Keeper k;
+    Keeper::Seen seen;
+    seen.sign = 7;
+    seen.actor_target = true;
+    seen.aimed = 1;  // another player's copy
+    seen.flies = true;
+    (void)k.See(kBoss, 0, seen);
+    CHECK_FALSE(k.See(kBoss, CoopBossAim::kIdleFlyCopyUs - 1, seen).idle);
+    std::uint64_t t = CoopBossAim::kIdleFlyCopyUs;
+    auto said = k.See(kBoss, t, seen);
+    CHECK(said.refill);
+    CHECK(said.idle_us == CoopBossAim::kIdleFlyCopyUs);
+    // No act follows (also when the policy now names our Link): put back again after kIdleFlyAgainUs.
+    seen.aimed = 0;
+    CHECK_FALSE(k.See(kBoss, t + CoopBossAim::kIdleFlyAgainUs - 1, seen).idle);
+    t += CoopBossAim::kIdleFlyAgainUs;
+    said = k.See(kBoss, t, seen);
+    CHECK(said.refill);
+    CHECK(said.idle_us == CoopBossAim::kIdleFlyAgainUs);
+    // He acts (an attack: his sign changes): the next flight at our Link has its whole wait again.
+    seen.sign = 8;
+    (void)k.See(kBoss, t + 1'000'000, seen);
+    t += 1'000'000;
+    CHECK_FALSE(k.See(kBoss, t + CoopBossAim::kIdleFlyUs - 1, seen).idle);
+    said = k.See(kBoss, t + CoopBossAim::kIdleFlyUs, seen);
+    CHECK(said.refill);
+    CHECK(said.idle_us == CoopBossAim::kIdleFlyUs);
+}
+
 TEST_CASE("boss aim keeper: a lost target is said once per loss, only after it held one") {
     using CoopBossAim::Keeper;
     Keeper k;

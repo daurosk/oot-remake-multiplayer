@@ -10157,12 +10157,14 @@ TEST_CASE("native boss: fix-phantom-return-stall-0152: a knock-down holds its AI
         REQUIRE(c);
     }
     CHECK(c->function == kMain + addr::kRequestActionVerb);
-    // The game answers busy all the same (a holder our wrap did not see): asked again, its AI still held.
-    c = t.Step(g, true, addr::kActionSlotBusy, kMain);
+    // The game answers busy all the same (a holder our wrap did not see): asked again NEXT frame (one request per
+    // slot a frame: fix-phantom-return-fall-r2-0152), its AI still held.
+    CHECK_FALSE(t.Step(g, true, addr::kActionSlotBusy, kMain));
+    CHECK(t.OnActionVerb(kBsa, GameRequest(7, kNode), false, false, std::nullopt, nullptr, &answer));
+    c = t.Step(g, false, 0, kMain);
     REQUIRE(c);
     CHECK(c->function == kMain + addr::kRequestActionVerb);
     CHECK(g.Get<std::int32_t>(kBlock + addr::kReqVerb) == addr::kInterruptWeakPointHit);
-    CHECK(t.OnActionVerb(kBsa, GameRequest(7, kNode), false, false, std::nullopt, nullptr, &answer));
     CHECK(t.Totals().knock_taken == 0);
     // Taken: his fall plays. Its AI's repeats go to the game (they start nothing), a new start waits.
     (void)t.Step(g, true, addr::kActionTaken, kMain);
@@ -10189,6 +10191,77 @@ TEST_CASE("native boss: fix-phantom-return-stall-0152: a knock-down holds its AI
     CHECK((g.Get<std::uint16_t>(kBlock + addr::kReqFlags) & addr::kReqStartOver) != 0);
     // A new start after the fall goes to the game as always.
     CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(112, kNode), true, false, std::nullopt, nullptr, &answer));
+}
+
+// fix-phantom-return-fall-r2-0152: the game's own order (g173-pg B 55405-55407, 8 of 8): its AI's ask of the frame went
+// to the game BEFORE the knock-down was armed, so ours of that frame is answered busy. It must not be asked again in
+// that frame (the slot stays taken until the BSA's update) nor given up: next frame its AI's ask is held and ours goes in.
+TEST_CASE("native boss: fix-phantom-return-fall-r2-0152: a knock-down armed after its AI's ask of the frame lands next frame") {
+    FakeGuest g;
+    const std::int32_t brain = 14;
+    g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    Table t;
+    t.SetOn(true, true);
+    t.Publish({Phantom(Role::owner)});
+    std::uint64_t answer = addr::kActionTaken;
+    CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(7, kNode), true, false));
+    // Frame 1: its AI's repeat reaches the game (slot taken), then the returned ball arms the knock-down.
+    CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(7, kNode), false, false, std::nullopt, nullptr, &answer));
+    REQUIRE(t.KnockDown(kActor));
+    auto c = t.Step(g, false, 0, kMain);
+    REQUIRE(c);
+    if (c->function == kMain + addr::kMalloc) {
+        c = t.Step(g, true, kBlock, kMain);
+        REQUIRE(c);
+    }
+    CHECK(c->function == kMain + addr::kRequestActionVerb);
+    CHECK_FALSE(t.Step(g, true, addr::kActionSlotBusy, kMain));  // no second ask in the frame whose slot is taken
+    CHECK(t.Totals().knock_lost == 0);
+    CHECK(t.Totals().knock_busy_waits == 1);
+    // Frame 2: its AI's ask is held, ours is the slot's one request.
+    CHECK(t.OnActionVerb(kBsa, GameRequest(7, kNode), false, false, std::nullopt, nullptr, &answer));
+    CHECK(answer == addr::kActionSlotBusy);
+    c = t.Step(g, false, 0, kMain);
+    REQUIRE(c);
+    CHECK(c->function == kMain + addr::kRequestActionVerb);
+    CHECK(g.Get<std::int32_t>(kBlock + addr::kReqVerb) == addr::kInterruptWeakPointHit);
+    CHECK_FALSE(t.Step(g, true, addr::kActionTaken, kMain));
+    CHECK(t.Totals().knock_taken == 1);
+    CHECK(t.Totals().knock_lost == 0);
+}
+
+// A slot that stays busy though its AI's asks are held (a holder our wrap does not see): one ask a frame, given up
+// after kBusyAsks such frames, never two asks in one frame, and its AI goes on.
+TEST_CASE("native boss: fix-phantom-return-fall-r2-0152: a slot busy with its AI held is given up after three frames, one ask each") {
+    FakeGuest g;
+    const std::int32_t brain = 14;
+    g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    Table t;
+    t.SetOn(true, true);
+    t.Publish({Phantom(Role::owner)});
+    std::uint64_t answer = addr::kActionTaken;
+    CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(7, kNode), true, false));
+    REQUIRE(t.KnockDown(kActor));
+    int asks = 0;
+    for (int frame = 0; frame < 8 && t.Totals().knock_lost == 0; ++frame) {
+        CAPTURE(frame);
+        CHECK(t.OnActionVerb(kBsa, GameRequest(7, kNode), false, false, std::nullopt, nullptr, &answer));
+        auto c = t.Step(g, false, 0, kMain);
+        REQUIRE(c);
+        if (c->function == kMain + addr::kMalloc) {
+            c = t.Step(g, true, kBlock, kMain);
+            REQUIRE(c);
+        }
+        REQUIRE(c->function == kMain + addr::kRequestActionVerb);
+        ++asks;
+        CHECK_FALSE(t.Step(g, true, addr::kActionSlotBusy, kMain));
+    }
+    CHECK(asks == 4);  // kBusyAsks frames asked again, then given up
+    CHECK(t.Totals().knock_lost == 1);
+    CHECK(t.Totals().knock_taken == 0);
+    answer = addr::kActionTaken;
+    CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(7, kNode), false, false, std::nullopt, nullptr, &answer));
+    CHECK(answer == addr::kActionTaken);  // its AI is held no more
 }
 
 // Killed while the knock-down waits, or while he lies there: his death's move is never held or cut by ours.

@@ -1555,6 +1555,9 @@ bool Table::OnActionVerb(std::uint64_t bsa, const Request& request, bool changed
             if (e->knock_waits && e->restart_action && slot == e->restart_action->slot) {
                 if (steps_ - e->knock_since <= kKnockAskSteps) {
                     ++counts_.knock_asks_held;
+                    e->knock_ai_held = true;
+                    e->knock_held_step = steps_;
+                    e->knock_held_verb = verb;
                     if (answer != nullptr) {
                         *answer = addr::kActionSlotBusy;
                     }
@@ -2894,17 +2897,53 @@ bool Table::KnockDown(std::uint64_t actor) {
     return true;
 }
 
+std::string Table::KnockHolder(CoopPuppet::Guest& guest, std::uint64_t bsa, const Entry& e) const {
+    // (the lock is held) What we know of the slot in the frame of a refused ask: its AI's last ask the wrap saw (held
+    // by us, or given to the game), a request of ours the game took, and the verb the slot's record runs now.
+    const std::int32_t slot = e.restart_action ? e.restart_action->slot : 0;
+    std::string s = "slot " + std::to_string(slot) + " at step " + std::to_string(steps_) + " (armed at " +
+                    std::to_string(e.knock_since) + "): ";
+    const auto ask = e.game_asks.find(slot);
+    if (ask == e.game_asks.end()) {
+        s += "its AI asked nothing of it";
+    } else {
+        const bool held = e.knock_held_step != 0 && e.knock_held_step == ask->second.second;
+        s += "its AI's last ask verb " + std::to_string(ask->second.first) + " at step " +
+             std::to_string(ask->second.second) +
+             (held ? " (held by us, not given to the game)"
+                   : ask->second.second + 1 >= steps_ ? " (given to the game: the holder)" : " (given to the game)");
+    }
+    const auto ours = e.ours_took.find(slot);
+    if (ours != e.ours_took.end()) {
+        s += ", ours taken verb " + std::to_string(ours->second.verb) + " at step " + std::to_string(ours->second.step);
+    } else {
+        s += ", none of ours taken";
+    }
+    std::int32_t runs = 0;
+    if (guest.Read(addr::ActionVerbAt(bsa, static_cast<std::size_t>(slot)), &runs, sizeof runs)) {
+        s += ", the slot runs verb " + std::to_string(runs);
+    }
+    return s;
+}
+
 void Table::ArmKnock(Entry& e) {
     e.restart_unsent = true;
     e.knock_waits = true;
     e.knock_since = steps_;
     e.knock_busy = 0;
+    e.knock_busy_step = ~std::uint64_t{0};
+    e.knock_ai_held = false;
+    e.knock_held_step = 0;
+    e.knock_held_verb = 0;
+    e.knock_asks = 0;
     e.knock_taken = 0;
     e.knock_fell = false;
 }
 
 void Table::EndKnock(Entry& e) {
     e.knock_waits = false;
+    e.knock_busy_step = ~std::uint64_t{0};
+    e.knock_ai_held = false;
     e.knock_since = 0;
     e.knock_busy = 0;
     e.knock_taken = 0;
@@ -3306,7 +3345,8 @@ bool Table::StepOne(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e, std::
                 }
                 e.after_attack_at = 0;  // (a block it cannot write: her re-choice as before)
             }
-            if (e.restart_action && !e.dying) {
+            if (e.restart_action && !e.dying && !(e.knock_waits && e.knock_busy_step == steps_)) {
+                // (fix-phantom-return-fall-r2-0152: a knock-down answered busy this step waits for the next frame.)
                 // Row 178: the move it was in as a copy, started over as ours (Publish). Our caller's call: the
                 // wrap keeps it as any ask of ours (kReqStartOver with it), so every copy starts it over too.
                 if (block_ == 0) {
@@ -3896,11 +3936,29 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
             break;
         case Pending::restart:
             NoteAnswer("its move started over as ours", result, true);
-            if (Entry* e = Find(std::exchange(pending_bsa_, 0)); e != nullptr && e->role == Role::owner) {
+            if (const std::uint64_t restart_bsa = std::exchange(pending_bsa_, 0); true)
+            if (Entry* e = Find(restart_bsa); e != nullptr && e->role == Role::owner) {
                 if (e->knock_waits) {  // fix-phantom-return-stall-0152 (Entry::knock_waits)
-                    if (result == addr::kActionSlotBusy && e->knock_busy < kBusyAsks && e->restart_action) {
-                        ++e->knock_busy;  // (a holder our wrap did not see: asked again next frame)
+                    ++e->knock_asks;
+                    // fix-phantom-return-fall-r2-0152 (Entry::knock_busy_step): every refused ask names the slot's
+                    // holder; a busy one is asked again NEXT frame, where its AI's ask is held first.
+                    const std::string holder =
+                        result == addr::kActionTaken ? std::string() : KnockHolder(guest, restart_bsa, *e);
+                    const bool held = std::exchange(e->knock_ai_held, false);
+                    if (result == addr::kActionSlotBusy && e->restart_action &&
+                        steps_ - e->knock_since <= kKnockAskSteps && (!held || e->knock_busy < kBusyAsks)) {
+                        if (held) {
+                            ++e->knock_busy;  // (a holder our wrap did not see)
+                        }
+                        e->knock_busy_step = steps_;
+                        ++counts_.knock_busy_waits;
+                        Note(e->name + ": knock-down: ask " + std::to_string(e->knock_asks) + " answered 3 (busy) in '" +
+                             e->seen_animation + "': " + holder + ": asked again next frame, its AI's ask held first");
                         break;
+                    }
+                    if (result != addr::kActionTaken) {
+                        Note(e->name + ": knock-down: ask " + std::to_string(e->knock_asks) + " answered " +
+                             std::to_string(result) + " in '" + e->seen_animation + "': " + holder);
                     }
                     e->knock_waits = false;
                     if (result == addr::kActionTaken) {
@@ -3908,12 +3966,15 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                         e->knock_fell = false;
                         ++counts_.knock_taken;
                         Note(e->name + ": knock-down: taken by the game in '" + e->seen_animation + "' (" +
-                             std::to_string(e->knock_busy) + " busy answers before, its AI's asks held " +
+                             std::to_string(e->knock_asks - 1) + " busy answers before, " +
+                             std::to_string(e->knock_busy) + " of them with its AI's ask held; held " +
                              std::to_string(steps_ - e->knock_since) + " frames)");
                     } else {
                         ++counts_.knock_lost;
                         Note(e->name + ": knock-down: refused by the game (" + std::to_string(result) + ") after " +
-                             std::to_string(e->knock_busy) + " busy answers: given up");
+                             std::to_string(e->knock_asks - 1) + " busy answers on " +
+                             std::to_string(steps_ - e->knock_since) + " frames (" + std::to_string(e->knock_busy) +
+                             " with its AI's ask held): given up");
                     }
                 }
                 if (result == addr::kActionTaken && e->restart_action) {

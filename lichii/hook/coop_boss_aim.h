@@ -254,6 +254,13 @@ private:
 inline constexpr std::uint64_t kIdleUs = 15'000'000;
 inline constexpr std::uint64_t kIdleAvoidUs = 10'000'000;
 inline constexpr std::uint64_t kIdleFlyUs = 30'000'000;  // fix-phantom-return-stall-0152 (Keeper::Seen::flies)
+// fix-phantom-return-fall-r2-0152 (g173-pg B, 12 min: he waited 107, 71, 48, 32 s between attacks). 10 of his 13 waits
+// were at another player's copy (never solo), so that wait ends sooner; and a put-back no attack follows (3 of 10:
+// B 46471, 59522, 60799, the last two some 5 s after the stall check's re-choice) is made again after kIdleFlyAgainUs,
+// not a whole kIdleFlyUs later (7 of 10 put-backs were followed by an attack within a second). Our Link's own wait
+// stays kIdleFlyUs: a solo flight is judged as before.
+inline constexpr std::uint64_t kIdleFlyCopyUs = 20'000'000;
+inline constexpr std::uint64_t kIdleFlyAgainUs = 8'000'000;
 inline constexpr std::uint64_t kLostUs = 3'000'000;
 // design-boss-twinrova-ganondorf-0144 phase G1 (a player's Ganondorf stood minutes with nobody to go at): a steered boss
 // in its fight never stays without an actor in slot 0. Lost for kLostUs = refill (Said::refill: Steer puts a player
@@ -351,6 +358,7 @@ public:
     };
     struct Said {
         bool idle = false;
+        std::uint64_t idle_us = 0;     // idle: the wait that was judged (kIdleUs, or a flight's: kIdleFly*)
         std::optional<std::uint8_t> avoided;  // idle: whom it stops going at for kIdleAvoidUs
         bool lost = false;
         std::uint64_t lost_us = 0;
@@ -367,6 +375,7 @@ public:
 
 private:
     struct State {
+        bool fly_pushed = false;       // fix-phantom-return-fall-r2-0152: a flight's put-back with no act since
         std::uint64_t sign = 0;
         std::uint64_t active_at = 0;
         std::optional<std::uint8_t> avoid;

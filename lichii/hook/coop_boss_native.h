@@ -724,6 +724,8 @@ struct Counts {
     std::uint64_t knock_asks_held = 0;
     std::uint64_t knock_taken = 0;
     std::uint64_t knock_lost = 0;
+    // fix-phantom-return-fall-r2-0152: KnockDown's asks the game answered busy that wait for the next frame.
+    std::uint64_t knock_busy_waits = 0;
     std::uint64_t session_end_copies = 0; // boss-3p G1: copies left with a re-choice or restart at a session's end
     std::uint64_t owner_fell = 0;      // row 178: our boss fell far below its fight start (the fall guard)
     std::uint64_t moves_kept = 0;     // a resync's action the copy already runs (put in, none of its own since): not asked
@@ -1583,6 +1585,19 @@ private:
         int knock_busy = 0;
         std::uint64_t knock_taken = 0;
         bool knock_fell = false;
+        // fix-phantom-return-fall-r2-0152: the game takes ONE request per slot between two updates of the BSA
+        // (kActionSlotBusy), and KnockDown is armed after its AI's ask of that frame went to the game: ours of the
+        // arming frame is always answered busy. The first round asked again at once (our caller's next call of the
+        // SAME frame, Step's round), so its three busy asks were spent in the frame whose slot was taken and the
+        // knock-down was given up before its AI's ask was ever held (g173-pg B 55405-55407: 'asked', 'refused by the
+        // game (3) after 3 busy answers' with no frame between, 8 of 8). Now a busy answer waits for the next frame
+        // (knock_busy_step), where its AI's ask is held first. Only a busy answer in a frame whose AI's ask WAS held
+        // (knock_ai_held: a holder our wrap did not see) counts against kBusyAsks; all within kKnockAskSteps.
+        std::uint64_t knock_busy_step = ~std::uint64_t{0};
+        bool knock_ai_held = false;           // its AI's ask of the slot was held since our last ask
+        std::uint64_t knock_held_step = 0;    // ... the step of the last one held (0: none), and its verb
+        std::int32_t knock_held_verb = 0;
+        int knock_asks = 0;                   // our asks of this knock-down the game answered
         std::optional<std::string> restart_variant;  // row 222 part 2: put_variant's, named in its restart
         std::array<std::optional<coop::protocol::Vec3>, 3> restart_variant_places{};  // row 222: put_variant_places'
         std::optional<std::uint32_t> restart_variant_kind = std::nullopt;  // row 222: put_variant_kind
@@ -1726,6 +1741,8 @@ private:
     bool LeavesPlace(const Entry& e) const;  // its place is its own now (our event, its death, own_until)
     static void AskMove(Entry& e, std::int32_t verb);  // TestMove, KnockDown
     void ArmKnock(Entry& e);  // fix-phantom-return-stall-0152 (Entry::knock_waits)
+    // fix-phantom-return-fall-r2-0152: who holds the slot of a refused knock-down ask, for its log line.
+    std::string KnockHolder(CoopPuppet::Guest& guest, std::uint64_t bsa, const Entry& e) const;
     static void EndKnock(Entry& e);  // ... over: its death, another game's now, or a move of another cause to start over
     void SetRestart(Entry& e);            // row 178: its put move starts over as ours (Publish, EndSession)
     void Keep(Entry& e, std::variant<BossBrain, BossAction> what);

@@ -199,6 +199,7 @@ except the split shots below.
     the game's reflect request writes its asked state into any record, also one whose ball is asleep, and Phantom Ganon
     picks his attack only while his one ball is at rest (`PickConditionShootableRest`), else he only flies. A record
     read as asleep or only prepared is left alone in the owner's game and in a copy's; the return is still listed.
+  - **The third wait, logged (fix-phantom-no-attack-r6-0152, still a log build):** both checks of the line below were open after the bad falls. His sequence's node 59 holds his flight while the game's `IsTargetInfoUpToDate` is false (the slot's f32 at +0xc8 is not 0; only the game's slot update sets it 0, on the path that also stores the attack place and bit 1 of +0xdc). The 'boss gate:' line now says 'attack CLOSED by his target info', the slot's id against its actor's, both sides, the slot's +0x12c to +0x12e, and 'NO UPDATE: <the first of the game's checks that fails>'; times and places ride the line in [] and never make one.
   - **Why he only flies, logged (fix-phantom-no-attack-r5-0152, a log build, no fix):** 'boss gate: <boss>: attack OPEN /
     CLOSED by ...' for a rally boss of ours with another player here, at a change and every 5 s (`coop_boss_attack_gate.h`,
     read only). His action sequence flies while his Target slot 0 says isForbidAttackPermission (bit 0 of the slot's u8

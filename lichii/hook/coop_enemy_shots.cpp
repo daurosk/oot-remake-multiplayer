@@ -358,7 +358,26 @@ bool SplitOn() {
 }
 
 bool IsShooterBall(std::string_view name) {
-    return RallyOn() && IsRallyBall(name);
+    return (RallyOn() && IsRallyBall(name)) || IsGuardBall(name);
+}
+
+namespace {
+constexpr std::array<std::string_view, 2> kGuardBalls{"Octorok_Bullet", "ScrubDeku_DekuNut"};
+
+bool GuardShotsOn() {
+    static const bool on = !EnvOff("LICHII_COOP_GUARD_SHOTS");
+    return on;
+}
+}  // namespace
+
+bool IsGuardBall(std::string_view name) {
+    return GuardShotsOn() && std::find(kGuardBalls.begin(), kGuardBalls.end(), name) != kGuardBalls.end();
+}
+
+bool FiresGuardBall(std::string_view enemy) {
+    const std::string_view base = CoopEnemyBase::Of(enemy);
+    return GuardShotsOn() && !base.starts_with("Enemy_Scrub_ForestStage") &&
+           (base.starts_with("Enemy_Octorok") || base.starts_with("Enemy_Scrub_"));
 }
 
 bool RallyOn() {

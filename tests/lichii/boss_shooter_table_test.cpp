@@ -1755,6 +1755,75 @@ TEST_CASE("boss rally: a ball is at the boss near his root, over it, or once it 
     CHECK_FALSE(Table::AtBoss({std::nanf(""), 0.0f, 0.0f}, him, nan));
 }
 
+// fix-shield-nut-not-back-0152: a plain enemy's shot a shield sends back (a Deku Scrub's nut, an Octorok's rock).
+namespace {
+std::vector<Member> GuardPart(Role role, std::uint8_t owner = 2) {
+    return {Member{kBoss, role, owner, "Enemy_Scrub_Deku", true}};
+}
+}  // namespace
+
+TEST_CASE("guard shot: the ball our own Link sent back flies on into our copy, whatever the owner's does") {
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    CopyShot(t, g);  // the owner's record 2 is our 7
+    t.Publish(GuardPart(Role::copy));
+    MapRecord(g, kLightBall, 7, kBall);
+    At(g, kBoss, 0.0f);
+    At(g, kBall, 4.0f);
+    CHECK(t.OurReturn(g, kBall, 1.0f, 1200));
+    REQUIRE(t.TakeReturns().size() == 1);
+    Shot reflect = ShootShot(7, kLightBall, 2);
+    reflect.kind = Kind::reflect;
+    Shot sleep = ShootShot(8, kLightBall, 2);
+    sleep.kind = Kind::sleep;
+    t.Receive(kBoss, List(8, {PrepareShot(5, kLightBall, 2), ShootShot(6, kLightBall, 2), reflect, sleep}));
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 1210));
+    At(g, kBall, 1.0f);  // at the scrub: its hit on our copy is the one that counts
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 1300));
+    CHECK_FALSE(t.SentBackByOwner(g, kBall));
+    CHECK(t.GetCounts().reflect_ended == 0);
+}
+
+TEST_CASE("guard shot: the owner's ball another player sent back flies back and ends before the enemy") {
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    OwnerShot(t, g);
+    t.Publish(GuardPart(Role::owner, 1));
+    MapRecord(g, kLightBall, 2, kBall);
+    namespace R = CoopShotReflect::addr;
+    const std::uint64_t record = g.Get<std::uint64_t>(g.Get<std::uint64_t>(kShooter + R::kShooterMap) + R::kEntryRecords) +
+                                 2 * R::kRecordSize;
+    g.Put<std::uint8_t>(record + R::kRecordState, 2);  // in flight
+    CHECK(t.ApplyReturn(kBoss, {kLightBall, 2, 2, 1.0f}, 3, std::nullopt, 2000) == Table::Verdict::applied);
+    t.Picked(kBoss);
+    auto call = t.Step(g, false, 0, kMain, 2010);
+    REQUIRE(call);
+    CHECK(call->function == kMain + CoopShotReflect::addr::kRequestChangeStateReflected);
+    CHECK_FALSE(t.Step(g, true, 1, kMain, 2010));
+    CHECK(t.SentBackByOwner(g, kBall));  // its hit is not our own Link's
+    g.Put<std::uint8_t>(record + R::kRecordState, 4);
+    g.Put<std::uint8_t>(record + R::kRecordAsked, 0);
+    g.Put<std::uint8_t>(record + R::kRecordHasAsked, 0);
+    At(g, kBoss, 0.0f);
+    At(g, kBall, 8.0f);
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 2100));
+    At(g, kBall, 1.0f);
+    g.Put<std::uint8_t>(record + R::kRecordState, 2);  // the enemy's next shot in that record: never ended
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 2200));
+    g.Put<std::uint8_t>(record + R::kRecordState, 4);
+    call = t.Step(g, false, 0, kMain, 2300);
+    REQUIRE(call);
+    CHECK(call->function == kMain + addr::kSleep);
+    CHECK(call->x[2] == 2);
+    CHECK_FALSE(t.Step(g, true, 1, kMain, 2300));
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 2310));  // once
+    const auto shots = t.OwnerShots(kBoss, 2320);
+    REQUIRE(shots);
+    CHECK(shots->recent.back().kind == Kind::sleep);  // the copies' end with it
+}
+
 // Row 2207 (Barinade: "the game refused our prepare of key 0xf9cc0b80"; the same for every boss with a Shooter).
 namespace {
 

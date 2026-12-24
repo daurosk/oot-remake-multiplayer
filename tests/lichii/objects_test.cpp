@@ -7813,6 +7813,58 @@ TEST_CASE("objects: no stun DAMAGE from our own enemy, a plain enemy's knock-dow
     CHECK(All<proto::Damage>(Tick(copy, 1100 * kMs, {c}, 2)).empty());
 }
 
+TEST_CASE("objects: a boss whose 'Fall' is its own move is in no stun there (Twinrova, Dark Link)") {
+    for (const std::string boss : {"Enemy_DungeonBoss_Twinrova", "Enemy_MiddleBoss_DarkLink"}) {
+        CAPTURE(boss);
+        CHECK_FALSE(CoopObjects::IsStunFor(boss, "Fall"));
+        CHECK(CoopObjects::IsStunFor(boss, "Down_Start"));
+        // The owner's boss is in its own 'Fall'. Ours falls too: nothing is sent. Then our hit knocks ours down: that
+        // stun is ours (before, the owner's 'Fall' was read as a stun and ours was dropped).
+        Sync owner;
+        Seen e = Enemy(0x100, 0x11, 12, 0.0f, boss);
+        e.animation = proto::Animation{"Fall", 0.0f, 1.0f};
+        Tick(owner, 0, {e});
+        const proto::ObjectId id = *owner.IdOf(0x100);
+        Own(owner, id, 1);
+        auto samples = All<proto::ObjectSample>(Tick(owner, 10 * kMs, {e}));
+        REQUIRE(samples.size() == 1);
+        Sync copy;
+        Seen c = Enemy(0x200, 0x11, 12, 0.0f, boss);
+        c.animation = proto::Animation{"Fly_Wait", 0.0f, 1.0f};
+        Tick(copy, 0, {c}, 2);
+        Own(copy, id, 1);
+        c.animation = proto::Animation{"Fall", 0.0f, 1.0f};
+        CHECK(All<proto::Damage>(Tick(copy, 1005 * kMs, {c}, 2)).empty());  // (before the owner's sample came)
+        proto::ObjectSample s = samples[0];
+        s.player_number = 1;
+        s.state.time = {1000 * kMs, 1};
+        copy.Receive(s);
+        CHECK(All<proto::Damage>(Tick(copy, 1010 * kMs, {c}, 2)).empty());
+        std::vector<CoopObjects::PlayWish> plays;
+        copy.Plays(1015 * kMs, plays);
+        REQUIRE(plays.size() == 1);
+        CHECK(CoopObjects::CoversOwnReaction(plays[0], "Down_Start"));
+        plays[0].name = "Fly_Start";
+        CHECK_FALSE(CoopObjects::CoversOwnReaction(plays[0], "Fall"));
+        c.animation = proto::Animation{"Down_Start", 0.0f, 1.0f};
+        const auto damage = All<proto::Damage>(Tick(copy, 1100 * kMs, {c}, 2));
+        if (boss == "Enemy_MiddleBoss_DarkLink") {
+            CHECK(damage.empty());  // each game fights its own mirror: its stun stays there (CoopBossMirror)
+        } else {
+            REQUIRE(damage.size() == 1);
+            CHECK(damage[0].amount == 0);
+        }
+    }
+    // Knock-downs: Gohma's eye hit on the ceiling, Flare Dancer thrown by the hookshot.
+    CHECK(CoopObjects::IsStunFor("Enemy_DungeonBoss_Gohma", "Fall_Start"));
+    CHECK(CoopObjects::IsStunFor("Enemy_MiddleBoss_FlareDancer", "Fall"));
+    // The server's rule (a turn, the stall hold) is the same.
+    namespace anim = coop::protocol::anim;
+    CHECK_FALSE(anim::IsStun("Enemy_DungeonBoss_Twinrova", "Fall"));
+    CHECK(anim::IsStun("Enemy_DungeonBoss_Twinrova", "Down_Lp"));
+    CHECK(anim::IsStun("Enemy_DungeonBoss_Gohma", "Fall_Loop"));
+}
+
 TEST_CASE("objects: a copy that becomes ours is listed once for the release (issue 150)") {
     Sync sync;
     Tick(sync, 0, {Enemy(0x100, 0x11, 6, 0.0f, "Enemy_DungeonBoss_Gohma"), Enemy(0x200, 0x22, 2)});

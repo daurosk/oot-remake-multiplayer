@@ -43,6 +43,7 @@ enum class Pass : std::uint8_t {
     plain_stun = 0,  // a plain enemy's own plain stun (IsPlainStunAnimation: the design's N4 fallback)
     boss_stun = 1,   // a boss's own stun (IsStunAnimation), before its bound (CoopObjects::BossStunPasses)
     none = 2,        // nothing: a boss whose stun was said 500 ms ago and not handed over
+    boss_stun_no_fall = 3,  // boss_stun for a boss whose 'Fall' is its own move (anim::FallIsOwnMove)
 };
 
 // One gated copy, as the Mover hands it in each frame.

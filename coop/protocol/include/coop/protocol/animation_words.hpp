@@ -57,6 +57,18 @@ constexpr bool IsStun(std::string_view name) noexcept {
     return false;
 }
 
+// The bosses whose 'Fall' is a move of their own, no knock-down (read from every boss's AS and action files):
+// Twinrova's comes in every attack round ('GetOff', her knock-down is 'Down_*'), Dark Link's is the player's fall.
+// Gohma's 'Fall_*' (her eye hit on the ceiling) and Flare Dancer's 'Fall' (thrown by the hookshot) are knock-downs.
+constexpr bool FallIsOwnMove(std::string_view actor) noexcept {
+    return actor == "Enemy_DungeonBoss_Twinrova" || actor == "Enemy_MiddleBoss_DarkLink";
+}
+
+// IsStun for this actor: its own 'Fall' move is none.
+constexpr bool IsStun(std::string_view actor, std::string_view name) noexcept {
+    return IsStun(name) && !(FallIsOwnMove(actor) && name.starts_with("Fall"));
+}
+
 // An animation of a boss that waits for its fight to begin (row 189): Gohma's `Sleep` (far from her room's
 // middle) and `Pre_Battle_*` (on the ceiling, before her drop), as CoopObjects::IsPreBattleAnimation reads them.
 constexpr bool IsPreBattle(std::string_view name) noexcept {

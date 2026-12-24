@@ -4631,7 +4631,7 @@ std::optional<ConnectionId> Session::next_turn(Object& o, ConnectionId owner, st
     if (o.last_state->life && o.last_state->life->life <= 0) return std::nullopt;
     if (const auto& a = o.last_state->animation;
         a && (coop::protocol::anim::IsDeath(a->name) || coop::protocol::anim::IsEvent(a->name) ||
-              coop::protocol::anim::IsStun(a->name))) {  // nor in its stun (its chance time: a phase's own)
+              coop::protocol::anim::IsStun(o.actor, a->name))) {  // nor in its stun (its chance time: a phase's own)
       return std::nullopt;
     }
   }
@@ -4744,7 +4744,7 @@ void Session::note_hold(Object& o, const ObjectState& sample, std::uint64_t now_
     o.roll_since = 0;
   }
   // fix-kd-down-stall-0144: its stun, the same (boss_stun_hold_max_us).
-  if (animation && coop::protocol::anim::IsStun(animation->name)) {
+  if (animation && coop::protocol::anim::IsStun(o.actor, animation->name)) {
     if (o.stun_since == 0) {
       o.stun_since = stamp(now_us);
       o.stun_hold_said = false;

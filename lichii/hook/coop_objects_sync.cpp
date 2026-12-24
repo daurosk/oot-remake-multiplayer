@@ -1555,8 +1555,15 @@ bool IsPlainStunAnimation(std::string_view name) {
     return first.starts_with("Stun") || first == "ShortStun" || first == "Paralysis" || first == "Faint";
 }
 
+bool IsOwnFall(std::string_view actor, std::string_view animation) {
+    const std::string_view base = AnimationBase(animation);
+    return coop::protocol::anim::FallIsOwnMove(CoopEnemyBase::Of(actor)) &&
+           base.substr(0, base.find('_')) == "Fall";
+}
+
 bool IsStunFor(std::string_view actor, std::string_view animation) {
-    return IsBossOrPart(actor) ? IsStunAnimation(animation) : IsPlainStunAnimation(animation);
+    return IsBossOrPart(actor) ? IsStunAnimation(animation) && !IsOwnFall(actor, animation)
+                               : IsPlainStunAnimation(animation);
 }
 
 proto::Quat QuatOf(const Mat3& m) {
@@ -8038,7 +8045,10 @@ bool CoversOwnReaction(const PlayWish& wish, std::string_view slot_name) {
     if (wish.keep_own_death && IsDeathAnimation(slot_name) && !IsDeathAnimation(wish.name)) {
         return true;
     }
-    if (wish.keep_own_stun && IsStunAnimation(slot_name) && !IsStunAnimation(wish.name)) {
+    const auto stun = [&wish](std::string_view n) {
+        return IsStunAnimation(n) && !(wish.fall_is_move && n.starts_with("Fall"));
+    };
+    if (wish.keep_own_stun && stun(slot_name) && !stun(wish.name)) {
         return true;  // a boss copy's own stun (row 169; phase 6: until Sync::BossStunPasses's bound)
     }
     // design-enemy-sync phase 4 (review-0121-b): the gate still lets a gated plain copy's own plain stun play (the
@@ -8196,6 +8206,7 @@ void Sync::Plays(std::uint64_t now_us, std::vector<PlayWish>& out) const {
         // Phase 6: a boss's own stun only until its bound (BossStunPasses: 500 ms after its DAMAGE 0, still a copy).
         out.back().boss = IsBossOrPart(o.name);
         out.back().keep_own_stun = out.back().boss && BossStunPasses(o.stun_at, now_us);
+        out.back().fall_is_move = coop::protocol::anim::FallIsOwnMove(CoopEnemyBase::Of(o.name));
         out.back().gate = GatesCopy(o.name, o.reacts, o.npc, o.guard, in_event_, out.back());
         // Issue 150: a boss's other slots (Gohma's eye guard and eyelids,
         // whose AS events open and close the eye's guard). Without them

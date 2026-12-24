@@ -2098,8 +2098,9 @@ public:
                 }
                 // enemy-sync phase 6: a boss's own stun passes until its bound (keep_own_stun), then nothing does.
                 const CoopCopyGate::Pass pass = !p.boss           ? CoopCopyGate::Pass::plain_stun
-                                                : p.keep_own_stun ? CoopCopyGate::Pass::boss_stun
-                                                                  : CoopCopyGate::Pass::none;
+                                                : !p.keep_own_stun ? CoopCopyGate::Pass::none
+                                                : p.fall_is_move   ? CoopCopyGate::Pass::boss_stun_no_fall
+                                                                   : CoopCopyGate::Pass::boss_stun;
                 entries.push_back({controller, p.address, pass, p.boss});  // S2: a boss's every slot
                 gated_now_.insert(p.address);
                 if (p.boss) {

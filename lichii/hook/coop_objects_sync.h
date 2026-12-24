@@ -274,6 +274,7 @@ struct PlayWish {
     // is not covered (CoversOwnReaction), so that stun has one writer.
     bool keep_own_death = false;
     bool keep_own_stun = false;
+    bool fall_is_move = false;  // its 'Fall' is its own move, no stun (anim::FallIsOwnMove: Twinrova, Dark Link)
     // enemy-sync phase 1 (reports/design-enemy-sync.md, coop_copy_gate.h): a plain enemy's copy (Enemy_, not a boss
     // or its part, not a guard or townsperson) shown from fresh owner samples, outside an event here, and not dying by
     // its own animation (`keep_own_death`): the Mover gates its slot 0, so its own AI's plays are refused at the game's
@@ -845,7 +846,11 @@ bool IsStunAnimation(std::string_view name);
 // Not 'Down', 'Fall', 'Chance' or 'Freeze': a plain enemy's own moves or a hit's reaction that takes life.
 bool IsPlainStunAnimation(std::string_view name);
 
-// The stun rule for an enemy of this name: IsStunAnimation for a boss or its part, else IsPlainStunAnimation.
+// This boss's 'Fall' is a move of its own, no knock-down (anim::FallIsOwnMove: Twinrova, Dark Link).
+bool IsOwnFall(std::string_view actor, std::string_view animation);
+
+// The stun rule for an enemy of this name: IsStunAnimation (without IsOwnFall) for a boss or its part, else
+// IsPlainStunAnimation.
 bool IsStunFor(std::string_view actor, std::string_view animation);
 
 // An animation name without its level-of-detail suffix ("Wait_ModelOnlyLOD"

@@ -6345,7 +6345,9 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
             const auto own_stun = [](std::string_view n, CoopCopyGate::Pass pass) {
                 return pass == CoopCopyGate::Pass::plain_stun ? CoopObjects::IsPlainStunAnimation(n)
                        : pass == CoopCopyGate::Pass::boss_stun ? CoopObjects::IsStunAnimation(n)
-                                                                : false;
+                       : pass == CoopCopyGate::Pass::boss_stun_no_fall
+                           ? CoopObjects::IsStunAnimation(n) && !n.starts_with("Fall")
+                           : false;
             };
             if (CoopCopyGate::TheTable().Gated(x[0]) && !t_own_call && read_name() &&
                 CoopCopyGate::TheTable().Refuse(x[0], slot, t_own_call, std::string_view(name), own_stun)) {

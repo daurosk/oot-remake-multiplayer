@@ -205,11 +205,11 @@ TEST_CASE("shot reflect: only DAMAGE cause reflected on our own shot asks the ow
     CoopSpawn::Sync sync;
     std::vector<proto::Message> send;
     std::vector<CoopSpawn::Copy> copies;
-    // Our Octorok's rock: a shot of ours (our enemy fired it).
-    sync.SetShooters({{"Enemy_Octorok", {0.0f, 1.0f, 2.0f}, CoopEnemyShots::Owner::ours, 0x5000000}});
+    // Our Skull Kid's dart: a shot of ours (our enemy fired it; an Octorok's rock is every game's own Shooter's).
+    sync.SetShooters({{"Enemy_SkullKid", {0.0f, 1.0f, 2.0f}, CoopEnemyShots::Owner::ours, 0x5000000}});
     CoopSpawn::Seen shot;
     shot.address = kShot;
-    shot.name = "Octorok_Bullet";
+    shot.name = "SkullKid_Bullet";
     shot.position = {1.0f, 1.0f, 2.0f};
     shot.vtable = 0xbeef;
     const std::vector<CoopSpawn::Seen> seen{shot};
@@ -236,7 +236,7 @@ TEST_CASE("shot reflect: only DAMAGE cause reflected on our own shot asks the ow
     const auto asks = sync.TakeReflectAsks();
     REQUIRE(asks.size() == 1);
     CHECK(asks[0].address == kShot);
-    CHECK(asks[0].name == "Octorok_Bullet");
+    CHECK(asks[0].name == "SkullKid_Bullet");
     CHECK(asks[0].player == 2);
     CHECK(sync.TakeReflectAsks().empty());
 }

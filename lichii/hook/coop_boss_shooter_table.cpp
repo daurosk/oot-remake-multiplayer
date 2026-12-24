@@ -1160,6 +1160,7 @@ bool Table::OurReturn(CoopPuppet::Guest& guest, std::uint64_t ball, float link_d
             if (!seq || (done != e.returned.end() && done->second.seq == *seq)) {
                 return false;  // ours made by our caller (another player's), or listed already
             }
+            e.reflected.erase(record);  // (a guard shot's: another player's return of an older one)
             e.returned[record] = Returned{*seq, now_ms};
             if (hold) {
                 // The final volley: our game has sent it back already, so it is put to sleep on its way to the boss.
@@ -1239,7 +1240,7 @@ std::uint64_t Table::BallOf(CoopPuppet::Guest& guest, std::uint64_t actor, std::
 bool Table::SentBackByOwner(CoopPuppet::Guest& guest, std::uint64_t ball) const {
     std::lock_guard lock(mutex_);
     for (const auto& [actor, e] : entries_) {
-        if (!e.leftover && e.member.role == Role::copy && !e.reflected.empty()) {
+        if (!e.leftover && e.member.role != Role::none && !e.reflected.empty()) {
             if (const auto found = CoopShotReflect::FindRecord(guest, actor, ball)) {
                 return std::any_of(e.reflected.begin(), e.reflected.end(), [&found](const auto& x) {
                     return x.first.first == found->key && x.second.local == found->index && !x.second.own;
@@ -1320,6 +1321,7 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                 if (t.end && e.member.role == Role::owner) {
                     // The final volley's held return. Listed for the copies as the game's own sleep would be.
                     if (took) {
+                        e.reflected.erase(owner_record);  // (a guard shot's)
                         Add(e.mine, Kind::sleep, t.shot.key, t.shot.asked, t.shot.asked, nullptr, 0);
                         e.mine_at.push_back(now_ms);
                         while (e.mine_at.size() > e.mine.recent.size()) {
@@ -1337,6 +1339,7 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                             e.queue.push_back(again);
                         } else {
                             // The ball flies on: neither this table nor the final volley counts its return.
+                            e.reflected.erase(owner_record);
                             e.returned.erase(owner_record);
                             unheld_.push_back({pending_actor_, t.from});
                         }
@@ -1356,6 +1359,9 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                         if (took) {
                             // Listed for the copies as the game's own reflect would be.
                             Add(e.mine, Kind::reflect, t.shot.key, t.shot.asked, t.shot.asked, nullptr, 0);
+                            if (e.member.guard) {
+                                e.reflected[owner_record] = Reflected{t.local, now_ms};  // ended before our enemy
+                            }
                             e.mine_at.push_back(now_ms);
                             while (e.mine_at.size() > e.mine.recent.size()) {
                                 e.mine_at.pop_front();
@@ -1482,16 +1488,21 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
         }
         if (e.member.role == Role::copy && !e.leftover) {
             TakeOrphans(e, now_ms);
+            KeepPlaces(guest, e);
+        }
+        if ((e.member.role == Role::copy || (e.member.role == Role::owner && e.member.guard)) && !e.leftover) {
             // design-boss-rally-0151 P-A (PA-5): a ball the owner sent back that reaches our boss ends here (the
             // owner's boss answers it; no parry of our own).
             // (one the owner's sleep never ended, or whose ball is gone, stops holding our own calls back)
             std::erase_if(e.reflected, [now_ms](const auto& kv) {
                 return !kv.second.ending && now_ms - kv.second.since_ms > kReflectedKeepMs;
             });
-            KeepPlaces(guest, e);
             for (auto& [record, r] : e.reflected) {
                 if (r.ending || e.queue.size() >= kMaxQueued) {
                     continue;
+                }
+                if (r.own && e.member.guard) {
+                    continue;  // our Link's: it hits our copy of the enemy, and that hit is the one that counts
                 }
                 std::uint64_t components = 0, shooter = 0;
                 std::array<float, 3> boss{}, ball{};
@@ -1503,6 +1514,10 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                 if (shot == 0 || !guest.Read(actor + addr::kActorPosition, boss.data(), sizeof boss) ||
                     !guest.Read(shot + addr::kActorPosition, ball.data(), sizeof ball)) {
                     continue;
+                }
+                if (e.member.role == Role::owner &&
+                    CoopShotReflect::RecordState(guest, shooter, record.first, r.local) != std::uint8_t{4}) {
+                    continue;  // it ended by itself, or its record is our enemy's next shot
                 }
                 if (!AtBoss(ball, boss, r.nearest)) {
                     continue;
@@ -1521,6 +1536,7 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                 t.shot.asked = record.second;
                 t.local = r.local;
                 t.end = true;
+                t.since_ms = now_ms;
                 r.ending = true;
                 e.queue.push_front(t);
             }
@@ -1597,6 +1613,17 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
             if (kind == Kind::sleep && e.ended.erase({t.shot.key, t.shot.asked}) != 0) {
                 e.queue.pop_front();  // the owner's sleep of a ball we ended at our boss: done already
                 continue;
+            }
+            if (e.member.guard && (kind == Kind::sleep || kind == Kind::reflect)) {
+                // Our Link sent it back here first: ours flies on until it lands, whatever the owner's does now.
+                const auto mine = e.reflected.find({t.shot.key, t.shot.asked});
+                if (mine != e.reflected.end() && mine->second.own) {
+                    if (kind == Kind::sleep) {
+                        e.records.Slept(t.shot.key, t.shot.asked);
+                    }
+                    e.queue.pop_front();
+                    continue;
+                }
             }
             if (kind == Kind::prepare) {
                 if (t.asked_now) {

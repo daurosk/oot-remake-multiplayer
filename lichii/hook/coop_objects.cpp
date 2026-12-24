@@ -983,6 +983,16 @@ u64 HitAttacker(Reader& r, u64 life) {
         life, [&r](std::uint64_t address, void* out, std::size_t size) { return r.Read(address, out, size); });
 }
 
+// fix-shield-nut-not-back-0152: a guard shot (IsGuardBall) flies back: the game's own word, its Shootable state. Never
+// a sword's hit on it: that only breaks it.
+bool GuardBallFliesBack(Reader& r, u64 ball) {
+    namespace sr = CoopShotReflect::addr;
+    const auto table = r.Ptr(ball + kActorComponents);
+    const auto shootable = table ? r.Ptr(*table + sr::kComponentShootable) : std::nullopt;
+    return shootable && (r.Get<std::uint8_t>(*shootable + sr::kShootableValid).value_or(0) & 1) != 0 &&
+           r.Get<std::int32_t>(*shootable + sr::kShootableState).value_or(0) == sr::kStateReflected;
+}
+
 // Rows 177/211 (row-177-ball): our own Link sent this rally ball back in our game: the game's own hit list of the
 // ball holds his sword's reflect-kind hit (CoopShotReflect::OurHit, the hit the maker's sensor query reads), or the
 // ball's Shootable state is Reflected (it flies back to its maker). The hit list holds a hit only for a moment and
@@ -4819,7 +4829,7 @@ public:
                     members.push_back({b.actor,
                                        b.role == CoopBossNative::Role::owner ? CoopBossShooter::Role::owner
                                                                              : CoopBossShooter::Role::copy,
-                                       b.owner, b.name});
+                                       b.owner, b.name, CoopEnemyShots::FiresGuardBall(b.name)});
                 }
                 shooter.Publish(members, SteadyNowMs());
                 for (const auto& [address, state] : sync_.BossShooterIn()) {
@@ -8082,10 +8092,11 @@ private:
                 gs_found.push_back({a, known.first, stamp});
             }
             member_log(a, known.first);  // G1: the game's own event member test, for the log
-            if (CoopEnemyShots::IsRallyBall(known.first)) {
+            const bool guard_ball = CoopEnemyShots::IsGuardBall(known.first);
+            if (guard_ball || CoopEnemyShots::IsRallyBall(known.first)) {
                 rally_balls.push_back(known.first);  // (no shared object: never in Seen)
                 rally_at.push_back({a, r.Get<std::array<float, 3>>(a + kActorPosition).value_or(std::array<float, 3>{})});
-                if (RallyBallSentBackByUs(r, a, TheLinkActor().load())) {
+                if (guard_ball ? GuardBallFliesBack(r, a) : RallyBallSentBackByUs(r, a, TheLinkActor().load())) {
                     rally_returned.push_back(known.first);
                     rally_returned_at.push_back(a);
                 }
@@ -8575,6 +8586,11 @@ private:
                 // and its death, own hit and own wake run its own brain (CoopBossNative, Boss::plain). Its
                 // animation slots and its samples' hit place stay as a plain enemy's.
                 if (OnBrainPath(s.name)) {
+                    if (CoopEnemyShots::FiresGuardBall(s.name)) {
+                        // fix-shield-nut-not-back-0152: its shots, made by every copy's own Shooter as a boss's are.
+                        s.shooter = CoopBossShooter::TheTable().OwnerShots(a, SteadyNowMs());
+                        s.shooter_body = CoopBossShooter::TheTable().OwnerBodies(a, SteadyNowMs());
+                    }
                     if (const auto table = r.Ptr(a + kActorComponents)) {
                         s.bsa_component = r.Ptr(*table + CoopBossNative::addr::kComponentBsa).value_or(0);
                     }
@@ -9062,13 +9078,16 @@ private:
         // game names the ball or its maker, so it was nobody's and his owner was never told of the stun.
         if (!*s.hit_ours) {
             const auto known = names_.find(a);
-            if (known != names_.end() && CoopBossRally::HasRally(known->second.first)) {
+            const bool guard_shot = known != names_.end() && CoopEnemyShots::FiresGuardBall(known->second.first);
+            if (known != names_.end() && (guard_shot || CoopBossRally::HasRally(known->second.first))) {
                 const bool ball = our_returns_.Hit(a, attacker, SteadyNowMs());
                 if (ball) s.hit_ours = true;
                 const auto by = names_.find(attacker);
-                LOG_INFO(Core, "coop: objects: a hit on {} by '{}' ({:#x}): {}", known->second.first,
-                         by != names_.end() ? by->second.first : std::string(attacker == 0 ? "none" : "?"), attacker,
-                         ball ? "the ball our Link sent back, our hit" : "not a ball of ours");
+                if (ball || !guard_shot) {
+                    LOG_INFO(Core, "coop: objects: a hit on {} by '{}' ({:#x}): {}", known->second.first,
+                             by != names_.end() ? by->second.first : std::string(attacker == 0 ? "none" : "?"), attacker,
+                             ball ? "the ball our Link sent back, our hit" : "not a ball of ours");
+                }
             }
         }
         NoteHitRecord(r, *life, attacker, s);  // log lines only (coop_weak_point_log.h)

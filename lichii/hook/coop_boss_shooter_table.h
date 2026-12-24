@@ -126,6 +126,11 @@ struct Member {
     Role role = Role::owner;
     std::uint8_t owner = 0;
     std::string name;
+    // fix-shield-nut-not-back-0152: a plain enemy whose shot a shield sends back (CoopEnemyShots::FiresGuardBall). The
+    // returner's game decides the hit: their own ball flies on into their copy of the enemy, whose hit goes to the
+    // owner as any hit of theirs. Every other game's, the owner's too, ends just before the enemy, so one return is
+    // one hit (the Deku Scrub brothers count them).
+    bool guard = false;
 };
 
 struct Counts {
@@ -282,7 +287,7 @@ public:
     // R2: the next pick of `actor`'s rally is in its target slot 0 (CoopBossRally, Steer): its waiting reflects go.
     void Picked(std::uint64_t actor);
     // fix-phantom-ganon-rally-0152: a copy's ball that flies back because its owner's reflect was made here (not our
-    // Link's return). False for a ball of no copy.
+    // Link's return). A guard shot of ours another player sent back is such a ball too. False for any other.
     bool SentBackByOwner(CoopPuppet::Guest& guest, std::uint64_t ball) const;
     // fix-rally-ball-dies-on-copy-0152: the shot actor in record `index` of `key` of our boss `actor` (0: none).
     static std::uint64_t BallOf(CoopPuppet::Guest& guest, std::uint64_t actor, std::uint32_t key, std::int32_t index);

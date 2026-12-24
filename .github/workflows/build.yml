@@ -553,6 +553,8 @@ jobs:
         run: python tools/hookshot/tests/test_crash_note_v4.py -v
       - name: Device-lost report gives the stopped dispatch's grid and the VRAM budget (patches-v4 0081) tests
         run: python tools/hookshot/tests/test_devlost_dispatch_grid_v4.py -v
+      - name: Device-lost report tells a recording's last dispatch from the copies after it (patches-v4 0101, row 2398) tests
+        run: python tools/hookshot/tests/test_devlost_recording_end_markers_v4.py -v
       - name: Late-value free fence and the device-lost late recordings line (patches-v4 0085, patches 0100) tests
         run: python tools/hookshot/tests/test_devlost_late_value_v4.py -v
       - name: Fault-address map after a lost device, RX_VK_FAULT_MAP (patches-v4 0086, 0098) tests

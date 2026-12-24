@@ -1,0 +1,72 @@
+coop: v4 a lost device's report tells a recording's last dispatch from the copies after it (row 2398)
+
+Base: Longshot v4.3.1 (d5018a967) + patches-v4 0001-0100. Apply with: git apply hookshot/patches-v4/0101-coop-v4-devlost-recording-end-markers.patch
+
+fix-devlost-turing-dispatch-0152 (row 2398 and three records before it: RTX 2060, GTX 1660 Ti, RTX 2060 SUPER,
+GTX 1660 SUPER; 'device lost' after an hour of play or more). All four stopped with both NVIDIA checkpoint stages on the
+dispatch of 6637ac1d052d22d4, the last step of the game's own anti-aliasing (docs/dev/reference/upscalers.md). Its code
+has no loop, and its grid is the usual 90x51x1. In all four the next marker is the first "write-back of pool" of the
+recording's end, and two pieces of GPU work stand between the two with no marker of their own: the recording's uniform
+updates copied into guest memory (flush_ub_updates, with a full barrier before each batch and one after), and the full
+barrier the write-backs start with (memory_end_submission). So the report names the dispatch for a stop in any of them.
+The game's own barrier after the dispatch (vk_replay.cpp NOP_BARRIER), where it records one, has no marker either and gets
+none here: there are many a frame.
+- gpu/vk/vk_replay.cpp flush_ub_updates: marker 'U' before the first batch, its key the number of updates.
+- gpu/vk/vk_memory.cpp memory_end_submission: marker 'W' before the write-backs' first barrier, its key the ranges.
+- gpu/vk/vk_draw.cpp checkpoint_kind: their names.
+- gpu/vk/tests/uniform/ub_update_batch.cpp: Longshot's own check of flush_ub_updates gets a stand-in for the marker.
+What the next record says: stage 0x1 on 'U' or 'W' with 0x2000 on the dispatch = the dispatch itself never finished;
+both stages on 'U' = the copies into guest memory; both on 'W' = the write-backs' barrier; both still on the dispatch =
+the dispatch itself, or the game's own barrier waiting for it: not the copies.
+Markers only: no wait, lock, barrier or copy added, nothing drawn differently. The cause is not proven by this patch.
+Renderer only: rebuilds the exe, no game site. Solo and co-op alike.
+
+diff --git a/gpu/vk/tests/uniform/ub_update_batch.cpp b/gpu/vk/tests/uniform/ub_update_batch.cpp
+index f3ca56fa9..2de4c7ad4 100644
+--- a/gpu/vk/tests/uniform/ub_update_batch.cpp
++++ b/gpu/vk/tests/uniform/ub_update_batch.cpp
+@@ -84,6 +84,7 @@ bool env_on(const char*) { return false; }
+ struct GprofSpan { int items = 0; uint64_t bytes = 0; GprofSpan(VkCommandBuffer, const char*) {} };
+ constexpr uint32_t kRbWriterUb = 0x10000;
+ void memory_writer_note(uint32_t, uint64_t) {}
++void checkpoint_mark(VkCommandBuffer, uint64_t, char) {}   // (Squadala, row 2398: the copies' marker, no work of the GPU's)
+ #include "cut/ub_update_struct.inc"
+ };
+ std::deque<UbUpdate> ub_updates;
+diff --git a/gpu/vk/vk_draw.cpp b/gpu/vk/vk_draw.cpp
+index a48437055..57ff8fd99 100644
+--- a/gpu/vk/vk_draw.cpp
++++ b/gpu/vk/vk_draw.cpp
+@@ -8906,6 +8906,8 @@ const char* checkpoint_kind(char c) {
+          // (Squadala, rows 957 and 1152: the work between the last "write-back of pool" and the next submission's markers)
+          : c == 'B' ? "write-backs done, pools" : c == 'F' ? "sparse fill of pool" : c == 'f' ? "late pages' fix, count"
+          : c == 'E' ? "recording end, part" : c == 'k' ? "mirror make fill of pool"
++         // (Squadala, row 2398: a recording's end, between its last dispatch or draw and the first "write-back of pool")
++         : c == 'U' ? "uniform updates into guest memory, count" : c == 'W' ? "write-backs' barrier, ranges"
+          // (Squadala, fix-devlost-steamdeck-0144: the present copy into the swapchain image; P's key is its step's name, as R's)
+          : c == 'P' ? "present"
+          : "?";
+diff --git a/gpu/vk/vk_memory.cpp b/gpu/vk/vk_memory.cpp
+index 1b11abf43..4da6954da 100644
+--- a/gpu/vk/vk_memory.cpp
++++ b/gpu/vk/vk_memory.cpp
+@@ -11133,6 +11133,7 @@ void memory_end_submission(VkCommandBuffer cmd, uint64_t part) {
+         });
+         GprofSpan gp(cmd, "wb copies (mirror -> guest memory, with its two barriers)");   // (RX_VK_PASS_TIMING)
+         gp.items = 0;
++        checkpoint_mark(cmd, writebacks.size(), 'W');   // (Squadala, row 2398: this barrier had the last dispatch's marker)
+         transfer_barrier(cmd);
+         const int wb_fast_mode = wb_cpu_words_fast_mode();
+         static thread_local std::vector<VkBufferCopy> runs_tls;
+diff --git a/gpu/vk/vk_replay.cpp b/gpu/vk/vk_replay.cpp
+index 703bb01ea..0de99feb3 100644
+--- a/gpu/vk/vk_replay.cpp
++++ b/gpu/vk/vk_replay.cpp
+@@ -2730,6 +2730,7 @@ void flush_ub_updates(VkCommandBuffer cmd, size_t end = SIZE_MAX) {
+     memory_writer_note(kRbWriterUb, 0);   // (RX_VK_LOG_RB_WRITERS: what these write is the uniform updates')
+     GprofSpan gp(cmd, "ubupd (the stream's uniform updates -> guest memory, with its barriers)");
+     gp.items = (int)(end - ub_first_of_recording);
++    checkpoint_mark(cmd, end - ub_first_of_recording, 'U');   // (Squadala, row 2398: these copies had the last dispatch's marker)
+     UbBatch batch;
+     for (size_t i = ub_first_of_recording; i < end; i++) {
+         uint64_t gpu = ub_updates[i].dst, n = ub_updates[i].bytes.size();

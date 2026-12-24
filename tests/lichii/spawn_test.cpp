@@ -2808,6 +2808,87 @@ proto::HandoverState HandedTo(std::uint64_t at, std::optional<float> fuse, std::
 
 }  // namespace
 
+namespace {
+// P1's kTheirs a walk later: 8 m/s towards the boss (at -z of it), thrown up and falling.
+proto::Vec3 FlightAt(float s) { return {10.0f, 1.0f + 2.0f * s, 2.0f - 8.0f * s}; }
+void Fly(BombRun& run, float s, std::uint16_t sequence, bool held = false) {
+    proto::ObjectSample p;
+    p.id = kTheirs;
+    p.state.time = {run.now, sequence};
+    p.state.position = FlightAt(s);
+    p.state.velocity = proto::Vec3{0.0f, 0.0f, sequence % 2 == 0 ? 0.0f : -16.0f};  // one walk's own: 0 or twice the speed
+    p.state.state = held ? proto::object_state::held : std::uint8_t{0};
+    p.state.fuse = 0.5f;
+    run.sync.Receive(Wire(p, 1));
+}
+}  // namespace
+
+// Lane run gb0b-kd, 0 of 6 eaten: the taken bomb was no longer placed and its body had no speed: it fell 2.1-2.3 m from
+// the hands and was blown on a guessed 0.5 s fuse. Now it flies on until it is ours, then at its flight's speed.
+TEST_CASE("weak point: a bomb taken in flight keeps flying: placed until it is ours, then let go at its speed") {
+    BombRun run;
+    run.sync.SetLink(proto::Vec3{40.0f, 0.0f, 2.0f});
+    run.sync.SetBombShare(true);
+    run.Tick();
+    const std::uint64_t key = TheirBomb(run, 0.6f);
+    run.sync.SetMouth(CoopWeakPoint::Mouth{{10.0f, 0.0f, -8.0f}, {0.0f, 0.0f, 1.0f}});
+    std::size_t takes = 0;
+    float s = 0.033f;  // (TheirBomb's two walks: 0.066 s at the first sample below)
+    std::uint16_t n = 2;
+    while (takes == 0 && s < 0.4f) {
+        s += 0.033f;
+        Fly(run, s, n++);
+        run.Tick({BombAt(0x9000, "Bomb_Blink")});
+        takes += Of<proto::BombTake>(run.send).size();
+        REQUIRE(run.CopyOf(key) != nullptr);
+        CHECK(run.CopyOf(key)->place);
+    }
+    REQUIRE(takes == 1);
+    s += 0.033f;
+    const proto::Vec3 let_go = FlightAt(s);
+    proto::HandoverState handed = HandedTo(run.now, 0.4f);
+    handed.state.position = let_go;
+    handed.state.velocity = proto::Vec3{0.0f, 0.0f, 0.0f};  // (a walk that saw no move)
+    run.sync.Receive(Wire(handed, 1));
+    const Copy* c = nullptr;
+    int walks = 0;
+    for (; walks < 12; ++walks) {
+        run.Tick({BombAt(0x9000, "Bomb_Blink")});
+        c = run.CopyOf(key);
+        REQUIRE(c != nullptr);
+        if (c->act == Act::release) break;
+        CHECK(c->act == Act::show);  // not blown on the guessed fuse
+        CHECK(c->place);
+    }
+    REQUIRE(c->act == Act::release);
+    CHECK(walks >= 2);  // shown as late as ever: it does not jump to its newest place
+    REQUIRE(c->launch);
+    CHECK((*c->launch)[2] == doctest::Approx(-8.0f).epsilon(0.15));
+    CHECK((*c->launch)[1] == doctest::Approx(2.0f).epsilon(0.15));
+    CHECK(run.sync.Mine() == 1);
+    const auto samples = Of<proto::ObjectSample>(run.send);
+    REQUIRE(samples.size() == 1);
+    REQUIRE(samples[0].state.fuse);
+    CHECK(*samples[0].state.fuse > 1.5f);  // time to reach him
+    CoopBombShare::TheOwnBombs().Clear();
+}
+
+TEST_CASE("weak point: a bomb is not asked for before its flight was seen, one lying still is") {
+    BombRun run;
+    run.sync.SetBombShare(true);
+    run.Tick();
+    TheirBomb(run);
+    run.sync.SetMouth(CoopWeakPoint::Mouth{{10.0f, 0.0f, -4.0f}, {0.0f, 0.0f, 1.0f}});
+    run.Tick({BombAt(0x9000, "Bomb_Blink")});
+    CHECK(Of<proto::BombTake>(run.send).empty());
+    std::size_t takes = 0;
+    for (int i = 0; i < 16; ++i) {
+        run.Tick({BombAt(0x9000, "Bomb_Blink")});
+        takes += Of<proto::BombTake>(run.send).size();
+    }
+    CHECK(takes == 1);
+}
+
 // design-boss-weak-points-0153 phase 1.
 TEST_CASE("weak point: our inhaling boss takes another player's bomb once, it is ours, in nobody's hands, one explosion") {
     const CoopWeakPoint::Mouth mouth{{10.0f, 0.0f, -4.0f}, {0.0f, 0.0f, 1.0f}};
@@ -2816,20 +2897,23 @@ TEST_CASE("weak point: our inhaling boss takes another player's bomb once, it is
     run.sync.SetBombShare(true);
     run.Tick();
     const std::uint64_t key = TheirBomb(run);
+    run.now += 500 * kMs;  // its flight was seen
     CHECK(Of<proto::BombTake>(run.send).empty());  // he does not inhale
     run.sync.SetMouth(mouth);
     run.Tick({BombAt(0x9000, "Bomb_Blink")});
     REQUIRE(Of<proto::BombTake>(run.send).size() == 1);
     REQUIRE(run.CopyOf(key) != nullptr);
-    CHECK_FALSE(run.CopyOf(key)->place);  // left to his pull from here on
-    CHECK_FALSE(run.CopyOf(key)->setter);
+    CHECK(run.CopyOf(key)->place);  // it flies on until it is ours
     run.Tick({BombAt(0x9000, "Bomb_Blink")});
     CHECK(Of<proto::BombTake>(run.send).empty());  // once
     const std::uint64_t handed_at = run.now;
     run.sync.Receive(Wire(HandedTo(handed_at, 2.0f), 1));
-    run.Tick({BombAt(0x9000, "Bomb_Blink")});
+    for (int i = 0; i < 12 && run.sync.Mine() == 0; ++i) {
+        run.Tick({BombAt(0x9000, "Bomb_Blink")});
+    }
     CHECK(run.sync.Mine() == 1);
     CHECK(run.CopyOf(key)->act == Act::release);
+    CHECK_FALSE(run.CopyOf(key)->launch);  // it lay still
     const auto samples = Of<proto::ObjectSample>(run.send);
     REQUIRE(samples.size() == 1);
     REQUIRE(samples[0].state.state);
@@ -2855,6 +2939,7 @@ TEST_CASE("weak point: no take from behind him, of a held bomb, with the share o
         run.sync.SetBombShare(true);
         run.Tick();
         TheirBomb(run);
+        run.now += 500 * kMs;  // its flight was seen
         run.sync.SetMouth(CoopWeakPoint::Mouth{mouth.at, {0.0f, 0.0f, -1.0f}});
         run.Tick({BombAt(0x9000, "Bomb_Blink")});
         CHECK(Of<proto::BombTake>(run.send).empty());
@@ -2863,6 +2948,7 @@ TEST_CASE("weak point: no take from behind him, of a held bomb, with the share o
         BombRun run;  // (share off)
         run.Tick();
         TheirBomb(run);
+        run.now += 500 * kMs;  // its flight was seen
         run.sync.SetMouth(mouth);
         run.Tick({BombAt(0x9000, "Bomb_Blink")});
         CHECK(run.send.empty());
@@ -2872,6 +2958,7 @@ TEST_CASE("weak point: no take from behind him, of a held bomb, with the share o
         run.sync.SetBombShare(true);
         run.Tick();
         const std::uint64_t key = TheirBomb(run);
+        run.now += 500 * kMs;  // its flight was seen
         run.sync.SetMouth(mouth);
         run.Tick({BombAt(0x9000, "Bomb_Blink")});
         REQUIRE(Of<proto::BombTake>(run.send).size() == 1);
@@ -2891,6 +2978,7 @@ TEST_CASE("weak point: no take from behind him, of a held bomb, with the share o
         run.sync.SetBombShare(true);
         run.Tick();
         const std::uint64_t key = TheirBomb(run);
+        run.now += 500 * kMs;  // its flight was seen
         proto::ObjectSample held;
         held.id = kTheirs;
         held.state.time = {run.now, 1};
@@ -2911,6 +2999,7 @@ TEST_CASE("weak point: a copy that went off here before its owner's remove came 
     run.sync.SetBombShare(true);
     run.Tick();
     const std::uint64_t key = TheirBomb(run);
+    run.now += 500 * kMs;  // its flight was seen
     run.live.erase(key);  // it went by itself: its place is still in front of him
     run.sync.SetMouth(CoopWeakPoint::Mouth{{10.0f, 0.0f, -4.0f}, {0.0f, 0.0f, 1.0f}});
     run.Tick();
@@ -2923,6 +3012,7 @@ TEST_CASE("weak point: our Link lifts a bomb our boss had asked for: it is held"
     run.sync.SetBombShare(true);
     run.Tick();
     TheirBomb(run);
+    run.now += 500 * kMs;  // its flight was seen
     run.sync.SetMouth(CoopWeakPoint::Mouth{{10.0f, 0.0f, -4.0f}, {0.0f, 0.0f, 1.0f}});
     run.Tick({BombAt(0x9000, "Bomb_Blink")});
     REQUIRE(Of<proto::BombTake>(run.send).size() == 1);
@@ -2943,6 +3033,7 @@ TEST_CASE("weak point: a taken bomb that went off at its thrower's first is blow
     run.sync.SetBombShare(true);
     run.Tick();
     const std::uint64_t key = TheirBomb(run);
+    run.now += 500 * kMs;  // its flight was seen
     run.sync.SetMouth(CoopWeakPoint::Mouth{{10.0f, 0.0f, -4.0f}, {0.0f, 0.0f, 1.0f}});
     run.Tick({BombAt(0x9000, "Bomb_Blink")});
     REQUIRE(Of<proto::BombTake>(run.send).size() == 1);
@@ -4587,8 +4678,27 @@ TEST_CASE("spawn: build-trial-spots-0144: a re-used address deleted again within
     REQUIRE(c->function == base + addr::kTakeCreated);
     CHECK_FALSE(d.Step(guest, true, actor, 216));
     copy.act = Act::release;
-    d.SetInput(base, {copy});
-    CHECK_FALSE(d.Step(guest, false, 0, 233));
+    // design-boss-weak-points-0153: let go with a speed: one call of the game's own for its rigid body, then forgotten.
+    copy.launch = proto::Vec3{1.0f, 2.0f, -8.0f};
+    constexpr std::uint64_t body = 0x60000000;
+    guest.Map(body, 0x4000);
+    {
+        namespace rb = CoopLiftPlayer::rigid_body_velocity;
+        guest.Set(actor + rb::kChain[0], body + 0x1000);
+        guest.Set(body + 0x1000 + rb::kChain[1], body + 0x2000);
+        guest.Set(body + 0x2000 + rb::kChain[2], body + 0x3000);
+        guest.Set(body + 0x3000 + rb::kChain[3], body);
+        guest.Set(body, base + CoopLiftPlayer::carried_gravity::kMainDataStart + 0x10);
+        d.SetInput(base, {copy});
+        c = d.Step(guest, false, 0, 233);
+        REQUIRE(c);
+        CHECK(c->function == base + rb::kSetNextLinearVelocity);
+        CHECK(c->x[0] == body);
+        float z = 0.0f;
+        REQUIRE(guest.Read(c->x[1] + 8, &z, 4));
+        CHECK(z == -8.0f);
+    }
+    CHECK_FALSE(d.Step(guest, true, 0, 233));
     CHECK(d.Live().empty());
 
     // Killed 0.5 s after the first delete: the new actor's delete goes out (it was dropped as the old one's).

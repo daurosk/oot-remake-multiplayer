@@ -68,6 +68,19 @@ inline bool InFront(const Mouth& m, const Vec3& bomb) {
     return far < 0.5f || (x * m.forward[0] + z * m.forward[2]) >= kMouthCos * far * turn;
 }
 
+// A bomb taken for his mouth is ours in the air. Before it is asked for its flight was seen this long, so that the speed
+// it goes on with is measured over several of its owner's samples and not from the hands' last move.
+inline constexpr std::uint64_t kFlightSeenUs = 60'000;
+// The fuse sent with a bomb is its owner's guess (CoopProjectiles::FuseClock: how long its earlier bombs lasted, 2.67 s
+// in one game and 9.30 s in the other of one session), so a bomb taken in flight has at least this left: the time to
+// reach him. Eaten, it is gone before.
+inline constexpr std::uint64_t kMouthFuseUs = 2'000'000;
+// A speed a thrown bomb has: under it the bomb lies still, over it the measure is no throw.
+inline bool FlightSpeed(const Vec3& v) {
+    const float speed = std::hypot(v[0], v[1], v[2]);
+    return std::isfinite(speed) && speed >= 0.5f && speed <= 40.0f;
+}
+
 // Our own inhaling boss, noted by the objects walk (nullopt: none), read by the spawn walk while fresh. One clock:
 // CoopEvery::NowUs on both sides.
 class MouthBoard {

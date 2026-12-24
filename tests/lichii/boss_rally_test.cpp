@@ -448,6 +448,21 @@ TEST_CASE("boss rally: slot 0 is put back only to a ball's player who still fits
 }
 
 // fix-phantom-ball-wrong-player-0152: 'never came near him' was said of a ball still on its way (games at 1/20 speed).
+// fix-phantom-return-stall-0152: g5ae-pg B 62489-62497: the ball hit P2, then P2's swing touched it: said as a return.
+TEST_CASE("boss rally: a ball that is over is not sent back by a swing that touches it") {
+    using CoopBossRally::ReturnCounts;
+    CHECK(ReturnCounts(true, 4, false));   // Reflected: the game's own word
+    CHECK(ReturnCounts(true, 4, true));
+    CHECK(ReturnCounts(true, 2, true));    // still flying, our Link's hit in its list: Reflected within the frame
+    CHECK_FALSE(ReturnCounts(true, 2, false));
+    CHECK_FALSE(ReturnCounts(true, 0, true));  // asleep: it hit our Link first
+    CHECK_FALSE(ReturnCounts(true, 1, true));  // charged at his hand
+    CHECK_FALSE(ReturnCounts(true, 3, true));
+    CHECK_FALSE(ReturnCounts(true, 5, true));
+    CHECK(ReturnCounts(false, 0, true));   // state not read: the hit list alone, as before
+    CHECK_FALSE(ReturnCounts(false, 0, false));
+}
+
 TEST_CASE("boss rally: a returned ball that still comes nearer to him is never counted as lost") {
     using CoopBossRally::ReturnWatch;
     constexpr std::uint64_t kHim = 0x1000, kBall = 0x2000;

@@ -253,6 +253,7 @@ private:
 // Behind boss_steer_all with the phase 1b list.
 inline constexpr std::uint64_t kIdleUs = 15'000'000;
 inline constexpr std::uint64_t kIdleAvoidUs = 10'000'000;
+inline constexpr std::uint64_t kIdleFlyUs = 30'000'000;  // fix-phantom-return-stall-0152 (Keeper::Seen::flies)
 inline constexpr std::uint64_t kLostUs = 3'000'000;
 // design-boss-twinrova-ganondorf-0144 phase G1 (a player's Ganondorf stood minutes with nobody to go at): a steered boss
 // in its fight never stays without an actor in slot 0. Lost for kLostUs = refill (Said::refill: Steer puts a player
@@ -342,6 +343,11 @@ public:
         std::uint8_t kind = 0;         // slot 0's kind byte (said with a loss)
         std::optional<coop::protocol::Vec3> at;  // its place (moved kMovedM = it acts)
         bool quiet = false;            // G1: an event runs or it is stunned: no refill (the loss clock restarts)
+        // fix-phantom-return-stall-0152: its wait between attacks is a flight (Phantom Ganon's 'Fly', Ganondorf): a
+        // change of place is no act, and it idles only after kIdleFlyUs (its longest flight seen was 16 s). That
+        // flight waits on the game's attack permission for its target (coop_boss_native.h KeepsLinkAsAttacker); he
+        // flew 6 min at one target with no attack and no idle line, as he never stood still (g5ae-pg A 37047-59940).
+        bool flies = false;
     };
     struct Said {
         bool idle = false;

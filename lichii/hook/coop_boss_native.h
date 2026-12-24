@@ -378,6 +378,13 @@ bool PlainDeath(std::optional<std::int32_t> life, bool owner_dead);
 // verbs in this frame (addr::IsAttack: a reaction running now stays judged as before), not the carried sequence (Boss::attacking stays on after a reaction until its next attack: a Bongo Bongo
 // hand stunned in 'DamageLp', verb 13, or his body in 'Attack', verb 40, read as attacking for the whole wait).
 // fix-crash-barinade-tentacle-unbind-0152: nor Barinade's 'Body_All_Material_Anime', her look and no move.
+// fix-phantom-return-stall-0152: the animations of the knock-down a returned ball gives (addr::kInterruptWeakPointHit):
+// Phantom Ganon's 'DownTimeReaction_*' and 'Down_Fall*', Ganondorf's 'LightBallDamage_*' (their AS files, as
+// CoopObjects' IsStunAnimation reads them), and the protocol's stun words.
+inline bool KnockDownAnimation(std::string_view animation) {
+    return animation.starts_with("DownTimeReaction") || animation.starts_with("LightBallDamage") ||
+           coop::protocol::anim::IsStun(animation);
+}
 bool StallJudged(std::string_view animation, std::optional<std::int32_t> life,
                  std::optional<bool> own_attack = std::nullopt);
 // design-boss-owner-model-0144 P1c idle watch (Table::StillWatch, out of a take-over's window): it judges a fight move
@@ -712,6 +719,10 @@ struct Counts {
     std::uint64_t owner_stalls = 0;   // row 149: our boss held one move kStallSteps with no life change: re-chosen
     std::uint64_t owner_rechosen = 0; // its brain verb set again by our caller (a stall, or a copy just made ours)
     std::uint64_t owner_restarted = 0; // row 178: a copy made ours mid-move: that move started over as ours
+    // fix-phantom-return-stall-0152: KnockDown's ask: its AI's asks answered busy for it, taken by the game, given up.
+    std::uint64_t knock_asks_held = 0;
+    std::uint64_t knock_taken = 0;
+    std::uint64_t knock_lost = 0;
     std::uint64_t session_end_copies = 0; // boss-3p G1: copies left with a re-choice or restart at a session's end
     std::uint64_t owner_fell = 0;      // row 178: our boss fell far below its fight start (the fall guard)
     std::uint64_t moves_kept = 0;     // a resync's action the copy already runs (put in, none of its own since): not asked
@@ -1259,6 +1270,11 @@ public:
     // Morpha's and Volvagia's moves each change animation; Gohma waiting on the ceiling asks no actions).
     // The server frees the fight lock of such a boss on its own (boss_stall_us), so it can be handed over.
     static constexpr std::uint64_t kStallSteps = 1500;
+    // fix-phantom-return-stall-0152 (Entry::knock_waits): how long its AI's asks are held for KnockDown's ask, how
+    // long a taken knock-down may show no stun animation, and how long his fall may keep its AI's starts out.
+    static constexpr std::uint64_t kKnockAskSteps = 30;
+    static constexpr std::uint64_t kKnockNoFallSteps = 120;
+    static constexpr std::uint64_t kKnockPlaySteps = 900;
     static constexpr int kMaxStallRechoices = 3;  // per held move; then left (the server's hand-over is next)
     // rca-enemy-watch-pairs-0145 3.B: a body that moved more than this from where its held stretch began travels (King
     // Dodongo's 'Walk_Loop' carries the Attack attribute: 25 s of walking with no bomb read as stuck): Hold counts
@@ -1553,6 +1569,19 @@ private:
         // 'attack starts (action verbs 139' and DownTimeReaction_Start, ours stayed in Wait): the games disagreed.
         // The copies show his fall when ours plays it, by his animation.
         bool restart_unsent = false;
+        // fix-phantom-return-stall-0152: KnockDown's ask must reach a free slot. Its AI asks its slot's move again every
+        // frame, before our caller's turn, so the game answered ours busy every time and he never fell (g5ae-pg A
+        // 36594, 36642: 'not taken by the game (3: its slot had taken a request this frame)', then 'RALLY LOST'; the
+        // test verb at 47798-47800 the same). While the ask waits (knock_waits, at most kKnockAskSteps) its AI's own
+        // asks of that slot are answered busy and not given to the game, and a busy answer of ours is asked again
+        // (knock_busy, kBusyAsks). Once taken (knock_taken) his fall plays: his AI's repeats change nothing (changed
+        // 0), its new starts (changed 1) are answered busy until his stun animation was seen and is over
+        // (knock_fell), kKnockNoFallSteps with none, or kKnockPlaySteps; then the move its AI asks starts over as ours.
+        bool knock_waits = false;
+        std::uint64_t knock_since = 0;
+        int knock_busy = 0;
+        std::uint64_t knock_taken = 0;
+        bool knock_fell = false;
         std::optional<std::string> restart_variant;  // row 222 part 2: put_variant's, named in its restart
         std::array<std::optional<coop::protocol::Vec3>, 3> restart_variant_places{};  // row 222: put_variant_places'
         std::optional<std::uint32_t> restart_variant_kind = std::nullopt;  // row 222: put_variant_kind
@@ -1695,6 +1724,7 @@ private:
     bool OwnWindow(const Entry& e) const; // ... because of an after-time (own_until), not the event/death
     bool LeavesPlace(const Entry& e) const;  // its place is its own now (our event, its death, own_until)
     static void AskMove(Entry& e, std::int32_t verb);  // TestMove, KnockDown
+    void ArmKnock(Entry& e);  // fix-phantom-return-stall-0152 (Entry::knock_waits)
     void SetRestart(Entry& e);            // row 178: its put move starts over as ours (Publish, EndSession)
     void Keep(Entry& e, std::variant<BossBrain, BossAction> what);
     void MakeLate(Entry& e);              // its skipped ones of the last kLookBackSteps, to make

@@ -1877,6 +1877,7 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
         auto mood = CoopBossAim::TheBoard().MoodOf(r.key, now_us);
         bool force = false;
         bool refill = false;  // G1
+        bool fly_wait = false;  // fix-phantom-return-stall-0152: the refill of a flight with no attack
         static const bool keep = CoopCoreSwitches::BossSteerAll();  // phase 1b: the keeper rides boss_steer_all
         if (keep) {
             CoopBossAim::Keeper::Seen seen;
@@ -1891,11 +1892,20 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
             seen.kind = r.kind;
             seen.at = *boss_at;
             seen.quiet = event || mood.stunned;  // G1: no refill in an event or its stun
+            seen.flies = CoopBossNative::Table::FightsPlayerOnly(r.actor);  // fix-phantom-return-stall-0152
             const auto said = TheAimKeeper().See(r.key, now_us, seen);
+            if (said.idle && seen.flies) {
+                fly_wait = true;
+                LOG_INFO(Core, "coop: boss aim: {} flew {} s at {} with no attack (its flight waits on the game's "
+                         "attack permission for its target): its target is put back with the game's SetTargetInfo",
+                         r.actor, CoopBossAim::kIdleFlyUs / 1'000'000,
+                         !said.avoided ? std::string("nobody") : *said.avoided == 0 ? std::string("our Link")
+                                                                                    : "P" + std::to_string(*said.avoided));
+            }
             const auto name = [](std::optional<std::uint8_t> p) {
                 return !p ? std::string("nobody") : *p == 0 ? std::string("our Link") : "P" + std::to_string(*p);
             };
-            if (said.idle) {
+            if (said.idle && !fly_wait) {
                 LOG_INFO(Core, "coop: boss aim: {} idle {} s at {} (no move, no hit): keep a target: goes at another "
                          "player for {} s (the same one set again when nobody else is here)", r.actor,
                          CoopBossAim::kIdleUs / 1'000'000, name(said.avoided), CoopBossAim::kIdleAvoidUs / 1'000'000);
@@ -1988,8 +1998,9 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
                 TheRefiller().Ask(r.key, l->second - CoopBossAim::kSlotLink, *who, actor, now_us);
                 static std::uint32_t asked = 0;
                 if (++asked <= 16 || asked % 100 == 0) {
-                    LOG_INFO(Core, "coop: boss aim: {} refill: slot 0 holds no actor (kind {}): {} put back with the "
-                             "game's SetTargetInfo ({} so far)", r.actor, r.kind,
+                    LOG_INFO(Core, "coop: boss aim: {} refill: slot 0 {} (kind {}): {} put back with the "
+                             "game's SetTargetInfo ({} so far)", r.actor,
+                             fly_wait ? "names an actor it does not attack" : "holds no actor", r.kind,
                              *who == 0 ? std::string("our Link") : "P" + std::to_string(*who) + "'s copy", asked);
                 }
             }

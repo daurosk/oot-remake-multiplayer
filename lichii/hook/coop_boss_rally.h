@@ -27,6 +27,20 @@
 
 namespace CoopBossRally {
 
+// fix-phantom-return-stall-0152: whether our Link sent a rally ball back, from the ball's own Shootable state
+// (0 Sleep, 1 Prepare, 2 Shoot, 3 Stationary, 4 Reflected, 5 UsedExternally; `state_read` false: not read) and
+// `sword_hit`, our Link's reflect-kind hit in the ball's hit list. Reflected is the game's own word for it. The hit
+// list alone counts only while the ball still flies (Shoot: the game turns it Reflected within the frame) or when the
+// state was not read. A ball that hit our Link first is asleep, and a swing that touches it in the same frames is no
+// return: the game alone hurts Link and nothing flies back (g5ae-pg B 62489-62497: 'our Link took hit ... 4 quarters',
+// 'state 0', then 'sent back by our Link ... said to the owner', and the owner asked a fall for a ball nobody returned).
+inline bool ReturnCounts(bool state_read, std::int32_t state, bool sword_hit) {
+    if (state_read && state == 4) {
+        return true;
+    }
+    return sword_hit && (!state_read || state == 2);
+}
+
 inline constexpr std::uint64_t kLockKeepMs = 1500;   // no ball of the boss seen this long: the lock ends
 inline constexpr std::uint64_t kSteeredKeepMs = 2000;  // Steer has not seen the boss this long: not ours
 

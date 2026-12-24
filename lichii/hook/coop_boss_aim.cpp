@@ -44,7 +44,8 @@ Keeper::Said Keeper::See(std::uint64_t boss, std::uint64_t now_us, const Seen& s
     Said said;
     auto [it, fresh] = state_.try_emplace(boss);
     State& s = it->second;
-    const bool moved = seen.at && (!s.moved_from || Distance(*seen.at, *s.moved_from) >= kMovedM);
+    // fix-phantom-return-stall-0152: a boss whose wait is a flight does not act by moving (Seen::flies).
+    const bool moved = !seen.flies && seen.at && (!s.moved_from || Distance(*seen.at, *s.moved_from) >= kMovedM);
     if (seen.aimed != s.aimed) {
         s.aimed = seen.aimed;
         s.aimed_at = now_us;
@@ -64,8 +65,9 @@ Keeper::Said Keeper::See(std::uint64_t boss, std::uint64_t now_us, const Seen& s
         s.lost_at = 0;
         s.lost_said = false;
         s.refill_at = 0;
-        if (now_us - s.active_at >= kIdleUs) {
+        if (now_us - s.active_at >= (seen.flies ? kIdleFlyUs : kIdleUs)) {
             said.idle = true;
+            said.refill = seen.flies;  // its target put back whole, by the game's own SetTargetInfo (Refiller)
             said.avoided = seen.aimed;
             s.avoid = seen.aimed;
             // G1: the same copy twice with no act at it: the game's attack permission is likely not its (N2).

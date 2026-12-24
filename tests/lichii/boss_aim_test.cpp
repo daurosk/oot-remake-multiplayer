@@ -440,6 +440,37 @@ TEST_CASE("boss aim keeper: idle for kIdleUs -> another player for a while, the 
     CHECK(k.See(kBoss, t + CoopBossAim::kIdleUs, seen).idle);
 }
 
+// fix-phantom-return-stall-0152: Phantom Ganon flew 6 min at one target with no attack and no idle line.
+TEST_CASE("boss aim keeper: a boss whose wait is a flight idles though it moves, and gets its target put back") {
+    using CoopBossAim::Keeper;
+    const auto flight = [](bool flies) {
+        Keeper k;
+        Keeper::Seen seen;
+        seen.sign = 7;
+        seen.actor_target = true;
+        seen.aimed = 0;
+        seen.flies = flies;
+        Keeper::Said last;
+        for (std::uint64_t s = 0; s <= CoopBossAim::kIdleFlyUs / 1'000'000; ++s) {
+            seen.at = coop::protocol::Vec3{static_cast<float>(s % 7) * 3.0f, 80.0f, 0.0f};  // metres every second
+            last = k.See(kBoss, s * 1'000'000, seen);
+            if (s < CoopBossAim::kIdleFlyUs / 1'000'000) {
+                CHECK_FALSE(last.idle);  // (a flight of 16 s is his own)
+            }
+        }
+        return last;
+    };
+    const auto flew = flight(true);
+    CHECK(flew.idle);
+    CHECK(flew.refill);
+    REQUIRE(flew.avoided);
+    CHECK(*flew.avoided == 0);
+    // A boss that walks acts by moving, as before.
+    const auto walked = flight(false);
+    CHECK_FALSE(walked.idle);
+    CHECK_FALSE(walked.refill);
+}
+
 TEST_CASE("boss aim keeper: a lost target is said once per loss, only after it held one") {
     using CoopBossAim::Keeper;
     Keeper k;

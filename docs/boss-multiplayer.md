@@ -167,6 +167,18 @@ except the split shots below.
   - **A returned ball that is gone in the owner's game:** his knock-down move is asked in the owner's game alone, never
     sent to the copies (they played the fall while the owner's boss kept its move). The copies show his fall when the
     owner's game plays it. A ball still coming nearer to him is never counted as gone.
+  - **The asked knock-down lands** (fix-phantom-return-stall-0152): his AI asks its slot's move again every frame, before
+    our caller's turn, so the game answered our ask busy every time and he never fell. While the ask waits (30 frames at
+    most) his AI's own asks of that slot are answered busy and kept from the game, and a busy answer of ours is asked
+    again. While his fall plays his AI's new starts wait; when it is over the move his AI asks starts over as ours.
+    The test verb 139 goes the same way. Not proven in game yet.
+  - **A ball that hit the player is no return** (`CoopBossRally::ReturnCounts`): the hit list of a ball that is asleep
+    may still hold that player's swing; said as a return, the owner asked a fall for a ball nobody sent back.
+  - **A flight with no attack ends** (fix-phantom-return-stall-0152): his 'Fly' waits on the game's attack permission
+    for his target. The stall check (row 149) judges that flight again although he travels and it is a wait (25 s:
+    his AI chooses again, 3 times at most), and the aim keeper counts no change of place as an act of a flying boss
+    (30 s: his target is put back whole with the game's SetTargetInfo, our Link first). Ganondorf's waits the same.
+    Why the permission is lost is not proven (both times the game's own node had put a pack puppet in slot 0).
   - **His target goes down or leaves:** that player's copy is not deleted while he aims at it (0.5 s at most): he goes at
     another player first (`coop_aim_leave.h`, every steered boss). Before, he aimed at nobody and never attacked again.
   - **A ball's hit on another player's copy** is not said to that player: their own game's ball hits them.

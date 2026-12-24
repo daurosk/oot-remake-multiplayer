@@ -986,17 +986,33 @@ bool RallyBallSentBackByUs(Reader& r, u64 ball, u64 link) {
         return false;
     }
     namespace sr = CoopShotReflect::addr;
+    bool state_read = false;
+    std::int32_t ball_state = 0;
     if (const auto table = r.Ptr(ball + kActorComponents)) {
         if (const auto shootable = r.Ptr(*table + sr::kComponentShootable)) {
             const auto valid = r.Get<std::uint8_t>(*shootable + sr::kShootableValid);
             const auto state = r.Get<std::int32_t>(*shootable + sr::kShootableState);
-            if (valid && (*valid & 1) != 0 && state && *state == sr::kStateReflected) {
-                return true;
+            if (valid && (*valid & 1) != 0 && state) {
+                state_read = true;
+                ball_state = *state;
             }
         }
     }
+    if (CoopBossRally::ReturnCounts(state_read, ball_state, false)) {
+        return true;
+    }
     ReaderGuest guest(r);
-    return CoopShotReflect::OurHit(guest, ball, link, CoopShotReflect::Way::melee);
+    const bool sword_hit = CoopShotReflect::OurHit(guest, ball, link, CoopShotReflect::Way::melee);
+    if (sword_hit && !CoopBossRally::ReturnCounts(state_read, ball_state, true)) {
+        // fix-phantom-return-stall-0152: the ball is over (it hit our Link first): no return (ReturnCounts).
+        static std::uint32_t said = 0;
+        if (++said <= 8) {
+            LOG_INFO(Core, "coop: objects: rally ball {:#x} holds our Link's sword hit but flies no more (state {}): "
+                           "no return said", ball, ball_state);
+        }
+        return false;
+    }
+    return sword_hit;
 }
 
 // Native boss sync: main's base for the boss caller (set by the walk).

@@ -233,6 +233,14 @@ private:
     std::vector<std::string> lines_, said_;
 };
 
+// The bar's and the buttons' step beside the HUD's text screen, each frame no load or title is up. wanted: the HUD has
+// texts; screen: the one CoopRogueScreens::Lifetime found since the last load or title; layout: TextScreen::Layout().
+// kept-screen-close-0153: wanted with no screen yet: `layout` is still the one from before the load, freed by the title,
+// so nothing is looked for on it and both forget, as in a load.
+void StepParts(CoopNativeUi::Game& game, Bar& bar, Icons& icons, bool wanted, std::uint64_t screen,
+               std::uint64_t layout, bool playing, std::uint32_t xp, std::uint32_t need, const SlotList& slots,
+               std::uint64_t now_ms);
+
 // A screen of ours whose panes are found by name and given texts (the game's thread only). Each pane has its own
 // text slots (CoopTextSlots: a text box keeps our pointer, so a slot is never written while it is shown or just was).
 class TextScreen {
@@ -269,6 +277,7 @@ private:
     std::vector<CoopTextSlots::Rotation<kSlotsPerPane>> rot_;
     std::vector<std::optional<std::string>> set_;   // what each pane shows of ours
     bool open_ = false;
+    bool close_due_ = false;   // closed for us, its screen not found again yet: shut once it is
     std::vector<std::string> lines_, said_;
 };
 

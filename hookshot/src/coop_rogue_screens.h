@@ -76,8 +76,12 @@ public:
     // Each frame step: `want` the screen made now. `build` the game's build id (hex). Returns the state after.
     State Step(CoopNativeUi::Game& game, bool want, std::string_view build, std::uint64_t now_ms);
     State Now() const { return state_; }
-    // The live screen while made (0 otherwise); every pointer of ours is dropped at an unload.
-    std::uint64_t Screen() const { return state_ == State::made ? screen_ptr_ : 0; }
+    // The live screen while made (0 otherwise); every pointer of ours is dropped at an unload. One found before the
+    // last load or title is not it (kept-screen-close-0153: freed there, perhaps another at its address): 0 until Step
+    // has found it again.
+    std::uint64_t Screen() const {
+        return state_ == State::made && found_gen_ == CoopNativeUi::PlayUiGeneration() ? screen_ptr_ : 0;
+    }
     // Log lines ("rogue: screen CoopRoguePick_00 made after 2 steps (33 ms)"), taken once.
     std::vector<std::string> TakeLines() { return std::exchange(lines_, {}); }
     // True once after each make found or unload done: the module reads the screens' heap then (its heap line).
@@ -96,6 +100,7 @@ private:
     State state_ = State::none;
     std::uint64_t name_block_ = 0;    // our pane's name in guest memory (the finder's argument)
     std::uint64_t screen_ptr_ = 0;
+    std::uint64_t found_gen_ = 0;     // CoopNativeUi::PlayUiGeneration when screen_ptr_ was looked for (Find)
     std::uint64_t asked_ms_ = 0;
     int steps_ = 0;
     int ready_ = 0;                   // 0 not checked, 1 ok, -1 not this build

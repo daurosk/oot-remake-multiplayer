@@ -195,6 +195,7 @@ static_assert(kMuteVoice == CoopLobby::kVoice && kMuteChat == CoopLobby::kChat);
 // Panes found, per opening of a screen (Page::Track's number; a menu reopened at the same address is looked up again,
 // so no pane of a freed layout is used). *_ok: both looked up for that opening and parts; the page is usable only then.
 std::uint64_t g_pages_gen = 0, g_pages_screen = 0, g_system_pane = 0;
+std::uint64_t g_pages_play_gen = 0;   // CoopNativeUi::PlayUiGeneration at the pages' last update (PagesSoundScreen)
 // System's button of ours (the pack's Pa_Button_05 of PaSystemMenu_00, or the next name beside a seed's own button:
 // OurSystemButton; Longshot Settings; 0 with an older pack), its name, the other mods' buttons with their heights, and
 // System's own buttons (Pa_Button_00..04) with their own heights (Options, Special Actions, Title Screen: moved to make
@@ -1133,6 +1134,7 @@ std::atomic<int> g_pages_seen_state{-1}, g_pages_seen_page{-1};
 std::atomic<std::uint64_t> g_test_tab_in{0}, g_test_tab_out{0};   // (the last pad with buttons, in and out: TestState)
 // The pages' panes, looked up once per opening (`calls`: ctx may call(); else looked up at a later update).
 void LookPages(void* ctx, bool calls, const Facts& f, std::uint64_t gen) {
+    g_pages_play_gen = CoopNativeUi::PlayUiGeneration();   // (in the pages' own update: f.screen is live now)
     if (gen != g_pages_gen) {
         g_pages_gen = gen, g_pages_screen = f.screen, g_pages_looked = false, g_pages_ok = false;
         g_system_pane = 0;
@@ -1467,7 +1469,9 @@ public:
 };
 
 std::uint64_t PagesSoundScreen() {
-    if (g_pages_screen != 0 && CoopNativeUi::ScreenLive(g_pages_screen) &&
+    // (kept over a load or the title it may be freed, its old layout word still readable: the manager's list then)
+    if (g_pages_screen != 0 && g_pages_play_gen == CoopNativeUi::PlayUiGeneration() &&
+        CoopNativeUi::ScreenLive(g_pages_screen) &&
         Read<std::uint64_t>(g_pages_screen + kScreenLayout) == g_pages_layout) {
         return g_pages_screen;
     }

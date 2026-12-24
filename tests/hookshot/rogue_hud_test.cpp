@@ -627,6 +627,39 @@ TEST_CASE("rogue hud: the text screen made, opened direct, written, never into a
     CHECK(life.Now() == rs::State::none);
 }
 
+// kept-screen-close-0153: the run left by the pause menu's Title Screen with its screens open. No step of the text screen
+// runs while the title is up; the first one after it closes.
+TEST_CASE("rogue hud: open over a load or the title: a freed screen is never called, one still there is closed") {
+    for (const bool freed : {true, false}) {
+        CAPTURE(freed);
+        FakeGame g;
+        rs::Lifetime life{hud::kScreen, hud::kOwnPane};
+        hud::TextScreen screen{"hud", hud::Panes(), nui::addr::kInfoOpenDirect};
+        const auto texts = hud::TextsFor(Run(1, 1, 0, 6, 0, 0), {}, {});
+        std::uint64_t t = 1000;
+        for (int i = 0; i < 10 && !screen.IsOpen(); ++i, t += 16) {
+            g.Frame();
+            screen.Step(g, life.Screen(), life.Now() == rs::State::made ? std::optional(texts) : std::nullopt, t);
+            life.Step(g, true, kBuild, t);
+        }
+        REQUIRE(screen.IsOpen());
+        nui::SetTitleUp(true);   // (its memory still reads as an open screen)
+        if (freed) {
+            g.made = false;
+            g.List();
+        }
+        nui::SetTitleUp(false);
+        nui::SetRunningScreens(std::vector<std::uint64_t>{}, true);
+        CHECK(life.Screen() == 0);   // (even with no step of its own while the title was up)
+        for (int i = 0; i < 5; ++i, t += 16) {   // (still made: the run's screen stays, only closed)
+            screen.Step(g, life.Screen(), std::nullopt, t);
+            life.Step(g, true, kBuild, t);
+        }
+        CHECK_FALSE(screen.IsOpen());
+        CHECK(g.Count(kCloseFn) == (freed ? 0 : 1));
+    }
+}
+
 // ---- P5: the level bar ----
 
 namespace {
@@ -1167,6 +1200,27 @@ TEST_CASE("rogue hud icons: the buttons found, pictures made once, set, levels i
     CHECK(icons.Slots() == 0);
     icons.Step(g, IconGame::kLay2, Two(), 4000);
     CHECK(g.Count(At(CoopNativeIcon::addr::kCtor)) == 8);
+}
+
+TEST_CASE("rogue hud parts: after a load or the title nothing is asked of the old layout before our screen is found") {
+    IconGame g;
+    hud::Icons icons;
+    hud::Bar bar;
+    constexpr std::uint64_t kOurScreen = 0x71000000;
+    const auto step = [&](std::uint64_t screen, std::uint64_t t) {
+        hud::StepParts(g, bar, icons, true, screen, IconGame::kLay, true, 15, 60, Two(), t);
+    };
+    step(kOurScreen, 1000);
+    REQUIRE(icons.Slots() == 4);
+    bar.Step(g, 0, 0, 0);   // (the load, as StepHud does)
+    icons.Drop();
+    const std::size_t n = g.calls.size();
+    step(0, 2000);          // (kept-screen-close-0153: the texts are wanted, our screen not found yet)
+    CHECK(g.calls.size() == n);
+    step(kOurScreen, 2016);   // found: written again, the picture objects kept
+    CHECK(icons.Slots() == 4);
+    CHECK(g.calls.size() > n);
+    CHECK(g.Count(At(CoopNativeIcon::addr::kCtor)) == 4);
 }
 
 TEST_CASE("rogue hud icons: the names line: every button hidden") {

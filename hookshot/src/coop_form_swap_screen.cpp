@@ -94,10 +94,13 @@ std::uint64_t Screen::Find(nui::Game& game) {
 }
 
 bool Screen::Present(nui::Game& game, std::uint64_t now_ms) {
-    if (present_screen_ != 0 && nui::ScreenLive(present_screen_)) return true;
+    // (the same screen only in the same generation: the title frees it, nui::PlayUiGeneration)
+    const std::uint64_t gen = nui::PlayUiGeneration();
+    if (present_screen_ != 0 && present_gen_ == gen && nui::ScreenLive(present_screen_)) return true;
     if (present_looked_ && now_ms - present_at_ms_ < 1000) return false;
     present_looked_ = true;
     present_at_ms_ = now_ms;
+    present_gen_ = gen;
     present_screen_ = Find(game);
     return present_screen_ != 0;
 }

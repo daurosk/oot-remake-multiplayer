@@ -96,6 +96,7 @@ std::uint64_t Lifetime::Manager(nui::Game& game) {
 }
 
 std::uint64_t Lifetime::Find(nui::Game& game) {
+    found_gen_ = nui::PlayUiGeneration();
     return name_block_ == 0 ? 0 : nui::ScreenByVtableName(game, nui::addr::kInfoVtable, name_block_);
 }
 
@@ -165,7 +166,7 @@ State Lifetime::Step(nui::Game& game, bool want, std::string_view build, std::ui
     }
     case State::made:
         if (want) {
-            if (screen_ptr_ == 0 || !nui::ScreenLive(screen_ptr_)) screen_ptr_ = Find(game);
+            if (Screen() == 0 || !nui::ScreenLive(screen_ptr_)) screen_ptr_ = Find(game);
             return state_;
         }
         state_ = State::closing;

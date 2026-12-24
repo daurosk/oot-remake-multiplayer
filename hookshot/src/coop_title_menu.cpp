@@ -493,6 +493,7 @@ Options Options::Read(std::string_view coop_ini, std::string_view options_ini, b
     // hand-set to off (same_network_open = off). The host still lets only a private source address in that way.
     o.same_network_open = !On(IniGet(options_ini, "same_network_password")) && !Off(IniGet(options_ini, "same_network_open"));
     o.auto_rejoin = On(IniGet(options_ini, "auto_rejoin"));
+    o.match_host_mods = !Off(IniGet(options_ini, "match_host_mods"));
     if (const std::string pct = IniGet(options_ini, "damage_taken").value_or("");
         !pct.empty() && pct.size() <= 4 && pct.find_first_not_of("0123456789") == std::string::npos) {
         o.damage_taken = CoopDifficulty::DamageTakenStep(std::stoi(pct));
@@ -675,6 +676,7 @@ void Options::Write(std::string& coop_ini, std::string& options_ini) const {
         }
     }
     o = auto_rejoin ? IniSet(o, "auto_rejoin", "on", true) : IniUnset(o, "auto_rejoin");
+    o = match_host_mods ? IniUnset(o, "match_host_mods") : IniSet(o, "match_host_mods", "off", true);
     o = damage_taken == 100 ? IniUnset(o, "damage_taken") : IniSet(o, "damage_taken", std::to_string(damage_taken), true);
     o = original_game ? IniSet(o, "original_game", "on", true) : IniUnset(o, "original_game");
     // (one line for it, the kit's own: same_network_password = on while this network needs the password; the older

@@ -1632,14 +1632,14 @@ std::vector<Menu::Line> Menu::Lines() const {
         out.push_back({Toggle("Auto-rejoin", options_.auto_rejoin), Act::kAutoRejoin,
                        "Joins your last friend's game again by itself: a few seconds after the game starts, and when "
                        "the connection drops without you leaving. Off: you join again yourself."});
+        out.push_back({Toggle("Match the host's mods", options_.match_host_mods), Act::kMatchMods,
+                       "On: mods that change the game are switched to the host's when you join, and come back when you "
+                       "host or play alone. Looks and sound mods always stay yours. Public games need this on."});
         out.push_back({Toggle("Come back where I left", options_.come_back), Act::kComeBack,
                        "When you join a friend's game again, you go back to where you were in it (within a day), "
                        "not where the host's save starts. Off: where the host's save starts."});
         out.push_back({Choice("Damage taken", std::to_string(options_.damage_taken) + "%"), Act::kDamageTaken,
                        "How much of an enemy's hit your own Link takes. Only yours: nobody else changes."});
-        out.push_back({Toggle("Enemy hearts", options_.enemy_hearts), Act::kEnemyHearts,
-                       "While you Z-target an enemy, its life as hearts at the top of the screen, counted in hits at "
-                       "this difficulty. Only on your screen."});
         out.push_back({Choice("Password on this network", options_.same_network_open ? "Not needed" : "Needed"),
                        Act::kSameNetwork,
                        "Not needed: when you host, players from a private address join without the join password. "
@@ -1707,6 +1707,10 @@ std::vector<Menu::Line> Menu::Lines() const {
         out.push_back({Choice("Party health", options_.party_bar ? "Bar" : "Hearts"), Act::kPartyHealth,
                        "The other players' health at the left of the screen: rows of hearts, or one small bar each. "
                        "Your own hearts stay as they are."});
+        // (on the Map page with Party health since the Game page is full: design-mods-in-multiplayer-0152)
+        out.push_back({Toggle("Enemy hearts", options_.enemy_hearts), Act::kEnemyHearts,
+                       "While you Z-target an enemy, its life as hearts at the top of the screen, counted in hits at "
+                       "this difficulty. Only on your screen."});
         if (!models_.empty()) {   // (design-custom-models-0145 phase 2)
             out.push_back({Toggle("Show others' custom models", options_.others_models), Act::kOthersModels,
                            "Other players in a custom model you have installed too show as that model. Off: they "
@@ -3799,6 +3803,7 @@ void Menu::Decide(Act act) {
     case Act::kSameNetwork:
     case Act::kListRoom:
     case Act::kAutoRejoin:
+    case Act::kMatchMods:
     case Act::kComeBack:
     case Act::kOriginal:
     case Act::kSteam:
@@ -4097,6 +4102,10 @@ void Menu::Change(Act act, int step) {
         break;
     case Act::kAutoRejoin:
         options_.auto_rejoin = step > 0 ? true : step < 0 ? false : !options_.auto_rejoin;
+        request_ = Request{Request::Kind::kSave, {}};
+        break;
+    case Act::kMatchMods:   // (coop_mods_runtime.cpp reads the file again within 2 s)
+        options_.match_host_mods = step > 0 ? true : step < 0 ? false : !options_.match_host_mods;
         request_ = Request{Request::Kind::kSave, {}};
         break;
     case Act::kPartyHealth:   // (Hearts, Bar)
@@ -5415,14 +5424,16 @@ Page Menu::SettingsGroup(Act act) {
     case Act::kAimStick: case Act::kAimStick2: case Act::kAimStick3: case Act::kAimStick4:
         return Page::kSetControls;
     case Act::kMapPlayers: case Act::kMapNames: case Act::kNameTags: case Act::kPartyHealth:
+    case Act::kEnemyHearts:
         return Page::kSetMap;
     case Act::kOthersModels:
         return Page::kSetYou;
     case Act::kPlayers: case Act::kRoom: case Act::kListRoom: case Act::kSameNetwork: case Act::kHostPort: case Act::kRelay:
     case Act::kAskNewPlayers:
         return Page::kSetHosting;
-    case Act::kSaveSet: case Act::kNgPlus: case Act::kOriginal: case Act::kAutoRejoin: case Act::kComeBack:
-    case Act::kDamageTaken: case Act::kEnemyHearts:
+    case Act::kSaveSet: case Act::kNgPlus: case Act::kOriginal: case Act::kAutoRejoin: case Act::kMatchMods:
+    case Act::kComeBack:
+    case Act::kDamageTaken:
         return Page::kSetGame;
     default:   // (Proximity voice chat, Microphone, Voice mode and the voice note)
         return Page::kSetVoice;

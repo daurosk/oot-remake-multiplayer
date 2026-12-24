@@ -712,6 +712,10 @@ const char* const kEnOnlyP2[] = {
     "Come back where I left",
     ("When you join a friend's game again, you go back to where you were in it (within a day), not where the host's "
      "save starts. Off: where the host's save starts."),
+    // design-mods-in-multiplayer-0152 phase 2 (no new zh lines)
+    "Match the host's mods",
+    ("On: mods that change the game are switched to the host's when you join, and come back when you host or play alone. "
+     "Looks and sound mods always stay yours. Public games need this on."),
 };
 bool EnOnlyP2(const std::string& s) {
     return std::find(std::begin(kEnOnlyP2), std::end(kEnOnlyP2), s) != std::end(kEnOnlyP2);

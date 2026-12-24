@@ -95,6 +95,7 @@ std::string Text(const Record& r) {
     std::string t(kHead);
     t += "\nhost " + r.host + "\n";
     if (r.keep_next_start) t += "keep 1\n";
+    if (r.joined) t += "joined 1\n";
     for (const auto& s : r.own) t += std::string("own\t") + (s.on ? "on" : "off") + "\t" + s.id + "\t" + s.path + "\n";
     return t;
 }
@@ -111,6 +112,10 @@ std::optional<Record> Parse(std::string_view text) {
         }
         if (Trim(line) == "keep 1") {
             r.keep_next_start = true;
+            continue;
+        }
+        if (Trim(line) == "joined 1") {
+            r.joined = true;
             continue;
         }
         if (line.rfind("own\t", 0) != 0) continue;   // (a line a later version adds)
@@ -163,10 +168,12 @@ bool OnIn(std::string_view options_ini) {
     return !(t == "off" || t == "0" || t == "no" || t == "false");
 }
 
-bool JoinPending(std::string_view coop_ini, std::string_view options_ini) {
+bool AutoRejoinIn(std::string_view options_ini) { return Yes(Get(options_ini, "auto_rejoin")); }
+
+bool JoinPending(std::string_view coop_ini, std::string_view options_ini, bool joined) {
     if (Yes(Get(coop_ini, "rejoin_once"))) return true;
     const std::optional<std::string> last = Get(coop_ini, "last_invite");
-    return Yes(Get(options_ini, "auto_rejoin")) && last && !last->empty();
+    return joined && AutoRejoinIn(options_ini) && last && !last->empty();
 }
 
 std::vector<std::string> BootRestore(const fs::path& profile, const fs::path& home, std::string_view coop_ini,
@@ -182,19 +189,19 @@ std::vector<std::string> BootRestore(const fs::path& profile, const fs::path& ho
         log.push_back("coop: mods: match host: " + std::string(kFile) + " is not one: removed");
         return log;
     }
-    if (r->keep_next_start) {
-        Record kept = *r;
-        kept.keep_next_start = false;
-        if (!WriteRecord(file, kept)) {
-            log.push_back("coop: mods: match host: " + std::string(kFile) + " not written: the next start keeps the match too");
+    if (r->keep_next_start || JoinPending(coop_ini, options_ini, r->joined)) {
+        if (r->keep_next_start || r->joined) {
+            Record kept = *r;
+            kept.keep_next_start = false;
+            kept.joined = false;   // (this run's own join says it again)
+            if (!WriteRecord(file, kept)) {
+                log.push_back("coop: mods: match host: " + std::string(kFile) +
+                              " not written: the next start keeps the match too");
+            }
         }
-        log.push_back("coop: mods: match host: the start after the match: the mods stay as matched to " +
-                      (r->host.empty() ? std::string("the host") : r->host));
-        return log;
-    }
-    if (JoinPending(coop_ini, options_ini)) {
-        log.push_back("coop: mods: match host: this start joins a game again: the mods stay as matched to " +
-                      (r->host.empty() ? std::string("the host") : r->host));
+        log.push_back(std::string("coop: mods: match host: ") +
+                      (r->keep_next_start ? "the start after the match" : "this start joins a game again") +
+                      ": the mods stay as matched to " + (r->host.empty() ? std::string("the host") : r->host));
         return log;
     }
     std::string ids;
@@ -209,7 +216,10 @@ std::vector<std::string> BootRestore(const fs::path& profile, const fs::path& ho
         ids += (ids.empty() ? "" : ", ") + s.id + (s.on ? " on" : " off");
     }
     if (all) fs::remove(file, ec);
-    log.push_back("coop: mods: match host: no join this start: your own mods back" +
+    // (Auto-rejoin on, but the run before got into no game: its host is likely gone; a join that works matches again)
+    log.push_back(std::string("coop: mods: match host: ") +
+                  (JoinPending(coop_ini, options_ini, true) ? "the last start joined no game" : "no join this start") +
+                  ": your own mods back" +
                   (ids.empty() ? std::string() : " (" + ids + ")"));
     return log;
 }
@@ -229,12 +239,42 @@ std::vector<std::string> PlanLines(const coop::protocol::MatchPlan& plan, std::s
     return out;
 }
 
+std::string OffLine(const std::vector<std::string>& names, std::string_view host) {
+    if (names.empty()) return {};
+    constexpr std::size_t kNamed = 4;
+    const std::string who = host.empty() ? std::string("the host") : std::string(host);
+    std::string list;
+    for (std::size_t i = 0; i < names.size() && i < kNamed; ++i) list += (i == 0 ? "" : ", ") + names[i];
+    if (names.size() > kNamed) list += " and " + std::to_string(names.size() - kNamed) + " more";
+    return "Off for " + who + "'s game: " + list +
+           (names.size() == 1 ? ". It changes the game and " + who + " does not run it; it comes back"
+                              : ". They change the game and " + who + " does not run them; they come back") +
+           " when you host or play alone. Your looks and sound mods stay on.";
+}
+
+std::string Leftover::Tick(const LeftFacts& f) {
+    const bool alone = !f.connected && f.in_file;
+    if (!alone) {
+        alone_from_ = 0;
+    } else if (alone_from_ == 0) {
+        alone_from_ = f.now_ms == 0 ? 1 : f.now_ms;
+    }
+    if (told_ || f.record == nullptr || !f.still_off) return {};
+    if (f.auto_rejoin && f.record->joined) return {};   // (the next start goes back to that game: still matched)
+    const bool host = f.connected && f.hosting;
+    if (!host && !(alone && f.now_ms >= alone_from_ + kAloneMs)) return {};
+    told_ = true;
+    return "Mods switched off for " + (f.record->host.empty() ? std::string("the host") : f.record->host) +
+           "'s game are still off: they come back at the next start.";
+}
+
 Out Matcher::Tick(const Facts& f, const coop::protocol::MatchPlan& plan) {
     Out out;
     if (!f.guest || !f.lists_known) {
         notice_from_ = 0;
         if (!f.guest) {   // (a new session tells its plan again)
             told_.clear();
+            told_off_.clear();
             told_waiting_ = false;
             acted_.clear();
         }
@@ -246,7 +286,7 @@ Out Matcher::Tick(const Facts& f, const coop::protocol::MatchPlan& plan) {
         told_waiting_ = false;
         notice_from_ = 0;
         if (!plan.empty()) {
-            for (std::string& l : PlanLines(plan, "")) out.lines.push_back(std::move(l));
+            for (std::string& l : PlanLines(plan, f.host)) out.lines.push_back(std::move(l));
         }
     }
     if (!plan.switches() || !f.option_on || key == acted_) {
@@ -266,8 +306,13 @@ Out Matcher::Tick(const Facts& f, const coop::protocol::MatchPlan& plan) {
         std::string what;
         if (!plan.off.empty()) what += Count(plan.off.size(), "mod off", "mods off");
         if (!plan.on.empty()) what += (what.empty() ? "" : ", ") + Count(plan.on.size(), "mod on", "mods on");
+        if (told_off_ != key) {
+            told_off_ = key;
+            if (std::string off = OffLine(f.off_names, f.host); !off.empty()) out.lines.push_back(std::move(off));
+        }
         out.lines.push_back("Matching the host's mods (" + what + "): Squadala restarts in 5 s" +
-                            (f.refused ? std::string(". Then join again.") : std::string(" and joins again.")));
+                            (f.refused ? std::string(". Then join again.") : std::string(" and joins again.")) +
+                            (f.builds ? " The game may be built again first (5 to 25 minutes)." : ""));
         return out;
     }
     if (f.now_ms >= notice_from_ + kNoticeMs) {

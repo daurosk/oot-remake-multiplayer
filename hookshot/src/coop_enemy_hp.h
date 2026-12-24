@@ -2,7 +2,7 @@
 // read on the game's thread and LOGGED only (nothing drawn, nothing sent, no protocol change), so the owner's rc log
 // says which actor Navi's id names on each enemy, boss and part, whether it has a Life value and how many life points
 // a hit takes (the design's Not-proven 1 and 2). At most kMaxLines lines a session.
-// Phase 3: on only with Settings > Game > Enemy hearts (LICHII_COOP_ENEMY_HEARTS=1; off: no read, no call at all); the
+// Phase 3: on only with Settings > Map > Enemy hearts (LICHII_COOP_ENEMY_HEARTS=1; off: no read, no call at all); the
 // probe's state then feeds the party HUD's foe block (Shown, HeartQuarters) every frame, after the line cap too (the cap stops lines, not reads).
 //
 // Lines (`enemy-hp: ` first):

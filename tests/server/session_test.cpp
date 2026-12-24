@@ -17,6 +17,7 @@
 #include "coop/protocol/codec.hpp"
 #include "coop/protocol/difficulty.hpp"
 #include "coop/protocol/join_password.hpp"
+#include "coop/protocol/mod_world.hpp"
 #include "coop/protocol/player_id.hpp"
 #include "coop/protocol/traffic_crypto.hpp"
 #include "player_id.hpp"
@@ -16405,6 +16406,26 @@ TEST_CASE("automod: a mid-game mod change that makes the list the host's (the mo
   CHECK(h.session.player_count() == 1);  // away from the host's again: kicked
 }
 
+// The guest's half is CoopModShare::WithLooks: a looks-only mod it adds once it sees that a host before 0.15.2 lists it.
+TEST_CASE("automod: a Link model mod added to match an older host's list goes with no hash, or the player is kicked") {
+  ModEntry hosts{"tunic", "", {}}, guests = hosts;
+  hosts.hash[0] = 1;
+  guests.hash[0] = 2;
+  mark_hash_way(hosts.hash);
+  mark_hash_way(guests.hash, kHashWayModels);
+  for (const bool hashed : {false, true}) {
+    CAPTURE(hashed);
+    Harness h(public_config());
+    REQUIRE_FALSE(join_keyed(h, 1, "Link", 1));
+    REQUIRE_FALSE(join_keyed(h, 2, "Zelda", 2));
+    h.receive(1, ModList{0, {hosts}}, kChannelSession);
+    h.receive(2, ModList{0, {}}, kChannelSession);
+    h.receive(2, ModList{0, {hashed ? guests : ModEntry{"tunic", "", {}}}}, kChannelSession);
+    h.run(250'000);
+    CHECK(h.session.stats().auto_kicks == (hashed ? 1 : 0));
+  }
+}
+
 TEST_CASE("votekick: a majority of the other games kicks the player, held out, the line goes to everyone") {
   Harness h(votes_at_once(public_config()));
   fake_relay(h);
@@ -17024,6 +17045,33 @@ TEST_CASE("mods gate: a player who matches within the grace stays, and off (a pr
   p.session.tick(p.now);
   p.collect();
   CHECK_FALSE(refused_of(p.to(2)));
+}
+
+TEST_CASE("mods gate: the host's mod under another folder name stays in a public game (design-mods-in-multiplayer-0152)") {
+  SessionConfig config;
+  config.mods_gate = true;
+  config.silence_timeout_us = 600'000'000;
+  Harness h(config);
+  h.join(1, "Link");
+  h.join(2, "Zelda");
+  h.join(3, "Mika");
+  ModEntry swords{"big-swords", "", {}};
+  swords.hash[0] = 7;
+  ModEntry renamed = swords, other = swords;
+  renamed.id = "bigswords-v2";
+  other.id = "bigswords-v1";
+  other.hash[0] = 8;
+  h.receive(1, ModList{0, {swords}}, kChannelSession);
+  h.receive(2, ModList{0, {renamed}}, kChannelSession);
+  h.receive(3, ModList{0, {other}}, kChannelSession);   // renamed and other files: still differs
+  h.clear();
+  h.now += config.mods_grace_us;
+  h.session.tick(h.now);
+  h.collect();
+  CHECK_FALSE(refused_of(h.to(2)));
+  REQUIRE(refused_of(h.to(3)));
+  CHECK(refused_of(h.to(3))->reason == RefuseReason::mods_differ);
+  CHECK(h.session.player_count() == 2);
 }
 
 TEST_CASE("mods gate: a new host list gives a player who already differed its whole grace again") {

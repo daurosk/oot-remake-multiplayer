@@ -22,6 +22,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <mutex>
@@ -223,9 +224,13 @@ std::string SeedFilesHash(const std::filesystem::path& folder, const std::functi
 // rows, saved values or archive members into (as SeedFilesHash), else the file itself. Any mod's folder. For Character
 // Select (IsCharacterSelectMod) also nothing for its look files (IsLookFile): each player's own choice (its NPC
 // part is an opt-in download, its looks are per player), never the world; its UI, menus (Sequence), saved values
-// (GameData), actor tables (RSDB), text (Mals), SLink2 and actor packs (Pack) still count.
+// (GameData), actor tables (RSDB), text (Mals), SLink2 and actor packs (Pack) still count. A Link model the kit's start
+// rewrote (merge_tables.py merge_self_models, _coop-models) is read from the mod's own kept copy, but for seeds.
 std::optional<std::filesystem::path> ShareStandIn(const std::filesystem::path& folder,
                                                   const std::filesystem::path& file, const std::string& key);
+// The way ShareStandIn's hash of that mod is made, for its mark (coop/protocol/mod_world.hpp mark_hash_way):
+// kHashWayModels when the mod has a Link model the kit rewrites (rewritten on this PC or not), else kHashWay.
+std::uint8_t ShareHashWay(const std::filesystem::path& folder);
 // Character Select's folder: a mod whose name has "character select" in any case (the kit installs it as "OoT Character
 // Select"; the same rule as coop_pause_tab.h SnailCodeBuiltIn).
 bool IsCharacterSelectFolder(std::string_view name);

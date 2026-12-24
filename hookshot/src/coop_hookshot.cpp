@@ -2478,7 +2478,7 @@ struct PartyShared {
 PartyShared g_party;
 std::atomic<bool> g_party_native{false};     // the game's HUD showed the blocks last frame (Hud::Step true)
 // design-enemy-health-display: our Z-target's hearts, from EnemyHpFrame (the game's frame site) to PartyStep, and back
-// whether the HUD had no enemy hearts' parts for them. Phase 3: only with Settings > Game > Enemy hearts on
+// whether the HUD had no enemy hearts' parts for them. Phase 3: only with Settings > Map > Enemy hearts on
 // (LICHII_COOP_ENEMY_HEARTS=1 in coop-options.ini, read at the module's start; SetEnemyHearts at once); off, the
 // default, neither side touches it (no read, no call: the game as before).
 std::atomic<bool> g_enemy_hearts_on{false};
@@ -3302,13 +3302,13 @@ void SetEnemyHearts(bool on) {
     if (g_enemy_hearts_on.exchange(on) == on) return;
     if (on) {
         g_enemy_hearts_turns.fetch_add(1);
-        LOG_INFO(Core, "coop: enemy-hp: on (Settings > Game > Enemy hearts)");
+        LOG_INFO(Core, "coop: enemy-hp: on (Settings > Map > Enemy hearts)");
         return;
     }
     std::lock_guard lock(g_enemy_hearts.mutex);   // (off: PartyStep gives the HUD no foe, so it hides what it showed)
     g_enemy_hearts.foe.reset();
     g_enemy_hearts.no_part = false;
-    LOG_INFO(Core, "coop: enemy-hp: off (Settings > Game > Enemy hearts)");
+    LOG_INFO(Core, "coop: enemy-hp: off (Settings > Map > Enemy hearts)");
 }
 
 namespace {
@@ -6720,7 +6720,7 @@ void DrawWithLook(const HosCoopDraw& d) {
 // design-enemy-health-display (coop_enemy_hp.h): our live Z-target (CoopFormAnchor::LiveLock: our Navi's LockingOn as
 // ShareNavi last read it, in every game, AND her manager's target id; never the cursor link), its actor
 // (CoopFairy::IdActor, the forms' LockPlace find) and its Life, read here on the game's thread. Only with Settings >
-// Game > Enemy hearts on (EnemyHeartsOn; off: returns before any read; turned on again: starts from nothing); its hearts go to PartyStep's foe block (phase 2:
+// Map > Enemy hearts on (EnemyHeartsOn; off: returns before any read; turned on again: starts from nothing); its hearts go to PartyStep's foe block (phase 2:
 // life x the Life step's own percent, Kinds::PctFor; a boss copy's life its owner's, OwnerLives), its lines to the log (`coop: enemy-hp: ...`, at most
 // CoopEnemyHp::kMaxLines a session; the reads go on after them). Solo too: no session read. Nothing written or sent.
 void EnemyHpFrame() {

@@ -1264,17 +1264,18 @@ TEST_CASE("pause tab: Settings: name, Link's look, players and voice chat (off b
     CHECK_FALSE(v.rows[4].on);   // (List my room: off unless turned on)
     CHECK(v.rows[5].value == "Not needed");   // (the password on this network: not needed unless chosen, row 251)
     m.Open(Page::kSetGame);
-    CHECK(Names(m) == std::vector<std::string>{"Auto-rejoin", "Come back where I left", "Damage taken", "Enemy hearts",
-                                               "New Game+", "Saves", "Original game"});
+    CHECK(Names(m) == std::vector<std::string>{"Auto-rejoin", "Match the host's mods", "Come back where I left",
+                                               "Damage taken", "New Game+", "Saves", "Original game"});
     CHECK_FALSE(m.view().rows[0].on);   // (Auto-rejoin: off unless turned on)
-    CHECK(m.view().rows[1].on);   // (Come back where I left: on unless turned off, design-join-load-place-0142)
-    CHECK_FALSE(m.view().rows[3].on);   // (Enemy hearts: off unless turned on, design-enemy-health-display)
+    CHECK(m.view().rows[1].on);   // (Match the host's mods: on unless turned off, design-mods-in-multiplayer-0152)
+    CHECK(m.view().rows[2].on);   // (Come back where I left: on unless turned off, design-join-load-place-0142)
     m.Open(Page::kSetVoice);
     CHECK(Names(m) == std::vector<std::string>{"Proximity voice chat"});   // (off: no Voice mode row)
     CHECK(m.view().rows[0].kind == RowKind::kToggle);
     CHECK_FALSE(m.view().rows[0].on);
     m.Open(Page::kSetMap);
-    CHECK(Names(m) == std::vector<std::string>{"Show players on map", "Names on map", "Name tags", "Party health"});
+    CHECK(Names(m) == std::vector<std::string>{"Show players on map", "Names on map", "Name tags", "Party health", "Enemy hearts"});
+    CHECK_FALSE(m.view().rows[4].on);   // (Enemy hearts: off unless turned on, design-enemy-health-display)
     m.Open(Page::kSetControls);
     CHECK(Names(m) == std::vector<std::string>{"Commands", "Aim with the left stick"});   // (no patch 0015: no input rows)
     m.Open(Page::kSetYou);
@@ -1355,7 +1356,7 @@ TEST_CASE("pause tab: Settings: players on the map and their names, on unless tu
     m.Show(o);
     m.Open(Page::kSetMap);
     View v = m.view();
-    REQUIRE(v.rows.size() == 4);   // (Settings > Map: the two map rows, then Name tags and Party health)
+    REQUIRE(v.rows.size() == 5);   // (Settings > Map: the two map rows, then Name tags, Party health, Enemy hearts)
     CHECK(v.rows[0].kind == RowKind::kToggle);
     CHECK(v.rows[0].on);
     CHECK(v.rows[1].on);
@@ -2244,6 +2245,16 @@ TEST_CASE("pause tab: Settings: List my room and Auto-rejoin, under Room name, o
     m.Press(Input::kLeft);
     CHECK_FALSE(m.options().auto_rejoin);
     CHECK(m.TakeRequest()->kind == Request::Kind::kSave);
+    // "Match the host's mods": on unless turned off, saved at once.
+    SelectRow(m, "Match the host's mods");
+    CHECK(Fits(*RowNamed(m.view(), "Match the host's mods")));
+    CHECK(m.options().match_host_mods);
+    m.Press(Input::kDecide);
+    CHECK_FALSE(m.options().match_host_mods);
+    CHECK(m.TakeRequest()->kind == Request::Kind::kSave);
+    m.Press(Input::kRight);
+    CHECK(m.options().match_host_mods);
+    CHECK(m.TakeRequest()->kind == Request::Kind::kSave);
     // "Damage taken": our own, on the Game page; A and Right go up and round, Left down.
     SelectRow(m, "Damage taken");
     CHECK(m.options().damage_taken == 100);
@@ -2255,7 +2266,8 @@ TEST_CASE("pause tab: Settings: List my room and Auto-rejoin, under Room name, o
     CHECK(m.options().damage_taken == 50);
     m.Press(Input::kLeft);
     CHECK(m.options().damage_taken == 150);
-    // "Enemy hearts" (design-enemy-health-display P3): our own, on the Game page; A turns it, Left off, Right on.
+    // "Enemy hearts" (design-enemy-health-display P3): our own, on the Map page; A turns it, Left off, Right on.
+    m.Open(Page::kSetMap);
     SelectRow(m, "Enemy hearts");
     CHECK(m.view().help.find("Z-target") != std::string::npos);
     CHECK_FALSE(m.options().enemy_hearts);
@@ -5388,6 +5400,7 @@ const MapLine kMapMultiplayer[] = {
     {"Settings > Map > Names on map", MapSet::kNone, "D4 A D3 A D", "D4 A D3 A D", "D3 A D3 A D"},
     {"Settings > Map > Name tags", MapSet::kNone, "D4 A D3 A D2", "D4 A D3 A D2", "D3 A D3 A D2"},
     {"Settings > Map > Party health", MapSet::kNone, "D4 A D3 A D3", "D4 A D3 A D3", "D3 A D3 A D3"},
+    {"Settings > Map > Enemy hearts", MapSet::kNone, "D4 A D3 A D4", "D4 A D3 A D4", "D3 A D3 A D4"},
     {"Settings > Hosting > Players when you host", MapSet::kNone, "D4 A D4 A", "D4 A D4 A", "D3 A D4 A"},
     {"Settings > Hosting > Port when you host", MapSet::kNone, "D4 A D4 A D", "D4 A D4 A D", "D3 A D4 A D"},
     {"Settings > Hosting > Relay", MapSet::kNone, "D4 A D4 A D2", "D4 A D4 A D2", "D3 A D4 A D2"},
@@ -5395,9 +5408,9 @@ const MapLine kMapMultiplayer[] = {
     {"Settings > Hosting > List my room", MapSet::kNone, "D4 A D4 A D4", "D4 A D4 A D4", "D3 A D4 A D4"},
     {"Settings > Hosting > Password on this network", MapSet::kNone, "D4 A D4 A D5", "D4 A D4 A D5", "D3 A D4 A D5"},
     {"Settings > Game > Auto-rejoin", MapSet::kNone, "D4 A D5 A", "D4 A D5 A", "D3 A D5 A"},
-    {"Settings > Game > Come back where I left", MapSet::kNone, "D4 A D5 A D", "D4 A D5 A D", "D3 A D5 A D"},
-    {"Settings > Game > Damage taken", MapSet::kNone, "D4 A D5 A D2", "D4 A D5 A D2", "D3 A D5 A D2"},
-    {"Settings > Game > Enemy hearts", MapSet::kNone, "D4 A D5 A D3", "D4 A D5 A D3", "D3 A D5 A D3"},
+    {"Settings > Game > Match the host's mods", MapSet::kNone, "D4 A D5 A D", "D4 A D5 A D", "D3 A D5 A D"},
+    {"Settings > Game > Come back where I left", MapSet::kNone, "D4 A D5 A D2", "D4 A D5 A D2", "D3 A D5 A D2"},
+    {"Settings > Game > Damage taken", MapSet::kNone, "D4 A D5 A D3", "D4 A D5 A D3", "D3 A D5 A D3"},
     {"Settings > Game > New Game+", MapSet::kNone, "D4 A D5 A D4", "D4 A D5 A D4", "D3 A D5 A D4"},
     {"Settings > Game > Saves", MapSet::kNone, "D4 A D5 A D5", "D4 A D5 A D5", "D3 A D5 A D5"},
     {"Settings > Game > Original game", MapSet::kNone, "D4 A D5 A D6", "D4 A D5 A D6", "D3 A D5 A D6"},

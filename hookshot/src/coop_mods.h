@@ -52,6 +52,8 @@ struct Row {
     bool can_switch = false;  // SetOn works; when not, `note` says why
     std::size_t settings = 0;
     std::string note;         // a problem or a hint in plain English; empty: none
+    // what the mod is for co-op (CountsNote), for the list's help only: with no `note`; empty: nothing to say
+    std::string coop_note;
 };
 
 struct SettingRow {
@@ -132,6 +134,11 @@ public:
     // it is on as saved now (not as asked). Match host records the player's own value with it before AskOn
     // (coop_match_host.h). nullopt on v3, for no such mod, a module-only row or one switched by its folder's name.
     std::optional<CoopProfileMods::Switch> SwitchOf(std::string_view name) const;
+    // Match host's record: `ids` (SwitchOf's) are the player's own on, switched off for `host`'s game. While one is off its
+    // row's note says so. Empty ids: none.
+    void SetMatchedOff(std::string host, std::vector<std::string> ids);
+    // Whether one of them is off now.
+    bool AnyMatchedOff() const;
     // A mod whose row is always on (the randomizer's control mod: its own On setting is the switch, row 470). Switched
     // on now when its row was off (saved), then SetOn(off) is refused and its row cannot be switched. True when its row
     // was off. No manifest field: a mod cannot pin itself.
@@ -225,6 +232,7 @@ private:
     // exefs, cheats or mod.toml: the randomizer's control folder, mod.json and files only). Its own setting is its
     // switch: never off by the list's default-off rule, never a mods-host request (Longshot would answer unknown_mod).
     bool ModuleOnlyLocked(const Mod& m) const;
+    bool MatchedOffLocked(const Mod& m) const;            // locked: off, and one of matched_off_
     bool ModuleOnlyIdLocked(std::string_view id) const;   // locked: the row with that IdOf is module-only
     void DropModuleOnlyLocked(State& state) const;        // locked: module-only rows taken out of state.off
     void ApplyAskedLocked();                              // locked, v4: asked_ over state_ (dropped once the list has it)
@@ -264,6 +272,8 @@ private:
     std::vector<SettingFn> on_setting_;
     std::vector<std::string> pinned_;                    // PinOn
     std::vector<std::string> keep_own_;                  // "id\nkey": KeepOwn
+    std::vector<std::string> matched_off_;               // SetMatchedOff
+    std::string matched_host_;
     std::optional<std::map<std::string, std::string>> host_values_;  // id + newline + key -> the host's value
 };
 

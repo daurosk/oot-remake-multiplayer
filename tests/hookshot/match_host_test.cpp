@@ -53,6 +53,10 @@ TEST_CASE("match host: the record is read as written, and the first own value of
     r.keep_next_start = true;
     CHECK(CoopMatchHost::Parse(CoopMatchHost::Text(r))->keep_next_start);
     r.keep_next_start = false;
+    CHECK_FALSE(back->joined);
+    r.joined = true;
+    CHECK(CoopMatchHost::Parse(CoopMatchHost::Text(r))->joined);
+    r.joined = false;
     // A second match (the host changed its mods): the earlier own value stays, a new mod is added.
     CoopMatchHost::Remember(r, "Mika", {{"local/chests", "mods/chests", false}, {"local/fast", "mods/fast", true}});
     REQUIRE(r.own.size() == 3);
@@ -72,11 +76,105 @@ TEST_CASE("match host: the option is on unless off, and which starts join by the
     CHECK(CoopMatchHost::OnIn("match_host_mods = on\n"));
     CHECK_FALSE(CoopMatchHost::OnIn("[x]\nmatch_host_mods = off\n"));
     CHECK_FALSE(CoopMatchHost::OnIn("match_host_mods=0"));
-    CHECK(CoopMatchHost::JoinPending("rejoin_once = 1\n", ""));
-    CHECK_FALSE(CoopMatchHost::JoinPending("rejoin_once = 0\nlast_invite = ABC\n", ""));
-    CHECK(CoopMatchHost::JoinPending("last_invite = ABC\n", "auto_rejoin = on\n"));
-    CHECK_FALSE(CoopMatchHost::JoinPending("last_invite =\n", "auto_rejoin = on\n"));
-    CHECK_FALSE(CoopMatchHost::JoinPending("", ""));
+    CHECK(CoopMatchHost::JoinPending("rejoin_once = 1\n", "", false));
+    CHECK_FALSE(CoopMatchHost::JoinPending("rejoin_once = 0\nlast_invite = ABC\n", "", true));
+    CHECK(CoopMatchHost::JoinPending("last_invite = ABC\n", "auto_rejoin = on\n", true));
+    CHECK_FALSE(CoopMatchHost::JoinPending("last_invite = ABC\n", "auto_rejoin = on\n", false));   // (the last run joined nobody)
+    CHECK_FALSE(CoopMatchHost::JoinPending("last_invite =\n", "auto_rejoin = on\n", true));
+    CHECK_FALSE(CoopMatchHost::JoinPending("", "", true));
+}
+
+TEST_CASE("match host: with Auto-rejoin on and the host gone, the second start has the own mods back") {
+    const fs::path profile = ModTestDir("coop-match-host-gone");
+    const fs::path home = profile / "squadala";
+    const std::string coop = "last_invite = ABC\n", options = "auto_rejoin = on\n";
+    CoopMatchHost::Record r;
+    CoopMatchHost::Remember(r, "Mika", {{"local/chests", "mods/chests", true}});
+    r.keep_next_start = r.joined = true;
+    WriteFile(home / CoopMatchHost::kFile, CoopMatchHost::Text(r));
+    const auto now = [&] { return CoopMatchHost::Parse(ReadFile(home / CoopMatchHost::kFile)); };
+    // The restart after the match; it joins, so the module writes "joined 1".
+    CoopMatchHost::BootRestore(profile, home, coop, options);
+    REQUIRE(now());
+    CHECK_FALSE(now()->keep_next_start);
+    CHECK_FALSE(now()->joined);
+    r = *now();
+    r.joined = true;
+    REQUIRE(CoopMatchHost::WriteRecord(home / CoopMatchHost::kFile, r));
+    // The next start tries that game again with the matched set; the host is gone, nothing is written.
+    auto log = CoopMatchHost::BootRestore(profile, home, coop, options);
+    REQUIRE(log.size() == 1);
+    CHECK(log[0].find("stay as matched to Mika") != std::string::npos);
+    CHECK(CoopProfileMods::ReadSwitches(profile).empty());
+    REQUIRE(now());
+    CHECK_FALSE(now()->joined);
+    // The start after it: the own set.
+    log = CoopMatchHost::BootRestore(profile, home, coop, options);
+    REQUIRE_FALSE(log.empty());
+    CHECK(log.back().find("the last start joined no game: your own mods back (local/chests on)") != std::string::npos);
+    CHECK_FALSE(now());
+    REQUIRE(CoopProfileMods::ReadSwitches(profile).size() == 1);
+    CHECK(CoopProfileMods::ReadSwitches(profile)[0].on);
+}
+
+TEST_CASE("match host: the line that names the mods switched off says why and when they come back") {
+    CHECK(CoopMatchHost::OffLine({}, "Mika").empty());
+    CHECK(CoopMatchHost::OffLine({"Hard Mode"}, "Mika") ==
+          "Off for Mika's game: Hard Mode. It changes the game and Mika does not run it; it comes back when you host or "
+          "play alone. Your looks and sound mods stay on.");
+    CHECK(CoopMatchHost::OffLine({"A", "B"}, "") ==
+          "Off for the host's game: A, B. They change the game and the host does not run them; they come back when you "
+          "host or play alone. Your looks and sound mods stay on.");
+    CHECK(CoopMatchHost::OffLine({"A", "B", "C", "D", "E", "F"}, "Mika").find("A, B, C, D and 2 more. They") !=
+          std::string::npos);
+}
+
+TEST_CASE("match host: mods still off while nobody's guest are told once, when the next start puts them back") {
+    CoopMatchHost::Record r;
+    CoopMatchHost::Remember(r, "Mika", {{"local/chests", "mods/chests", true}});
+    const std::string line = "Mods switched off for Mika's game are still off: they come back at the next start.";
+    CoopMatchHost::LeftFacts f;
+    f.still_off = true;
+    f.now_ms = 1000;
+    {   // no record; a guest; hosting: at once, and once
+        CoopMatchHost::Leftover l;
+        f.connected = f.hosting = true;
+        CHECK(l.Tick(f).empty());
+        f.record = &r;
+        f.hosting = false;
+        CHECK(l.Tick(f).empty());
+        f.hosting = true;
+        CHECK(l.Tick(f) == line);
+        CHECK(l.Tick(f).empty());
+    }
+    f.connected = f.hosting = false;
+    {   // alone in a file: after a while (a join or a dropped link may be on its way), counted again after the title
+        CoopMatchHost::Leftover l;
+        CHECK(l.Tick(f).empty());
+        f.in_file = true;
+        CHECK(l.Tick(f).empty());
+        f.now_ms += CoopMatchHost::kAloneMs - 1;
+        CHECK(l.Tick(f).empty());
+        f.in_file = false;
+        CHECK(l.Tick(f).empty());
+        f.in_file = true;
+        f.now_ms += 1;
+        CHECK(l.Tick(f).empty());
+        f.now_ms += CoopMatchHost::kAloneMs;
+        CHECK(l.Tick(f) == line);
+    }
+    {   // Auto-rejoin goes back to that game: the next start keeps the match. The player's own hand put them on: nothing.
+        CoopMatchHost::Leftover l;
+        f.connected = f.hosting = true;
+        f.auto_rejoin = true;
+        r.joined = true;
+        CHECK(l.Tick(f).empty());
+        r.joined = false;
+        f.still_off = false;
+        CHECK(l.Tick(f).empty());
+        f.still_off = true;
+        CHECK(l.Tick(f) == line);
+    }
 }
 
 TEST_CASE("match host: a start with no join puts the own switches back through coop-switch.txt, a rejoin keeps the match") {
@@ -102,7 +200,13 @@ TEST_CASE("match host: a start with no join puts the own switches back through c
         CHECK(CoopProfileMods::ReadSwitches(profile).empty());
     }
     // The start joins the host again: the matched set stays, the record too.
+    {
+        CoopMatchHost::Record in = r;
+        in.joined = true;
+        WriteFile(home / CoopMatchHost::kFile, CoopMatchHost::Text(in));
+    }
     auto log = CoopMatchHost::BootRestore(profile, home, "rejoin_once = 1\n", "");
+    CHECK_FALSE(CoopMatchHost::Parse(ReadFile(home / CoopMatchHost::kFile))->joined);   // (each start says it again)
     REQUIRE(log.size() == 1);
     CHECK(log[0].find("stay as matched to Mika") != std::string::npos);
     CHECK(fs::exists(home / CoopMatchHost::kFile));
@@ -134,6 +238,8 @@ TEST_CASE("match host: the guest is told once, counts 5 s at the title, then act
     f.guest = true;
     CHECK(m.Tick(f, plan).lines.empty());
     f.lists_known = true;
+    f.host = "Mika";
+    f.off_names = {"Extra Hearts"};
     // In a played file: one line, it waits for the title.
     f.now_ms = 1000;
     auto out = m.Tick(f, plan);
@@ -145,8 +251,9 @@ TEST_CASE("match host: the guest is told once, counts 5 s at the title, then act
     f.at_title = true;
     f.now_ms = 2000;
     out = m.Tick(f, plan);
-    REQUIRE(out.lines.size() == 1);
-    CHECK(out.lines[0] == "Matching the host's mods (1 mod off, 1 mod on): Squadala restarts in 5 s and joins again.");
+    REQUIRE(out.lines.size() == 2);
+    CHECK(out.lines[0] == CoopMatchHost::OffLine({"Extra Hearts"}, "Mika"));
+    CHECK(out.lines[1] == "Matching the host's mods (1 mod off, 1 mod on): Squadala restarts in 5 s and joins again.");
     f.now_ms = 2000 + CoopMatchHost::kNoticeMs - 1;
     CHECK_FALSE(m.Tick(f, plan).act);
     f.now_ms = 2000 + CoopMatchHost::kNoticeMs;
@@ -158,14 +265,16 @@ TEST_CASE("match host: the guest is told once, counts 5 s at the title, then act
         CoopMatchHost::Matcher r;
         CoopMatchHost::Facts rf = f;
         rf.refused = true;
+        rf.builds = true;
         const auto said = r.Tick(rf, plan);
         REQUIRE_FALSE(said.lines.empty());
-        CHECK(said.lines.back() == "Matching the host's mods (1 mod off, 1 mod on): Squadala restarts in 5 s. Then join again.");
+        CHECK(said.lines.back() == "Matching the host's mods (1 mod off, 1 mod on): Squadala restarts in 5 s. Then join again. "
+                                   "The game may be built again first (5 to 25 minutes).");
     }
     // The host changed its mods: a new plan is told again.
     out = m.Tick(f, Plan({"extra", "more"}, {}));
     REQUIRE_FALSE(out.lines.empty());
-    CHECK(out.lines[0].find("2 mods off") != std::string::npos);
+    CHECK(out.lines.back().find("2 mods off") != std::string::npos);
 }
 
 TEST_CASE("match host: leaving the title stops the count, the option off and a plan with no switch never act") {
@@ -173,21 +282,26 @@ TEST_CASE("match host: leaving the title stops the count, the option off and a p
     CoopMatchHost::Facts f;
     f.guest = f.lists_known = f.at_title = true;
     f.now_ms = 100;
+    f.off_names = {"Extra Hearts"};
     const proto::MatchPlan plan = Plan({"extra"}, {});
-    CHECK_FALSE(m.Tick(f, plan).lines.empty());
+    CHECK(m.Tick(f, plan).lines.size() == 2);
     f.at_title = false;   // a file loaded during the notice
     f.now_ms = 100 + CoopMatchHost::kNoticeMs;
     CHECK_FALSE(m.Tick(f, plan).act);
     f.at_title = true;    // back at the title: a fresh 5 s
     f.now_ms += 1;
-    CHECK_FALSE(m.Tick(f, plan).act);
+    {
+        const auto again = m.Tick(f, plan);
+        CHECK_FALSE(again.act);
+        CHECK(again.lines.size() == 1);   // (the count again; which mods and why was said)
+    }
     f.now_ms += CoopMatchHost::kNoticeMs;
     CHECK(m.Tick(f, plan).act);
 
     CoopMatchHost::Matcher off;
     f.option_on = false;
     f.now_ms = 1;
-    off.Tick(f, plan);
+    CHECK(off.Tick(f, plan).lines.empty());   // (nothing is switched off, so nothing says so)
     f.now_ms = 1 + 2 * CoopMatchHost::kNoticeMs;
     CHECK_FALSE(off.Tick(f, plan).act);
 

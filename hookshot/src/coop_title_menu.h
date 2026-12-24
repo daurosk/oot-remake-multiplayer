@@ -158,6 +158,8 @@ struct Options {
     bool same_network_open = true;    // the host's: on, the default, players from a private address join without
                                       // the join password; off (same_network_password = on), they need it too
     bool auto_rejoin = false;      // auto_rejoin (join the last friend's game again by itself: coop_auto_rejoin.h)
+    bool match_host_mods = true;   // match_host_mods = off (a guest's mods are not switched to the host's:
+                                   // coop_match_host.h; on, the default: no line)
     // LICHII_COOP_COME_BACK (design-join-load-place-0142 phase 3, "Come back where I left"): on unless 0; "start" (a
     // hand-set line, the design's fallback: the start point only, no place move) is kept as it is while on.
     bool come_back = true;

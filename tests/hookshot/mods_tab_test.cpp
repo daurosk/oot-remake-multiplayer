@@ -93,7 +93,7 @@ TEST_CASE("mods tab: the list shows each mod with its switch, and Left / Right s
     CHECK(v.rows[0].kind == RowKind::kToggle);
     CHECK(v.rows[0].on);
     CHECK(v.selected == 0);
-    CHECK(v.help == "Bigger hearts.");
+    CHECK(v.help == "Looks or sound only: it stays on in every game, public games too.\nBigger hearts.");
     tab.Press(Input::kLeft);
     v = tab.view();
     CHECK_FALSE(v.rows[RowNamed(v, "Big HUD 2")].on);

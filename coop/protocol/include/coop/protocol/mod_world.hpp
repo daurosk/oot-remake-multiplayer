@@ -22,12 +22,17 @@ namespace coop::protocol {
 // kept copies, and its size tables left out. Unmarked: way 1 (every file as it was on that PC). Hashes made two ways
 // are not compared: the higher way is the newer kit.
 inline constexpr std::uint8_t kHashWay = 2;
-void mark_hash_way(ModHash& hash);
+// Way 3 (0.15.2): a mod with a Link model the kit rewrites (CoopRando::ShareHashWay), its own kept copy read. Only such
+// mods are marked so: an older game, which hashed the rewritten file, takes it for another way and does not compare it.
+inline constexpr std::uint8_t kHashWayModels = 3;
+void mark_hash_way(ModHash& hash, std::uint8_t way = kHashWay);
 std::uint8_t hash_way(const ModHash& hash);
 
 // How two players' mod lists differ (the rule of the game's CoopModShare::Compare, which words these; design-hv-setup-
 // menu-0144): a host mod missing, another version, other files (both hashes known and made the same way), hashes made
 // another way (one kit is older; at most one entry), a mod more. A hash not known yet (zero) is not a difference.
+// A host mod missing by id and a mod more with the same known hash are ONE mod under two folder names (a mod without
+// mod.json has its folder's name as id): no difference. Never for a randomizer seed (the seed gate goes by its id).
 enum class ModDiffKind : std::uint8_t { missing, version, files, host_kit_older, own_kit_older, extra };
 struct ModDiff {
   ModDiffKind kind = ModDiffKind::missing;
@@ -109,7 +114,8 @@ std::vector<std::string> mod_fix_lines(const ModList& host, const ModList& mine,
 // Match the host (design-mods-match-host-0144): what a guest's game switches so its needed-alike mods are the host's.
 // `installed`: every mod of this game that every player needs alike ("coop" not "own", not co-op's own packs), on or
 // off, by its MOD_LIST id and version. A randomizer seed and the randomizer's control mod are the seed gate's
-// (docs/seed-gate.md) and never in a plan. A hash not known yet is no difference.
+// (docs/seed-gate.md) and never in a plan. A hash not known yet is no difference. The host's mod under another folder
+// name here (mod_diffs' rule, by `mine`'s hashes) is that mod: not missing, not switched off.
 struct InstalledMod {
   std::string id;
   std::string version;

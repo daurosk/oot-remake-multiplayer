@@ -128,6 +128,27 @@ TEST_CASE("mods v4: a switch and a move are requests (Saving... until the answer
     CHECK_FALSE(fs::exists(t.profile / "mods" / "coop-mods.list"));
 }
 
+TEST_CASE("mods v4: a row says why a match switched it off, and what the mod is for co-op otherwise") {
+    V4 t;
+    Put(t.profile / "mods" / "b-hud" / "romfs" / "RSDB" / "x.zs", "x");
+    t.Start();
+    t.loader->SetMatchedOff("Mika", {"local/a-tunic", "local/b-hud"});
+    std::vector<CoopMods::Row> rows;
+    const std::string off = "Off for Mika's game: it changes the game and Mika does not run it. It comes back on when you "
+                            "host or play alone. To keep it on, ask Mika to run it too.";
+    CHECK(t.Row("b-hud", rows)->note == off);   // (also with no window to switch it: that is no reason it is off)
+    CHECK(t.loader->AnyMatchedOff());
+    t.edits.SetCaps(true);
+    CHECK(t.Row("b-hud", rows)->note == off);
+    CHECK(t.Row("b-hud", rows)->coop_note.empty());
+    CHECK(t.Row("a-tunic", rows)->note.empty());   // (on: nothing is wrong with it)
+    CHECK(t.Row("a-tunic", rows)->coop_note == "Looks or sound only: it stays on in every game, public games too.");
+    t.loader->SetMatchedOff("", {});
+    CHECK_FALSE(t.loader->AnyMatchedOff());
+    CHECK(t.Row("b-hud", rows)->note.empty());
+    CHECK(t.Row("b-hud", rows)->coop_note == "Changes the game (rsdb): in co-op it must match the host's.");
+}
+
 TEST_CASE("mods v4: mods_changed reads profile.json again and Restart needed compares with the list the game started") {
     V4 t;
     CoopProfileMods::List boot = CoopProfileMods::Parse(kTwo);

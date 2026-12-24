@@ -9,6 +9,7 @@
 #include <vector>
 #include <variant>
 
+#include "coop_match_host.h"
 #include "coop_steam_link.h"
 #include "coop_title_menu.h"
 #include "hos_coop_host.h"
@@ -1340,6 +1341,24 @@ TEST_CASE("title menu: damage_taken is 100 unless coop-options.ini says one of t
     o.damage_taken = 100;
     o.Write(coop, options);
     CHECK(Options::Read(coop, options).damage_taken == 100);   // (the line is commented out)
+}
+
+TEST_CASE("title menu: match_host_mods is on unless coop-options.ini turns it off, and the page's row writes it") {
+    CHECK(Options::Read("", "").match_host_mods);
+    CHECK_FALSE(Options::Read("", "match_host_mods = off\r\n").match_host_mods);
+    const Options base = Options::Read("", "");
+    Options o = base;
+    std::string coop, options = "color = red\r\n";
+    o.match_host_mods = false;
+    o.WriteChanges(base, coop, options);
+    CHECK(options.find("match_host_mods = off") != std::string::npos);
+    CHECK_FALSE(CoopMatchHost::OnIn(options));   // (as the match reads it)
+    const Options off = Options::Read(coop, options);
+    o = off;
+    o.match_host_mods = true;
+    o.WriteChanges(off, coop, options);
+    CHECK_FALSE(IniGet(options, "match_host_mods").has_value());   // (on, the default: no line)
+    CHECK(CoopMatchHost::OnIn(options));
 }
 
 TEST_CASE("title menu: auto_rejoin is off unless coop-options.ini turns it on, and the page's row writes it") {

@@ -2,6 +2,7 @@
 // worker thread at a time.
 #include "coop_rando.h"
 
+#include "coop/protocol/mod_world.hpp"
 #include "coop_pickups.h"
 #include "coop_child_env.h"
 
@@ -860,6 +861,55 @@ bool IsLookFile(std::string_view key) {
     return false;
 }
 
+namespace {
+// The two Link models the kit's start gives co-op's own tunic names in every mod that ships one (merge_tables.py
+// SELF_MODELS, merge_self_models).
+constexpr const char* kSelfModels[] = {"Model/Player_Child.Player_Child.bfres.zs",
+                                       "Model/Player_Adult.Player_Adult.bfres.zs"};
+
+// Whether `folder`'s Link models count by its own kept copies. Not a seed's: its hash gates who joins (a seed hashed
+// another way than an older game's is refused), so it stays as it was. Not Character Select's: no look file counts.
+bool KeepsSelfModels(const fs::path& folder) {
+    return !IsSeedFolder(CoopMods::ToUtf8(folder.filename())) && !IsCharacterSelectMod(folder);
+}
+
+// The mod's own Link model where the kit rewrote it (_coop-models, KeptCopyUnder's stamp rule), else empty. The stamp
+// names the file from the mods folder, which is one to four folders up (merge_tables.py MAX_DEPTH: contents/<title
+// id>/<mod>), so each is asked; its length and hash must be the file's all the same.
+fs::path KeptSelfModel(const fs::path& folder, const fs::path& file, const fs::path& rel_path, const std::string& key) {
+    const bool one = std::any_of(std::begin(kSelfModels), std::end(kSelfModels), [&](std::string_view model) {
+        return std::equal(model.begin(), model.end(), key.begin(), key.end(), [](unsigned char a, unsigned char b) {
+            return std::tolower(a) == b;
+        });
+    });
+    if (!one) return {};
+    const fs::path kept = folder / "_coop-models" / rel_path;
+    std::error_code ec;
+    if (!fs::is_regular_file(kept, ec)) return {};
+    fs::path stamp = kept;
+    stamp += ".txt";
+    fs::path root = folder.parent_path();
+    for (int up = 0; up < 4 && !root.empty(); ++up) {
+        if (fs::path own = KeptCopyUnder(root, file, kept, stamp); !own.empty()) return own;
+        const fs::path parent = root.parent_path();
+        if (parent == root) break;
+        root = parent;
+    }
+    return {};
+}
+}  // namespace
+
+std::uint8_t ShareHashWay(const fs::path& folder_in) {
+    fs::path folder = folder_in;
+    if (!folder.has_filename()) folder = folder.parent_path();  // (a trailing separator)
+    if (!KeepsSelfModels(folder)) return coop::protocol::kHashWay;
+    for (const char* model : kSelfModels) {
+        std::error_code ec;
+        if (fs::is_regular_file(folder / "romfs" / model, ec)) return coop::protocol::kHashWayModels;
+    }
+    return coop::protocol::kHashWay;
+}
+
 std::optional<fs::path> ShareStandIn(const fs::path& folder_in, const fs::path& file, const std::string& key) {
     if (IsSizeTablePath(key) && key.find(".rsizetable") != std::string::npos) return std::nullopt;
     fs::path folder = folder_in;
@@ -868,6 +918,9 @@ std::optional<fs::path> ShareStandIn(const fs::path& folder_in, const fs::path& 
     const fs::path rel_path = file.lexically_relative(folder / "romfs");
     if (rel_path.empty() || rel_path.begin()->string() == "..") return file;  // (not under its romfs)
     if (fs::path kept = KitKeptCopy(folder, file, rel_path, key); !kept.empty()) return kept;
+    if (KeepsSelfModels(folder)) {
+        if (fs::path kept = KeptSelfModel(folder, file, rel_path, key); !kept.empty()) return kept;
+    }
     return file;
 }
 

@@ -58,6 +58,7 @@ struct GateEntry {
 struct RefusedAsk {
     std::uint64_t address = 0;
     std::string name;
+    std::int32_t slot = 0;  // (another slot: boss copies only, S2)
 };
 
 class Table {
@@ -208,13 +209,15 @@ public:
         if (slot != 0) {
             // design-boss-copy-smooth-0151 S2 (one animation writer, every slot): a boss copy's own AI no longer
             // plays its own eye guard, hands or arms over the owner's (the Mover's play of the owner's slot runs in
-            // our own call and passes). Counted per copy (TakeSlotRefused), not put in the ring: no slot-0 takeover.
+            // our own call and passes). Counted per copy (TakeSlotRefused), and put in the ring with its slot: a boss
+            // resumed gets it back (CoopBossNative::Table::NoteRefusedPlay). Never a slot-0 takeover.
             const int i = Find(controller);
             if (i < 0 || all_slots_[static_cast<std::size_t>(i)].load(std::memory_order_acquire) == 0) {
                 return false;
             }
             slot_refused_[static_cast<std::size_t>(i)].fetch_add(1, std::memory_order_relaxed);
             refused_slots_.fetch_add(1, std::memory_order_relaxed);
+            Push(controller, name, slot);
             return true;
         }
         if constexpr (std::is_invocable_v<Passes, std::string_view, Pass>) {
@@ -225,7 +228,7 @@ public:
             return false;
         }
         refused_.fetch_add(1, std::memory_order_relaxed);
-        Push(controller, name);
+        Push(controller, name, 0);
         return true;
     }
 
@@ -243,6 +246,7 @@ public:
                 continue;  // (being written, or written over)
             }
             const std::uint64_t controller = cell.controller.load(std::memory_order_relaxed);
+            const std::int32_t slot = cell.slot.load(std::memory_order_relaxed);
             std::array<char, kName> name{};
             for (std::size_t i = 0; i < kName; ++i) {
                 name[i] = cell.name[i].load(std::memory_order_relaxed);
@@ -256,7 +260,7 @@ public:
             if (a == address_.end()) {
                 continue;
             }
-            out.push_back({a->second, std::string(name.data())});
+            out.push_back({a->second, std::string(name.data()), slot});
         }
         return out;
     }
@@ -325,15 +329,17 @@ private:
     struct Cell {
         std::atomic<std::uint64_t> ready{0};  // ticket + 1 once written
         std::atomic<std::uint64_t> controller{0};
+        std::atomic<std::int32_t> slot{0};
         std::array<std::atomic<char>, kName> name{};
     };
 
-    void Push(std::uint64_t controller, std::string_view name) {
+    void Push(std::uint64_t controller, std::string_view name, std::int32_t slot) {
         const std::uint64_t t = head_.fetch_add(1, std::memory_order_acq_rel);
         Cell& cell = ring_[t % kRing];
         cell.ready.store(0, std::memory_order_relaxed);
         std::atomic_thread_fence(std::memory_order_release);  // (a reader sees 0 before any of the new name)
         cell.controller.store(controller, std::memory_order_relaxed);
+        cell.slot.store(slot, std::memory_order_relaxed);
         for (std::size_t i = 0; i < kName; ++i) {
             cell.name[i].store(i < name.size() && i + 1 < kName ? name[i] : '\0', std::memory_order_relaxed);
         }
@@ -387,7 +393,7 @@ public:
         }
         return false;
     }
-    // GateFrame: of the refused asks just taken, those of copies made ours since the last frame, one per copy (its
+    // GateFrame: of the refused asks just taken, those of copies made ours since the last frame, one per copy and slot (its
     // newest), taken out of `asks`. Each is played once (R2).
     std::vector<RefusedAsk> TakeFresh(std::vector<RefusedAsk>& asks) {
         std::vector<RefusedAsk> out;
@@ -396,7 +402,9 @@ public:
             if (r == released_.end() || !r->second.fresh) {
                 continue;
             }
-            if (std::none_of(out.begin(), out.end(), [&](const RefusedAsk& o) { return o.address == it->address; })) {
+            if (std::none_of(out.begin(), out.end(), [&](const RefusedAsk& o) {
+                    return o.address == it->address && o.slot == it->slot;
+                })) {
                 out.push_back(*it);
             }
         }
@@ -425,6 +433,37 @@ private:
     };
     std::unordered_map<std::uint64_t, Record> released_;
 };
+
+// The session ended: the Mover's last wish lists (the owners' plays and places, the removes, the idle gate) are over.
+// Nothing hands in a newer list then, so the owner's last play was put over the copy's own AI's every game frame for
+// good. Empties all four; returns the copies they held (gated, placed or idle-gated, each once), which are ours now.
+// A play that gates nothing (a door shown open) is only dropped.
+template <class Plays, class Poses>
+std::vector<std::uint64_t> EndWishes(Plays& plays, Poses& poses, std::vector<std::uint64_t>& removes,
+                                     std::vector<std::uint64_t>& idle_gate) {
+    std::vector<std::uint64_t> ours;
+    const auto add = [&ours](std::uint64_t a) {
+        if (std::find(ours.begin(), ours.end(), a) == ours.end()) {
+            ours.push_back(a);
+        }
+    };
+    for (const auto& p : plays) {
+        if (p.gate) {
+            add(p.address);
+        }
+    }
+    for (const auto& p : poses) {
+        add(p.actor);
+    }
+    for (const std::uint64_t a : idle_gate) {
+        add(a);
+    }
+    plays.clear();
+    poses.clear();
+    removes.clear();
+    idle_gate.clear();
+    return ours;
+}
 
 // The Mover's note of a refused ask: true when it is the first one for this copy or names another animation (by
 // `base`, AnimationBase: a LOD or variant suffix is the same) than the last one noted, which it then remembers. One

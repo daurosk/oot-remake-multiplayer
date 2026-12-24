@@ -6346,7 +6346,12 @@ TEST_CASE("objects: boss-copy-smooth S2: a boss copy's own asks on its other slo
     CHECK(t.TakeSlotRefused(0x2000) == 2);
     CHECK(t.TakeSlotRefused(0x2000) == 0);
     CHECK(t.RefusedSlotsTotal() == 2);
-    CHECK(t.Take().empty());  // never a slot-0 takeover note
+    const auto asks = t.Take();  // (with their slots: never a slot-0 takeover note)
+    REQUIRE(asks.size() == 2);
+    CHECK(asks[0].address == 0x100);
+    CHECK(asks[0].name == "EyeGuard");
+    CHECK(asks[0].slot == 1);
+    CHECK(asks[1].slot == 3);
     // Made ours: its own plays run on every slot.
     CHECK(t.Update({{0x3010, 0x200, {}}}) == 1);
     CHECK_FALSE(t.Refuse(0x2000, 1, false, "EyeGuard", none));
@@ -6721,6 +6726,33 @@ TEST_CASE("fix-twinrova-takeover-wait-idle-0144 R2: an own play refused in the f
     asks = t.Take();
     CHECK(h.TakeFresh(asks).empty());
     CHECK(asks.size() == 1);
+}
+
+TEST_CASE("objects: the session's end empties the Mover's lists, and every copy they held is let go") {
+    // Kept, the owner's last 'InGroundWait' went over Volvagia's own given-back 'Appear' again each game frame, and
+    // the gate refused her AI for 2.5 s more.
+    struct Place {
+        std::uint64_t actor = 0;
+    };
+    PlayWish boss;
+    boss.address = 0x100;
+    boss.name = "InGroundWait";
+    boss.gate = true;
+    PlayWish hand = boss;
+    hand.slot = 2;
+    PlayWish door;  // (another player's door command: gates nothing)
+    door.address = 0x400;
+    door.name = "Open";
+    std::vector<PlayWish> plays{boss, hand, door};
+    std::vector<Place> poses{{0x100}, {0x200}};
+    std::vector<std::uint64_t> removes{0x500};
+    std::vector<std::uint64_t> idle{0x300};
+    CHECK(CoopCopyGate::EndWishes(plays, poses, removes, idle) == std::vector<std::uint64_t>{0x100, 0x200, 0x300});
+    CHECK(plays.empty());
+    CHECK(poses.empty());
+    CHECK(removes.empty());
+    CHECK(idle.empty());
+    CHECK(CoopCopyGate::EndWishes(plays, poses, removes, idle).empty());  // (once)
 }
 
 TEST_CASE("objects: enemy-sync phase 3: resting owner -> copy gated -> own play refused -> takeover -> targeting at once") {

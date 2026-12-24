@@ -1838,6 +1838,29 @@ Sync::Object* Sync::HatchedSibling(std::uint8_t self, const proto::Vec3& at) {
     return best;
 }
 
+void Sync::NoteStanding(const Object& o) {
+    if (!(o.reacts || o.guard) || SpeedSq(o.velocity) > kCopyMovingSq || ours_standing_.size() >= 64) {
+        return;
+    }
+    // Its owner's last word was "on the move" (an owner says a stop at once): the copy rests only because the samples
+    // ran out (its owner left, loads or crashed). Its move goes on as ours, and one that sets its speed only at its start
+    // would run on the spot. (King Dodongo's roll sets his each frame until the wall: safe either way.)
+    if (!o.received.empty() && o.received.back().velocity && Finite(*o.received.back().velocity) &&
+        SpeedSq(*o.received.back().velocity) > kCopyMovingSq) {
+        return;
+    }
+    ours_standing_.push_back(o.address);
+}
+
+void Sync::ListStandingCopies() {
+    for (const auto& [address, o] : objects_) {
+        const auto owner = owners_.find(o.id);
+        if (owner != owners_.end() && owner->second.player != 0 && owner->second.player != self_) {
+            NoteStanding(o);
+        }
+    }
+}
+
 bool Sync::CopyHatch(std::uint8_t self, const Seen& s, std::uint64_t now_us) const {
     // An egg whose owner is another game: its copy here runs its own AI (the
     // game's perception sees our Link and the other players' puppets), so it
@@ -1908,6 +1931,7 @@ void Sync::Reset() {
     dead_.clear();
     order_.clear();
     owners_.clear();
+    ours_standing_.clear();  // scrub-owner-change-0152: actors of the scene before
     lost_ours_.clear();  // fix-527-boss K4
     other_kind_.clear();
     present_sent_.clear();
@@ -6754,6 +6778,9 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             }
             if (before != 0 && owner->owner != 0 && IsBoss(o->name)) {
                 ++entry_counts_.boss_owner_changes;  // fix-528 phase 1
+            }
+            if (before != 0 && before != self && (owner->owner == self || owner->owner == 0)) {
+                NoteStanding(*o);  // scrub-owner-change-0152: (nobody's: our own AI runs it too); reads `received`
             }
             // Another owner: its samples alone place the enemy from now on,
             // none of the old owner's are blended in. Its boss verbs too: the

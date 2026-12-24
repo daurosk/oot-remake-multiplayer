@@ -2014,6 +2014,13 @@ public:
     // Present thread: the enemy copies that became ours since the last ask
     // (OBJECT_OWNER moved them to us from another player), by address.
     std::vector<std::uint64_t> TakeOursNow() { return std::exchange(ours_now_, {}); }
+    // scrub-owner-change-0152: of those, the ones whose body stood still when they became ours. Our own AI may have
+    // left its controller a speed to walk at while the owner's places held the body: Mover::LeftoverCall clears it.
+    // One that moves is not listed: its walk, leap or fall goes on.
+    std::vector<std::uint64_t> TakeOursStanding() { return std::exchange(ours_standing_, {}); }
+    // The session ended with our game still in its scene (no OBJECT_OWNER comes): every enemy and guard copy is our own
+    // AI's now, so the standing ones are listed the same way. Called before Reset, which forgets the owners.
+    void ListStandingCopies();
 
     // The loaded actors to delete: pickups another game took, and rolled
     // enemies this game made while another one decides the scene's rolls.
@@ -2845,6 +2852,7 @@ private:
     void MarkOwnDeath(Object& o, std::string_view own, std::uint64_t now_us, std::uint8_t self);
     // fix-forest-painting-enemies-0144: a painting's Poe killed in another game dies here by its own death.
     void StartPictureDeath(Object& o, std::uint64_t now_us, const char* why);
+    void NoteStanding(const Object& o);  // scrub-owner-change-0152 (TakeOursStanding)
     // fix-trial-p2-kills-count-0144: a rogue id's death, said by any game: one kill of the run (once per id).
     void NoteRogueDeath(Object& o);
     void DeadByWrite(Object& o, std::uint16_t epoch, std::uint64_t now_us,
@@ -3056,6 +3064,7 @@ private:
     std::set<std::string, std::less<>> throne_dead_;
     void NoteThrones();
     std::vector<std::uint64_t> ours_now_;     // copies that became ours (TakeOursNow)
+    std::vector<std::uint64_t> ours_standing_;  // copies our AI runs now, that stood still (TakeOursStanding)
     std::vector<std::uint64_t> own_stuns_;                          // row 169 (TakeOwnStuns)
     std::map<std::uint64_t, Decided> decided_;  // by director key
     // Report 99: late encounters other games announced that we lack, held

@@ -196,6 +196,7 @@
 #include "coop/protocol/spawn_guard.hpp"
 #include "coop_race_mode.h"
 #include "coop_switch_stand_mode.h"
+#include "coop_form_drive.h"
 #include "coop_lift_player.h"
 #include "coop_lift_player_game.h"
 #include "coop_lift_probe.h"
@@ -1131,6 +1132,17 @@ public:
         holding_ = true;
     }
 
+    // Present thread: copies our own AI runs from now on that stood still (Sync::TakeOursStanding): LeftoverCall.
+    // Handed in before the boss table hears of the new owner, so the clear is never after its AI's new choice.
+    void ClearLeftovers(const std::vector<u64>& standing) {
+        std::lock_guard lock(mutex_);
+        for (const u64 a : standing) {
+            if (leftovers_.size() < 64) {
+                leftovers_.push_back(a);
+            }
+        }
+    }
+
     // Present thread: copies that just became ours, to clear the setter's
     // bit of at the next game frame (issues 150, 157; on unless
     // LICHII_COOP_OBJECTS_RELEASE=0).
@@ -1507,6 +1519,7 @@ public:
             }
             if (block_ == 0 && main_ != 0 && !allocating_ &&
                 (!plays_.empty() || !node_starts_.empty() || floor_.has_value() || !wakes_.empty() ||
+                 !leftovers_.empty() ||
                  std::any_of(poses_.begin(), poses_.end(), [](const Pose& p) { return p.still; })) &&
                 !alloc_tried_) {
                 allocating_ = true;
@@ -1638,6 +1651,14 @@ public:
         }
         if (main_ == 0) {
             return std::nullopt;
+        }
+        // scrub-owner-change-0152: before the boss table's caller (after this one) lets its AI choose again.
+        while (!leftovers_.empty() && block_ != 0) {
+            const u64 actor = leftovers_.back();
+            leftovers_.pop_back();
+            if (auto c = LeftoverCall(guest, actor)) {
+                return c;
+            }
         }
         if (!after_call && aim_) {
             if (auto c = AimStep(guest)) {
@@ -2098,6 +2119,41 @@ public:
                      actor, p, vtable >= main_ ? vtable - main_ : 0, function, body, body_vtable);
         }
         return std::nullopt;
+    }
+
+    // scrub-owner-change-0152 (CoopFormDrive::LeftoverSpeed): an enemy copy that stood still when it became ours
+    // whose controller is still told to walk: speed 0 once, by the controller's own slot 0x78 (as StillCall; only the
+    // proven class). Nothing: no controller, another class, or no speed left.
+    std::optional<CoopPuppet::Call> LeftoverCall(CoopPuppet::Guest& guest, u64 actor) {
+        namespace fd = CoopFormDrive::addr;
+        if (block_ == 0 || main_ == 0 || !Alive(guest, actor)) {
+            return std::nullopt;
+        }
+        u64 cct = actor;
+        for (const u64 offset : fd::kChain) {
+            if (cct == 0 || !guest.Read(cct + offset, &cct, sizeof cct)) cct = 0;
+        }
+        u64 vtable = 0, function = 0, inner = 0;
+        if (cct == 0 || !guest.Read(cct, &vtable, sizeof vtable) || vtable == 0 ||
+            !guest.Read(vtable + fd::kSlotSetVelocity, &function, sizeof function) ||
+            !CoopLiftPlayer::VelocityCallOk(main_, vtable, function) ||
+            !guest.Read(cct + fd::kMover, &inner, sizeof inner) || inner == 0) {
+            return std::nullopt;
+        }
+        float speed = 0.0f;
+        const bool read = guest.Read(inner + fd::kMoverSpeed, &speed, sizeof speed);
+        static constexpr std::array<float, 4> kZero{};
+        if (!CoopFormDrive::LeftoverSpeed(true, read ? std::optional(speed) : std::nullopt) ||
+            !guest.Write(block_ + kBlockStill, kZero.data(), sizeof kZero)) {
+            return std::nullopt;
+        }
+        LOG_INFO(Core, "coop: objects: {:#x} became ours standing still, its controller still told to walk at {:.2f} "
+                       "m/s: cleared (scrub-owner-change)", actor, speed);
+        CoopPuppet::Call c;
+        c.function = function;
+        c.x[0] = cct;
+        c.x[1] = block_ + kBlockStill;
+        return c;
     }
 
     // enemy-sync phase 1 (reports/design-enemy-sync.md, coop_copy_gate.h), the game frame's start: the asks the gate
@@ -2662,6 +2718,7 @@ private:
     CoopHold::Masks masks_;
     bool holding_ = false;
     std::vector<u64> releases_;
+    std::vector<u64> leftovers_;  // became ours standing still: LeftoverCall at the next game frame
     std::size_t released_ = 0;       // bit 23 was set: cleared
     std::size_t release_clear_ = 0;  // bit 23 was already clear
     std::size_t release_dropped_ = 0;  // over 64 in one frame: not looked at
@@ -3828,6 +3885,11 @@ public:
             FightCountEnd(system, session == nullptr);
             if (sharing_) {
                 if (scene && !scene->empty() && Ready(system)) {
+                    sync_.ListStandingCopies();  // scrub-owner-change-0152: they are our own AI's from here on (before
+                                                 // EndSession lets a boss choose again)
+                    if (const auto standing = sync_.TakeOursStanding(); release_ && !standing.empty()) {
+                        TheMover().ClearLeftovers(standing);
+                    }
                     // Row 127: the session ended with our game still in its scene (we left, the server dropped:
                     // the host's game crashed). Our boss copies are no copies any more (Publish({}) below); one
                     // held at life 1 for its owner takes the owner's last life first, through its own Life step,
@@ -4300,6 +4362,9 @@ public:
             sync_.SetShotEnds(judge ? std::move(ends) : std::vector<CoopWeakPoint::ShotEnd>{});
         }
         sync_.Tick(*scene, self, server_now_us, seen, send, writes);
+        if (const auto standing = sync_.TakeOursStanding(); release_ && !standing.empty()) {
+            TheMover().ClearLeftovers(standing);  // scrub-owner-change-0152: before bosses.Publish below
+        }
         CoopObstacleEnd::TheEnder().Want(obstacle_end_on_ ? sync_.EndAsks(server_now_us)
                                                           : std::vector<CoopObstacleEnd::Ask>{},
                                          main_, SteadyNowMs());

@@ -25,6 +25,7 @@
 #include "coop_bomb_share.h"
 #include "coop_copy_gate.h"
 #include "coop_enemy_shots.h"
+#include "coop_form_drive.h"
 #include "coop_boss.h"
 #include "coop_boss_aim.h"
 #include "coop_boss_ask.h"
@@ -8115,6 +8116,77 @@ TEST_CASE("objects: a guard of ours noticing our Link stays ours, walking near u
     CHECK(run(15.0f, "Discover"));
     CHECK_FALSE(run(15.0f, "Wait"));      // another patrol animation: no fight
     CHECK_FALSE(run(30.0f, "Discover"));  // over 25 m: noticing someone else
+}
+
+// scrub-owner-change-0152: a beaten Deku Scrub, dug in at home, froze at the door after an owner change: its own Flee's
+// speed was left in its controller. Its hand-over must name it for the clear; one on the move must not be stopped.
+TEST_CASE("objects: a copy that stood still when it became ours has its leftover speed cleared, a moving one not") {
+    const std::string scrub = "Enemy_Scrub_Deku";
+    const auto run = [&](float step_m) {
+        Sync sync;
+        Tick(sync, 0, {Enemy(0x100, 0x11, 2, 0.0f, scrub)});
+        const proto::ObjectId id = *sync.IdOf(0x100);
+        Own(sync, id, 2, 1);
+        Tick(sync, 50 * kMs, {Enemy(0x100, 0x11, 2, 0.0f, scrub)});
+        Tick(sync, 100 * kMs, {Enemy(0x100, 0x11, 2, step_m, scrub)});
+        CHECK(sync.TakeOursStanding().empty());  // a copy still
+        Own(sync, id, 1, 2);
+        Tick(sync, 150 * kMs, {Enemy(0x100, 0x11, 2, 2 * step_m, scrub)});
+        CHECK(sync.TakeOursNow() == std::vector<std::uint64_t>{0x100});
+        const auto standing = sync.TakeOursStanding();
+        CHECK(sync.TakeOursStanding().empty());  // once
+        return standing;
+    };
+    CHECK(run(0.0f) == std::vector<std::uint64_t>{0x100});  // dug in at home
+    CHECK(run(0.2f).empty());                               // 4 m/s: handed over mid-flight, it runs on
+
+    // Its owner's last word was "on the move" and then nothing came (it left, loads or crashed): the copy rests where
+    // the samples ran out, its move is not over. Said to stand: cleared.
+    const auto silent = [](float speed, bool session_ends) {
+        Sync sync;
+        const Seen boss = Enemy(0x100, 0x11, 2, 0.0f, "Enemy_DungeonBoss_Dodongo");
+        Tick(sync, 0, {boss});
+        const proto::ObjectId id = *sync.IdOf(0x100);
+        Own(sync, id, 2, 1);
+        Tick(sync, 50 * kMs, {boss});
+        proto::ObjectSample s;
+        s.player_number = 2;
+        s.id = id;
+        s.epoch = 1;
+        s.state.time.server_time_us = 60 * kMs;
+        s.state.position = proto::Vec3{0.0f, 0.0f, 0.0f};
+        s.state.velocity = proto::Vec3{speed, 0.0f, 0.0f};
+        sync.Receive(s);
+        Tick(sync, 100 * kMs, {boss});
+        Tick(sync, 400 * kMs, {boss});
+        if (session_ends) {
+            sync.ListStandingCopies();
+        } else {
+            Own(sync, id, 1, 2);
+            Tick(sync, 450 * kMs, {boss});
+        }
+        return sync.TakeOursStanding();
+    };
+    for (const bool session_ends : {false, true}) {
+        CHECK(silent(6.0f, session_ends).empty());
+        CHECK(silent(0.0f, session_ends) == std::vector<std::uint64_t>{0x100});
+    }
+
+    // The session ends while it is dug in: no owner change comes, it is our own AI's all the same. Ours was no copy.
+    Sync ended;
+    const std::vector<Seen> both{Enemy(0x100, 0x11, 2, 0.0f, scrub), Enemy(0x200, 0x22, 2, 0.0f, scrub)};
+    Tick(ended, 0, both);
+    Own(ended, *ended.IdOf(0x100), 2, 1);
+    Own(ended, *ended.IdOf(0x200), 1, 1);
+    Tick(ended, 50 * kMs, both);
+    CHECK(ended.TakeOursStanding().empty());
+    ended.ListStandingCopies();
+    CHECK(ended.TakeOursStanding() == std::vector<std::uint64_t>{0x100});
+
+    CHECK(CoopFormDrive::LeftoverSpeed(true, 4.0f));
+    CHECK_FALSE(CoopFormDrive::LeftoverSpeed(false, 4.0f));
+    CHECK_FALSE(CoopFormDrive::LeftoverSpeed(true, 0.0f));
+    CHECK_FALSE(CoopFormDrive::LeftoverSpeed(true, std::nullopt));  // not read: nothing called
 }
 
 TEST_CASE("objects: a guard copy that becomes ours is listed for the release and its replay (issue 191)") {

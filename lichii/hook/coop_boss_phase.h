@@ -29,6 +29,7 @@ namespace CoopBossPhase {
 enum class How {
     none,          // no proven way: refused with Row::why
     low_life_hit,  // life put low by the Life step, then a hit record of 1 while its own game takes a hit
+    life,          // life put low by the Life step: its own root reads its life every frame and turns the phase
 };
 
 // A boss with phases. The phase is read from one Bool key of its AI blackboard (coop_brain_state.h kKeys row, so both
@@ -44,8 +45,29 @@ struct Row {
 
 inline constexpr std::array kRows{
     // IsFlyingBattleEnv: set once at his start (brain.root [56]) and written again by interruptsmalldamage [56]/[57]
-    // on the PhaseChange animation; off in the ball half.
+    // on the PhaseChange animation. On in the painting half: his paintings run on AND(IsFlyingBattleEnv, IsBattle)
+    // (docs/sync-census.md, ForestTemple_PhantomGanonPainting), its table value is false; off in the ball half.
     Row{"Enemy_DungeonBoss_PhantomGanon", 2, How::low_life_hit, "IsFlyingBattleEnv", false, ""},
+    // Morpha's utility.root [3] compares QueryActorLife every frame and sets IsHalfPhase [5] (table value false):
+    // a life write is enough, no reaction needed.
+    Row{"Enemy_DungeonBoss_Morpha", 2, How::life, "Enemy_DungeonBoss_Morpha_IsHalfPhase", true, ""},
+    // Seen in their AI files, no way a test line can start (never a guess: refused with the reason).
+    Row{"Enemy_DungeonBoss_Ganondorf", 2, How::none, "", false,
+        "his final phase starts inside his chance time or his shockwave punch at low life (IsFinalPhaseStart)"},
+    Row{"Enemy_DungeonBoss_Ganon", 2, How::none, "", false,
+        "his second half is another actor (Enemy_DungeonBoss_Ganon_SecondHalfBattle)"},
+    Row{"Enemy_DungeonBoss_Twinrova", 2, How::none, "", false,
+        "the merge is between three actors (Koume, Kotake, Twinrova)"},
+    Row{"Enemy_DungeonBoss_Koume", 2, How::none, "", false,
+        "the merge is between three actors (Koume, Kotake, Twinrova)"},
+    Row{"Enemy_DungeonBoss_Kotake", 2, How::none, "", false,
+        "the merge is between three actors (Koume, Kotake, Twinrova)"},
+    Row{"Enemy_DungeonBoss_Volvagia", 2, How::none, "", false,
+        "DungeonBossVolvagia_BattleState turns inside his own attacks (air dive, rock fall), not by his life"},
+    Row{"Enemy_DungeonBoss_Gohma", 2, How::none, "", false,
+        "ceiling and ground turn in her own brain (landbattle), no phase key"},
+    Row{"Enemy_DungeonBoss_Barinade", 2, How::none, "", false,
+        "CurrentFormType follows her root's own counts, what they count is not proven"},
 };
 
 constexpr const Row* RowOf(std::string_view boss) {
@@ -134,13 +156,32 @@ inline Step Next(Order& o, const View& v, std::uint64_t now_us) {
     const std::string seen = "was phase " + std::to_string(o.was) + ", asked " + std::to_string(o.phase) + ", is " +
                              std::to_string(now) + " (" + std::string(row->key) + "=" + std::to_string(*v.key) +
                              ", life " + std::to_string(v.life) + "/" + std::to_string(v.max) + ", " +
-                             std::to_string(o.hits) + " hit" + (o.hits == 1 ? "" : "s") + ", " +
+                             std::to_string(o.hits) + (row->how == How::life ? " life write" : " hit") +
+                             (o.hits == 1 ? "" : "s") + ", " +
                              std::to_string((now_us - o.since_us) / 1000) + " ms)";
     if (now == o.phase) {
         return end((o.hits == 0 ? "already there: " : "done: ") + seen);
     }
     if (now > o.phase) {
         return end("refused: no way back in the game: " + seen);
+    }
+    if (row->how == How::life) {
+        // Two tries: 3/8 of its most, then 1/8 (at least 1); its root turns the phase by itself.
+        if (o.hit_us != 0 && now_us - o.hit_us < kReactUs) {
+            return {};
+        }
+        o.hit_us = 0;
+        while (o.hits < 2) {
+            const std::int32_t to = o.hits == 0 ? LifeBeforeHit(v.max) - 1 : std::max<std::int32_t>(1, v.max / 8);
+            ++o.hits;
+            if (v.life > to) {
+                o.hit_us = now_us;
+                return Step{Do::lower, to,
+                            Head(o) + "life " + std::to_string(v.life) + " -> " + std::to_string(to) +
+                                " (its Life step): its root reads it"};
+            }
+        }
+        return end("refused: its low life made no change: " + seen);
     }
     if (o.hit_us != 0) {
         if (now_us - o.hit_us < kReactUs) {

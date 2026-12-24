@@ -24,12 +24,18 @@ View Ours(std::int32_t life, std::int32_t key, std::string out = {}) {
 bool Has(const std::string& s, const char* part) { return s.find(part) != std::string::npos; }
 }  // namespace
 
-TEST_CASE("bossphase: Phantom Ganon is the one row, its key off is the ball half") {
+TEST_CASE("bossphase: Phantom Ganon's key off is the ball half, Morpha's key on is her half phase") {
     const Row* row = RowOf(kPg);
     REQUIRE(row != nullptr);
     CHECK(row->phases == 2);
+    CHECK(row->how == How::low_life_hit);
     CHECK(PhaseOf(*row, 1) == 1);
     CHECK(PhaseOf(*row, 0) == 2);
+    const Row* morpha = RowOf("Enemy_DungeonBoss_Morpha");
+    REQUIRE(morpha != nullptr);
+    CHECK(morpha->how == How::life);
+    CHECK(PhaseOf(*morpha, 0) == 1);
+    CHECK(PhaseOf(*morpha, 1) == 2);
     CHECK(RowOf("Enemy_Test") == nullptr);
     CHECK(LifeBeforeHit(42) == 16);
     CHECK(LifeBeforeHit(0) == 2);
@@ -101,6 +107,44 @@ TEST_CASE("bossphase: refused with the reason: unknown boss, bad phase, none her
     CHECK(Has(Next(back, Ours(10, 0), 1).say, "refused: no way back"));
     Order there{kPg, 2, 1};
     CHECK(Has(Next(there, Ours(10, 0), 1).say, "already there: was phase 2, asked 2, is 2"));
+}
+
+TEST_CASE("bossphase: Morpha takes a life write alone, lower once more when nothing turned, then refused") {
+    constexpr char kMorpha[] = "Enemy_DungeonBoss_Morpha";
+    Order o{kMorpha, 2, 1};
+    Step s = Next(o, Ours(42, 0, "its game takes no hit now"), 1'000'000);  // no open moment needed
+    CHECK(s.what == Do::lower);
+    CHECK(s.life == 15);
+    CHECK(Next(o, Ours(15, 0), 2'000'000).what == Do::wait);
+    s = Next(o, Ours(15, 1), 3'000'000);
+    CHECK(s.what == Do::end);
+    CHECK(Has(s.say, "done: was phase 1, asked 2, is 2 (Enemy_DungeonBoss_Morpha_IsHalfPhase=1"));
+    CHECK(Has(s.say, "1 life write,"));
+    Order again{kMorpha, 2, 1};
+    CHECK(Next(again, Ours(42, 0), 1'000'000).life == 15);
+    s = Next(again, Ours(15, 0), 1'000'000 + kReactUs);
+    CHECK(s.what == Do::lower);
+    CHECK(s.life == 5);
+    s = Next(again, Ours(5, 0), 1'000'000 + 2 * kReactUs);
+    CHECK(s.what == Do::end);
+    CHECK(Has(s.say, "refused: its low life made no change"));
+    // already low and not turned: nothing to write, refused at once
+    Order low{kMorpha, 2, 1};
+    CHECK(Has(Next(low, Ours(3, 0), 1'000'000).say, "refused: its low life made no change"));
+}
+
+TEST_CASE("bossphase: a boss with phases and no proven way is refused with what is known, never tried") {
+    for (const char* name : {"Enemy_DungeonBoss_Ganondorf", "Enemy_DungeonBoss_Ganon", "Enemy_DungeonBoss_Twinrova",
+                             "Enemy_DungeonBoss_Koume", "Enemy_DungeonBoss_Kotake", "Enemy_DungeonBoss_Volvagia",
+                             "Enemy_DungeonBoss_Gohma", "Enemy_DungeonBoss_Barinade"}) {
+        CAPTURE(name);
+        Order o{name, 2, 1};
+        const Step s = Next(o, Ours(42, 0), 1'000'000);
+        CHECK(s.what == Do::end);
+        CHECK(Has(s.say, "refused: no phase change known ("));
+    }
+    Order plain{"Enemy_DungeonBoss_Dodongo", 2, 1};
+    CHECK(Next(plain, Ours(42, 0), 1).say == "bossphase Enemy_DungeonBoss_Dodongo 2: refused: no phase change known");
 }
 
 TEST_CASE("bossphase: a key never read, or no open moment in two minutes, ends the order") {

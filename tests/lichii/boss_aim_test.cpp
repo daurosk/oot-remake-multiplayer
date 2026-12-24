@@ -1787,6 +1787,55 @@ TEST_CASE("fix-gohma-retry-freeze-0152: a boss that waits for its fight is not s
     CHECK_FALSE(WaitsForFight(true, true));  // a hurt boss in a pre-battle animation is in a fight (a mid-fight copy)
 }
 
+// fix-phantom-target-set-r7-0152 with King Dodongo's bomb slot (fix-king-dodongo-bomb-eaten-0152): slot 0 and slot 5
+// asked in the same frame. Two Refillers, each with its own block and its own last call; neither step touches the
+// other's block or slot, in whatever order the frames give them their one call.
+TEST_CASE("boss aim refill: slot 0's set and the bomb slot's copy asked in one frame keep apart") {
+    using CoopBossAim::Refiller;
+    constexpr std::uint64_t kMain = 0x8000000, kSlot0 = 0x50000, kSlot5 = 0x50618, kPlayer = 0x60000, kBomb = 0x61000;
+    constexpr std::uint64_t kBlock0 = 0x70000, kBlock5 = 0x71000;
+    FakeGuest g;
+    g.Put32(kPlayer + CoopBossAim::kActorId, 0x11);
+    g.Put32(kPlayer + CoopBossAim::kActorGeneration, 7);
+    g.Put32(kBomb + CoopBossAim::kActorId, 0x22);
+    g.Put32(kBomb + CoopBossAim::kActorGeneration, 9);
+    const Refiller::Read read = [&g](std::uint64_t a, void* o, std::size_t n) { return g.Read(a, o, n); };
+    const Refiller::Write write = [&g](std::uint64_t a, const void* i, std::size_t n) { return g.Write(a, i, n); };
+    const Refiller::Resolve player = [](std::uint64_t, std::uint8_t) { return Refiller::Now{kSlot0, kPlayer}; };
+    const Refiller::Resolve bomb = [](std::uint64_t, std::uint8_t) { return Refiller::Now{kSlot5, kBomb}; };
+    Refiller aim, mouth(true);
+    CHECK(aim.Ask(kBoss, kSlot0, 0xff, kPlayer, 0));
+    CHECK(mouth.Ask(kBoss, kSlot5, 0, kBomb, 0));
+    REQUIRE(aim.Next(kMain, 1, player, read, write));
+    aim.Done(kBlock0);
+    REQUIRE(mouth.Next(kMain, 2, bomb, read, write));
+    mouth.Done(kBlock5);
+    const auto link0 = aim.Next(kMain, 3, player, read, write);
+    REQUIRE(link0);
+    g.Put32(kBlock0 + 0x18, 7);
+    aim.Done(1);
+    const auto link5 = mouth.Next(kMain, 4, bomb, read, write);
+    REQUIRE(link5);
+    CHECK(link5->x[0] == kBlock5 + CoopBossAim::kSlotLink);
+    g.Put32(kBlock5 + 0x18, 9);
+    mouth.Done(1);
+    const auto set0 = aim.Next(kMain, 5, player, read, write);  // still bound to the player, not to the bomb
+    REQUIRE(set0);
+    CHECK(set0->function == kMain + CoopBossAim::kSetTargetActor);
+    CHECK(set0->x[0] == kSlot0);
+    CHECK(set0->x[1] == kBlock0 + CoopBossAim::kSlotLink);
+    aim.Done(0);
+    CHECK(aim.Free());
+    CHECK_FALSE(mouth.Free());
+    const auto set5 = mouth.Next(kMain, 6, bomb, read, write);
+    REQUIRE(set5);
+    CHECK(set5->function == kMain + CoopBossAim::kSetFromTargetInfo);
+    CHECK(set5->x[0] == kSlot5);
+    CHECK(set5->x[1] == kBlock5);
+    mouth.Done(0);
+    CHECK(mouth.Free());
+}
+
 // fix-phantom-target-set-r7-0152: Steer and the rally ask the same way as the refill; the first asker keeps its turn
 // until its two calls are done, so no second boss or the keeper takes the block in between.
 TEST_CASE("boss aim refill: one ask at a time, free again only when its set came back") {

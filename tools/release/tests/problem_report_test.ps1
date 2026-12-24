@@ -802,6 +802,14 @@ $mlLines = @((Read-ProblemRun $mlLog (New-MaskState) 'Testuser' 'TESTPC-01').Eve
 Check ($mlLines.Count -eq 2 -and @($mlLines | Where-Object { $_.Length -eq 700 }).Count -eq 2) 'coop: merge: and coop: look: lines keep 700 chars'
 Check (-not (Test-ProblemHasAddress 'guest_memory: x3 0x100002d000 "Talk.buil" 0000')) 'a game file''s name in a crash record is no host name'
 
+# (row 2422: the flags' load window lines keep their end: reader misses, step, scene)
+$lwLog = New-Log 'longshot_log.window.txt' '99999999999999999999999999999998' @(
+    "[hos Presentation Thread] warning: coop: flags: a load window open for 300 s (held by no Link of ours read: a load, or a cutscene that takes our Link away; title menu up: no): our own flag changes are not sent while it lasts (held 300.0 s of it in 1 stretch(es), 0 s of it at the title; reader misses since the last line 359 (last at: the player actor's address); scene spot00)",
+    "[hos Presentation Thread] info: coop: flags: a load window open for 300 s: its hold of our own flag changes ended 280 s in (no Link of ours read: a load, or a cutscene that takes our Link away); our Link is read, they are sent now (held 280.0 s of it in 41 stretch(es), 0 s of it at the title; reader misses since the last line 359 (last at: the player actor's address); scene spot00)")
+$lwLines = @((Read-ProblemRun $lwLog (New-MaskState) 'Testuser' 'TESTPC-01').Events.Values | ForEach-Object { $_.Line })
+Check (@($lwLines | Where-Object { $_.Length -gt 300 -and $_.EndsWith('scene spot00)') }).Count -eq @($lwLines).Count -and @($lwLines).Count -ge 1) 'a long load window line keeps its scene end'
+Check ((Get-ProblemLineCut "[hos Presentation Thread] info: coop: flags: a load window open for 300 s: its hold of our own flag changes ended 280 s in (no Link of ours read: a load, or a cutscene that takes our Link away); our Link is read, they are sent now (held 280.0 s of it in 41 stretch(es), 0 s of it at the title; reader misses since the last line 359 (last at: the player actor's address); scene spot00)") -eq 700) 'the info form of the load window line keeps 700 chars'
+
 # crash-context: a run that ended in a CRASH record brings its last 30 coop: lines before the CRASH line, masked, one heading
 function Read-ReportZip([string]$Zip) {
     $z = [System.IO.Compression.ZipFile]::OpenRead($Zip)

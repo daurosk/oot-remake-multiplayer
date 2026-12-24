@@ -169,8 +169,9 @@ $script:ProblemFileExt = '^(?i:exe|dll|txt|log|ini|json|zip|cpp|hpp|h|ps1|cmd|ba
 $script:ProblemZipsKept = 10
 
 # How much of a line a report keeps: the merge's and the look's lines end in a file's path (row 1098 lost it at 300); the
-# randomizer's, the heart check's and the 'has no Liftable' lines end in their why (rows 1224, 1229)
-function Get-ProblemLineCut([string]$Line) { if ($Line -match 'coop: (merge|look|mods: randomizer|hearts: save check):|has no Liftable') { 700 } else { 300 } }
+# randomizer's, the heart check's and the 'has no Liftable' lines end in their why (rows 1224, 1229); the flags' load
+# window line ends in its reader misses, step and scene (row 2422)
+function Get-ProblemLineCut([string]$Line) { if ($Line -match 'coop: (merge|look|mods: randomizer|hearts: save check):|has no Liftable|a load window open for') { 700 } else { 300 } }
 
 function Get-ProblemStateFile([string]$Kit) { Join-Path $Kit 'logs\problem-reports.json' }
 

@@ -630,7 +630,8 @@ which waits on it, never ended (lane gbc7-pgA: 5 min, 0 attacks, no ball needed)
 info and is no set. Now Steer, the rally's next pick, its put back and the refill all ask the one Refiller: ActorLink::Set
 on our block's link, then main+0x88efe0 (slot, that link, the game's options at main+0x4d414a0), which is what the
 game's AI nodes and its own update call: clear, link, id, kind 2, +0xd8, the actor's side, one update with time 0.
-One ask at a time (two frames); the first asker of a frame keeps its turn.
+One ask at a time (two frames); the first asker of a frame keeps its turn. King Dodongo's bomb slot (Target slot 5) has
+a Refiller of its own, which keeps the copy main+0x9dfe50: his inhale only asks that slot which bomb it names.
 
 Close and reassert (fix-boss-target-t1b-0151): a fit player (a candidate: in the area, not downed or away) within 3 m
 of the boss (`kCloseM`) takes the pick at once while the current pick is farther than 3 m, before the attack hold, the

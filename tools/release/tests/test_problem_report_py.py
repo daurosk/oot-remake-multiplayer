@@ -692,6 +692,19 @@ class Masking(unittest.TestCase):
             events = pr.read_run(str(log), pr.Mask(), USER, PC, [])[1]
         self.assertEqual([len(e["line"]) for e in events.values()], [700, 700, 700])
 
+    def test_load_window_line_keeps_its_scene_row_2422(self):
+        warn = "[hos Presentation Thread] warning: coop: flags: a load window open for 300 s (held by no Link of ours read: a load, or a cutscene that takes our Link away; title menu up: no): our own flag changes are not sent while it lasts (held 300.0 s of it in 1 stretch(es), 0 s of it at the title; reader misses since the last line 359 (last at: the player actor's address); scene spot00)"
+        info = "[hos Presentation Thread] info: coop: flags: a load window open for 300 s: its hold of our own flag changes ended 280 s in (no Link of ours read: a load, or a cutscene that takes our Link away); our Link is read, they are sent now (held 280.0 s of it in 41 stretch(es), 0 s of it at the title; reader misses since the last line 359 (last at: the player actor's address); scene spot00)"
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "longshot_log.txt"
+            log.write_text(warn + "\n" + info + "\n", encoding="utf-8")
+            events = pr.read_run(str(log), pr.Mask(), USER, PC, [])[1]
+        lines = [e["line"] for e in events.values()]
+        self.assertTrue(lines)
+        for l in lines:
+            self.assertTrue(l.endswith("scene spot00)"), l)
+        self.assertEqual(pr.line_cut(info), 700)
+
     def test_desktop_mode_advice_filter35(self):
         head = ("[hos host] coop: multiplayer tab: local co-op: launcher: 0 started, 0 ran already, 1 did not start; "
                 "restart asked [], restarted [], lost [], not refit [%s]: ")

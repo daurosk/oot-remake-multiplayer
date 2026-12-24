@@ -6931,8 +6931,11 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                 }
                 if (o->received.empty() || t > o->received.back().time) {
                     // build-sync-enemies-0144 P3: its lateness and spacing, for the owner's copy delay.
-                    CoopCopyDelay::Instance().Sample(own != owners_.end() ? own->second.player : 0, t, now_us,
-                                                     o->received.empty() ? 0 : o->received.back().time);
+                    // Not a copy's first one: the server may give a kept one, up to a second old (P6, C6).
+                    if (!o->received.empty()) {
+                        CoopCopyDelay::Instance().Sample(own != owners_.end() ? own->second.player : 0, t, now_us,
+                                                         o->received.back().time);
+                    }
                     // Report 109: since when the owner shows this animation.
                     const auto& was = o->received.empty() ? std::nullopt : o->received.back().animation;
                     const auto& now_anim = sample->state.animation;

@@ -122,6 +122,20 @@ not a block", the tell-tale of another route). The problem report counts "row 11
 compares per command buffer call; a job on its own buffer runs as before. The exe only: no game rebuild beyond it.
 `tools/hookshot/tests/test_drawjob_own_cmdbuf_v4.py`.
 
+patches-v4 0100 (row 2367: the game closed writing guest 0x148, `f_80084de0`'s own line 0x80085390 through a slot that
+named no job) puts two things right in that guard. A proc is called through a pointer, and Longshot's lift stores for
+such a call only what the calling convention passes: X19 to X28 are not in the context. 0059 read `f_80084de0`'s context
+from x24, so the job seen in rows 1149 and 2367 never ran on its own buffer. The own context now comes from the job's
+frame alone (sp + a fixed place, or the pointer at `[sp+0x88]` for `f_80084de0`; T for the draw slots line at
+`[sp+0xb0]`, the slot at `[context+0x170]`); `f_80bd2690`, whose context is in x19 alone, leaves the table. And a job's
+end cleared the slot it took at its start whoever the slot named by then: at the Finalize call of the three jobs that
+end so (`f_8006cd60`, `f_8007b520`, `f_80084de0`) the host clears `[slot+0x38]` only while it holds that job's context
+(one compare-and-swap) and zeroes `[context+0x170]`, so the game's own clear finds no slot. After `f_80084de0`'s seven
+command buffer calls at its start, a slot that names no job is named the job's own again. Lines: "nvn: a draw job's
+slot ... holds ... at the job's end, not its context ..." and "... named no job at its start ...", both "row 2367
+guard", counted by the problem report. Left: two jobs on one slot still share its other fields for that frame (0035's
+limit). The exe only. `tools/hookshot/tests/test_drawjob_slot_unbind_v4.py`.
+
 **The Longshot menu's pads behind other windows (v4, v3 0039).** `0058`: in local co-op one game is always behind the
 other and its picked pad plays it. Behind, `host/nn_hid.c` gave the pads to the game with the Insert menu open (Link
 moved while the player used the menu opened from the pause tab's Longshot Settings), and the menu's `begin()` took no

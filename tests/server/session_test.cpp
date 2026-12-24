@@ -6422,6 +6422,106 @@ TEST_CASE("a player entering a scene later gets the spawns still alive in it") {
   CHECK(messages_to<ObjectSpawn>(h, 1).empty());
 }
 
+TEST_CASE("design-sync-smoothness-0152 P6: a player who comes to an object gets its owner's newest sample at once") {
+  ObjectHarness h;
+  const auto at = [](float x, std::int32_t life, std::uint64_t t) {
+    ObjectState s = state_at(x, life);
+    s.time.server_time_us = t;
+    return s;
+  };
+  h.receive(1, present_in("Graveyard", {placed(7), placed(8), placed(9)}), kChannelOwnership);
+  h.receive(1, ObjectSample{0, placed(7), 0, at(1, 12, 1'000'000)}, kChannelObjectSamples);
+  h.receive(1, ObjectSample{0, placed(7), 0, at(4, 9, 1'100'000)}, kChannelObjectSamples);
+  h.receive(1, ObjectSample{0, placed(8), 0, at(6, 12, 1'100'000)}, kChannelObjectSamples);
+  h.clear();
+  SUBCASE("one for each listed object, after its owner, with its own stamp, none for the unlisted or unsampled") {
+    h.receive(2, present_in("Graveyard", {placed(7), placed(9)}), kChannelOwnership);
+    CHECK(messages_to<ObjectSample>(h, 2) == std::vector<ObjectSample>{{1, placed(7), 0, at(4, 9, 1'100'000)}});
+    std::size_t owner_at = 0, sample_at = 0;
+    const auto to2 = h.to(2);
+    for (std::size_t i = 0; i < to2.size(); ++i) {
+      if (const auto* o = std::get_if<ObjectOwner>(&to2[i].message); o && o->id == placed(7)) owner_at = i;
+      if (std::holds_alternative<ObjectSample>(to2[i].message)) {
+        sample_at = i;
+        CHECK(to2[i].channel == kChannelObjectSamples);
+      }
+    }
+    CHECK(owner_at < sample_at);
+    CHECK(messages_to<ObjectSample>(h, 1).empty());  // never its owner
+    CHECK(messages_to<ObjectSample>(h, 3).empty());
+    CHECK(h.session.stats().samples_replayed == 1);
+    // Once: the same list again brings nothing; one loaded later brings its own.
+    h.clear();
+    h.receive(2, present_in("Graveyard", {placed(7), placed(9)}), kChannelOwnership);
+    CHECK(messages_to<ObjectSample>(h, 2).empty());
+    h.receive(2, present_in("Graveyard", {placed(7), placed(8), placed(9)}), kChannelOwnership);
+    CHECK(messages_to<ObjectSample>(h, 2) == std::vector<ObjectSample>{{1, placed(8), 0, at(6, 12, 1'100'000)}});
+  }
+  SUBCASE("the scene loaded again with no scene change: its owner and its sample again, once") {
+    h.receive(2, present_in("Graveyard", {placed(7)}), kChannelOwnership);
+    h.receive(2, PlayerStatus{0, status::loading}, kChannelSession);
+    h.receive(2, PlayerStatus{0, 0}, kChannelSession);
+    h.clear();
+    h.receive(2, present_in("Graveyard", {placed(7)}), kChannelOwnership);
+    CHECK(messages_to<ObjectOwner>(h, 2) == std::vector<ObjectOwner>{{placed(7), 1, 0, 0}});
+    CHECK(messages_to<ObjectSample>(h, 2).size() == 1);
+    h.clear();
+    h.receive(2, present_in("Graveyard", {placed(7)}), kChannelOwnership);
+    CHECK(messages_to<ObjectSample>(h, 2).empty());
+  }
+  SUBCASE("their owner loads the scene again: told at once that they are still its own, no sample") {
+    h.receive(1, PlayerStatus{0, status::loading}, kChannelSession);
+    h.receive(1, PlayerStatus{0, 0}, kChannelSession);
+    h.clear();
+    h.receive(1, present_in("Graveyard", {placed(7), placed(8), placed(9)}), kChannelOwnership);
+    CHECK(messages_to<ObjectOwner>(h, 1) ==
+          std::vector<ObjectOwner>{{placed(7), 1, 0, 0}, {placed(8), 1, 0, 0}, {placed(9), 1, 0, 0}});
+    CHECK(messages_to<ObjectSample>(h, 1).empty());
+    h.clear();
+    h.receive(1, present_in("Graveyard", {placed(7), placed(8), placed(9)}), kChannelOwnership);
+    CHECK(messages_to<ObjectOwner>(h, 1).empty());
+  }
+  SUBCASE("a dead or a dying one: none") {
+    h.receive(1, ObjectRemove{0, placed(7), 0, RemoveReason::dead, {}}, kChannelOwnership);
+    h.receive(1, ObjectSample{0, placed(8), 0, at(6, 0, 1'200'000)}, kChannelObjectSamples);
+    h.receive(2, present_in("Graveyard", {placed(7), placed(8)}), kChannelOwnership);
+    CHECK(messages_to<ObjectSample>(h, 2).empty());
+  }
+  SUBCASE("a boss: none") {
+    h.receive(1, ObjectGroup{0, {{placed(7), placed(7), object_group::boss}}}, kChannelOwnership);
+    h.receive(2, present_in("Graveyard", {placed(7)}), kChannelOwnership);
+    CHECK(messages_to<ObjectSample>(h, 2).empty());
+  }
+  SUBCASE("what was said once for who was there stays out") {
+    ObjectState s = at(4, 9, 1'200'000);
+    s.strike = ObjectStrike{};
+    s.strike->seq = 3;
+    h.receive(1, ObjectSample{0, placed(7), 0, s}, kChannelObjectSamples);
+    h.receive(2, present_in("Graveyard", {placed(7)}), kChannelOwnership);
+    CHECK(messages_to<ObjectSample>(h, 2) == std::vector<ObjectSample>{{1, placed(7), 0, at(4, 9, 1'200'000)}});
+  }
+  SUBCASE("after a change of owner: the old owner's is not given, the new owner's is, with its epoch") {
+    h.receive(2, present_in("Graveyard", {placed(7)}), kChannelOwnership);
+    h.receive(1, standing("Kakariko", 0), kChannelPlayerSamples);  // its owner leaves the scene
+    REQUIRE(h.session.object_owner(placed(7)) == owned(2, 1));
+    h.clear();
+    h.receive(3, present_in("Graveyard", {placed(7)}), kChannelOwnership);
+    CHECK(messages_to<ObjectSample>(h, 3).empty());
+    h.receive(3, present_in("Graveyard", {}), kChannelOwnership);
+    h.receive(2, ObjectSample{0, placed(7), 1, at(5, 9, 1'300'000)}, kChannelObjectSamples);
+    h.clear();
+    h.receive(3, present_in("Graveyard", {placed(7)}), kChannelOwnership);
+    CHECK(messages_to<ObjectSample>(h, 3) == std::vector<ObjectSample>{{2, placed(7), 1, at(5, 9, 1'300'000)}});
+  }
+  SUBCASE("a list that flips is given no more than the window's worth") {
+    for (int i = 0; i < 400; ++i) {
+      h.receive(2, present_in("Graveyard", {placed(7)}), kChannelOwnership);
+      h.receive(2, present_in("Graveyard", {}), kChannelOwnership);
+    }
+    CHECK(h.session.stats().samples_replayed <= 256);
+  }
+}
+
 TEST_CASE("fix-trial-down-adult-0152: a load that ends in the scene it began in gets the scene's spawns again") {
   // Owner 12-20: player two, downed in the Trial, was made adult by the Adult Link pick, which reloads the arena it is
   // in. Its game forgot every copy with the load; its scene name never changed, so it never saw the wave again.

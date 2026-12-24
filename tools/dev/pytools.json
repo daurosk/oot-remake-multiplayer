@@ -130,6 +130,7 @@
   {"name": "Patched v4 host compiles before a player's first start (host_compile_check_v4) tests", "area": "hookshot", "run": ["python", "tools/hookshot/tests/test_host_compile_check_v4.py", "-v"], "cost": 1.0},
   {"name": "No new readers of the Longshot 3 series (design-v3-to-v4-test-move-0145) tests", "area": "tests", "run": ["python", "tools/tests/test_no_v3_reads.py", "-v"], "cost": 1.0},
   {"name": "Draw jobs end their own command buffer on v4 (patches-v4 0059, row 1149) tests", "area": "hookshot", "run": ["python", "tools/hookshot/tests/test_drawjob_own_cmdbuf_v4.py", "-v"], "cost": 1.5},
+  {"name": "A draw job lets go of its slot only while the slot names it on v4 (patches-v4 0100, row 2367) tests", "area": "hookshot", "run": ["python", "tools/hookshot/tests/test_drawjob_slot_unbind_v4.py", "-v"], "cost": 1.5},
   {"name": "Device-lost report names the work after the last write-back (patches-v4 0060) tests", "area": "hookshot", "run": ["python", "tools/hookshot/tests/test_devlost_gap_markers_v4.py", "-v"], "cost": 1.0},
   {"name": "Device-lost report written whole, present copy markers (patches-v4 0080) tests", "area": "hookshot", "run": ["python", "tools/hookshot/tests/test_devlost_present_markers_v4.py", "-v"], "cost": 1.0},
   {"name": "Renderer version line from its own sources on v4 (patches-v4 0061, bs-16) tests", "area": "hookshot", "run": ["python", "tools/hookshot/tests/test_renderer_version_v4.py", "-v"], "cost": 1.0},

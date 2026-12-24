@@ -541,6 +541,8 @@ jobs:
         run: python tools/tests/test_no_v3_reads.py -v
       - name: Draw jobs end their own command buffer on v4 (patches-v4 0059, row 1149) tests
         run: python tools/hookshot/tests/test_drawjob_own_cmdbuf_v4.py -v
+      - name: A draw job lets go of its slot only while the slot names it on v4 (patches-v4 0100, row 2367) tests
+        run: python tools/hookshot/tests/test_drawjob_slot_unbind_v4.py -v
       - name: Device-lost report names the work after the last write-back (patches-v4 0060) tests
         run: python tools/hookshot/tests/test_devlost_gap_markers_v4.py -v
       - name: Device-lost report written whole, present copy markers (patches-v4 0080) tests

@@ -123,6 +123,9 @@ class Masking(unittest.TestCase):
                 "[hos ModuleSystemWorker5] nvn: nvnCommandBufferFinalize with a finalized command buffer 0x1006c6ad88 (lr 0x80001234, 0 more since the last line): answered 0, row 1149 guard",
                 "[hos ModuleSystemWorker5] nvn: pool class 16 link 0x800000002 is not a block: a block written after its free (row 1149); that list dropped, its blocks from the heap",
                 "[hos ModuleSystemWorker5] nvn: BeginRecording while recording",
+                # (row 2367, patches-v4 0100) the row 2367 guard's two lines
+                "[hos ModuleSystemWorker2] nvn: a draw job's slot 0x10334641e0 holds 0x1006c6ac00 at the job's end, not its context 0x1006235c00 (lr 0x800867fc, 0 more since the last line): left as it is, row 2367 guard; coop: draw slots: H1: the table ran out (taken 202 of 200 a frame set, total 400, most 168, frame set 1 of 2, slot index 0)",
+                "[hos ModuleSystemWorker2] nvn: a draw job's slot 0x10334641e0 named no job at its start (lr 0x8008533c, 0 more since the last line): named its own 0x1006235c00 again, row 2367 guard",
                 "[hos ModuleSystemWorker5] nvn: command buffer 0x1006c6ad88 names slot 12, which is not its own: a new one",
         ):
             self.assertTrue(pr.is_problem(line), line)

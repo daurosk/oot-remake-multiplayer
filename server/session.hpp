@@ -928,6 +928,7 @@ struct Stats {
   std::uint64_t handover_back_held = 0;    // not handed back so soon (handover_back_us)
   std::uint64_t fish_to_lure = 0;         // a fish asked over to the nearest lure (issue 151)
   std::uint64_t spawns_replayed = 0;      // OBJECT_SPAWN sent again to a player entering
+  std::uint64_t samples_replayed = 0;     // an object's newest OBJECT_SAMPLE given to a player who came to it (P6)
   std::uint64_t same_scene_reloads = 0;   // a load that ended in the scene it began in: spawns replayed (0152)
   std::uint64_t owners_refreshed = 0;     // OBJECT_OWNER repeated (owner_refresh_us)
   std::uint64_t owners_held = 0;          // objects given their first owner after owner_hold_us
@@ -1406,6 +1407,9 @@ class Session {
     protocol::DbnoState dbno = protocol::DbnoState::up;
     // It entered a scene and has not been sent that scene's spawns yet.
     bool replay_due = false;
+    // design-sync-smoothness-0152 P6 (replay_sample): when its current window began (0: none) and the samples in it.
+    std::uint64_t replay_window_at = 0;
+    std::size_t replay_window_sent = 0;
     // fix-trial-down-adult-0152: the scene it was in when its PLAYER_STATUS loading began ("" while not loading). A
     // load that ends in that same scene (a reload: the Trial's Adult Link pick, Character Select, a save load) made
     // its game forget every copy, but no scene change tells the server: its spawns are replayed as for an entry.
@@ -1891,6 +1895,9 @@ class Session {
                  std::uint64_t now_us);
   // Sends a player who entered a scene the OBJECT_SPAWNs still alive in it.
   void replay_spawns(ConnectionId id, const Connection& c);
+  // Sends a player whose game just listed `oid` its owner's newest sample (design-sync-smoothness-0152 P6).
+  void replay_sample(ConnectionId id, Connection& c, const protocol::ObjectId& oid, const Object& o,
+                     std::uint64_t now_us);
   // The player no longer has the object loaded (unload, scene change, leave):
   // what it owns goes to another player who has it; a made object nobody
   // else has is removed, a placed one forgotten.
@@ -2433,6 +2440,9 @@ class Session {
   // (drop_keep_us). At most kMaxDropKept: the one ending first goes.
   std::map<std::string, std::uint64_t> drop_kept_;
   static constexpr std::size_t kMaxDropKept = 32;
+  // P6: at most this many samples replayed to one player in a window (a full room is under 100 objects).
+  static constexpr std::size_t kSampleReplaysMax = 256;
+  static constexpr std::uint64_t kSampleReplayWindowUs = 1'000'000;
   static constexpr std::size_t kHeldHitsMax = 16;  // per object, through the owner hold
   WorldStore world_;
   std::vector<Action> actions_;

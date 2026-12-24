@@ -63,7 +63,7 @@ except ImportError:  # (not Linux: the unit tests on Windows; nothing runs at th
 PROBLEM_LINE = re.compile(
     r"(?i:warning|error): coop|coop: (?:link ended|rejoin try \d+ failed): |coop: .*\b(?:fail\w*|could not|couldn't|refus\w*|not taken|gave up|"
     r"giving up|stuck|lost|timed out|not written|not sent|damaged|mismatch\w*|wrong)\b|coop: guard: a fault|\brow 502 guard\b|"
-    r"\brow 1149 guard\b|\bnvn: (?:BeginRecording while recording|command buffer 0x[0-9a-f]+ names slot \d+|pool class \d+ link \S+ is not a block)|"
+    r"\brow (?:1149|2367) guard\b|\bnvn: (?:BeginRecording while recording|command buffer 0x[0-9a-f]+ names slot \d+|pool class \d+ link \S+ is not a block)|"
     r"\bCRASH\b|\bcrash record\b|\b(?i:fatal error|unhandled exception)\b|"
     r"\bmem: commit of .* failed \(error \d+\)|\bmem: Windows is out of memory|\bstill refused after \d+ s at the commit limit"
     r"|\bboss end: .*: missing |\bboss watch: .* end .*: drifts (?!anim=0 verb=0 life=0 parts=0)")

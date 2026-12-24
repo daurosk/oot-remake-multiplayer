@@ -1319,6 +1319,43 @@ TEST_CASE("objects: a copy is placed where the owner's enemy was 100 ms ago") {
     CHECK(poses.empty());
 }
 
+TEST_CASE("design-sync-smoothness-0152 P6: a kept sample given at the entry places the copy at once, a live one goes on") {
+    CoopCopyDelay::Instance().Reset();
+    Sync sync;
+    Tick(sync, 2000 * kMs, {Enemy(0x100, 0x11, 2, 50.0f)});
+    const proto::ObjectId id = *sync.IdOf(0x100);
+    Own(sync, id, 2);
+    const auto sample = [&](std::uint64_t t, float x) {
+        proto::ObjectSample s;
+        s.player_number = 2;
+        s.id = id;
+        s.state.time = {t, 0};
+        s.state.position = proto::Vec3{x, 0.0f, 0.0f};
+        s.state.velocity = proto::Vec3{0.0f, 0.0f, 0.0f};
+        sync.Receive(s);
+    };
+    sample(1100 * kMs, 3.0f);  // 0.9 s old: the owner's still enemy
+    Tick(sync, 2010 * kMs, {Enemy(0x100, 0x11, 2, 50.0f)});
+    std::vector<CoopObjects::PoseWrite> poses;
+    sync.Poses(2015 * kMs, poses);
+    REQUIRE(poses.size() == 1);
+    CHECK(poses[0].position[0] == doctest::Approx(3.0f));
+    std::uint64_t counted = 0;
+    for (const auto& s : CoopCopyDelay::Instance().TakeStats()) counted += s.samples;
+    CHECK(counted == 0);  // its age is no lateness of the owner's link
+
+    sample(2050 * kMs, 3.0f);  // the live one, then an older one that came late: dropped
+    sample(1900 * kMs, 9.0f);
+    Tick(sync, 2060 * kMs, {Enemy(0x100, 0x11, 2, 50.0f)});
+    for (std::uint64_t t = 2065; t <= 2300; t += 15) {
+        poses.clear();
+        sync.Poses(t * kMs, poses);
+        REQUIRE(poses.size() == 1);
+        CHECK(poses[0].position[0] == doctest::Approx(3.0f));
+    }
+    CoopCopyDelay::Instance().Reset();
+}
+
 TEST_CASE("objects: gohma-drop-copy: a boss put elsewhere in one walk is not run past her place on the copy") {
     // Queen Gohma's own event puts her 17.6 m off, from the ceiling down, between two walks, and she stands there.
     // Before, the copy ran on with that step as a speed (471 m/s) and rested 35 m further, under the floor, for ~1 s.

@@ -1330,7 +1330,7 @@ $ErrorActionPreference = 'Stop'
 $ownTurn = $Turn; $ownAtStart = [bool]$AtStart; $ownValue = $Value
 . (Join-Path $PSScriptRoot 'problem-report.ps1')
 $Turn = $ownTurn; $AtStart = $ownAtStart; $Value = $ownValue
-. (Join-Path $PSScriptRoot 'player-report.ps1')   # (functions only, no param block)
+. (Join-Path $PSScriptRoot 'player-report.ps1')   # (its param block: -PlayerForm and -PlayerSend, neither a name used here)
 $kit = if ($env:OOT_COOP_KIT) { $env:OOT_COOP_KIT } else { Split-Path -Parent $PSScriptRoot }
 $version = ''
 try { $version = (Get-Content -LiteralPath (Join-Path $kit 'VERSION.txt') -TotalCount 1 -ErrorAction Stop) } catch { }

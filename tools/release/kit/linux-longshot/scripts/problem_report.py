@@ -19,6 +19,8 @@ to Longshot. A quiet session sends nothing.
   problem_report.py player-watch-bg PID  start.sh, right before the game: player-watch in the background
   problem_report.py player-watch PID     beside the game: sends what the player reports from the game's Report page, whatever
                                   the automatic reports' answer is (only a pressed Send makes a report)
+  problem_report.py player-form   start-squadala.sh --report (the menu entry "Squadala - Report a problem"): asks what went
+                                  wrong in a small dialog (else in the terminal) and sends it when the player says so
   problem_report.py note-on|note-off     the "What happened?" box after a sent crash report (on unless turned off)
   problem_report.py fault-map     start.sh: exit 0 when a recent crash record says the GPU device was lost (RX_VK_FAULT_MAP=1)
 
@@ -2421,6 +2423,16 @@ PLAYER_LOG_WINDOW = 8 * 1024 * 1024   # (how far back from the marker lines are 
 PLAYER_MARKER_WAIT = 9                # (the marker can reach the log's file a moment after report.json)
 PLAYER_KINDS = ("enemy", "door", "item", "player", "boss", "menu", "crash", "other")
 PLAYER_LEFT_OUT = "(a line with an address was left out)"
+# The form's words for PLAYER_KINDS, in that order, and how many typed characters are enough with none picked (the game's
+# page: hookshot/src/coop_player_report.h kKinds, kMinChars).
+PLAYER_KIND_LABELS = ("Enemy", "Door or switch", "Item or chest", "Another player", "Boss", "Menu or text", "Crash or freeze", "Other")
+PLAYER_MIN_CHARS = 10
+PLAYER_FORM_TITLE = "Squadala - Report a problem"
+PLAYER_FORM_ASK = ("Where were you? What were you doing? What should have happened? What happened instead?\n"
+                   "Please leave out names. 500 characters at most.")
+PLAYER_FORM_SENT = ("What is sent: your words, the version and the last co-op lines of your last game's log.\n"
+                    "Names, addresses and codes from the log are masked. Only the Squadala team gets it.")
+PLAYER_FORM_SHORT = f"Pick what it is about, or type at least {PLAYER_MIN_CHARS} letters, first."
 
 
 def player_folders(game_dirs):
@@ -2472,6 +2484,24 @@ def player_log(logs, rid):
                         have = have[-PLAYER_LOG_WINDOW:]   # (the marker may lie across two blocks)
             except OSError:
                 pass
+    return None
+
+
+def player_last_log(logs):
+    """The newest game log with something in it, as player_log returns one: a report from the form has no marker line (no
+    game writes it), so it takes the end of the last game's log."""
+    for log in reversed(logs):
+        try:
+            with open(log, "rb") as f:
+                cut = os.fstat(f.fileno()).st_size > PLAYER_LOG_WINDOW
+                if cut:
+                    f.seek(-PLAYER_LOG_WINDOW, os.SEEK_END)
+                lines = re.split(r"\r?\n", f.read(PLAYER_LOG_WINDOW).decode("utf-8", "replace"))[1 if cut else 0:]
+        except OSError:
+            continue
+        lines = [l for l in lines if l]
+        if lines:
+            return log, lines
     return None
 
 
@@ -2568,8 +2598,9 @@ def new_player_zip(folder, out, version="", logs=(), user="", pc="", wait=False)
         report = None
     if not isinstance(report, dict) or report.get("v") != 1 or report.get("id") != folder.name:
         return "held", "report not readable"
-    log = player_log(logs, folder.name)
-    if log is None and wait and time.time() - made < PLAYER_MARKER_WAIT:
+    window = report.get("from") == "window"   # (the form's: no marker to look or wait for)
+    log = player_last_log(logs) if window else player_log(logs, folder.name)
+    if log is None and wait and not window and time.time() - made < PLAYER_MARKER_WAIT:
         return "wait", ""
     names = set()
     if log:
@@ -2642,15 +2673,20 @@ def clean_player_folders(kit, folders):
             pass
 
 
+def player_form_dir(kit):
+    """The form's own requests: read as a game folder is, so a PC with no game built yet can report too."""
+    return kit.logs / "player-form"
+
+
 def player_waiting(kit):
     """Whether a start has something of the player's to send: a request with no result, or a queued zip of one."""
-    return any(kit.send_dir.glob("*.zip.player")) or any(player_new(f) for f in player_folders(kit.game_dirs()))
+    return any(kit.send_dir.glob("*.zip.player")) or any(player_new(f) for f in player_folders([*kit.game_dirs(), player_form_dir(kit)]))
 
 
 def player_reports(kit, version="", game_dirs=None, pending=False, logs=None, send=None, url=None, user="", pc=""):
     """One look: every request with no result becomes a queued zip and is sent, its result written. pending (the game
     closed, a start): also what was kept for no network, and nothing is waited for longer. What send_queue returns."""
-    folders = player_folders(kit.game_dirs() if game_dirs is None else game_dirs)
+    folders = player_folders([*kit.game_dirs(), player_form_dir(kit)] if game_dirs is None else game_dirs)
     new = [f for f in folders if player_new(f)]
     kept = pending and any(kit.send_dir.glob("*.zip.player"))
     if pending:
@@ -2712,6 +2748,129 @@ def player_reports(kit, version="", game_dirs=None, pending=False, logs=None, se
             if player_new(f):   # (behind one that found no network)
                 write_player_result(f, "kept offline")
         return r
+
+
+# The form ("Report a problem" with no game; docs/problem-reports.md, "From the Squadala window"; the Windows kit's twin:
+# player-report.ps1 -PlayerForm).
+
+def form_request(kit, kind, text):
+    """The form's request folder, in the game's own format: "from": "window" says no game made it, so what only a game knows
+    is left out ("?" in the report). report.json last and by a rename, as the module does."""
+    rid = secrets.token_hex(16)
+    folder = player_form_dir(kit) / "bug-reports" / "coop-player" / rid
+    folder.mkdir(parents=True)
+    report = {"v": 1, "id": rid, "made": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+              "kind": kind if kind in PLAYER_KINDS else "other", "text": text[:NOTE_MAX], "picture": False,
+              "from": "window", "scene": "Squadala window", "about": ""}
+    part = folder / "report.tmp"
+    part.write_text(json.dumps(report), encoding="utf-8")
+    os.replace(part, folder / "report.json")
+    return folder
+
+
+def form_said(folder):
+    """What a request's result.txt says to the player: the page's words (coop_player_report.cpp Said)."""
+    try:
+        line = (folder / "result.txt").read_text(encoding="utf-8").strip()
+    except OSError:
+        return "Kept on this PC: sent at the next start with Squadala."
+    m = re.fullmatch(r"sent ([1-9]\d*)", line)
+    if m:
+        return f"Sent (report #{m.group(1)}). Thank you!"
+    if line.startswith("sent"):
+        return "Sent. Thank you!"
+    return {"kept offline": "No internet: kept on this PC, sent at the next start.",
+            "kept dev": "A test build: kept on this PC, not sent.",
+            "limit": "Too many reports from this PC: try again later.",
+            }.get(line, "Not sent. Please run bash collect-logs.sh and use /bugreport on Discord with its zip.")
+
+
+class PlayerForm:
+    """How the form asks and answers: zenity, else kdialog, else the terminal; none of them: ready() is False."""
+
+    def __init__(self, env=None, which=shutil.which, run=subprocess.run, read=input, out=print, isatty=None):
+        env = os.environ if env is None else env
+        self.env, self.run, self.read, self.out = dict(env), run, read, out
+        desktop = note_display(env)
+        self.zenity = which("zenity") if desktop else None
+        self.kdialog = which("kdialog") if desktop and not self.zenity else None
+        self.tty = (sys.stdin.isatty() and sys.stdout.isatty()) if isatty is None else isatty
+
+    def ready(self):
+        return bool(self.zenity or self.kdialog or self.tty)
+
+    def dialog(self, *cmd):
+        """What a dialog printed, or None (Cancel, closed, any error)."""
+        try:
+            r = self.run([str(c) for c in cmd], stdin=subprocess.DEVNULL, capture_output=True, text=True, env=self.env)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return None
+        return (r.stdout or "").rstrip("\n") if r.returncode == 0 else None
+
+    def ask(self):
+        """(a word of PLAYER_KINDS or "", the typed text), or None when the player did not send."""
+        if self.zenity:
+            got = self.dialog(self.zenity, "--forms", "--title", PLAYER_FORM_TITLE, "--text", f"{PLAYER_FORM_ASK}\n\n{PLAYER_FORM_SENT}\n\nOK sends it.",
+                              "--separator", "\t", "--add-combo", "What is it about?", "--combo-values", "|".join(PLAYER_KIND_LABELS),
+                              "--add-entry", "What happened?")
+            if got is None:
+                return None
+            label, _, text = got.partition("\t")
+            label = label.strip()
+            return (PLAYER_KINDS[PLAYER_KIND_LABELS.index(label)] if label in PLAYER_KIND_LABELS else ""), text.strip()
+        if self.kdialog:
+            menu = [x for pair in zip(PLAYER_KINDS, PLAYER_KIND_LABELS) for x in pair]
+            kind = self.dialog(self.kdialog, "--title", PLAYER_FORM_TITLE, "--menu", "What is it about?", *menu)
+            if kind is None:
+                return None
+            text = self.dialog(self.kdialog, "--title", PLAYER_FORM_TITLE, "--inputbox", f"{PLAYER_FORM_ASK}\n\n{PLAYER_FORM_SENT}\n\nOK sends it.", "")
+            return None if text is None else (kind.strip(), text.strip())
+        try:
+            self.out(PLAYER_FORM_SENT)
+            for i, label in enumerate(PLAYER_KIND_LABELS, 1):
+                self.out(f"  {i}  {label}")
+            n = self.read("What is it about? (its number) ").strip()
+            kind = PLAYER_KINDS[int(n) - 1] if n.isascii() and n.isdigit() and 1 <= int(n) <= len(PLAYER_KINDS) else ""
+            self.out(PLAYER_FORM_ASK)
+            text = self.read("What happened? ").strip()
+            return (kind, text) if self.read("Send it to the Squadala team? (y/N) ").strip().lower() in ("y", "yes") else None
+        except (EOFError, KeyboardInterrupt):
+            return None
+
+    def say(self, line):
+        if self.zenity:
+            self.dialog(self.zenity, "--info", "--title", PLAYER_FORM_TITLE, "--text", line)
+        elif self.kdialog:
+            self.dialog(self.kdialog, "--title", PLAYER_FORM_TITLE, "--msgbox", line)
+        else:
+            self.out(line)
+
+
+def player_form(kit, version="", user="", pc="", form=None, look=None):
+    """Asks, and only when the player sends: writes the request, sends it (with those kept before for no network, never an
+    automatic report) and says how it went. The process's exit code."""
+    form = PlayerForm() if form is None else form
+    if not form.ready():
+        print("The report form needs a desktop with zenity or kdialog, or a terminal: bash start-squadala.sh --report", file=sys.stderr)
+        return 1
+    while True:
+        answer = form.ask()
+        if answer is None:
+            return 0
+        if answer[0] or len(answer[1]) >= PLAYER_MIN_CHARS:
+            break
+        form.say(PLAYER_FORM_SHORT)
+    try:
+        folder = form_request(kit, *answer)
+    except OSError:
+        form.say("The report could not be written on this PC.")
+        return 1
+    try:
+        (player_reports if look is None else look)(kit, version, pending=True, user=user, pc=pc)
+    except Exception:  # noqa: BLE001 (kept: the next start sends it)
+        pass
+    form.say(form_said(folder))
+    return 0
 
 
 def process_start(pid):
@@ -2822,6 +2981,8 @@ def main(argv=None):
         else:
             player_watch(kit, int(argv[1]), version, user, pc)
         return 0
+    if cmd == "player-form":
+        return player_form(kit, version, user, pc)
     if cmd == "send-pending":
         try:   # (the player's own reports first: whatever the automatic reports' answer is; a test kit keeps them)
             player_reports(kit, version, pending=True, user=user, pc=pc)

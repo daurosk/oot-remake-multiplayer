@@ -5,9 +5,14 @@
 # went. Only a pressed Send makes such a folder, so it goes whatever the automatic reports' answer is; a dev or test kit
 # (no release tag) keeps the zip in logs\problem-send\held instead.
 #
-# Functions only, no param block: problem-send.ps1 dot-sources it (-PlayerWatch, -SendPending, -AtStart), after log-mask.ps1,
+# The same report from the Squadala window (Squadala.exe "Report a problem", player-report.cmd): -PlayerForm opens a small form
+# (what it was about, the words, no picture), its Send writes the same request folder under logs\player-form and starts
+# -PlayerSend, a hidden window that sends it; the form shows the result.
+#
+# problem-send.ps1 dot-sources it for its functions (-PlayerWatch, -SendPending, -AtStart), after log-mask.ps1,
 # kit-paths.ps1 and problem-report.ps1. The Linux kit's twin is problem_report.py player_reports. The formats and their
 # golden files: tests/fixtures/player-report. Tests: tools/release/tests/player_report_test.ps1.
+param([switch]$PlayerForm, [switch]$PlayerSend)
 
 $script:PlayerLogLines = 400
 $script:PlayerLogCut = 300
@@ -18,6 +23,15 @@ $script:PlayerLogWindow = 8MB
 # The marker line can reach the log's file a moment after report.json: so long the next look waits for it.
 $script:PlayerMarkerWait = 9
 $script:PlayerKinds = @('enemy', 'door', 'item', 'player', 'boss', 'menu', 'crash', 'other')
+# The form's words for them, in that order, and how many typed characters are enough with none picked (the game's page:
+# hookshot/src/coop_player_report.h kKinds, kMinChars).
+$script:PlayerKindLabels = @('Enemy', 'Door or switch', 'Item or chest', 'Another player', 'Boss', 'Menu or text', 'Crash or freeze', 'Other')
+$script:PlayerMinChars = 10
+# The form waits this long for the result (the upload's own limit is $PlayerTimeoutMs, and another look may be sending).
+$script:PlayerFormWait = 100
+
+# The Squadala window's own requests: read as a game folder is, so a PC with no game built yet can report too.
+function Get-PlayerFormDir([string]$Kit) { Join-Path $Kit 'logs\player-form' }
 
 # The request folders of these games.
 function Get-PlayerReportFolders([string[]]$GameDirs) {
@@ -34,7 +48,7 @@ function Get-PlayerReportFolders([string[]]$GameDirs) {
 # Whether a start has something of the player's to send: a request with no result, or a queued zip of one.
 function Test-PlayerReportWaiting([string]$Kit, [string[]]$GameDirs = $null) {
     if (@(Get-ChildItem -LiteralPath (Get-ProblemSendDir $Kit) -Filter '*.zip.player' -File -ErrorAction SilentlyContinue).Count) { return $true }
-    if ($null -eq $GameDirs) { $GameDirs = @(Get-ProblemGameDirs $Kit) }
+    if ($null -eq $GameDirs) { $GameDirs = @(Get-ProblemGameDirs $Kit) + (Get-PlayerFormDir $Kit) }
     foreach ($f in @(Get-PlayerReportFolders $GameDirs)) {
         if ((Test-Path -LiteralPath (Join-Path $f 'report.json')) -and -not (Test-Path -LiteralPath (Join-Path $f 'result.txt'))) { return $true }
     }
@@ -75,6 +89,26 @@ function Find-PlayerReportLog([string[]]$Logs, [string]$Id) {
                 } finally { $s.Dispose() }
             } catch { }
         }
+    }
+    $null
+}
+
+# The newest game log with something in it, as Find-PlayerReportLog returns one: a report from the Squadala window has no
+# marker line (no game writes it), so it takes the end of the last game's log.
+function Get-PlayerLastLog([string[]]$Logs) {
+    $all = @($Logs)
+    [array]::Reverse($all)
+    foreach ($log in $all) {
+        try {
+            $s = Open-ProblemLog $log
+            try {
+                $cut = $s.Length -gt $script:PlayerLogWindow
+                if ($cut) { $s.Position = $s.Length - $script:PlayerLogWindow }
+                $r = New-Object System.IO.StreamReader($s, (New-Object System.Text.UTF8Encoding $false), $true)
+                $lines = @($r.ReadToEnd().Split([char]10) | ForEach-Object { $_.TrimEnd([char]13) } | Select-Object -Skip $(if ($cut) { 1 } else { 0 }) | Where-Object { $_ })
+            } finally { $s.Dispose() }
+            if ($lines.Count) { return @{ File = $log; Lines = $lines } }
+        } catch { }
     }
     $null
 }
@@ -156,8 +190,9 @@ function New-PlayerReportZip([string]$Folder, [string]$OutZip, [string]$Version 
     if (-not $json -or $json.Length -gt 64KB) { return @{ Why = 'report not readable' } }
     try { $report = [System.IO.File]::ReadAllText($json.FullName, [System.Text.Encoding]::UTF8) | ConvertFrom-Json } catch { return @{ Why = 'report not readable' } }
     if (-not $report -or "$($report.v)" -ne '1' -or "$($report.id)" -cne $id) { return @{ Why = 'report not readable' } }
-    $log = Find-PlayerReportLog $Logs $id
-    if (-not $log -and -not $NoWait -and ([DateTime]::UtcNow - $json.LastWriteTimeUtc).TotalSeconds -lt $script:PlayerMarkerWait) { return @{ Wait = $true } }
+    $window = "$($report.from)" -ceq 'window'   # (the Squadala window's form: no marker to look or wait for)
+    $log = if ($window) { Get-PlayerLastLog $Logs } else { Find-PlayerReportLog $Logs $id }
+    if (-not $log -and -not $window -and -not $NoWait -and ([DateTime]::UtcNow - $json.LastWriteTimeUtc).TotalSeconds -lt $script:PlayerMarkerWait) { return @{ Wait = $true } }
     $names = New-Object 'System.Collections.Generic.HashSet[string]'
     if ($log) {
         Get-ProblemLogNames @($log.File) $names
@@ -242,7 +277,7 @@ function Remove-PlayerReportFolders([string]$Kit, [string[]]$Folders) {
 # Send-ProblemQueue does. $Logs, $Send, $Url: tests.
 function Invoke-PlayerReports([string]$Kit, [string]$Version = '', [string[]]$GameDirs = $null, [switch]$Pending, [string[]]$Logs = $null,
                               [scriptblock]$Send = $null, [string]$Url = $null, [string]$UserName = $env:USERNAME, [string]$PcName = $env:COMPUTERNAME) {
-    if ($null -eq $GameDirs) { $GameDirs = @(Get-ProblemGameDirs $Kit) }
+    if ($null -eq $GameDirs) { $GameDirs = @(Get-ProblemGameDirs $Kit) + (Get-PlayerFormDir $Kit) }
     $fresh = { param($f) (Test-Path -LiteralPath (Join-Path $f 'report.json')) -and -not (Test-Path -LiteralPath (Join-Path $f 'result.txt')) }
     $folders = @(Get-PlayerReportFolders $GameDirs)
     $new = @($folders | Where-Object { & $fresh $_ })
@@ -294,3 +329,141 @@ function Invoke-PlayerReports([string]$Kit, [string]$Version = '', [string[]]$Ga
         $r
     } finally { Exit-ProblemSendLock $lock }
 }
+
+# --- the Squadala window's form ("Report a problem"; docs/problem-reports.md, "From the Squadala window") ----------------
+
+# Why this cannot be sent yet, or ''. $Kind: a word of $PlayerKinds or ''.
+function Get-PlayerFormProblem([string]$Kind, [string]$Text) {
+    if ($Kind -cin $script:PlayerKinds -or "$Text".Trim().Length -ge $script:PlayerMinChars) { return '' }
+    "Pick what it is about, or type at least $($script:PlayerMinChars) letters, first."
+}
+
+# The form's request folder, in the game's own format (tests/fixtures/player-report): "from":"window" says no game made it,
+# so what only a game knows is left out ('?' in the report). report.json last and by a rename, as the module does.
+function New-PlayerFormRequest([string]$Kit, [string]$Kind, [string]$Text, [string]$Id = (New-ProblemSendId)) {
+    $t = "$Text"
+    if ($t.Length -gt $script:NoteMaxChars) { $t = $t.Substring(0, $script:NoteMaxChars) -replace '[\uD800-\uDBFF]$', '' }
+    $folder = Join-Path (@(Get-KitPlayerReportDirs (Get-PlayerFormDir $Kit))[-1]) $Id
+    New-Item -ItemType Directory -Path $folder -Force | Out-Null
+    $json = [ordered]@{ v = 1; id = $Id; made = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+        kind = $(if ($Kind -cin $script:PlayerKinds) { $Kind } else { 'other' }); text = $t; picture = $false; from = 'window'; scene = 'Squadala window'; about = '' } | ConvertTo-Json -Compress
+    [System.IO.File]::WriteAllText((Join-Path $folder 'report.tmp'), $json, (New-Object System.Text.UTF8Encoding $false))
+    [System.IO.File]::Move((Join-Path $folder 'report.tmp'), (Join-Path $folder 'report.json'))
+    $folder
+}
+
+# What a request's result.txt says to the player ('' while there is none): the page's words (coop_player_report.cpp Said).
+function Get-PlayerFormSaid([string]$Folder) {
+    $line = "$(Get-Content -LiteralPath (Join-Path $Folder 'result.txt') -TotalCount 1 -ErrorAction SilentlyContinue)".Trim()
+    if ($line -match '^sent ([1-9]\d*)$') { return "Sent (report #$($Matches[1])). Thank you!" }
+    switch -Regex ($line) {
+        '^$' { return '' }
+        '^sent' { return 'Sent. Thank you!' }
+        '^kept offline$' { return 'No internet: kept on this PC, sent at the next start.' }
+        '^kept dev$' { return 'A test build: kept on this PC, not sent.' }
+        '^limit$' { return 'Too many reports from this PC: try again later.' }
+    }
+    'Not sent. Please use "Make a full log zip" and /bugreport on Discord.'
+}
+
+# Send pressed: the request written and the hidden window started. The request folder. $Start: tests.
+function Submit-PlayerForm([string]$Kit, [string]$Kind, [string]$Text, [scriptblock]$Start = $null) {
+    $folder = New-PlayerFormRequest $Kit $Kind $Text
+    if ($Start) { & $Start $folder } else {
+        Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -WindowStyle Hidden -ArgumentList @(
+            '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$(Join-Path $PSScriptRoot 'player-report.ps1')`"", '-PlayerSend') | Out-Null
+    }
+    $folder
+}
+
+# The window. Nothing is written or sent before Send. It stays open and says how the report went; closing it then stops
+# nothing (the hidden window sends on). $Start: as Submit-PlayerForm's; $Drive: tests (called with its parts once shown).
+function Show-PlayerForm([string]$Kit, [scriptblock]$Start = $null, [scriptblock]$Drive = $null) {
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    [System.Windows.Forms.Application]::EnableVisualStyles()
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = 'Squadala - Report a problem'
+    $form.StartPosition = 'CenterScreen'
+    $form.FormBorderStyle = 'FixedDialog'
+    $form.MaximizeBox = $false; $form.MinimizeBox = $false
+    $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+    $form.ClientSize = New-Object System.Drawing.Size(480, 346)
+    $icon = Join-Path (Split-Path -Parent $Kit) 'Squadala.exe'
+    try { if (Test-Path -LiteralPath $icon) { $form.Icon = [System.Drawing.Icon]::ExtractAssociatedIcon($icon) } } catch { }
+    $l1 = New-Object System.Windows.Forms.Label
+    $l1.Text = 'What is it about?'
+    $l1.SetBounds(16, 17, 130, 20)
+    $pick = New-Object System.Windows.Forms.ComboBox
+    $pick.DropDownStyle = 'DropDownList'
+    $pick.Items.AddRange([object[]]$script:PlayerKindLabels)
+    $pick.SetBounds(150, 14, 314, 24)
+    $l2 = New-Object System.Windows.Forms.Label
+    $l2.Text = 'What happened? Where were you? What were you doing? What should have happened? What happened instead? Please leave out names.'
+    $l2.SetBounds(16, 50, 448, 36)
+    $box = New-Object System.Windows.Forms.TextBox
+    $box.Multiline = $true; $box.AcceptsReturn = $true; $box.WordWrap = $true; $box.ScrollBars = 'Vertical'
+    $box.MaxLength = $script:NoteMaxChars
+    $box.SetBounds(16, 90, 448, 120)
+    $l3 = New-Object System.Windows.Forms.Label
+    $l3.Text = 'What is sent: your words, the version and the last co-op lines of your last game''s log. Names, addresses and codes from the log are masked. Only the Squadala team gets it. Nothing is sent until you press Send.'
+    $l3.SetBounds(16, 218, 448, 52)
+    $say = New-Object System.Windows.Forms.Label
+    $say.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+    $say.SetBounds(16, 274, 448, 20)
+    $send = New-Object System.Windows.Forms.Button
+    $send.Text = '&Send'; $send.SetBounds(276, 304, 90, 28)
+    $close = New-Object System.Windows.Forms.Button
+    $close.Text = 'Cancel'; $close.DialogResult = 'Cancel'; $close.SetBounds(374, 304, 90, 28)
+    $form.Controls.AddRange(@($l1, $pick, $l2, $box, $l3, $say, $send, $close))
+    $form.CancelButton = $close
+    $state = @{ Folder = ''; Since = $null }
+    $timer = New-Object System.Windows.Forms.Timer
+    $timer.Interval = 500
+    # (plain blocks, not closures: they run while ShowDialog below does, so they see this function's variables and, unlike
+    # a closure's, this script's functions)
+    $timer.add_Tick({
+        $said = Get-PlayerFormSaid $state.Folder
+        if (-not $said -and ((Get-Date) - $state.Since).TotalSeconds -ge $script:PlayerFormWait) { $said = 'Kept on this PC: sent at the next start with Squadala.' }
+        if ($said) { $timer.Stop(); $say.Text = $said }
+    })
+    $send.add_Click({
+        $kind = if ($pick.SelectedIndex -ge 0) { $script:PlayerKinds[$pick.SelectedIndex] } else { '' }
+        $why = Get-PlayerFormProblem $kind $box.Text
+        if ($why) { $say.Text = $why; return }
+        $send.Enabled = $false
+        try { $state.Folder = Submit-PlayerForm $Kit $kind $box.Text $Start } catch {
+            $say.Text = 'The report could not be written on this PC.'
+            $send.Enabled = $true
+            return
+        }
+        $pick.Enabled = $false; $box.ReadOnly = $true
+        $close.Text = 'Close'; [void]$close.Focus()
+        $say.Text = 'Sending...'
+        $state.Since = Get-Date
+        $timer.Start()
+    })
+    $form.add_Shown({
+        $form.Activate(); [void]$pick.Focus()
+        if ($Drive) { & $Drive @{ Form = $form; Pick = $pick; Box = $box; Say = $say; Send = $send; Close = $close } }
+    })
+    try { [void]$form.ShowDialog() } finally { $timer.Stop(); $timer.Dispose(); $form.Dispose() }
+}
+
+if ($MyInvocation.InvocationName -eq '.') { return }   # (dot-sourced: the functions only)
+if (-not $PlayerForm -and -not $PlayerSend) { return }
+
+$ErrorActionPreference = 'Stop'
+# (each dot-sourced script's param block takes its names in this scope: none of them has these two)
+. (Join-Path $PSScriptRoot 'log-mask.ps1')
+. (Join-Path $PSScriptRoot 'kit-paths.ps1')
+. (Join-Path $PSScriptRoot 'problem-report.ps1')
+. (Join-Path $PSScriptRoot 'problem-send.ps1')
+$kit = if ($env:OOT_COOP_KIT) { $env:OOT_COOP_KIT } else { Split-Path -Parent $PSScriptRoot }
+if ($PlayerSend) {
+    # Only the player's own reports (this one, and any kept for no network): never the automatic ones.
+    $version = ''
+    try { $version = (Get-Content -LiteralPath (Join-Path $kit 'VERSION.txt') -TotalCount 1 -ErrorAction Stop) } catch { }
+    try { [void](Invoke-PlayerReports $kit $version -Pending) } catch { }
+    return
+}
+Show-PlayerForm $kit

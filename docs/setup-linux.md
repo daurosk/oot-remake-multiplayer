@@ -181,7 +181,9 @@ The terminal says what happened and what to do. Common ones:
 
 **After a crash**, the next start says in one line what the crash record shows and what to try (once for each crash, whether or not you send reports, in the terminal or, from the menu entry, wherever the start's output goes): a graphics driver reset ("device lost") points to the GPU driver and overlays, any other crash says "The game closed by itself last time; a report was made." Send `bash start-squadala.sh --logs` with a problem report if it happens again.
 
-For a bug report: `bash start-squadala.sh --logs` writes `coop-logs-<time>.zip` beside it (passwords, codes,
+To report a problem to the Squadala team: **Squadala - Report a problem** in your applications menu, or `bash start-squadala.sh --report`. It asks what it is about and what happened, and sends that with the version and the last co-op lines of your last game's log, masked, only when you say so.
+
+For a bug report with the whole logs: `bash start-squadala.sh --logs` (or the menu entry's right-click action **Make a full log zip**) writes `coop-logs-<time>.zip` beside it (passwords, codes,
 addresses and your user name are masked). On the [Squadala! Discord](https://discord.gg/GwtRKAqng5) type `/bugreport`, say what happened and
 attach that zip (never to a public issue). A PC with no `python3`, `zip` or `bsdtar` gets a `.tar.gz` instead: zip it first,
 the bot takes a `.zip` only.

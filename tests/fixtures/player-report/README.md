@@ -9,6 +9,9 @@ Written with the kit; the module's and the bot's tests read the same files. Made
 - `request-v1/game-log.txt`: the running game's log, with the module's marker line `coop: player report <id> sent to the kit`.
 - `upload-v1.txt`: the `problem-report.txt` the kit makes of it (user `testuser`, PC `testpc-01`). The kit writes CRLF line ends;
   here they are LF. Fields that share a line are six spaces apart.
+- `request-window-v1.json` + `upload-window-v1.txt`: a report from the kit's own form ("Report a problem" in Squadala.exe, the Linux menu
+  entry). `"from":"window"`: no game made it, so there is no marker line (the end of the newest game log is taken; here
+  `request-v1/game-log.txt`) and what only a game knows is `?`.
 
 Forms the golden file does not show:
 

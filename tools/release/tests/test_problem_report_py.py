@@ -4,6 +4,7 @@ checks as problem_report_test.ps1 and problem_send_test.ps1 for the Windows kit.
     python tools/release/tests/test_problem_report_py.py -v
 """
 
+import contextlib
 import http.server
 import io
 import json
@@ -2322,6 +2323,104 @@ class PlayerReport(unittest.TestCase):
     def sent_text(self):
         with zipfile.ZipFile(self.zips("sent")[-1]) as z:
             return z.read("problem-report.txt").decode("utf-8")
+
+    # --- the form with no game ("Report a problem": player-form) ---
+    def window(self):
+        f = pr.player_form_dir(self.kit) / "bug-reports" / "coop-player" / "7b1e9d04c2a84f6e9a3c5d8f0e6b2a41"
+        f.mkdir(parents=True)
+        f.joinpath("report.json").write_bytes((self.FIXTURES / "request-window-v1.json").read_bytes())
+        return f
+
+    def look_form(self, kit, version, pending, user, pc):
+        return pr.player_reports(kit, self.RELEASE, [pr.player_form_dir(kit)], pending, [str(self.log)], self.sent,
+                                 "https://x.example/v1", USER, PC)
+
+    def form(self, *answers, tools=("zenity",)):
+        """A form whose dialogs give these answers (None: Cancel); what each was asked is kept in self.asked."""
+        self.asked, left = [], list(answers)
+
+        def run(cmd, **_):
+            self.asked.append(cmd)
+            if "--info" in cmd or "--msgbox" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            a = left.pop(0)
+            return subprocess.CompletedProcess(cmd, 1 if a is None else 0, "" if a is None else a + "\n", "")
+        return pr.PlayerForm(env={"DISPLAY": ":0"}, which=lambda n: "/usr/bin/" + n if n in tools else None, run=run, isatty=False)
+
+    def requests(self):
+        return pr.player_folders([pr.player_form_dir(self.kit)])
+
+    def test_window_golden(self):
+        f = self.window()
+        self.log.write_bytes((self.FIXTURES / "request-v1" / "game-log.txt").read_bytes())
+        self.look_form(self.kit, "", True, "", "")
+        self.assertEqual(self.result(f), "sent 42")
+        self.assertEqual(self.sent_text().replace("\r\n", "\n"), (self.FIXTURES / "upload-window-v1.txt").read_text(encoding="utf-8"))
+        with zipfile.ZipFile(self.zips("sent")[-1]) as z:
+            self.assertEqual(z.namelist(), ["problem-report.txt"])
+
+    def test_window_no_game(self):
+        f = self.window()   # (no game built yet: no log)
+        self.look_form(self.kit, "", True, "", "")
+        self.assertEqual(self.result(f), "sent 42")
+        self.assertIn("Log: not found", self.sent_text())
+
+    def test_window_waiting(self):
+        self.assertFalse(pr.player_waiting(self.kit))
+        self.window()
+        self.assertTrue(pr.player_waiting(self.kit))   # (closed before it was sent: the next start sends it)
+
+    def test_form_request(self):
+        f = pr.form_request(self.kit, "crash", "x" * 600)
+        got = json.loads((f / "report.json").read_text(encoding="utf-8"))
+        want = json.loads((self.FIXTURES / "request-window-v1.json").read_text(encoding="utf-8"))
+        self.assertEqual((got.pop("id"), len(got.pop("text")), len(got.pop("made"))), (f.name, 500, len(want.pop("made"))))
+        del want["id"], want["text"]
+        self.assertEqual(got, want)
+        self.assertEqual([p.name for p in f.iterdir()], ["report.json"])
+
+    def test_form_zenity(self):
+        self.assertEqual(pr.player_form(self.kit, form=self.form("Door or switch\tIt stays shut"), look=self.look_form), 0)
+        self.assertEqual(self.asked[-1][-1], "Sent (report #42). Thank you!")
+        self.assertIn("Kind: door", self.sent_text())
+        self.assertIn("Said: It stays shut", self.sent_text())
+
+    def test_form_cancel_sends_nothing(self):
+        for tools, answers in ((("zenity",), [None]), (("kdialog",), [None]), (("kdialog",), ["door", None])):
+            self.assertEqual(pr.player_form(self.kit, form=self.form(*answers, tools=tools), look=self.fail), 0)
+            self.assertEqual(self.requests(), [])
+
+    def test_form_too_little(self):
+        pr.player_form(self.kit, form=self.form(" \tshort", "\tlong enough words"), look=self.look_form)
+        self.assertEqual(self.asked[1][-1], pr.PLAYER_FORM_SHORT)
+        self.assertIn("Kind: other", self.sent_text())
+        self.assertEqual(len(self.requests()), 1)
+
+    def test_form_kdialog(self):
+        pr.player_form(self.kit, form=self.form("boss", "", tools=("kdialog",)), look=self.look_form)
+        self.assertIn("Kind: boss", self.sent_text())
+        self.assertIn("Said: (nothing typed)", self.sent_text())
+
+    def test_form_terminal(self):
+        for last, sent in (("n", 0), ("", 0), ("y", 1)):
+            left, said = ["2", "The door", last], []
+            form = pr.PlayerForm(env={}, which=lambda n: None, read=lambda _: left.pop(0), out=said.append, isatty=True)
+            pr.player_form(self.kit, form=form, look=self.look_form)
+            self.assertEqual(len(self.calls), sent)
+        self.assertEqual(said[-1], "Sent (report #42). Thank you!")
+
+    def test_form_nowhere_to_ask(self):
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(pr.player_form(self.kit, form=self.form(tools=()), look=self.fail), 1)
+        self.assertIn("--report", err.getvalue())
+
+    def test_form_said(self):
+        f = pr.form_request(self.kit, "other", "words enough")
+        self.assertIn("next start", pr.form_said(f))
+        for line, said in (("sent", "Sent. Thank you!"), ("sent 7", "report #7"), ("kept offline", "No internet"), ("kept dev", "test build"),
+                           ("limit", "Too many"), ("held bot too old", "collect-logs.sh")):
+            pr.write_player_result(f, line)
+            self.assertIn(said, pr.form_said(f))
 
     def test_golden(self):
         f = self.request()

@@ -4,7 +4,7 @@
 # folder <data home>/squadala-home.txt names, else ~/.local/share/squadala) with every version folder (our program,
 # its game folders, the module home <version>/squadala/, the window icon), the profiles (settings, the puppet pack and
 # mods in profile*/mods), install.json, tools/; and the menu entries the start wrote (oot-coop.desktop,
-# oot-coop-local.desktop in ~/.local/share/applications, start.sh kit_menu_entry). It asks once whether to keep the
+# oot-coop-local.desktop, oot-coop-report.desktop in ~/.local/share/applications, start.sh kit_menu_entry). It asks once whether to keep the
 # saves (profile*/saves, default keep): kept, they stay where they are and a later Squadala uses them again.
 # Never touched: the player's Longshot (its launcher, versions, profiles), the builder cache, Steam's files (a
 # non-Steam entry is only named) and this kit folder (the player deletes it). A 0.13-layout kit (its game in
@@ -196,7 +196,7 @@ squadala_uninstall_place() {
 squadala_uninstall_menu() {
     local apps f
     apps=${XDG_DATA_HOME:-$HOME/.local/share}/applications
-    for f in "$apps/oot-coop.desktop" "$apps/oot-coop-local.desktop"; do
+    for f in "$apps/oot-coop.desktop" "$apps/oot-coop-local.desktop" "$apps/oot-coop-report.desktop"; do
         [[ -f $f ]] || continue
         grep -qE '^Exec=.*/start-(squadala|squadala-local-coop|oot-coop)\.sh' "$f" || continue
         rm -f -- "$f" && say "The menu entry ${f##*/} was removed."

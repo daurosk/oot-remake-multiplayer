@@ -1148,14 +1148,15 @@ if [[ $(uname -s) == Linux ]]; then
         eval "$(sed -n "/^kit_menu_entry() {/,/^}/p" "$1/scripts/start.sh")"; say() { :; }
         KIT_TOP=$2 kit_menu_entry /none && grep -qx "Name=Squadala" "$3" && grep -q "^Categories=Game;" "$3" && grep -qF "Exec=bash \"$2/start-squadala.sh\"" "$3"' \
         _ "$kit" "$kit" "$XDG_DATA_HOME/applications/oot-coop.desktop"
-    # SQUADALA_LAUNCH_PREFIX (flake.nix): both entries start through it, an entry without it is written again (once), and
+    # SQUADALA_LAUNCH_PREFIX (flake.nix): all entries start through it, an entry without it is written again (once), and
     # a start without it leaves the entry alone; without it from the first start: the lines as ever.
     check 'start: kit_menu_entry with SQUADALA_LAUNCH_PREFIX (the Nix flake), and without' bash -c '
         eval "$(sed -n "/^kit_menu_entry() {/,/^}/p" "$1/scripts/start.sh")"; say() { :; }
         top=$2/top; export XDG_DATA_HOME=$2/share; a=$2/share/applications; mkdir -p "$top" "$2/share"
         KIT_TOP=$top; : >"$top/start-squadala-local-coop.sh"
         one="bash \"$top/start-squadala.sh\""; two="sh \"$top/start-squadala-local-coop.sh\""
-        entries() { grep -qxF "Exec=$1$one" "$a/oot-coop.desktop" && grep -qxF "Exec=$1$two" "$a/oot-coop-local.desktop"; }
+        entries() { grep -qxF "Exec=$1$one" "$a/oot-coop.desktop" && grep -qxF "Exec=$1$two" "$a/oot-coop-local.desktop" &&
+            grep -qxF "Exec=$1$one --report" "$a/oot-coop-report.desktop" && grep -qxF "Exec=$1$one --logs-window" "$a/oot-coop-report.desktop"; }
         old() { touch -d 2000-01-01 "$a"/*.desktop; }
         kept() { [ "$(stat -c %Y "$a"/*.desktop | sort -u)" = "$(date -d 2000-01-01 +%s)" ]; }
         p="nix run \"github:x/y#squadala-env\" --"

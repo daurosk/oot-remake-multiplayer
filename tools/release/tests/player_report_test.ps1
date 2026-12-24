@@ -274,6 +274,85 @@ try {
     Check ($w.WaitForExit(60000)) 'and ends with the game'
     if (-not $w.HasExited) { $w.Kill() }
     Check ((Read-ProblemSendState (Get-ProblemSendStateFile $k)).send -eq 'off') 'the answer stays off'
+
+    # --- the Squadala window's form ("Report a problem"): the same report with no game beside it
+    $env:OOT_COOP_KIT = $null; $env:OOT_COOP_PROBLEM_SEND_URL = ''
+    function Look-Form([string]$Kit, [string[]]$Logs = @(), [string]$Version = $release, [scriptblock]$Send = $sent) {
+        [void](Invoke-PlayerReports $Kit $Version @((Get-PlayerFormDir $Kit)) -Logs $Logs -Send $Send -Url $url -UserName 'testuser' -PcName 'testpc-01' -Pending)
+    }
+    $k = New-TestKit
+    $wantJson = [System.IO.File]::ReadAllText((Join-Path $fixtures 'request-window-v1.json')) | ConvertFrom-Json
+    Check (-not (Test-PlayerReportWaiting $k)) 'window: nothing waits before a Send'
+    $f = New-PlayerFormRequest $k $wantJson.kind $wantJson.text $wantJson.id
+    $gotJson = [System.IO.File]::ReadAllText((Join-Path $f 'report.json')) | ConvertFrom-Json
+    $names = @($wantJson.PSObject.Properties.Name)
+    $bad = @($names | Where-Object { $_ -ne 'made' -and "$($gotJson.$_)" -cne "$($wantJson.$_)" })
+    Check (-not $bad.Count -and (@($gotJson.PSObject.Properties.Name) -join ',') -eq ($names -join ',') -and "$($gotJson.made)" -and @(Get-ChildItem -LiteralPath $f).Count -eq 1) "window: the golden request is what the form writes $($bad -join ' ')"
+    Check (Test-PlayerReportWaiting $k) 'window: a form closed before its report went: the next start sends it'
+    Look-Form $k @((Join-Path $fixtures 'request-v1\game-log.txt'))
+    Check ((Result $f) -ceq 'sent 42') "window: sent [$(Result $f)]"
+    $zip = @(Get-ChildItem -LiteralPath (Join-Path (Get-ProblemSendDir $k) 'sent') -Filter '*.zip')[0].FullName
+    $in = Read-Zip $zip
+    $want = [System.IO.File]::ReadAllText((Join-Path $fixtures 'upload-window-v1.txt')).Replace("`r`n", "`n")
+    Check ($in.Count -eq 1 -and $utf8.GetString($in['problem-report.txt']).Replace("`r`n", "`n") -ceq $want) 'window: the golden request gives the golden upload'
+    $k = New-TestKit
+    $f = New-PlayerFormRequest $k '' 'It does not start at all'
+    Look-Form $k
+    $zip = @(Get-ChildItem -LiteralPath (Join-Path (Get-ProblemSendDir $k) 'sent') -Filter '*.zip')[0].FullName
+    $text = $utf8.GetString((Read-Zip $zip)['problem-report.txt'])
+    Check ($text.Contains('Kind: other') -and $text.Contains('Log: not found')) 'window: no game, no log: the words still go'
+    Check ((Get-PlayerFormProblem '' 'short') -and -not (Get-PlayerFormProblem 'door' '') -and -not (Get-PlayerFormProblem '' '0123456789')) 'window: a kind, or 10 letters'
+    $bad = @()
+    foreach ($r in @(@('', '^$'), @('sent', '^Sent\. '), @('sent 7', '#7'), @('kept offline', 'No internet'), @('kept dev', 'test build'), @('limit', 'Too many'), @('held bot too old', 'full log zip'))) {
+        Remove-Item -LiteralPath (Join-Path $f 'result.txt') -Force -ErrorAction SilentlyContinue
+        if ($r[0]) { Write-PlayerReportResult $f $r[0] }
+        if ((Get-PlayerFormSaid $f) -notmatch $r[1]) { $bad += "$($r[0]): $(Get-PlayerFormSaid $f)" }
+    }
+    Check (-not $bad.Count) "window: what each result says $($bad -join '; ')"
+    # The window itself, driven once shown (off the screen): too little is refused and writes nothing; Send writes the request,
+    # the result shows. No desktop to show it on (a service session): skipped.
+    if ([Environment]::UserInteractive) {
+        $k = New-TestKit
+        $script:seen = @{}
+        Show-PlayerForm $k -Start { param($folder) Write-PlayerReportResult $folder 'sent 42' } -Drive {
+            param($w)
+            $w.Form.Location = New-Object System.Drawing.Point(-4000, -4000)
+            $w.Send.PerformClick()
+            $script:seen.Short = $w.Say.Text
+            $script:seen.Wrote = Test-Path -LiteralPath (Get-PlayerFormDir $k)
+            $w.Pick.SelectedIndex = 1
+            $w.Box.Text = 'The door shut'
+            $w.Send.PerformClick()
+            $script:seen.Sending = $w.Say.Text
+            $end = (Get-Date).AddSeconds(20)
+            while ($w.Say.Text -eq 'Sending...' -and (Get-Date) -lt $end) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 50 }
+            $script:seen.Said = $w.Say.Text
+            if ($env:PLAYER_FORM_SHOT) {   # (a picture of the window, by hand)
+                $b = New-Object System.Drawing.Bitmap($w.Form.Width, $w.Form.Height)
+                $w.Form.DrawToBitmap($b, (New-Object System.Drawing.Rectangle(0, 0, $b.Width, $b.Height)))
+                $b.Save($env:PLAYER_FORM_SHOT); $b.Dispose()
+            }
+            $w.Form.Close()
+        }
+        $f = @(Get-PlayerReportFolders @((Get-PlayerFormDir $k)))
+        $j = if ($f.Count -eq 1) { [System.IO.File]::ReadAllText((Join-Path $f[0] 'report.json')) | ConvertFrom-Json }
+        Check ($script:seen.Short -like 'Pick what*' -and -not $script:seen.Wrote) "window: Send with nothing said is refused, nothing written [$($script:seen.Short)]"
+        Check ($j.kind -ceq 'door' -and $j.text -ceq 'The door shut' -and $script:seen.Sending -ceq 'Sending...' -and $script:seen.Said -ceq 'Sent (report #42). Thank you!') "window: Send writes the request and says how it went [$($script:seen.Said)]"
+        $k = New-TestKit
+        Show-PlayerForm $k -Start { throw 'never' } -Drive { param($w) $w.Form.Location = New-Object System.Drawing.Point(-4000, -4000); $w.Box.Text = 'Words that stay here'; $w.Close.PerformClick() }
+        Check (-not (Test-Path -LiteralPath (Get-PlayerFormDir $k))) 'window: Cancel writes nothing'
+    } else { Write-Host 'skip window: no desktop here' }
+    # -PlayerSend, the hidden window its Send starts: sends the form's report with sending off, and never the automatic queue
+    $k = New-TestKit
+    [System.IO.File]::WriteAllText((Join-Path $k 'VERSION.txt'), "$release`r`n")
+    $env:OOT_COOP_KIT = $k; $env:OOT_COOP_PROBLEM_SEND_URL = 'http://127.0.0.1:1/v1/problem-report'
+    [void](Set-ProblemSendChoice $k $true)
+    $auto = Join-Path (Get-ProblemSendDir $k) '20261224-000000-00000000000000000000000000000001.zip'
+    New-Item -ItemType Directory -Path (Split-Path -Parent $auto) -Force | Out-Null
+    [System.IO.File]::WriteAllText($auto, 'not looked at')
+    $f = New-PlayerFormRequest $k 'crash' 'It closed'
+    & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File (Join-Path $scripts 'player-report.ps1') -PlayerSend
+    Check ((Result $f) -ceq 'kept offline' -and (Test-Path -LiteralPath $auto)) "window: -PlayerSend sends the player's report alone [$(Result $f)]"
 } finally {
     foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue

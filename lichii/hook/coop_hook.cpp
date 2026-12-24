@@ -2223,6 +2223,13 @@ public:
                 live_requester_.WantByBody(std::move(name), view.scene.value_or(std::string()), CoopEvery::NowUs(),
                                            CoopBossScenes::Director::kJoinUs, std::move(body));
             }
+            // fix-held-intro-asker-0153: a boss's appear setting through the room's asker, as the room asks it (by name
+            // alone it has no starter: Phantom Ganon's intro never came and the screen stayed black).
+            for (auto& [name, place] : CoopBoss::TakeAskerAsks()) {
+                std::lock_guard lock(live_mutex_);
+                live_requester_.WantByAsker(std::move(name), view.scene.value_or(std::string()), CoopEvery::NowUs(),
+                                            CoopBossScenes::Director::kJoinUs, place);
+            }
             // design-boss-door-entry-0142: the boss door's own event, ours alone, with its starter linked.
             for (auto& [name, starter] : CoopBoss::TakeDoorAsks()) {
                 std::lock_guard lock(live_mutex_);

@@ -762,6 +762,11 @@ Actions Sync::Step(const Local& local, std::uint64_t now_us) {
             died_ = false;
             out.log.push_back("our Link is up again");
         }
+        // The area's rules skip it (and log it). Taken before the end of the event is looked at: they ask after our
+        // tick, so a cutscene that ends before the next one is over here in the tick that first tells of the skip.
+        if (phase_ == Phase::intro && local.area_rules && local.area_skip) {
+            skip_asked_ = true;
+        }
         switch (phase_) {
         case Phase::waiting:
             if (rose && died_) {
@@ -960,7 +965,8 @@ Actions Sync::Step(const Local& local, std::uint64_t now_us) {
     if (here_ != nullptr) {
         // Leave the intro with the others: skip ours once another player in
         // this room has finished theirs.
-        if (phase_ == Phase::intro && local.event && !no_boss_ && OtherFinishedIntro(*here_, now_us)) {
+        if (phase_ == Phase::intro && local.event && !no_boss_ && !local.area_rules &&
+            OtherFinishedIntro(*here_, now_us)) {
             if (!skip_asked_) {
                 skip_asked_ = true;
                 skip_since_ = now_us;

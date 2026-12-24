@@ -2173,6 +2173,14 @@ std::string_view StarterBody(std::string_view setting) {
     return {};
 }
 
+std::optional<std::array<float, 3>> StarterAsker(std::string_view setting) {
+    if (setting.empty()) return std::nullopt;
+    for (const CoopLiveEvents::BossDoor& d : CoopLiveEvents::BossDoors()) {
+        if (d.appear == setting && !d.door_asks_appear) return std::array<float, 3>{d.asker_x, d.asker_y, d.asker_z};
+    }
+    return std::nullopt;
+}
+
 std::atomic<std::uint32_t>& HeldAsks() {
     static std::atomic<std::uint32_t> mask{0};
     return mask;

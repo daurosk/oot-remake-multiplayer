@@ -277,6 +277,11 @@ private:
 // GetMasterSword -> Enemy_DungeonBoss_Ganon; BossDie_2 and BossBind0 -> Enemy_DungeonBoss_Ganon_SecondHalfBattle.
 // Empty: any other setting, asked as before.
 std::string_view StarterBody(std::string_view setting);
+// fix-held-intro-asker-0153: the place of the room's EventRequestActor that asks `setting`, a boss's own appear setting
+// (CoopLiveEvents::BossDoors). Our ask of it goes through that actor's performer, as the room's own does. By name alone
+// the event has no starter: Phantom Ganon's then never went on to his intro movie, and the screen stayed black. Nothing:
+// any other setting, and Barinade's (her door asks it).
+std::optional<std::array<float, 3>> StarterAsker(std::string_view setting);
 
 class Director {
 public:
@@ -429,6 +434,8 @@ public:
     // T1 (design-boss-twinrova-ganondorf-0144): whether our game plays a mid-fight stage change now (a kBosses row with
     // no death event: Twinrova's merge, Ganon's sword and bind). CoopBoss::Local::stage_scene. Present thread.
     bool StageChangePlaying() const;
+    // Whether the cutscene that plays in our game now is being skipped to follow the others (Skip).
+    bool Skipping() const { return playing_ && playing_->skip; }
 
 private:
     struct Fight {

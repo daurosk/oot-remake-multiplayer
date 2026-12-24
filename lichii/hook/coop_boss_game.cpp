@@ -340,6 +340,8 @@ struct Glue {
     std::vector<std::string> rush_end_asks;        // build-rush-end-p1-0144: for the requester (TakeRushEndAsks)
     // fix-ganon-p2-starter-0144 P1: events our boss body's performer asks (CoopBossScenes::StarterBody, TakeBodyAsks).
     std::vector<std::pair<std::string, std::string>> body_asks;
+    // fix-held-intro-asker-0153: appear settings the room's asker asks (CoopBossScenes::StarterAsker, TakeAskerAsks).
+    std::vector<std::pair<std::string, std::array<float, 3>>> asker_asks;
     bool door_by_door = false;                     // LICHII_COOP_BOSS_DOOR_STARTER=door: the door actor starts it
     std::uint64_t door_look_at = 0;                // steady clock, us: the last door look asked
     std::mutex searched_mutex;
@@ -578,11 +580,15 @@ struct Glue {
         }
         local.self = session->with_client([](coop::net::Client& c) { return c.player_number(); });
         local.stage_scene = scenes.StageChangePlaying();  // T1: the sisters' merge is no death
+        // Whether Scenes below returns true (its own first check).
+        const bool area_rules =
+            scenes_on && CoopLiveEvents::TheGameRequests().Live() && !CoopRogueDirector::RunOn();
+        local.area_rules = area_rules;
+        local.area_skip = scenes.Skipping();
         Actions act = sync.Tick(local, now_us);
         // With the area's rules on (Scenes below returns true then) the older dungeon-wide pull is dropped, so its
         // "moving in (try N)" / "could not move into" lines would tell of a move that never happens (big-run-0115
         // hs-gohma-native: B at the dungeon's entrance, outside the boss's area, logged 5 tries and stayed put).
-        const bool area_rules = scenes_on && CoopLiveEvents::TheGameRequests().Live();
         for (const auto& line : act.log) {
             if (area_rules && (line.rfind("another player is in the boss room of ", 0) == 0 ||
                                line.rfind("could not move into the boss room of ", 0) == 0)) {
@@ -923,6 +929,9 @@ bool Glue::Scenes(Core::System& system, std::uint64_t main, const Local& local, 
         if (const std::string_view body = CoopBossScenes::StarterBody(*a.play); !body.empty()) {
             LOG_INFO(Core, "coop: boss: {}: asked through our {}'s performer (its starter), not by name", *a.play, body);
             body_asks.emplace_back(std::move(*a.play), std::string(body));
+        } else if (const auto place = CoopBossScenes::StarterAsker(*a.play)) {
+            LOG_INFO(Core, "coop: boss: {}: asked through our room's asker (its starter), not by name", *a.play);
+            asker_asks.emplace_back(std::move(*a.play), *place);
         } else {
             wanted.push_back(std::move(*a.play));
         }
@@ -2572,6 +2581,10 @@ std::vector<std::string> TakeRushEndAsks() {
 
 std::vector<std::pair<std::string, std::string>> TakeBodyAsks() {
     return std::exchange(TheGlue().body_asks, {});
+}
+
+std::vector<std::pair<std::string, std::array<float, 3>>> TakeAskerAsks() {
+    return std::exchange(TheGlue().asker_asks, {});
 }
 
 void WantEvent(std::string name) {

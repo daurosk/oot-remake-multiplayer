@@ -1916,6 +1916,41 @@ TEST_CASE("fix-ganon-p2-starter-0144 P1: Ganon's settings name the body whose pe
     }
 }
 
+TEST_CASE("fix-held-intro-asker-0153: a boss's held appear setting is asked through its room's asker, others not") {
+    // Phantom Ganon: the starter's held ask, asked again at the shared start, names a setting with an asker's place.
+    Director d;
+    Local l = At(kInRoom, 1);
+    const auto* room = CoopBoss::RoomByIndex(3);
+    l.scene = "ForestTemple";
+    l.position = Vec{room->centre_x, room->y_low + 1.0f, room->centre_z};
+    l.others = true;  // (alone nothing is held)
+    l.rtt_ms = 100;
+    l.boss_made = true;
+    constexpr const char* kAppear = "ForestTemple_SageOfForest_PhantomGanonAppearance";
+    d.Tick(l, {}, 1'000'000);
+    d.Tick(l, {{kAppear, false, false}}, 1'100'000);
+    std::optional<std::string> asked;
+    for (std::uint64_t t = 1'200'000; t < 2'000'000 && !asked; t += 50'000) asked = d.Tick(l, {}, t).play;
+    REQUIRE(asked);
+    CHECK(*asked == kAppear);
+    REQUIRE(CoopBossScenes::StarterAsker(*asked));
+    CHECK((*CoopBossScenes::StarterAsker(*asked))[0] == doctest::Approx(-9.0f));
+
+    // Every boss whose room's asker makes it.
+    for (const char* s : {"Get_StoneOfFire_AppearBoss", "SageOfFire_BossAppear", "Demo_SageOfWater_BossAppears",
+                          "ShadowTemple_BossAppear", "SageOfSpirit_BossStart"}) {
+        CAPTURE(s);
+        CHECK(CoopBossScenes::StarterAsker(s));
+        CHECK(CoopBossScenes::StarterBody(s).empty());
+    }
+    // Barinade's door asks hers; the flows, deaths and stage changes are no room asker's.
+    for (const char* s : {"Get_StoneOfWater_BossAppear", "Dm_ForestTemple_BossIn", "SageOfFire_DefeatBoss",
+                          "SageOfSpirit_BossChange", "InsideGanonCastle_Dungeon_BossBind0", ""}) {
+        CAPTURE(s);
+        CHECK_FALSE(CoopBossScenes::StarterAsker(s));
+    }
+}
+
 // fix-twinrova-merge-0144 (rca-twinrova-no-merge-0144 (3)): both sisters dead with no hit read (a test kill, a death
 // given to the Life step): no game asked the merge. The owner's game sets a sister's own merge flag after 1 s.
 namespace {

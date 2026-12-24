@@ -1036,6 +1036,8 @@ CoopBossAim::Keeper& TheAimKeeper() {
     return keeper;
 }
 // design-boss-twinrova-ganondorf-0144 G1: an empty slot 0 gets a player back (calc thread only).
+// fix-phantom-target-set-r7-0152: an ask's player number for our own Link (a copy's side has its owner's numbers).
+constexpr std::uint8_t kAskLink = 0xff;
 CoopBossAim::Refiller& TheRefiller() {
     static CoopBossAim::Refiller refiller;
     return refiller;
@@ -1043,7 +1045,7 @@ CoopBossAim::Refiller& TheRefiller() {
 // fix-king-dodongo-bomb-eaten-0152: the same steps for King Dodongo's bomb slot (coop_weak_point.h "his bomb slot";
 // calc thread only), and whether the call AimFrame returned last was its step (AimCallDone's answer goes there).
 CoopBossAim::Refiller& TheMouthRefiller() {
-    static CoopBossAim::Refiller refiller;
+    static CoopBossAim::Refiller refiller(true);  // the copy call, as his fix was seen working
     return refiller;
 }
 bool g_mouth_call = false;
@@ -1507,8 +1509,9 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
     const auto slot_leaves = [leave_ms](const CoopBossWatch::AimRead& r) {
         return r.kind == CoopBossWatch::aim_addr::kKindActor && CoopAimLeave::TheLeaving().Leaves(r.target, leave_ms);
     };
-    const auto want_set = [&](const CoopBossWatch::AimRead& r, std::uint64_t want, std::string_view whom,
-                              bool force = false, bool close = false, bool drop = false) {
+    // player: whose actor want is, for the ask's later frames (kAskLink: our Link, else that player's copy).
+    const auto want_set = [&](const CoopBossWatch::AimRead& r, std::uint64_t want, std::uint8_t player,
+                              std::string_view whom, bool force = false, bool close = false, bool drop = false) {
         // Only while the AI already goes at an actor (kind 2: its fight, not an intro or a place), and never two
         // Sets in one frame (the next frame sets the next boss). force (phase 1b, an idle boss with nobody else to
         // go at): the same actor is set again.
@@ -1534,7 +1537,9 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
             }
             return;
         }
-        if (call || main_base == 0 || want == 0 || r.kind != CoopBossWatch::aim_addr::kKindActor ||
+        // fix-phantom-target-set-r7-0152: one ask at a time (the game's whole target set, two frames), as one call a
+        // frame before.
+        if (!TheRefiller().Free() || main_base == 0 || want == 0 || r.kind != CoopBossWatch::aim_addr::kKindActor ||
             (r.target == want && !force) || gf.own_target) {
             return;
         }
@@ -1561,12 +1566,8 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
             }
         }
         SayGuesses();
-        CoopPuppet::Call c;
-        c.function = main_base + CoopBossAim::kActorLinkSet;
-        c.x[0] = l->second;
-        c.x[1] = want;
-        c.x[2] = 0;
-        call = c;
+        // The link alone left the slot's id the old actor's and the game never updated it again (coop_boss_aim.h).
+        TheRefiller().Ask(r.key, l->second - CoopBossAim::kSlotLink, player, want, now_us);
         static std::uint32_t said = 0;
         if (++said <= 16 || said % 200 == 0) {
             LOG_INFO(Core, "coop: boss aim: {} slot 0 set to {} ({:#x}; was {:#x}; {} so far)", r.actor, whom, want,
@@ -1679,7 +1680,7 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
             const std::uint8_t p = our_link ? 0 : *rpick->second.player;
             CoopBossAim::TheBoard().Own(r.key, p);
             const std::uint64_t want = p == 0 ? link : copy_of(p);
-            want_set(r, want, p == 0 ? std::string("our Link") : who(p) + "'s copy", false, at_once,
+            want_set(r, want, p == 0 ? kAskLink : p, p == 0 ? std::string("our Link") : who(p) + "'s copy", false, at_once,
                      CoopBossAim::StageDrops(on_stage, held(r)) || slot_leaves(r));
             continue;
         }
@@ -1829,19 +1830,16 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
                 const std::uint8_t next = CoopBossRally::NextPick(rally_fit(), *rally.returner, RallyRandom());
                 const std::uint64_t want = next == 0 ? link : copy_of(next);
                 const auto l = slot_links.find(r.key);
-                if (!call && (main_base == 0 || want == 0 || l == slot_links.end() ||
-                              r.kind != CoopBossWatch::aim_addr::kKindActor)) {
+                const bool turn = TheRefiller().Free();  // fix-phantom-target-set-r7-0152: as "no call yet" before
+                if (turn && (main_base == 0 || want == 0 || l == slot_links.end() ||
+                             r.kind != CoopBossWatch::aim_addr::kKindActor)) {
                     // Slot 0 cannot be set now: the ball stays at the one who returned it, the reflect goes at once.
                     CoopBossRally::TheRally().Aimed(r.actor, *rally.returner, now_ms);
-                } else if (!call) {
+                } else if (turn) {
                     if (r.target != want) {
                         TheAimGate().Did(r.key, want, now_us);
-                        CoopPuppet::Call c;
-                        c.function = main_base + CoopBossAim::kActorLinkSet;
-                        c.x[0] = l->second;
-                        c.x[1] = want;
-                        c.x[2] = 0;
-                        call = c;
+                        TheRefiller().Ask(r.key, l->second - CoopBossAim::kSlotLink, next == 0 ? kAskLink : next, want,
+                                          now_us);
                     }
                     CoopBossRally::TheRally().Aimed(r.actor, next, now_ms);
                     if (++rally_said <= 32 || rally_said % 200 == 0) {
@@ -1857,7 +1855,8 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
             // ball pass: CoopBossRally::BallPass): put back once that body takes hits again, so his parry sends the
             // ball at them and not at our Link. Never another player than the ball's, and never one who is down, gone or
             // whose copy is about to be deleted (coop_aim_leave.h moved slot 0 off it: put back, he would aim at nobody).
-            if (CoopBossRally::PutsBack(rally, up_and_here(), CoopBossRally::PassHolds()) && !call && main_base != 0) {
+            if (CoopBossRally::PutsBack(rally, up_and_here(), CoopBossRally::PassHolds()) && TheRefiller().Free() &&
+                main_base != 0) {
                 const std::uint64_t want = *rally.target == 0 ? link : copy_of(*rally.target);
                 const auto l = slot_links.find(r.key);
                 if (want != 0 && r.target != want && l != slot_links.end()) {
@@ -1867,12 +1866,9 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
                         ++n.sets;
                         n.last_put = want;
                         TheAimGate().Did(r.key, want, now_us);
-                        CoopPuppet::Call c;
-                        c.function = main_base + CoopBossAim::kActorLinkSet;
-                        c.x[0] = l->second;
-                        c.x[1] = want;
-                        c.x[2] = 0;
-                        call = c;
+                        // fix-phantom-target-set-r7-0152: the game's whole set (the link alone left the old id).
+                        TheRefiller().Ask(r.key, l->second - CoopBossAim::kSlotLink,
+                                          *rally.target == 0 ? kAskLink : *rally.target, want, now_us);
                         static std::uint32_t back_said = 0;
                         if (++back_said <= 64 || back_said % 200 == 0) {
                             LOG_INFO(Core, "coop: rally: {} ball is {}'s, slot 0 held {:#x}: {} put back ({:#x}; {} so "
@@ -2006,8 +2002,8 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
             const auto who = CoopBossAim::RefillWho(link_up, pick);
             const auto l = slot_links.find(r.key);
             const std::uint64_t actor = !who ? 0 : *who == 0 ? link : copy_of(*who);
-            if (who && actor != 0 && l != slot_links.end()) {
-                TheRefiller().Ask(r.key, l->second - CoopBossAim::kSlotLink, *who, actor, now_us);
+            if (who && actor != 0 && l != slot_links.end() && TheRefiller().Free()) {
+                TheRefiller().Ask(r.key, l->second - CoopBossAim::kSlotLink, *who == 0 ? kAskLink : *who, actor, now_us);
                 static std::uint32_t asked = 0;
                 if (++asked <= 16 || asked % 100 == 0) {
                     LOG_INFO(Core, "coop: boss aim: {} refill: slot 0 {} (kind {}): {} put back with the "
@@ -2024,8 +2020,9 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
                      CoopBossAim::WhyName(pick->why), pick->metres);
         }
         const std::uint64_t want = pick->player == 0 ? link : copy_of(pick->player);
-        want_set(r, want, pick->player == 0 ? std::string("our Link") : "P" + std::to_string(pick->player) + "'s copy",
-                 force, pick->close,
+        want_set(r, want, pick->player == 0 ? kAskLink : pick->player,
+                 pick->player == 0 ? std::string("our Link") : "P" + std::to_string(pick->player) + "'s copy", force,
+                 pick->close,
                  CoopBossAim::StageDrops(root.on_stage, held_now) || held_out || slot_leaves(r));
     }
     // Her hits on a real-Player copy: to that player's game (the boss's samples, ObjectComponent::aim).
@@ -2056,18 +2053,20 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
         LOG_INFO(Core, "coop: boss aim: our boss hit P{}'s real-Player copy: sent as hit {} ({} quarters, kind [{}]) to "
                  "their game", c.player, seq, c.sum, words);
     }
-    // G1: the refill's step of this frame (a malloc once, then ActorLink::Set, then SetTargetInfo), when no Set is.
+    // The step of this frame of the one ask (a malloc once, then ActorLink::Set on our block, then the game's target set).
     if (!call) {
         std::string said;
         const auto read = [&guest](std::uint64_t a, void* o, std::size_t n) { return guest.Read(a, o, n); };
         const auto write = [&guest](std::uint64_t a, const void* i, std::size_t n) { return guest.Write(a, i, n); };
         // Only a boss of ours read this frame has a slot; a player only while live (copy_of; link is checked by AimFrame).
         const auto resolve = [&](std::uint64_t boss, std::uint8_t player) {
-            const bool here = std::any_of(reads.begin(), reads.end(),
-                                          [boss](const CoopBossWatch::AimRead& r) { return r.key == boss; });
+            const auto same = [boss](const CoopBossWatch::AimRead& r) { return r.key == boss; };
+            // fix-phantom-target-set-r7-0152: a copy of another's boss is set the same way (copy_reads).
+            const bool here = std::any_of(reads.begin(), reads.end(), same) ||
+                              std::any_of(copy_reads.begin(), copy_reads.end(), same);
             const auto l = slot_links.find(boss);
             return CoopBossAim::Refiller::Now{!here || l == slot_links.end() ? 0 : l->second - CoopBossAim::kSlotLink,
-                                              player == 0 ? link : copy_of(player)};
+                                              player == kAskLink ? link : copy_of(player)};
         };
         if (const auto step = TheRefiller().Next(main_base, now_us, resolve, read, write, &said)) {
             CoopPuppet::Call c;
@@ -2097,7 +2096,8 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
         // fix-phantom-ganon-rally-0152: that copy leaves here: our Link until its owner picks another.
         if (*p != self && slot_leaves(r) && CoopAimLeave::TheLeaving().Leaves(copy_of(*p), leave_ms)) p = self;
         const std::uint64_t want = *p == self ? link : copy_of(*p);
-        want_set(r, want, *p == self ? std::string("our Link") : "P" + std::to_string(*p) + "'s copy", false, false,
+        want_set(r, want, *p == self ? kAskLink : *p,
+                 *p == self ? std::string("our Link") : "P" + std::to_string(*p) + "'s copy", false, false,
                  slot_leaves(r));
     }
     {

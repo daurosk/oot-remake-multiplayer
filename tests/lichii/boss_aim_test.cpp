@@ -759,9 +759,14 @@ TEST_CASE("boss aim refill: a fake guest sees malloc once, then ActorLink::Set, 
     r.Done(1);
     const auto put = r.Next(kMain, 4, same, read, write);
     REQUIRE(put);
-    CHECK(put->function == kMain + CoopBossAim::kSetFromTargetInfo);
+    // fix-phantom-target-set-r7-0152: the game's set of an actor target (main+0x88efe0), given our block's LINK and the
+    // game's own options; not the copy of a slot (main+0x9dfe50), which left a slot the game never updated.
+    CHECK(put->function == kMain + CoopBossAim::kSetTargetActor);
+    CHECK(CoopBossAim::kSetTargetActor == 0x88efe0);
     CHECK(put->x[0] == kSlot);
-    CHECK(put->x[1] == kBlock);
+    CHECK(put->x[1] == kBlock + CoopBossAim::kSlotLink);
+    CHECK(put->x[2] == kMain + CoopBossAim::kSetTargetOptions);
+    CHECK(CoopBossAim::kSetTargetOptions == 0x4d414a0);
     r.Done(0);
     CHECK(r.Refilled() == 1);
     CHECK_FALSE(r.Next(kMain, 5, same, read, write).has_value());  // done
@@ -1780,4 +1785,45 @@ TEST_CASE("fix-gohma-retry-freeze-0152: a boss that waits for its fight is not s
     CHECK_FALSE(WaitsForFight(std::nullopt, false));
     CHECK_FALSE(WaitsForFight(std::nullopt, std::nullopt));
     CHECK_FALSE(WaitsForFight(true, true));  // a hurt boss in a pre-battle animation is in a fight (a mid-fight copy)
+}
+
+// fix-phantom-target-set-r7-0152: Steer and the rally ask the same way as the refill; the first asker keeps its turn
+// until its two calls are done, so no second boss or the keeper takes the block in between.
+TEST_CASE("boss aim refill: one ask at a time, free again only when its set came back") {
+    using CoopBossAim::Refiller;
+    constexpr std::uint64_t kMain = 0x8000000, kSlot = 0x50000, kActor = 0x60000, kOther = 0x61000, kBlock = 0x70000;
+    FakeGuest g;
+    g.Put32(kActor + CoopBossAim::kActorId, 0x1234);
+    g.Put32(kActor + CoopBossAim::kActorGeneration, 77);
+    const Refiller::Read read = [&g](std::uint64_t a, void* o, std::size_t n) { return g.Read(a, o, n); };
+    const Refiller::Write write = [&g](std::uint64_t a, const void* i, std::size_t n) { return g.Write(a, i, n); };
+    const Refiller::Resolve same = [](std::uint64_t, std::uint8_t) { return Refiller::Now{kSlot, kActor}; };
+    Refiller r;
+    CHECK(r.Free());
+    CHECK_FALSE(r.Ask(kBoss, 0, 0xff, kActor, 0));  // no slot: not taken
+    CHECK_FALSE(r.Ask(kBoss, kSlot, 0xff, 0, 0));   // no actor: not taken
+    CHECK(r.Free());
+    CHECK(r.Ask(kBoss, kSlot, 0xff, kActor, 0));
+    CHECK_FALSE(r.Free());  // it waits: nobody else asks this frame
+    REQUIRE(r.Next(kMain, 1, same, read, write));  // malloc
+    CHECK_FALSE(r.Free());
+    r.Done(kBlock);
+    REQUIRE(r.Next(kMain, 2, same, read, write));  // ActorLink::Set on the block
+    CHECK_FALSE(r.Free());
+    CHECK_FALSE(r.Ask(kBoss, kSlot, 2, kOther, 2));  // its call is in flight
+    g.Put32(kBlock + 0x18, 77);
+    r.Done(1);
+    CHECK_FALSE(r.Free());
+    CHECK_FALSE(r.Ask(kBoss, kSlot, 2, kOther, 3));  // linked: its set goes first
+    const auto put = r.Next(kMain, 3, same, read, write);
+    REQUIRE(put);
+    CHECK(put->function == kMain + CoopBossAim::kSetTargetActor);
+    CHECK_FALSE(r.Free());
+    r.Done(0);
+    CHECK(r.Free());
+    // An ask that cannot go on (its player left) is dropped and frees the turn.
+    CHECK(r.Ask(kBoss, kSlot, 2, kActor, 4));
+    const Refiller::Resolve gone = [](std::uint64_t, std::uint8_t) { return Refiller::Now{kSlot, 0}; };
+    CHECK_FALSE(r.Next(kMain, 5, gone, read, write).has_value());
+    CHECK(r.Free());
 }

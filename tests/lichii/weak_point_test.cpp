@@ -151,7 +151,7 @@ TEST_CASE("weak point: the taken bomb is put in his bomb slot by the game's own 
     write(bomb + aim::kActorGeneration, &generation, 4);
     const std::uint64_t slot = BombSlotAt(target);
     bool bomb_live = true;
-    aim::Refiller refill;
+    aim::Refiller refill(true);
     const auto resolve = [&](std::uint64_t b, std::uint8_t) {
         return aim::Refiller::Now{b == boss ? slot : 0, bomb_live ? refill.AskedActor() : 0};
     };

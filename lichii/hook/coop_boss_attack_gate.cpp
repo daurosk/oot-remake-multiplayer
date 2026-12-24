@@ -243,7 +243,11 @@ std::string StaleWhy(const Info& i, std::uint8_t kind, std::uint8_t forbid) {
     if (i.team_read && (i.team == 6 || i.team != i.affiliation)) return "its actor's side is not the slot's (main+0x37ea2c)";
     // main+0x37eaa4: the slot's own switch.
     if ((i.modes[1] & 0x5) == 0x4) return "the slot's +0x12d switches its update off (main+0x37eaa4)";
-    if ((i.modes[1] & 0x1) != 0) return "the slot's +0x12d bit 0 sends its update by main+0x37f0b0 (not read further)";
+    // fix-phantom-target-set-r7-0152: with bit 0 the update goes by main+0x37f0b0 and stops only on these two.
+    if ((i.modes[1] & 0x3) == 0x1 && (i.modes[0] & 0x8) != 0) return "the slot's +0x12d bit 0 with +0x12c bit 3 (main+0x37fb38)";
+    if ((i.modes[1] & 0x3) == 0x3 && (i.modes[0] & 0x18) == 0x18) {
+        return "the slot's +0x12d bits 0|1 with +0x12c bits 3 and 4 (main+0x37f150)";
+    }
     return "";
 }
 

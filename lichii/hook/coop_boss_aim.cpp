@@ -221,12 +221,13 @@ std::array<std::uint8_t, kScratchSize> ScratchImage(std::uint32_t actor_id) {
     return s;
 }
 
-void Refiller::Ask(std::uint64_t boss, std::uint64_t slot, std::uint8_t player, std::uint64_t actor,
+bool Refiller::Ask(std::uint64_t boss, std::uint64_t slot, std::uint8_t player, std::uint64_t actor,
                    std::uint64_t now_us) {
-    if (slot == 0 || actor == 0) return;
-    if (ask_ && ask_->linked) return;  // its Set is done: its SetTargetInfo goes first
-    if (pending_ == Step::link || pending_ == Step::set) return;  // that call's Done must not count for a new ask
+    if (slot == 0 || actor == 0) return false;
+    if (ask_ && ask_->linked) return false;  // its Set is done: its target set goes first
+    if (pending_ == Step::link || pending_ == Step::set) return false;  // that call's Done must not count for a new ask
     ask_ = AskOf{boss, slot, actor, now_us, player, false};
+    return true;
 }
 
 std::optional<RefillCall> Refiller::Next(std::uint64_t main, std::uint64_t now_us, const Resolve& resolve,
@@ -276,8 +277,14 @@ std::optional<RefillCall> Refiller::Next(std::uint64_t main, std::uint64_t now_u
             ask_.reset();
             return std::nullopt;
         }
-        c.function = main + kSetFromTargetInfo;
-        c.x = {ask_->slot, block_, 0};
+        // fix-phantom-target-set-r7-0152: the game's set of an actor target, from our block's link (never the slot's own).
+        if (copies_) {
+            c.function = main + kSetFromTargetInfo;
+            c.x = {ask_->slot, block_, 0};
+        } else {
+            c.function = main + kSetTargetActor;
+            c.x = {ask_->slot, block_ + kSlotLink, main + kSetTargetOptions};
+        }
         pending_ = Step::set;
         if (said) *said = "link bound, now put in slot 0";  // once per ask: the last word before a crash there
     }

@@ -622,6 +622,16 @@ shock); a hit with no kind words, or with zero attack words, keeps the plain Hur
 player's `... we take <q> quarters (HurtOurLinkNative)`.
 `LICHII_COOP_BOSS_AIM=0` turns steering off. The guesses are logged once as `coop: boss aim guess:` lines.
 
+**Every write of slot 0 is the game's own target set (fix-phantom-target-set-r7-0152).** The two older ways above and
+below are replaced. ActorLink::Set on the slot's link left the slot's id (+0x00) and +0xd8 the old actor's: the game's
+slot update (main+0x37b140) asks first that the link's actor has that id (main+0x37a9e0), and when not it only adds
+the frame's time to +0xc8, so `IsTargetInfoUpToDate` (+0xc8 is 0) was false for good and Phantom Ganon's flight node,
+which waits on it, never ended (lane gbc7-pgA: 5 min, 0 attacks, no ball needed). main+0x9dfe50 copies another slot's
+info and is no set. Now Steer, the rally's next pick, its put back and the refill all ask the one Refiller: ActorLink::Set
+on our block's link, then main+0x88efe0 (slot, that link, the game's options at main+0x4d414a0), which is what the
+game's AI nodes and its own update call: clear, link, id, kind 2, +0xd8, the actor's side, one update with time 0.
+One ask at a time (two frames); the first asker of a frame keeps its turn.
+
 Close and reassert (fix-boss-target-t1b-0151): a fit player (a candidate: in the area, not downed or away) within 3 m
 of the boss (`kCloseM`) takes the pick at once while the current pick is farther than 3 m, before the attack hold, the
 hitter and the hysteresis; the gate lets that new pick in mid-attack and within its 4 s dwell. Two players both close

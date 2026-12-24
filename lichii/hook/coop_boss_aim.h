@@ -287,8 +287,30 @@ std::optional<std::uint8_t> RefillWho(bool our_link_up, const std::optional<Pick
 // path's), kind 2, the actor's id at +0x00 and again at +0xd8 (the perception path writes both, main+0x88f2c8 and
 // main+0x88f190; the game's "is this actor the slot's target", main+0x30612e0, compares +0xd8), an unbound link
 // (generation -1), which ActorLink::Set (link, actor, 0: no hold) then binds. Two calls, two frames: Set, then SetTargetInfo. One ask at a time; each step waits for its call.
+//
+// fix-phantom-target-set-r7-0152 (gate run gbc7-pgA, 2026-12-24: Phantom Ganon flew 5 min with 0 attacks, no ball
+// and no fall needed). Neither of our two writes was the game's set of an actor target:
+// - Steer and the rally wrote the slot's ActorLink alone (ActorLink::Set on slot+0x08). The slot's id (+0x00) and its
+//   +0xd8 stayed the old actor's. The game's slot update (main+0x37b140) first asks main+0x37a9e0: the link's actor
+//   has +0x458 equal to the slot's +0x00. False: it only adds the frame's time to +0xc8 (main+0x37b350), for good.
+//   IsTargetInfoUpToDate (main+0x2aee698) is "+0xc8 is 0", and his flight node 59 waits on it.
+// - main+0x9dfe50 is a COPY of another slot's target info (its last places, +0xc8, +0xd8, +0x12c | 4), not a set; from
+//   our blank block it left a slot that the lane saw never updated again (places 0 0 0, +0x12c 4).
+// The game's own set, as its AI nodes call it (main+0x28c381c, 0x2b214e4, 0x88ef70) and its update itself
+// (main+0x37f2d4): main+0x88efe0 (slot, const ActorLink* of the new target, const options*). It clears the slot
+// (main+0x891ca0), copies the link, takes the id from the link's actor (+0x458), kind 2, +0xd0 / +0xd4 / +0xd8,
+// the affiliation from the actor's own side, and runs the update once with time 0, which stores the places and
+// makes +0xc8 0 (main+0x37eac0). The link must not be the slot's own: the clear unbinds that first (main+0x891dd8)
+// and the set then returns with an empty slot. So the link is our block's, bound by ActorLink::Set as before.
+// The options are the game's own constant its update passes (main+0x4d414a0: 00 01 00 00, u32 1, 1.0f): the +0xdd /
+// +0xde of a cleared slot and bit 0 of +0x12c, as the lane read them while he attacked (+0x12c 0x1).
+// Every write of slot 0 of ours goes this way now: Steer, the rally's next pick and put back, the refill.
+// King Dodongo's bomb slot (coop_weak_point.h) keeps the copy: his inhale only asks that slot which bomb, and that call
+// is the one seen working in the game.
 inline constexpr std::uint64_t kMalloc = 0x14c6c90;          // main+, as coop_boss_native.h
 inline constexpr std::uint64_t kSetFromTargetInfo = 0x9dfe50;  // main+, CoopBossWatch::aim_addr
+inline constexpr std::uint64_t kSetTargetActor = 0x88efe0;    // main+: (slot, const ActorLink*, const options*)
+inline constexpr std::uint64_t kSetTargetOptions = 0x4d414a0; // main+: the options the game's own update passes
 inline constexpr std::uint64_t kActorId = 0x458;              // u32: the id a slot's +0x00 names (main+0x9df8d4)
 inline constexpr std::uint64_t kActorGeneration = 0x18;       // u32: what a bound link's generation equals
 inline constexpr std::size_t kScratchSize = 0x130;            // one Target slot
@@ -303,6 +325,8 @@ public:
     using Read = std::function<bool(std::uint64_t, void*, std::size_t)>;
     using Write = std::function<bool(std::uint64_t, const void*, std::size_t)>;
     enum class Step : std::uint8_t { none, malloc, link, set };
+    // copies: the last step is kSetFromTargetInfo from our block (King Dodongo's bomb slot), else kSetTargetActor.
+    explicit Refiller(bool copies = false) : copies_(copies) {}
     // fix-crash-gohma-fight-update-0152: what an ask's boss and player are in the frame a step runs: the boss's slot 0
     // (0: it is not a live boss of this frame's reads) and the player's actor (0: none live).
     struct Now {
@@ -311,7 +335,11 @@ public:
     using Resolve = std::function<Now(std::uint64_t boss, std::uint8_t player)>;
     // Put player's actor in slot (a boss's slot 0) for boss; replaces an ask not yet linked (never one whose call is in
     // flight: that call's answer is the old ask's).
-    void Ask(std::uint64_t boss, std::uint64_t slot, std::uint8_t player, std::uint64_t actor, std::uint64_t now_us);
+    // True when the ask was taken.
+    bool Ask(std::uint64_t boss, std::uint64_t slot, std::uint8_t player, std::uint64_t actor, std::uint64_t now_us);
+    // fix-phantom-target-set-r7-0152: no ask waits and no call of one is in flight: the next Ask is the only one, so
+    // the first asker of a frame keeps its turn (as the one game call a frame did before).
+    bool Free() const { return !ask_ && pending_ != Step::link && pending_ != Step::set; }
     // This frame's call, or none (no ask, a call in flight). said gets a line to log, when there is one. The ask lives
     // for frames, its addresses do not: each step runs only while `resolve` gives the same slot and actor again, so a
     // scene change, the title or a save load drops it.
@@ -333,6 +361,7 @@ private:
         std::uint8_t player = 0;
         bool linked = false;
     };
+    bool copies_ = false;
     std::optional<AskOf> ask_;
     Step pending_ = Step::none;
     std::uint64_t pending_at_ = 0;

@@ -19,6 +19,8 @@
 
 #include "../test_temp.h"
 #include "coop_mod_json.h"
+#include "coop_i18n.h"
+#include "coop_native_ui.h"
 #include "coop_player_report.h"
 #include "coop_png.h"
 #include "coop_report_picture.h"
@@ -204,6 +206,43 @@ TEST_CASE("player report: the kit's answers") {
     CHECK(Said({State::kSent, 123}) == "Sent (report #123). Thank you!");
     CHECK(Said({State::kHourFull, 7}) == "3 reports this hour: try again in 7 min.");
     CHECK(Said({}).empty());
+}
+
+TEST_CASE("player report: the lines in play fit one page of the game's banner, in every language") {
+    const std::vector<Status> all{{State::kSent, 0}, {State::kSent, 99999}, {State::kOffline, 0}, {State::kKept, 0},
+                                  {State::kDev, 0}, {State::kLimit, 0}, {State::kHeld, 0}, {State::kFailed, 0}};
+    std::vector<const char*> codes{"en"};
+    for (int i = 0; i < CoopI18n::kLangCount; ++i) codes.push_back(CoopI18n::kLangs[i].code);
+    for (const char* code : codes) {
+        CoopI18n::ForceLanguage(code);
+        std::vector<std::string> lines{CoopI18n::Tr(CoopPlayerReport::kOfferWhere),
+                                       CoopI18n::TrAround("", "Wolfgang Kokiri", CoopPlayerReport::kOfferSent)};
+        for (const Status& s : all) lines.push_back(CoopI18n::Tr(CoopPlayerReport::Told(s)));
+        for (const std::string& line : lines) {
+            CHECK_FALSE(line.empty());
+            CHECK_MESSAGE(CoopNativeUi::BannerPages(line, CoopNativeUi::kBannerWidth).size() == 1, code << ": " << line);
+        }
+    }
+    CoopI18n::ForceLanguage(nullptr);
+    for (const State quiet : {State::kNone, State::kSending, State::kTooSoon, State::kHourFull}) {
+        CHECK(CoopPlayerReport::Told({quiet, 1}).empty());   // (the page says it)
+    }
+    for (const State kept : {State::kOffline, State::kKept, State::kDev}) {
+        CHECK(CoopPlayerReport::Told({kept, 0}).find("kept on this PC") != std::string::npos);
+        CHECK(CoopPlayerReport::Brief({kept, 0}) == "Kept");
+    }
+    CHECK(CoopPlayerReport::Refused({State::kTooSoon, 2}));
+    CHECK_FALSE(CoopPlayerReport::Refused({State::kSent, 2}));
+}
+
+TEST_CASE("player report: the version is always named") {
+    using CoopPlayerReport::ModuleVersion;
+    CHECK(ModuleVersion("v0.15.2", "v0.15.2") == "0.15.2");
+    CHECK(ModuleVersion("v0.14.2-3613-gb0bae8967", "") == "0.14.2-3613-gb0bae8967");   // (no kit's VERSION.txt: "?" before)
+    CHECK(ModuleVersion("b0bae8967", "v0.15.2") == "0.15.2");   // (a build that saw no tag)
+    CHECK(ModuleVersion("b0bae8967", "") == "b0bae8967");
+    CHECK(ModuleVersion("unknown", "v0.15.2") == "0.15.2");
+    CHECK(ModuleVersion("unknown", "").empty());
 }
 
 TEST_CASE("player report: the request: the marker before report.json, nothing left of a failed one") {

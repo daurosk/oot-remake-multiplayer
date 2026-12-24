@@ -80,6 +80,7 @@ inline constexpr const char* kPasteSavesHelp =
 inline constexpr const char* kRejoinSavesHelp =
     "Saves your game, joins your last co-op game, then loads your friend's save at the title.";
 inline constexpr const char* kReportHelp = "Tells the Squadala team what went wrong, with a picture if you took one.";
+inline constexpr const char* kReportNotReady = "Pick what it is about, or type at least 10 letters, first.";
 inline constexpr const char* kCommandsHelp = "The chat's commands, and the key that opens the chat.";
 // The word the play-test bridge's `menu` state member shows for a page (docs/playtest.md): "main", "host", "join",
 // "local", "settings", "commands", "customize", "find", and G2b's "your-game", "invite", "connection", "rules",
@@ -530,7 +531,9 @@ public:
         int taken_s = 0;          // kReady: how long ago
         bool menu_open = false;   // kNone: the key was pressed over a menu, so none was taken
         bool sending = false;
-        std::string said{};       // the gold line, in English ("" none)
+        std::string said{};       // how the last Send stands, in English ("" none): CoopPlayerReport::Said
+        std::string brief{};      // ... in the Send row's cell: CoopPlayerReport::Brief
+        bool refused = false;     // ... it was not taken, the draft is still the page's
         std::string with{};       // phase 2A: the player whose report ours can go beside ("" nobody's)
         bool operator==(const ReportState&) const = default;
     };

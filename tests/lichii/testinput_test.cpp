@@ -1111,6 +1111,13 @@ TEST_CASE("testinput: menu leave leaves the session as the Multiplayer page's Le
     CHECK(requests[0].name == "leave");
 }
 
+TEST_CASE("testinput: menu report is the window's report key, with no words after it") {
+    std::string error;
+    const auto script = Parse("menu report\n", error);
+    REQUIRE(script);
+    CHECK_FALSE(Parse("menu report now\n", error));
+}
+
 TEST_CASE("testinput: menu main opens the Multiplayer page and presses nothing (row 170's page shot)") {
     std::string error;
     CHECK_FALSE(Parse("menu main now\n", error));

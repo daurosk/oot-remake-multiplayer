@@ -210,6 +210,54 @@ std::string Said(const Status& s) {
     return {};
 }
 
+std::string Brief(const Status& s) {
+    switch (s.state) {
+    case State::kNone: return {};
+    case State::kSending: return "Sending...";
+    case State::kSent: return "Sent";
+    case State::kOffline:
+    case State::kKept:
+    case State::kDev: return "Kept";
+    case State::kLimit:
+    case State::kHeld:
+    case State::kTooSoon:
+    case State::kHourFull:
+    case State::kFailed: return "Not sent";
+    }
+    return {};
+}
+
+std::string Told(const Status& s) {
+    switch (s.state) {
+    case State::kSent:
+        return s.number > 0 ? "Problem report #" + std::to_string(s.number) + " sent. Thank you!"
+                            : "Problem report sent. Thank you!";
+    case State::kOffline: return "No internet: report kept on this PC.";
+    case State::kKept: return "Problem report kept on this PC.";
+    case State::kDev: return "Test build: report kept on this PC.";
+    case State::kLimit: return "Report not sent: try again later.";
+    case State::kHeld: return "Report not sent: use /bugreport.";
+    case State::kFailed: return "The report could not be written.";
+    case State::kNone:
+    case State::kSending:
+    case State::kTooSoon:
+    case State::kHourFull: return {};   // (the page says these: it is open then)
+    }
+    return {};
+}
+
+bool Refused(const Status& s) {
+    return s.state == State::kTooSoon || s.state == State::kHourFull || s.state == State::kFailed;
+}
+
+std::string ModuleVersion(std::string_view built, std::string_view kit_release) {
+    const auto release = [](std::string_view v) { return v.size() > 1 && v[0] == 'v' && v[1] >= '0' && v[1] <= '9'; };
+    if (built == "unknown") built = {};
+    std::string_view v = release(built) || kit_release.empty() ? built : kit_release;
+    if (release(v)) v.remove_prefix(1);
+    return std::string(v);
+}
+
 bool WriteRequest(const fs::path& reports, Report r, const std::string& picture, const std::function<void()>& marker,
                   std::string* why) {
     const auto say = [why](std::string w) {

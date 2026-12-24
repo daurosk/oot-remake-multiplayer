@@ -45,6 +45,7 @@
 #include "coop_player_report.h"   // design-ingame-bug-report-0153: Report a problem
 #include "coop_fairy.h"           // (RoomTable: the report's room)
 #include "coop_window_brand.h"    // (KitRelease: the report's version)
+#include "coop/version.hpp"       // (version_text: the same)
 #include "coop_file_write.h"   // design-custom-models-0145: coop-model.txt
 #include "coop_hook.h"
 #include "coop_hookshot.h"
@@ -2310,11 +2311,8 @@ ReportPlace ReportPlaceNow() {
 }
 
 void ReportSend() {   // (g_mutex)
-    static const std::string release = [] {
-        std::string v = CoopWindowBrand::KitRelease(CoopRuntime::GameDir());
-        if (!v.empty() && v[0] == 'v') v.erase(0, 1);
-        return v;
-    }();
+    static const std::string version =
+        CoopPlayerReport::ModuleVersion(coop::version_text(), CoopWindowBrand::KitRelease(CoopRuntime::GameDir()));
     const auto& draft = g_menu.report_draft();
     const CoopPauseMenu::Session& s = g_menu.session();
     CoopPlayerReport::Report r;
@@ -2322,7 +2320,7 @@ void ReportSend() {   // (g_mutex)
     r.kind = draft.kind;
     r.text = draft.text;
     r.picture = draft.picture;
-    r.module = release;
+    r.module = version;
     r.protocol = static_cast<int>(coop::protocol::kProtocolVersion);
     const bool host = s.host_now || (s.hosting && s.state == State::kHosting);
     if (host || s.state == State::kJoined) {
@@ -3547,9 +3545,10 @@ static void ReportOffersIn() {
     }
     for (const auto& o : in) {
         LOG_INFO(Core, "coop: player report: player {} sent one: ours can go beside it", o.player);
-        CoopHook::LocalNotice(CoopI18n::TrAround(
-            "", o.name, " sent a problem report. Add yours: - menu > Multiplayer > Report a problem"));
+        CoopHook::LocalNotice(CoopI18n::TrAround("", o.name, CoopPlayerReport::kOfferSent));
     }
+    // (a line of its own: in one with the name it was cut over two pages of the banner, in the middle of the way there)
+    CoopHook::LocalNotice(CoopI18n::Tr(CoopPlayerReport::kOfferWhere));
 }
 
 static void ReportStep() {
@@ -3575,10 +3574,8 @@ static void ReportStep() {
     if (seen.status != said) {
         said = seen.status;
         // (the page may be shut by now: how it ended is said in this game's own chat too)
-        if (said.state == State::kSent || said.state == State::kOffline || said.state == State::kKept ||
-            said.state == State::kDev || said.state == State::kLimit || said.state == State::kHeld ||
-            said.state == State::kFailed) {
-            CoopHook::LocalNotice(CoopI18n::Tr("Report a problem") + ": " + CoopI18n::Tr(CoopPlayerReport::Said(said)));
+        if (const std::string line = CoopPlayerReport::Told(said); !line.empty()) {
+            CoopHook::LocalNotice(CoopI18n::Tr(line));
         }
     }
     if (seen.status.state == State::kSent) {   // (phase 2A: the team has ours: the others may add theirs)
@@ -3628,6 +3625,8 @@ static void ReportStep() {
     if (const auto& offer = g_report_offers.Open()) state.with = offer->name;
     state.sending = seen.status.state == State::kSending;
     state.said = CoopPlayerReport::Said(seen.status);
+    state.brief = CoopPlayerReport::Brief(seen.status);
+    state.refused = CoopPlayerReport::Refused(seen.status);
     g_report_preview = page && g_menu.report_draft().picture;
     if (state != last) {
         last = state;
@@ -4641,6 +4640,17 @@ bool TestMenu(const std::string& page) {
     }
     if (page == "close") {
         g_wanted = HOS_COOP_MENU_WANT_CLOSE;
+        return true;
+    }
+    if (page == "report") {   // (the window's Report a problem key, from where the window hands it over: ReportKey. The
+        // picture is the file Longshot's own would be, when the test put one there; the key press, Longshot's screenshot
+        // and the window's message are not run)
+        const std::filesystem::path shot =
+            CoopFiles::BugReports().parent_path() / "screenshots" / "system" / "squadala" / "report.png";
+        std::error_code ec;
+        const bool there = std::filesystem::is_regular_file(shot, ec);
+        LOG_INFO(Core, "coop: test menu: report: the report key's call, {}", there ? "with report.png" : "no picture");
+        ReportKey(there ? std::optional<std::string>(CoopFiles::Utf8Path(shot)) : std::nullopt);
         return true;
     }
     if (page == "leave") {   // (remount-leave: the Multiplayer page's Leave row, as a player leaves)

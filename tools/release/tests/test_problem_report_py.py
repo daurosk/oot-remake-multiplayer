@@ -2194,6 +2194,24 @@ class Note(unittest.TestCase):
         self.assertNotIn(("ask",), calls)
         self.assertEqual(sum(1 for c in calls if c[0] == "sleep"), pr.NOTE_GAME_CAP // pr.NOTE_GAME_POLL)
 
+    def test_address_words(self):
+        """Only the address goes, the words beside it stay (the same as problem_send_test.ps1's list)."""
+        for typed, want in (
+                ("TEST text a.b@example.com and the door shut", "TEST text <address> and the door shut"),
+                ("Mail me: me@home, or see (www.example.org/x?y=1).", "Mail me: <address>, or see <address>)."),
+                ("Join myhost:27510 then 203.0.113.9:27510 failed", "Join <address> then <public-1>:27510 failed"),
+                ("\u95e8example.com\u5f00", "\u95e8<address>\u5f00"),
+                ("Sur b\u00fccher.example.com la porte", "Sur <address> la porte"),
+                ("See https://myhost.example.org/x?y=1 or http://nas/x now", "See <address> or <address> now"),
+                ("At my_host.example.org, a/host.example.org and host.example.org- too", "At <address>, <address> and <address> too"),
+                ("Shared on \\\\MYNAS\\share\\x and v203.0.113.9 twice", "Shared on <address> and <address> twice"),
+                ("Sur caf\u00e9.example ou \u00e9.example.com la", "Sur <address> ou <address> la"),
+                ("To a.b@\u4f8b or host\u200b.example.org now", "To <address>\u4f8b or <address> now"),
+                ("\uff12\uff10\uff13\uff0e\uff10\uff0e\uff11\uff11\uff13\uff0e\uff19 fell", "<public-1> fell"),
+                ("It fell...then mods/foo.zip and/or v0.15.2 broke", "It fell...then mods/foo.zip and/or v0.15.2 broke"),
+                ("Look in coop.ini and longshot_log.txt @ the door", "Look in coop.ini and longshot_log.txt @ the door")):
+            self.assertEqual(pr.mask_note(typed, USER, PC, set()), want)
+
     def test_masking(self):
         names = {"Mido"}
         m = pr.mask_note("Mido hosted on 192.168.1.20.\tInvite code: ABCDE-FGHJK-LMNPQ! testuser on testpc-01 saw it?\x07 "
@@ -2201,7 +2219,7 @@ class Note(unittest.TestCase):
         for secret in ("Mido", "192.168", "ABCDE", "testuser", "testpc", "duckdns", "\x07", "\t"):
             self.assertNotIn(secret, m, secret)
         self.assertIn("<name> hosted on <lan-1>.", m)
-        self.assertIn("(a part with an address was left out)", m)
+        self.assertIn("Then <address> went away.", m)
         self.assertIn("<user> on <pc> saw it?", m)
         self.assertTrue(m.endswith("The end"))
         self.assertEqual(len(pr.mask_note("x" * 900)), pr.NOTE_MAX)
@@ -2454,7 +2472,8 @@ class PlayerReport(unittest.TestCase):
         t = self.sent_text()
         self.assertIsNone(re.search(r"Saria|203\.0\.113|testpc-01|ABCDE|duckdns|Bob|testuser|10\.1\.2\.3|\x07|vk: a frame", t), t)
         self.assertIn("Said: My friend <name> at <public-1> on <pc> said: invite code: (removed)", t)
-        for want in ("a part with an address was left out", "Kind: other      Picture: yes      About: -", "? players", "form ab,",
+        self.assertNotIn("a part with an address", t)
+        for want in ("See <address>. ", "Kind: other      Picture: yes      About: -", "? players", "form ab,",
                      "Module: v1 (", "Log: the last 5 lines"):
             self.assertIn(want, t)
         self.assertLessEqual(max(len(l) for l in t.split("\r\n")), 300)

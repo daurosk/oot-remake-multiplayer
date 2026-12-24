@@ -112,7 +112,7 @@ try {
     [void](Look $k $sent)
     $text = [System.Text.Encoding]::UTF8.GetString((Read-Zip (Zips $k 'sent')[0])['problem-report.txt'])
     Check ($text -notmatch 'Saria|203\.0\.113|testpc-01|ABCDE|duckdns|Bob|testuser|10\.1\.2\.3|\x07') 'no name, address, code, user or PC name is left'
-    Check ($text -match '(?m)^Said: My friend <name> at <public-1> on <pc> said: invite code: \(removed\)' -and $text -match 'a part with an address was left out') 'the words are masked, a part with a host name is left out'
+    Check ($text -match '(?m)^Said: My friend <name> at <public-1> on <pc> said: invite code: \(removed\)' -and $text -match 'See <address>\. ' -and $text -notmatch 'a part with an address') 'the words are masked, a host name alone is left out of its sentence'
     Check ($text -match '(?m)^Kind: other      Picture: yes      About: -' -and $text -match '\? players' -and $text -match 'form ab,' -and $text -match 'Module: v1 \(') 'a value of another form is made to its form'
     Check ($text -match '(?m)^Log: the last 5 lines' -and $text -notmatch 'vk: a frame' -and @($text -split "`r`n" | Where-Object { $_.Length -gt 300 }).Count -eq 0) "only the co-op lines, cut at 300 characters"
     # Join codes, room names and this player's own name (review-build-ingame-bug-report-1b-0153)

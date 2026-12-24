@@ -80,7 +80,7 @@ STICK_KEYS = {  # full stick directions: (stick, x, y)
 WEAR_SLOTS = ("weapon", "shield", "head", "armor", "boots", "hand")
 # The `menu` step's words: lichii/hook/coop_testinput.h kMenuWords and kMenuPages, the one lists
 # (tests/test_ingame_menu_pages.py checks these copies against them).
-MENU_WORDS = ("customize", "close", "host", "paste", "leave", "main")
+MENU_WORDS = ("customize", "close", "host", "paste", "leave", "main", "report")
 MENU_PAGES = ("main", "host", "join", "local", "settings", "commands", "customize", "find",
               "your-game", "invite", "connection", "rules", "set-you", "set-voice", "set-controls", "set-map", "set-hosting",
               "set-game", "who-can-join", "down-but-not-out", "shared-items", "difficulty", "game-modes", "address",

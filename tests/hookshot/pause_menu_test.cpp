@@ -26,6 +26,7 @@
 #include "coop_mods_tab.h"
 #include "coop_pause_menu.h"
 #include "coop_menu_tint.h"
+#include "coop_player_report.h"
 #include "coop_rogue_feats.h"
 #include "coop_rogue_kits.h"
 #include "coop_testinput.h"
@@ -8032,15 +8033,16 @@ TEST_CASE("pause menu: report: picked and typed, sent, cancelled") {
     m.Press(Input::kRight);
     CHECK(SelectedValue(m) == "Off");
     CHECK_FALSE(m.report_draft().picture);
-    // Send; while it goes the row is dim, and how it ends is the gold line
+    // Send; while it goes the row is dim and says so (its end: the next test)
     SelectRow(m, "Send");
     m.Press(Input::kDecide);
     CHECK(m.TakeRequest()->kind == Request::Kind::kReportSend);
     s.sending = true;
-    s.said = "Sending...";
+    s.said = s.brief = "Sending...";
     m.SetReport(s);
     CHECK(m.view().rows[4].fixed);
-    CHECK(m.view().gold == "Sending...");
+    CHECK(SelectedValue(m) == "Sending...");
+    CHECK(m.view().help == "Sending...");
     // Cancel: the draft goes, the first page again on the row
     SelectRow(m, "Cancel");
     m.Press(Input::kDecide);
@@ -8064,8 +8066,8 @@ TEST_CASE("pause menu: report: beside another player's report, or on its own") {
     Menu::ReportState s = ReportHere();
     s.with = "None";   // (a player's own name, never looked up)
     m.SetReport(s);
-    CHECK(Selected(m) == "Report a problem");
-    CHECK(SelectedValue(m) == "Add yours");
+    CHECK(Selected(m) == "Add your report");   // (the - menu's buttons show names only)
+    CHECK(m.view().help.rfind("None sent a problem report.", 0) == 0);
     m.Press(Input::kDecide);
     CHECK(Names(m) == std::vector<std::string>{"About", "Together with", "What happened?", "Picture", "What is sent", "Send",
                                                "Cancel"});
@@ -8091,6 +8093,54 @@ TEST_CASE("pause menu: report: beside another player's report, or on its own") {
     CHECK(m.view().help.find("are told") == std::string::npos);   // (alone: nobody is told)
     m.ClearReport();
     CHECK(m.report_draft().with);
+}
+
+TEST_CASE("pause menu: report: how a Send ended is on the page: the row's cell and the help, for every answer") {
+    using CoopPlayerReport::State;
+    using CoopPlayerReport::Status;
+    for (const Status& status : {Status{State::kSent, 4}, Status{State::kOffline, 0}, Status{State::kKept, 0},
+                                 Status{State::kDev, 0}, Status{State::kLimit, 0}, Status{State::kHeld, 0},
+                                 Status{State::kTooSoon, 2}, Status{State::kHourFull, 9}, Status{State::kFailed, 0}}) {
+        const std::string said = CoopPlayerReport::Said(status);
+        INFO(said);
+        Menu m;
+        m.Show(CoopTitleMenu::Options{});
+        m.SetReport(ReportHere());
+        m.Open(Page::kReport);
+        SelectRow(m, "About");
+        m.Press(Input::kRight);
+        SelectRow(m, "Send");
+        m.Press(Input::kDecide);
+        const bool refused = CoopPlayerReport::Refused(status);
+        if (!refused) m.ClearReport();   // (written: the draft is done with)
+        Menu::ReportState s = ReportHere();
+        s.sending = true;
+        s.said = s.brief = "Sending...";
+        m.SetReport(s);
+        SelectRow(m, "What is sent");   // (the player moved on meanwhile: seen there too, until the next press)
+        s.sending = false;
+        s.said = said;
+        s.brief = CoopPlayerReport::Brief(status);
+        s.refused = refused;
+        m.SetReport(s);
+        CHECK(m.view().help == said);
+        CHECK(CoopPauseTab::HelpText(said).find("...") == std::string::npos);   // (whole on the caption)
+        m.Press(Input::kDown);
+        CHECK(Selected(m) == "Send");
+        CHECK(m.view().help == said);
+        CHECK(SelectedValue(m) == s.brief);
+        CHECK_FALSE(s.brief.empty());
+        CHECK(m.view().rows[4].fixed == !refused);   // (refused: the draft is there to send again)
+        if (!refused) {
+            m.Press(Input::kDecide);   // (nothing picked: says what is missing, never the old answer)
+            CHECK(m.view().help.find("Pick what it is about") != std::string::npos);
+            SelectRow(m, "About");
+            m.Press(Input::kRight);
+            SelectRow(m, "Send");
+            CHECK(SelectedValue(m).empty());   // (a new report)
+            CHECK(m.view().help.find("Sends this report") == 0);
+        }
+    }
 }
 
 TEST_CASE("pause menu: report: opened by its key, Back and Cancel close the menu, and opened by its row they go back") {

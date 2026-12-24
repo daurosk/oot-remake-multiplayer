@@ -50,7 +50,7 @@ struct Report {
     int kind = -1;           // kKinds' place; -1 not picked: "other"
     std::string text{};
     bool picture = false;
-    std::string module{};    // the kit's release without its v; "" none (a build of our own)
+    std::string module{};    // ModuleVersion
     int protocol = 0;
     std::string role = "solo";   // solo, host, guest
     int players = 1;
@@ -104,8 +104,19 @@ struct Status {
 };
 // result.txt's line; nothing for a line that is none of its own.
 std::optional<Status> ReadResult(std::string_view line);
-// The page's gold line and the chat's, in English ("" kNone).
+// The page's words for it, in English ("" kNone); the Send row's cell; and the line in play, which stands on its own and
+// fits one page of the game's banner (coop_native_ui.h kBannerWidth; "" while it goes, or not sent at all yet).
 std::string Said(const Status& s);
+std::string Brief(const Status& s);
+std::string Told(const Status& s);
+// The draft is still the page's: sent too soon, or not written.
+bool Refused(const Status& s);
+// The two lines in play for another player's report: who sent one (around their name), and where ours is added.
+inline constexpr const char* kOfferSent = " sent a problem report.";
+inline constexpr const char* kOfferWhere = "- menu > Multiplayer > Add your report";
+// The version a report names: what this module was built as (coop::version_text(), the log's "coop: build" line), without
+// its v; a build that names no release (a bare commit, "unknown"): the kit's release around it, when there is one.
+std::string ModuleVersion(std::string_view built, std::string_view kit_release);
 
 // Another player's report went to the team (REPORT_OFFER, phase 2A): ours can go beside it. The newest is kept, half an
 // hour long. One the page shows is not swapped under the player's hands: a newer one waits until the page is shut.

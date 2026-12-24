@@ -1418,7 +1418,14 @@ std::vector<Menu::Line> Menu::Lines() const {
         // design-ingame-bug-report-0153: over Settings, where the page's 7 rows have the room (a custom model's Restart
         // row or the title's extra rows take it for a while; the key opens the page all the same)
         if (report_.here && out.size() + 2 + (title_ && !InSession() && session_.trial.shown ? 1 : 0) <= 7) {
-            out.push_back({PageRow("Report a problem", report_.with.empty() ? "" : "Add yours"), Act::kOpenReport, kReportHelp});
+            // (another player's report went out: the row's own name says so, the - menu's buttons show names only)
+            if (report_.with.empty()) {
+                out.push_back({PageRow("Report a problem", ""), Act::kOpenReport, kReportHelp});
+            } else {
+                out.push_back({PageRow("Add your report", ""), Act::kOpenReport,
+                               CoopI18n::TrAround("", report_.with, " sent a problem report. Add yours, so the team sees both sides."),
+                               true});
+            }
         }
         out.push_back({PageRow("Settings", ""), Act::kOpenSettings, kSettingsHelp});   // (M17: a button, no value)
         // design-rogue-core P1b: on the title (no file played, no Game rules page there) Trial of Courage starts from
@@ -2663,8 +2670,11 @@ void Menu::SetSkipTitle(bool on) {
 void Menu::SetReport(ReportState state) {
     const auto before = Lines();
     const Act act = selected_ < before.size() ? before[selected_].act : Act::kNone;
+    const bool answer = !state.said.empty() && !state.sending && state.said != report_.said;
     report_ = std::move(state);
     if (page_ != Page::kMain && page_ != Page::kReport) return;
+    // (how a Send ended shows on any row until the next press; the Send row keeps it: ReportLines)
+    if (answer && page_ == Page::kReport && !typing_) note_ = {report_.said};
     const auto after = Lines();   // (a row came or went, here or on the page itself: the cursor stays on its row)
     const auto same = std::find_if(after.begin(), after.end(), [act](const Line& l) { return l.act == act; });
     if (same != after.end()) selected_ = static_cast<std::size_t>(same - after.begin());
@@ -2732,8 +2742,12 @@ void Menu::ReportLines(std::vector<Line>& out) const {
                    "addresses and codes are masked. Only the Squadala team gets it.",
                    false, true});
     const bool ready = CoopPlayerReport::CanSend(kind, text);
-    out.push_back({Action("Send", report_.sending ? "Sending..." : "", !ready || report_.sending), Act::kReportSend,
-                   !ready ? "Pick what it is about, or type at least 10 letters, first."
+    // How the last Send stands: in the row's cell and its help, which both the - menu's page and the window draw (the gold
+    // line only the window does). A new report picked or typed since: the row is that one's again.
+    const bool told = !report_.said.empty() && (report_.sending || report_.refused || !ready);
+    out.push_back({Action("Send", told ? report_.brief : "", !ready || report_.sending), Act::kReportSend,
+                   told     ? report_.said
+                   : !ready ? std::string(kReportNotReady)
                    : InSession() && (report_.with.empty() || !report_draft_.with)
                        ? "Sends this report to the Squadala team. The others in your game are told you sent one, so they can "
                          "add theirs."
@@ -3168,7 +3182,8 @@ bool Menu::Press(Input input) {
             return true;
         }
         if (line->row.fixed) {
-            note_ = {kNotNow, line->help};   // (the help alone is what selecting it showed: the press would look dead)
+            // (the help alone is what selecting it showed: the press would look dead)
+            note_ = {kNotNow, line->act == Act::kReportSend && !report_.sending ? std::string(kReportNotReady) : line->help};
             return true;
         }
         Decide(line->act);
@@ -4868,7 +4883,6 @@ View Menu::view() const {
     } else if (mine) {
         v.gold = session_.state == State::kJoined ? CoopI18n::Tr("In a friend's game") : CoopI18n::Tr("Joining...");
     }
-    if (page_ == Page::kReport && !report_.said.empty()) v.gold = CoopI18n::Tr(report_.said);
     if (typing_) {
         v.confirm = "Done";
         v.back = "Cancel";

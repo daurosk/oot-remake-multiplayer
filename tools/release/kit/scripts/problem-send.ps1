@@ -1144,19 +1144,22 @@ function Set-ProblemNoteChoice([string]$Kit, [bool]$On) {
 
 # The typed text as "Note: " lines: control characters out, line breaks and tabs a space, trimmed, $NoteMaxChars at
 # most; then each sentence masked as a log line is (Protect-LogText, one mask state over the note, then the players'
-# names of the logs); a sentence still holding an address after that is left out. Lines of at most $NoteLine
+# names of the logs), then each word holding an address (Hide-ProblemAddresses); a sentence still holding one after that is
+# left out. Lines of at most $NoteLine
 # characters, cut at spaces. @() when nothing is left.
 function Protect-ProblemNoteText([string]$Text, [System.Collections.Generic.HashSet[string]]$Names = $null,
                                  [string]$UserName = $env:USERNAME, [string]$PcName = $env:COMPUTERNAME) {
     if ($null -eq $Names) { $Names = New-Object 'System.Collections.Generic.HashSet[string]' }
-    $t = "$Text" -replace '[\r\n\t]+', ' ' -replace '[\x00-\x1f\x7f]', ''
+    $t = "$Text" -replace '[\r\n\t]+', ' ' -replace '[\x00-\x1f\x7f]|\p{Cf}|\p{Co}', ''
+    # (full-width letters, digits, . and @, as an East Asian keyboard types them, read as the plain ones)
+    $t = [regex]::Replace($t, '[\uFF0E\uFF10-\uFF19\uFF20-\uFF3A\uFF41-\uFF5A]', { param($m) [string][char]([int]$m.Value[0] - 0xFEE0) })
     $t = ($t -replace ' {2,}', ' ').Trim()
     if ($t.Length -gt $script:NoteMaxChars) { $t = $t.Substring(0, $script:NoteMaxChars).TrimEnd() }
     if (-not $t) { return @() }
     $mask = New-MaskState
     $parts = foreach ($s in ($t -split '(?<=[.!?])\s+')) {
         if (-not $s) { continue }
-        $m = Protect-ProblemNames (Protect-LogText $s $mask $UserName $PcName) $Names
+        $m = Hide-ProblemAddresses (Protect-ProblemNames (Protect-LogText $s $mask $UserName $PcName) $Names)
         if (Test-ProblemHasAddress $m) { '(a part with an address was left out)' } else { $m }
     }
     $all = (@($parts) -join ' ').Trim()

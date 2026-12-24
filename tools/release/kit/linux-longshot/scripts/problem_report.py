@@ -2305,19 +2305,39 @@ def note_due(kit, zip_path, today=None):
         return True
 
 
+def hide_addresses(text):
+    """A player's words with each word that is or holds an address (a host name, host:port, an e-mail address) as
+    <address>, the other words kept, after protect(). The whole word goes, up to a space or an East Asian letter: what
+    stands before the @ or after the / of an address says as much as the address. Stricter than has_address, which passes a
+    host name after a / \\ or _ (a log's paths): a link (https://...), \\\\pc\\share and a host name in any part of the word go
+    too. As Hide-ProblemAddresses (Windows)."""
+    def one(m):
+        w = m.group(0)
+        # (a letter such as an e with an accent is a letter of the name for the test, any other sign ends it)
+        bare = "".join("x" if c > "\x7f" and unicodedata.category(c)[0] in "LM" else c for c in w)
+        bare = re.sub(r"(?<![A-Za-z0-9])[.-]+|[.-]+(?![A-Za-z0-9])", " ", re.sub(r"[^A-Za-z0-9.:-]", " ", bare))
+        if not re.search(r"\S@(\w|$)|\w://|^\W{0,3}\\\\\w", w) and not has_address(bare):
+            return w
+        return "<address>" + re.search(r"[.,;:!?)]*$", w).group(0)
+
+    return re.sub(r"[^\s\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]+", one, text)
+
+
 def mask_note(text, user="", pc="", names=None):
     """The typed text as it may leave the PC: control characters out, one line, 500 characters at most, each sentence
-    masked as the logs are (one mask over the note), players' names of the logs too; a sentence still holding an address
-    is left out."""
+    masked as the logs are (one mask over the note), players' names of the logs too, then each word holding an address
+    (hide_addresses); a sentence still holding one is left out."""
     names = set() if names is None else names
     t = re.sub(r"\s+", " ", text or "")
+    # (full-width letters, digits, . and @, as an East Asian keyboard types them, read as the plain ones)
+    t = re.sub(r"[\uFF0E\uFF10-\uFF19\uFF20-\uFF3A\uFF41-\uFF5A]", lambda m: chr(ord(m.group(0)) - 0xFEE0), t)
     t = "".join(c for c in t if unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Co")).strip()[:NOTE_MAX]
     mask = Mask()
     out = []
     for s in re.split(r"(?<=[.!?])\s+", t):
         if not s:
             continue
-        m = protect_names(protect(s, mask, user, pc), names)
+        m = hide_addresses(protect_names(protect(s, mask, user, pc), names))
         out.append("(a part with an address was left out)" if has_address(m) else m)
     return " ".join(out).strip()
 

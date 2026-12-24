@@ -208,14 +208,16 @@ never carries a crash record or the whole log. Formats and golden files: `tests/
   `picture.png` first, `report.json` last (a folder without it is not looked at), and one line into the game's log,
   `coop: player report <id> sent to the kit`. The kit answers in `result.txt` there, one line: `sent <number>`,
   `kept offline`, `kept dev`, `limit` or `held <why>`. A folder goes 24 hours after its result (`kept offline`: once its zip left
-  the queue).
+  the queue). The page shows the answer in the Send row and its help, whichever row the cursor is on when it comes; in play one
+  short line says it too, for a page that was shut meanwhile.
 - **Who takes it.** A small process beside every game: Windows `problem-send.ps1 -PlayerWatch` (a hidden window
   `Start-KitV4Play` opens, ending with the game), Linux `problem_report.py player-watch` (`start.sh`). It lists that one folder every
   3 seconds. A game with no kit beside it: the next start takes it.
 - **What is sent.** `problem-report.txt`: the kit's and module's version, what it was about, the place and position, how many
   players, whether a randomizer seed is on, the words as `Said:` lines, and the last 400 lines before the marker line that hold
   `coop:` or are a problem (each cut at 300 characters; the whole text at most 96 KB). Words and lines are masked as a
-  note's and a log's are. With it `picture.png`, when the player left it on.
+  note's and a log's are: of the player's words only the one holding an address goes (`<address>`), the others stay. The kit does
+  that; the bot files what it gets. With it `picture.png`, when the player left it on.
 - **The gate** ("Sending", The gate) lets a picture through only beside a player report's text, and only an 8-bit RGB PNG of at most
   640x360 and 800 KB with no other chunk than IHDR, IDAT and IEND. The zip is at most 900 KB (the bot's limit), else it goes without the picture.
 - **The queue** is the one below. A player's report goes only through its own look (`<zip>.player` beside it names the request's
@@ -224,10 +226,15 @@ never carries a crash record or the whole log. Formats and golden files: `tests/
 - A dev or test kit (no release tag) keeps the zip in `logs/problem-send/held` and sends nothing, unless
   `OOT_COOP_PROBLEM_SEND_URL` is set.
 
-- **The others' side of it.** Once a report sent from a session was taken, the other players' chat boxes say so and their
-  Report a problem page gets the row **Together with** (that player, or Nobody) for half an hour. A report sent with it on
+- **The others' side of it.** Once a report sent from a session was taken, the other players' chat boxes say so, their
+  menu's Report a problem row reads **Add your report**, and the page gets the row **Together with** (that player, or Nobody) for half an hour. A report sent with it on
   names the first one in `About:` (`about` in `report.json`), and the bot files both under one number. Only the first report's
   random id goes to the other games ([protocol.md](protocol.md#problem-reports-together-report_offer)), and each player's report still needs their own Send.
+
+- **Testing the key without the window in front** (a commands file only, `LICHII_COOP_TEST_COMMANDS`; never in a player's game): the step
+  `menu report` calls what the window's report key calls in the module. A PNG put at
+  `<game>/screenshots/system/squadala/report.png` first is taken as its picture (and deleted, as the key's is). It does not prove the
+  key or pad chord, Longshot's own screenshot, or the window's message.
 
 Tests: `tools/release/tests/player_report_test.ps1` and `test_problem_report_py.py` (PlayerReport).
 
@@ -366,8 +373,8 @@ its own process) and then, on a desktop, shows a small box (`zenity`, else `kdia
 It never shows over a running game (it waits for the game to close, 6 h at most), nor without a display or in Steam's
 Game Mode (gamescope), nor without one of those two tools. An untouched zenity box closes itself after 2 minutes;
 Cancel or an empty box sends nothing. The text is made one line, 500 characters at most, and masked sentence by
-sentence as the logs are (addresses, invite codes, the user and PC names, players' names from the logs; a sentence
-still holding an address becomes `(a part with an address was left out)`); names the logs never gave cannot be
+sentence as the logs are (addresses, invite codes, the user and PC names, players' names from the logs; a word
+that is or holds a link, a host name, a host with a port, `\\pc\share` or an e-mail address becomes `<address>`, and a sentence still holding an address after that `(a part with an address was left out)`); names the logs never gave cannot be
 masked, so the box asks to leave names out. It is queued as its own zip after the report: `problem-report.txt` only,
 first line `Squadala! problem report: player note for report <report id>`, the kit line, the masking line, then the
 text as `Note: ` lines of 200 characters at most; the gate checks it as any zip. Turn the box off or on:

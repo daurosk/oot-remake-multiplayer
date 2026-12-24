@@ -89,7 +89,7 @@ def _dungeon(d, what):
 
 def plan(spec):
     """The ordered bridge calls for a spec: ("flag", name, value), ("give", item), ("warp", scene, entrance),
-    ("wear", part, item), ("place", x, y, z) or ("settime", seconds)."""
+    ("wear", part, item), ("dress", "all"), ("place", x, y, z) or ("settime", seconds)."""
     if not isinstance(spec, dict):
         raise ValueError("a spec is an object")
     bad = sorted(set(spec) - SPEC_KEYS)
@@ -154,6 +154,8 @@ def plan(spec):
                 worn[part] = item
     for part, item in worn.items():
         calls.append(("wear", part, item))
+    if worn:   # `wear` writes the flags only; `dress` puts it on Link (else a Mirror Shield is not in his hand)
+        calls.append(("dress", "all"))
     p = spec.get("place")
     if p is not None:   # after the warp: a warp puts Link at the entrance, so a place before it would be lost
         if not isinstance(p, dict) or set(p) != {"x", "y", "z"}:
@@ -216,12 +218,49 @@ def refuse_event(client, what="warp"):
                          "first (`talk` with a reply, or press A/B until `screen.name` is not talk)" % what)
 
 
-def apply(client, spec, warp_timeout=60, shared=True, log_dir=None, player=None):
+PLACE_FRAMES = 30         # after a `place`: this many frames, then Link must still be there
+PLACE_TRIES = 4           # a room may stream in only once Link was put there: place again this often
+PLACE_NEAR = (3.0, 1.5)   # there: at most this far off along the ground, and up or down
+
+
+def _same_scene(a, b):
+    a, b = str(a).lower(), str(b).lower()
+    return a.startswith(b) or b.startswith(a)
+
+
+def stay_at(client, line, point, scene=None):
+    """After the `place` line: does Link stay there? None when he does (or an event took him, or this bridge does not
+    say where he is), else why not. He falls when the floor is not loaded yet, so he is placed again a few times."""
+    st = pc.game_of(client.state())
+    if "pos" not in st or "scene" not in st:
+        return None
+    for i in range(PLACE_TRIES):
+        if i:
+            client.act(line)
+        client.step(PLACE_FRAMES)
+        st = pc.game_of(client.state())
+        if st.get("event"):
+            return None
+        pos = st.get("pos")
+        if scene and st.get("scene") and not _same_scene(st["scene"], scene):
+            return "Link is in %s, not in %s" % (st["scene"], scene)
+        if pos and math.hypot(pos[0] - point[0], pos[2] - point[2]) <= PLACE_NEAR[0] and abs(pos[1] - point[1]) <= PLACE_NEAR[1]:
+            return None
+    if not pos:
+        return "no position of Link to check after %d tries" % PLACE_TRIES
+    return "Link does not stay at %s: he is at %s after %d tries (%s)" % (
+        [round(v, 2) for v in point], [round(v, 2) for v in pos], PLACE_TRIES,
+        "he fell: no floor there" if pos[1] < point[1] - PLACE_NEAR[1] else "moved away")
+
+
+def apply(client, spec, warp_timeout=60, shared=True, log_dir=None, player=None, strict=False):
     """Run a spec's calls in order. Stops at the first refused call and says which; returns the answers. With
     `shared` false (the second game of a pair) the counts the share carries as deltas are left out: the first game's
-    write reaches this game by itself. With `log_dir` and `player` the flags it wrote are kept for `save_point`."""
+    write reaches this game by itself. A `place` Link does not stay at is a `warning` of its step, with `strict` (a
+    preset) an error. With `log_dir` and `player` the flags it wrote are kept for `save_point`."""
     done = []
     calls = plan(spec)
+    scene = next((c[1] for c in calls if c[0] == "warp"), None)
     written = {}   # what this setup writes (it replaces what an earlier setup wrote)
     if not shared:
         calls = [c for c in calls if not delta_shared(c)]
@@ -236,11 +275,30 @@ def apply(client, spec, warp_timeout=60, shared=True, log_dir=None, player=None)
             if call[0] == "give":
                 reply = client.give(call[1])
             elif call[0] == "flag":
-                reply = client.flag(call[1], call[2])
+                try:
+                    reply = client.flag(call[1], call[2])
+                except pc.BridgeError:
+                    have = pc.game_of(client.state()).get("max_life") if call[1] == "PlayerStatus.MaxLife" else None
+                    if not isinstance(have, (int, float)) or have < call[2]:
+                        raise
+                    # the hearts of the save, or the other players' (the highest is shared), are more: the game keeps them
+                    reply = {"ok": True, "warning": "MaxLife stays %s (asked %s): the game keeps the higher one"
+                                                    % (have, call[2])}
             elif call[0] == "place":
-                reply = client.act("place %s %s %s" % tuple(repr(v) for v in call[1:]))
+                here = pc.game_of(client.state()).get("scene") if scene else None
+                if here and not _same_scene(here, scene):
+                    raise RuntimeError("Link is in %s, not in %s: not placed" % (here, scene))
+                line = "place %s %s %s" % tuple(repr(v) for v in call[1:])
+                reply = client.act(line)
+                off = stay_at(client, line, call[1:], scene)
+                if off and strict:
+                    raise RuntimeError(off)
+                if off:
+                    reply = dict(reply, warning=off)
             elif call[0] == "wear":
                 reply = client.act("wear %s %s" % call[1:])
+            elif call[0] == "dress":
+                reply = client.act("dress " + call[1])
             elif call[0] == "settime":
                 reply = client.act("settime %d" % call[1])
             else:
@@ -284,6 +342,17 @@ def load_preset(name, root=PRESETS):
         raise ValueError("preset %r: the file needs preset (its name), version 1 and a spec" % name)
     plan(data["spec"])   # a bad file is refused before any call
     return data["spec"]
+
+
+def preset_boss(name, root=PRESETS):
+    """(the boss's actor name when the preset starts it where it puts Link, else None; True when it stands him before
+    the boss door instead). (None, False) for a preset with no boss, or an unknown one."""
+    try:
+        load_preset(name, root)
+    except ValueError:
+        return None, False
+    boss = _read_json(os.path.join(root, name + ".json")).get("boss")
+    return boss, not boss and "before-" in name
 
 
 # --- save_point / load_point -----------------------------------------------------------------------------------------

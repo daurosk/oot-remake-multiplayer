@@ -9,13 +9,15 @@ import os
 import re
 import time
 
+import playtest_helpers as ph
+
 # --- step_until: a condition on one state field -----------------------------------------------------------------
 
 OPS = ("==", "!=", "<=", ">=", "<", ">")
 CONDITION = re.compile(r"^(?P<neg>!\s*)?(?P<path>[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*)"
                        r"(?:\s*(?P<op>==|!=|<=|>=|<|>)\s*(?P<val>.+?))?\s*$")
 MAX_FRAMES = 3600
-CHUNK = 8       # frames per look: a state is read after each (the game is held between them)
+CHUNK = 8       # frames per look: a state is read after each
 MAX_CHUNK = 60
 
 
@@ -82,8 +84,8 @@ def evaluate(cond, state):
 
 
 def step_until(client, condition, max_frames=300, chunk=CHUNK):
-    """Steps the game `chunk` frames at a time (it is held between them) until the condition holds on the state, or
-    `max_frames` frames have passed. Looks first, so a condition that holds already costs no frame. The reply says
+    """Lets the game run, looking every `chunk` frames, until the condition holds on the state, or `max_frames` frames
+    have passed (at full speed with a chunk of 8 or more, stepped to the exact frame below: ph.let_run). Looks first, so a condition that holds already costs no frame. The reply says
     `met`, the field's `value` now, the frames run and the last state. A field the first state does not have is an error
     (a typo is not a time-out); a null later is "do not know" and the wait goes on."""
     cond = parse_condition(condition)
@@ -92,12 +94,10 @@ def step_until(client, condition, max_frames=300, chunk=CHUNK):
         raise ValueError("max_frames is 1 to %d" % MAX_FRAMES)
     if not 1 <= chunk <= MAX_CHUNK:
         raise ValueError("chunk is 1 to %d" % MAX_CHUNK)
-    used, looks = 0, 0
-    while True:
-        st = client.state()
-        looks += 1
+
+    def see(st, used):
         met, got, why = evaluate(cond, st)
-        if looks == 1 and why and why.startswith("no field"):
+        if used == 0 and why and why.startswith("no field"):
             raise ConditionError("%s (fields: %s)" % (why, ", ".join(sorted(k for k in st if not k.startswith("_")))))
         out = {"met": met, "condition": str(condition).strip(), "value": got, "frames_run": used, "state": st}
         if met:
@@ -105,9 +105,9 @@ def step_until(client, condition, max_frames=300, chunk=CHUNK):
         if used >= max_frames:
             out["why"] = "not met after %d frames%s" % (used, " (%s)" % why if why else "")
             return out
-        n = min(chunk, max_frames - used)
-        client.step(n)
-        used += n
+        return None
+
+    return ph.let_run(client, see, max_frames, chunk)
 
 
 # --- delta state: only what changed since an earlier look ---------------------------------------------------------

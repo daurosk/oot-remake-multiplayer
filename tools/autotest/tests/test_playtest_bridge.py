@@ -6,6 +6,7 @@ import io
 import json
 import math
 import os
+import re
 import socketserver
 import sys
 import tempfile
@@ -20,9 +21,11 @@ import argparse  # noqa: E402
 import desync_check  # noqa: E402
 import kit_tools  # noqa: E402
 import live  # noqa: E402
+import kit_needs  # noqa: E402
 import mcp_playtest  # noqa: E402
 import playtest_client as pc  # noqa: E402
 import playtest_helpers as ph  # noqa: E402
+import scene_names  # noqa: E402
 
 
 class FakeGame:
@@ -30,6 +33,7 @@ class FakeGame:
     Link walks 0.1 m a frame at full stick toward world yaw camera + bias + sign * stick angle for an `input`, and
     toward the world yaw itself for a `move` (the module turns it into the stick with the frame's camera).
     `camera` None: the state reports no camera. `move_camera` False: a `move` is refused with no_camera."""
+
 
     def __init__(self, camera=0.0, sign=1, bias=0.0, pos=(0.0, 0.0, 0.0), scene="ForestTemple", dump_dir=None):
         self.camera, self.sign, self.bias = camera, sign, bias
@@ -45,6 +49,8 @@ class FakeGame:
         self.dump_hook = None   # called at each `dump`
         self.solo = False       # kill/hit with an actor id are refused (no world list)
         self.strike, self.pending, self.strike_seq = None, [], 0     # `state.strike`, results on their way, last number
+        self.hits_take = True   # a struck hit takes a life
+        self.title_frames, self.title_at = 90, None   # to_title: the title comes this many frames later (None: never)
         self.strike_word, self.strike_delay = "done", 2   # the walk's answer (None: it never comes) and how many frames
         self.strike_seq_in_reply = True
         self.loading, self.queue_full = False, False
@@ -106,6 +112,11 @@ class FakeGame:
                 self.pending.remove((at, rec))
                 if rec["seq"] in self.kill_seqs and rec["result"] == "done" and self.death_delay is not None:
                     self.deaths.append((self.frame + self.death_delay, rec["id"]))
+                elif rec["result"] == "done" and self.hits_take:
+                    for a in (self.world or {}).get("actors", []):
+                        if a.get("life") and (a["id"] == rec["id"] if rec["id"] else a["name"] == rec["name"]):
+                            a["life"] -= 1
+                            break
             for at, ident in [d for d in self.deaths if self.frame >= d[0]]:
                 self.deaths.remove((at, ident))
                 for a in (self.world or {}).get("actors", []):
@@ -119,7 +130,9 @@ class FakeGame:
             "rupees": self.rupees, "age": "child", "event": self.event, "loading": self.loading, "prompt": self.prompt}
         extra = {"screen": self.screen} if self.screen else {}
         return {"scene": self.scene, "room": None, **link, **extra, "equips": {}, "inventory": dict(self.items),
-                "coop": {"state": "connected", "players": 2}, "snapshot_present": self.frame - (500 if self.stale else 0),
+                "coop": {"players": [
+                    {"number": n, "name": name, "self": n == 1, "state": "connected", "scene": self.scene, "status": None}
+                    for n, name in ((1, "A"), (2, "B"))]}, "snapshot_present": self.frame - (500 if self.stale else 0),
                 "snapshot_stale": self.stale,
                 "not_ready": "the Link sample is older than the frame" if self.stale else None,
                 **({"world": self.world} if self.world is not None else {}),
@@ -128,7 +141,7 @@ class FakeGame:
     def answer(self, m):
         cmd = m.get("cmd")
         if cmd == "hello":
-            return {"ok": True, "protocol": 1, "control": True}
+            return {"ok": True, "protocol": 1, "control": True, "has": " ".join(kit_needs.NEEDS)}
         if cmd == "pause":
             self.paused = True
             return {"ok": True}
@@ -170,7 +183,16 @@ class FakeGame:
         if cmd == "flag_read":
             v = self.flags.get(m["name"])
             return {"ok": True, "name": m["name"], "kind": "unknown" if v is None else "int", "value": v}
+        if cmd == "to_title":
+            if not m.get("report"):
+                self.title_at = self.frame + self.title_frames if self.title_frames is not None else None
+            up = self.title_at is not None and self.frame >= self.title_at
+            going = self.title_at is not None and not up
+            return {"ok": True, "on_title": up, "going": going,
+                    "end": "arrived" if up else "running" if going else "gave_up"}
         if cmd == "give":
+            if self.screen and self.screen.get("name") == "talk":
+                return {"ok": False, "error": "not_ready", "message": "the game has no fresh Link state"}
             self.items[m["item"]] = self.items.get(m["item"], 0) + 1
             return {"ok": True, "given": m["item"]}
         if cmd == "act":
@@ -321,6 +343,17 @@ class WalkTo(unittest.TestCase):
         self.assertTrue(all(-180.0 <= m["yaw"] < 180.0 and 0.0 < m["strength"] <= 1.0 for m in moves))
         self.assertAlmostEqual(moves[0]["yaw"], 90.0)                    # +x: world yaw 90, whatever the camera
 
+    def test_water_stops_the_walk_and_says_where_he_was_dry(self):
+        class River(FakeGame):
+            def state(self):
+                st = super().state()
+                st["swimming"] = st["pos"][0] > 2.0
+                return st
+        r = self.walk(River(), 8.0, 0.0)
+        self.assertFalse(r["arrived"])
+        self.assertTrue(r["reason"].startswith("in the water"), r["reason"])
+        self.assertLessEqual(r["dry"][0], 2.0)
+
     def test_a_stale_snapshot_is_not_an_arrival(self):               # F1: null pos, never an old place
         game = FakeGame()
         game.stale = True
@@ -397,9 +430,9 @@ class PlayerServer(unittest.TestCase):
             sys.stdin, sys.stdout = stdin, stdout
         self.assertEqual(out[0]["result"]["serverInfo"]["name"], "oot-p2")
         self.assertEqual([t["name"] for t in out[1]["result"]["tools"]],
-                         ["get_state", "get_world", "look", "wait_until", "go_to", "record_route", "fight", "get_actor", "walk_to", "press", "boot", "type_text", "play_song", "step", "step_until", "warp", "flag", "flag_read", "setup", "preset", "save_point", "load_point", "give", "kill", "hit", "hurt", "place", "wear",
-                          "dress", "assign", "chat", "menu", "set_time", "go_to_actor", "face", "attack", "use_item", "talk", "get_text", "open",
-                          "interact", "shoot", "climb", "push", "jump", "swim", "dive", "mount", "ride", "dismount", "checkpoint",
+                         ["get_state", "get_world", "look", "wait_until", "go_to", "record_route", "fight", "get_actor", "walk_to", "press", "menu_row", "boot", "type_text", "play_song", "step", "step_until", "warp", "to_title", "flag", "flag_read", "setup", "preset", "save_point", "load_point", "give", "kill", "hit", "hurt", "place", "wear",
+                          "dress", "assign", "chat", "menu", "set_time", "go_to_actor", "face", "attack", "guard", "use_item", "talk", "get_text", "open",
+                          "interact", "shoot", "return_balls", "shoot_moving", "reflect", "bomb_mouth", "climb", "push", "jump", "swim", "dive", "mount", "ride", "dismount", "checkpoint",
                           "desync_check", "pause", "resume", "log", "check_logs", "session_status", "screenshot"])
         self.assertEqual(json.loads(out[2]["result"]["content"][0]["text"])["frame"], 1005)
         self.assertTrue(out[3]["result"]["isError"])          # the session tools are not a game's tools
@@ -512,7 +545,7 @@ class PlayerServer(unittest.TestCase):
         self.assertEqual((r["matched"], r["of"], r["truncated"]), (4, 4, False))
         self.assertEqual([a["id"] for a in r["actors"]], [4, 3, 5, 7])           # nearest first
         self.assertEqual(self.games["p1"].log[-1]["cmd"], "dump")                  # the full list comes from a dump
-        self.assertEqual(self.games["p1"].log[-1]["tag"], pc.WORLD_TAG)
+        self.assertEqual(self.games["p1"].log[-1]["tag"], "%s_%d" % (pc.WORLD_TAG, self.games["p1"].port))
         r = self.call("p1", "get_world", kind="enemy", within_m=10)
         self.assertEqual([a["id"] for a in r["actors"]], [4, 3])
         self.assertEqual(r["matched"], 2)
@@ -562,6 +595,8 @@ class PlayerServer(unittest.TestCase):
                  ("assign", {"item": "Bow"}, "assign Bow"),
                  ("chat", {"text": "hello there"}, "chat hello there"),
                  ("menu", {"page": "customize"}, "menu customize"),
+                 ("menu", {"page": "host"}, "menu host"),
+                 ("menu", {"page": "open join"}, "menu open join"),
                  ("set_time", {"time": "night"}, "settime 0"),
                  ("set_time", {"time": "20:00"}, "settime 72000"),
                  ("set_time", {"time": 79200}, "settime 79200")]
@@ -578,13 +613,24 @@ class PlayerServer(unittest.TestCase):
                ("place", {"x": 1, "y": 2}), ("place", {"x": float("nan"), "y": 0, "z": 0}),
                ("wear", {"part": "tail", "name": "X"}), ("dress", {"part": "tail"}), ("assign", {"item": "A;B"}),
                ("chat", {"text": "a;b"}), ("chat", {"text": "a\nb"}), ("chat", {"text": " "}),
-               ("chat", {"text": "x" * 201}), ("menu", {"page": "home"}),
+               ("chat", {"text": "x" * 201}), ("menu", {"page": "home"}), ("menu", {"page": "open nowhere"}),
                ("set_time", {}), ("set_time", {"time": "24:00"}), ("set_time", {"time": "7pm"}),
                ("set_time", {"time": 86400}), ("set_time", {"time": "12:60"}), ("set_time", {"time": True})]
         for tool, args in bad:
             with self.assertRaises(ValueError, msg=tool):
                 self.call("p1", tool, **args)
         self.assertEqual(len(self.games["p1"].log), before)
+
+    def test_the_map_names_are_the_start_point_tables_and_a_failed_warp_names_them(self):
+        path = os.path.join(os.path.dirname(__file__), "..", "..", "..", "lichii", "hook", "coop_start_points.inc")
+        want = {}
+        with open(path, encoding="utf-8") as f:
+            for scene, start in re.findall(r'^\s*\{"(\w+)", "(\w+)"', f.read(), re.M):
+                want.setdefault(scene, []).append(start)
+        self.assertEqual({k: list(v) for k, v in scene_names.SCENES.items()}, want)
+        self.assertIn("KokiriForest_(Child|Adult)", scene_names.short_list())
+        self.assertIn("close: ZoraRiver_Adult, ZoraRiver_Child", scene_names.warp_hint("ZoraRiver"))
+        self.assertIn("MorphaStage", scene_names.warp_hint("MorphaStage"))
 
     def test_setup_runs_a_spec_in_one_call_and_says_which_step_failed(self):
         r = self.call("p1", "setup", hearts=5, max_hearts=5, rupees=50, small_keys={"ForestTemple": 2})
@@ -598,9 +644,10 @@ class PlayerServer(unittest.TestCase):
 
     def test_preset_applies_a_named_start_and_a_wrong_name_lists_the_right_ones(self):
         r = self.call("p1", "preset", name="deku-before-gohma")
-        self.assertEqual([s["call"] for s in r["steps"][-4:]], [["warp", "InsideTheDekuTree", "Entrance"],
+        self.assertEqual([s["call"] for s in r["steps"][-5:]], [["warp", "InsideTheDekuTree", "Entrance"],
                                                                 ["wear", "weapon", "Weapon_Sword_Kokiri"],
                                                                 ["wear", "shield", "Weapon_Shield_Deku"],
+                                                                ["dress", "all"],
                                                                 ["place", -12.0, 48.5, 66.5]])
         self.assertEqual(self.games["p1"].pos, [-12.0, 48.5, 66.5])   # the corridor before Gohma's door
         self.assertEqual(self.games["p1"].flags["Gohma_DefeatBoss"], 0)
@@ -653,9 +700,14 @@ class PlayerServer(unittest.TestCase):
         self.assertEqual(self.games["p1"].flags["F2"], 0)
         self.call("p1", "flag", name="F2", value=True)
         self.assertEqual(self.call("p1", "flag_read", name="F2")["value"], True)
+        self.assertIn("12 is 3 hearts", self.call("p1", "flag", name="PlayerStatus.Life", value=12)["unit"])
         self.assertEqual(self.call("p1", "flag_read", name="Nope")["kind"], "unknown")
         self.call("p1", "give", item="bombs")
         self.assertEqual(self.games["p1"].items, {"bombs": 1})
+        self.games["p1"].screen = {"name": "talk"}
+        with self.assertRaisesRegex(Exception, "text box is open"):
+            self.call("p1", "give", item="bombs")
+        self.games["p1"].screen = None
         self.assertEqual(self.call("p1", "step", frames=30)["frame"], 1036)
         self.assertFalse(self.call("p1", "resume")["paused"])
         self.assertTrue(self.call("p1", "pause")["paused"])
@@ -999,6 +1051,19 @@ class PairServer(unittest.TestCase):
         self.assertEqual(set(r["games"]), {"p1", "p2"})
         self.assertEqual([g.flags["PlayerStatus.CurrentRupee"] for g in self.games.values()], [7, 7])
 
+    def test_a_setup_of_both_runs_one_game_at_a_time_with_the_other_in_step(self):
+        for g in self.games.values():
+            g.warp_frames = 40
+        seen = []
+        game = self.pair.games["p2"]
+        call = game.call
+        game.call = lambda n, a: seen.append(self.games["p2"].frame) or call(n, a)
+        r = self.pair.answer("setup", {"warp": {"scene": "KokiriForest_Child"}})
+        self.assertEqual(sorted(r["games"]), ["p1", "p2"])
+        self.assertNotIn("other", r)
+        self.assertEqual(seen, [self.games["p2"].frame - 40])   # p2 had run p1's frames before its own start
+        self.assertEqual(self.games["p1"].frame, self.games["p2"].frame)
+
     def test_both_games_get_a_delta_shared_count_written_once(self):
         self.pair.answer("setup", {"small_keys": {"ForestTemple": 2}, "rupees": 7})
         key = "DungeonInfo.ForestTemple.SmallKeyNum"
@@ -1208,7 +1273,8 @@ class StrikeAndHelpers(unittest.TestCase):
         self.assertEqual(r["result"], "ok")
         self.assertEqual(self.acts(), ["kill 7 Enemy_Far"])
         r = self.tool.call("hit", {"actor": "Enemy_Far", "id": "0x80000007", "amount": 3})
-        self.assertEqual(r["result"], "ok")
+        # the list has no such id, so no life can be read: not called ok
+        self.assertTrue(r["result"].startswith("unknown: the hit was made, but its effect"), r["result"])
         self.assertEqual(self.acts()[-1], "hit %d Enemy_Far 3" % 0x80000007)
         r = self.tool.call("kill", {"actor": "Enemy_Far"})       # a name alone: it struck, its death is not checked
         self.assertTrue(r["result"].startswith("struck: the hit landed"), r["result"])
@@ -1306,6 +1372,29 @@ class StrikeAndHelpers(unittest.TestCase):
         self.game.strike_seq_in_reply = False
         r = self.tool.call("kill", {"actor": "Enemy_Far"})
         self.assertTrue(r["result"].startswith("unknown: the bridge gave no strike number"), r["result"])
+
+    def test_to_title_runs_until_the_title_is_up_or_says_how_it_ended(self):
+        r = self.tool.call("to_title", {})
+        self.assertEqual((r["ok"], r["on_title"], r["frames"]), (True, True, 90))
+        self.game.title_frames = None
+        r = self.tool.call("to_title", {})
+        self.assertEqual((r["ok"], r["end"]), (False, "gave_up"))
+
+    def test_a_hit_that_takes_no_life_is_not_called_ok(self):
+        r = self.tool.call("hit", {"actor": "Enemy_Far", "id": 7, "amount": 1, "real": True})
+        self.assertEqual((r["result"], r["life"]), ("ok", 3))
+        self.game.hits_take = False
+        r = self.tool.call("hit", {"actor": "Enemy_Far", "id": 7, "amount": 1, "real": True})
+        self.assertTrue(r["result"].startswith("no effect: life 3 -> 3"), r["result"])
+        self.assertEqual((r["life_before"], r["life"]), (3, 3))
+        r = self.tool.call("hit", {"actor": "Enemy_Near", "amount": 1})
+        self.assertTrue(r["result"].startswith("no effect: life "), r["result"])
+
+    def test_the_move_of_a_hit_actor_is_the_newest_anim_line(self):
+        lines = ["coop: objects: anim Enemy_Boss 0x10 'Appear'", "coop: objects: anim Enemy_Boss 0x10 'Run' (ours)",
+                 "coop: objects: anim Enemy_Boss_Horse 0x20 'Gallop'"]
+        self.assertEqual(mcp_playtest.ph.last_move(lines, "Enemy_Boss"), "Run")
+        self.assertIsNone(mcp_playtest.ph.last_move(lines, "Enemy_Other"))
 
     def test_bad_ids_are_refused_before_anything_is_sent(self):
         before = len(self.game.log)
@@ -1481,6 +1570,29 @@ class StrikeAndHelpers(unittest.TestCase):
         finally:
             pair.other.close()
 
+    def test_a_free_run_lets_both_games_go_and_holds_both_again(self):
+        pair = ph.InStep(self.c, pc.Client(self.other.port))
+        try:
+            pair.step(1)
+            seen = []
+
+            def done(st):
+                seen.append((self.game.paused, self.other.paused))
+                self.game.frame += 30                       # (the running game's own frames)
+                return len(seen) == 3
+            ph.free_run(pair, done, sleep=lambda s: None)
+            self.assertEqual(seen, [(False, False)] * 3)
+            self.assertTrue(self.game.paused and self.other.paused)
+            self.assertEqual(pair.catch_up(), 0)            # the other game ran by itself: nothing is added
+            with self.assertRaises(KeyError):               # an error in the wait holds both again too
+                ph.free_run(pair, lambda st: st["no such key"], sleep=lambda s: None)
+            self.assertTrue(self.game.paused and self.other.paused)
+            a, b = self.game.frame, self.other.frame
+            pair.together(5)
+            self.assertEqual((self.game.frame - a, self.other.frame - b, pair.catch_up()), (5, 5, 0))
+        finally:
+            pair.other.close()
+
     def test_attack_walks_faces_and_presses_until_the_life_is_0(self):
         self.game.on_press = lambda buttons: self.actor(3).update(life=max(0, self.actor(3)["life"] - 2)) \
             if "Y" in buttons else None
@@ -1528,7 +1640,7 @@ class StrikeAndHelpers(unittest.TestCase):
         inputs = [m["buttons"] for m in self.game.log if m["cmd"] == "input"]
         self.assertEqual(inputs[:2], [["ZL", "Y"], ["ZL"]])        # Longshot's map: lock-on ZL, sword Y, let go
         self.assertFalse([m for m in self.game.log if m["cmd"] == "step"])   # ZL is never let go between inputs
-        for args in ({"id": 3, "name": "Enemy_Near", "sword": "Q"}, {"id": 3}, {"name": "Enemy_Near"},
+        for args in ({"id": 3, "name": "Enemy_Near", "sword": "Q"}, {"id": 3}, {"name": "Enemy_Nobody"},
                      {"id": 3, "name": "Enemy_Near", "max_frames": 1201}):
             with self.assertRaises(ValueError, msg=args):
                 self.tool.call("fight", args)
@@ -1542,8 +1654,19 @@ class StrikeAndHelpers(unittest.TestCase):
         self.assertEqual(r["result"], "dead")
         self.assertEqual(self.tool.call("face", {"id": 3, "name": "Enemy_Near"})["reason"], "ok")
         self.assertEqual(self.tool.call("go_to_actor", {"id": 3, "name": "Enemy_Wrong"})["reason"], "gone")
+        self.actor(3).update(life=4)
+        # a name alone (or `id` "") picks the nearest of that name, as kill and hit do
+        self.assertEqual(self.tool.call("face", {"id": "", "name": "Enemy_Near"})["actor"]["id"], 3)
+        self.assertEqual(self.tool.call("face", {"name": "Enemy"})["actor"]["id"], 3)
+        self.assertEqual(self.tool.call("face", {"x": 3, "z": 0})["reason"], "ok")        # a point, no actor
+        for args in ({"x": 3}, {"x": 3, "z": 0, "name": "Enemy"}, {}):
+            with self.assertRaises(ValueError, msg=args):
+                self.tool.call("face", args)
+        r = self.tool.call("guard", {"name": "Enemy_Near", "frames": 40})
+        self.assertEqual(r["guarded"], 40)
+        self.assertIn(["ZL"], [m.get("buttons") for m in self.game.log if m["cmd"] == "input"])
         before = len(self.game.log)
-        for tool, args in (("go_to_actor", {"name": "Enemy_Near"}), ("go_to_actor", {"id": 3}),
+        for tool, args in (("go_to_actor", {"id": 3}),
                            ("attack", {"id": 3, "name": "Enemy_Near", "button": "Q"}),
                            ("attack", {"id": 3, "name": "Enemy_Near", "max_frames": 121}),
                            ("go_to_actor", {"id": 3, "name": "E", "max_frames": 0}),
@@ -1744,7 +1867,16 @@ class KitThreeFixes(unittest.TestCase):
                  "0 lost; owners' deaths past a copy's own life stops 0, past its revive 0 (later steps kept dead 0)")
         self.assertIsNone(pc.flag_reason(quiet))
         self.assertIsNone(pc.flag_reason("coop: save: 0 failed, 0 errors, 0 refusals, 0 resyncs"))
-        self.assertEqual(pc.flag_reason(quiet.replace("(0 copies", "(3 copies")), "word:refused")
+        for by_design in ("coop: objects: copies: 7 own plays refused at the game's play, 1 put back after (3 gated now; "
+                          "1 refused in the frame they became ours, played)",
+                          "coop: objects: 0x1234: its own play 'x' was refused in the frame it became ours: played now",
+                          "coop: actors: 'Item_Arrow' not made: a copy enemy's own shot, refused at the game's create (2)",
+                          "coop: copy ctx: P2 Player wrote SetRumble hash 0x00000001 at main+0x10 (refused)",
+                          "coop: copy ctx: feel: P2 Player asked rumble at main+0x10 (refused: skipped with its own nothing answer)"):
+            self.assertIsNone(pc.flag_reason(by_design), by_design)
+        self.assertEqual(pc.flag_reason("coop: copy ctx: a copy's shot was refused but its shoot node 0x1 could not be set "
+                                        "done"), "word:refused")
+        self.assertIsNone(pc.flag_reason(quiet.replace("(0 copies", "(3 copies")))   # by design: a copy kept from shooting
         self.assertEqual(pc.flag_reason("coop: save: 10 failed"), "word:failed")
         self.assertEqual(pc.flag_reason("coop: peer refused us (0 retries left)"), "word:refused")
         self.assertEqual(pc.flag_reason("warning: coop: actors: in 10 s (0 copies' shots refused)"), "level:warning")
@@ -1861,6 +1993,57 @@ class ReviveButton(unittest.TestCase):
         self.assertEqual(bit.group(1).upper(), pc.REVIVE_BUTTON)
         self.assertEqual(name.group(1), pc.REVIVE_BUTTON)
         self.assertIn(pc.REVIVE_BUTTON, pc.BUTTONS)
+
+class OneFolder(unittest.TestCase):
+    """Two games of one PC: one dump folder, one session folder."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = self.tmp.name
+        self.games = {p: FakeGame(dump_dir=self.d) for p in ("p1", "p2")}
+        self.logs = {x: os.path.join(self.d, "game-out-%s.txt" % x) for x in live.TAGS}
+        for path in self.logs.values():
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("coop: warp refused: no\n")
+        live.save(self.d, {"started": time.time(), "offsets": {}, "games": {
+            x: {"log": self.logs[x], "playtest_port": self.games[p].port}
+            for x, p in (("A", "p1"), ("B", "p2"))}})
+
+    def tearDown(self):
+        for g in self.games.values():
+            g.close()
+        self.tmp.cleanup()
+
+    def server(self, p, **kw):
+        t = mcp_playtest.Game(p, pc.Client(self.games[p].port), self.d, **kw)
+        self.addCleanup(t.client.close)
+        return t
+
+    def test_one_tag_asked_of_both_games_is_two_files_and_either_desync_check_reads_them(self):
+        a, b = self.server("p1"), self.server("p2")
+        a.call("checkpoint", {"tag": "t"})
+        b.call("checkpoint", {"tag": "t"})
+        dumps = {g.log[-1]["tag"] for g in self.games.values()}
+        self.assertEqual(len(dumps), 2)
+        self.assertEqual(mcp_playtest.call(self.d, "desync_check", {})["result"], "agree")
+        self.games["p2"].flags["F1"] = 1
+        a.call("checkpoint", {"tag": "u"})
+        b.call("checkpoint", {"tag": "u"})
+        self.assertEqual(mcp_playtest.call(self.d, "desync_check", {})["result"], "desync")
+
+    def test_both_answers_player_tools(self):
+        both = mcp_playtest.call(self.d, "check_logs", {})["games"]
+        self.assertEqual({p: r["flagged"] for p, r in both.items()}, {"p1": 1, "p2": 1})
+        r = mcp_playtest.call(self.d, "check_logs", {"player": "B"})
+        self.assertEqual(r["verdict"], "clean")          # (read by the call before this one)
+        self.assertIn("scene", json.dumps(mcp_playtest.call(self.d, "get_state", {"player": "p1"})))
+
+    def test_a_server_per_call_keeps_where_it_read_the_log_to(self):
+        first = self.server("p1", session=self.d, fresh=False).call("check_logs", {})
+        second = self.server("p1", session=self.d, fresh=False).call("check_logs", {})
+        self.assertEqual((first["flagged"], second["flagged"]), (1, 0))
+        again = self.server("p1", session=self.d, fresh=False).call("check_logs", {"since": "boot"})
+        self.assertEqual(again["flagged"], 1)
 
 
 if __name__ == "__main__":

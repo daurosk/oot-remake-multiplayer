@@ -1,6 +1,7 @@
 {
   "preset": "before-ganon",
   "version": 1,
+  "boss": "Enemy_DungeonBoss_Ganon",
   "title": "Ganon (the final fight): adult Link at the arena, 16 hearts",
   "spec": {
     "items": [

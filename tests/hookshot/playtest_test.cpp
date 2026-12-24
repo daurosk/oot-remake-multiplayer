@@ -8,6 +8,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <sstream>
+#include <string>
 #include <thread>
 
 #include "coop_playtest_core.h"
@@ -429,6 +431,19 @@ TEST_CASE("playtest: move parses its world yaw, strength and frames") {
     CHECK(c.find("\"lx\":0.000000,\"ly\":0.000000") != std::string::npos);
 }
 
+TEST_CASE("playtest: each command of the module's list is one the bridge knows") {
+    std::istringstream list{std::string(CoopPlaytest::kHas)};
+    int commands = 0;
+    for (std::string word; list >> word;) {
+        if (word.rfind("cmd:", 0) != 0) continue;
+        ++commands;
+        std::string error;
+        CoopPlaytest::ParseRequest("{\"cmd\":\"" + word.substr(4) + "\"}", error);
+        CHECK_MESSAGE(error.rfind("cmd:", 0) != 0, word);
+    }
+    CHECK(commands == 17);
+}
+
 TEST_CASE("playtest: every command parses, ids come back as given") {
     for (const char* line : {R"({"cmd":"hello"})", R"({"cmd":"state","id":"s1"})", R"({"cmd":"pause"})",
                              R"({"cmd":"resume"})"}) {
@@ -470,6 +485,9 @@ TEST_CASE("playtest: every command parses, ids come back as given") {
     CHECK(Parse(R"({"cmd":"flag","name":"X","value":-3})")->value == "-3");
 
     CHECK(Parse(R"({"cmd":"give","item":"bombs"})")->item == "bombs");
+    CHECK_FALSE(Parse(R"({"cmd":"to_title"})")->report);
+    CHECK(Parse(R"({"cmd":"to_title","report":true})")->report);
+    CHECK(GatedCommand("to_title"));  // it changes the game: a test run with cheats only
     CHECK(Parse(R"({"cmd":"dump","tag":"after_chest-2"})")->tag == "after_chest-2");
     CHECK(Parse(R"({"cmd":"shot"})")->tag.empty());
     CHECK(Parse(R"({"cmd":"shot","name":"door_open"})")->tag == "door_open");
@@ -1288,6 +1306,8 @@ TEST_CASE("playtest: warp arrived needs the scene, no event, no load and a fresh
     CHECK_FALSE(WarpArrived(&loading, "KokiriForest"));
     const auto event = Status(Snap(999, true), 1000, "\"KokiriForest\"");
     CHECK_FALSE(WarpArrived(&event, "KokiriForest"));
+    CHECK(WarpArrived(&event, "KokiriForest", true));   // there, but on its own event (a boss intro, a talk)
+    CHECK_FALSE(WarpArrived(&loading, "KokiriForest", true));
     const auto old = Status(Snap(100), 5000, "\"KokiriForest\"");
     CHECK_FALSE(WarpArrived(&old, "KokiriForest"));        // an old snapshot's event/loading say nothing now
     CHECK_FALSE(WarpArrived(nullptr, "KokiriForest"));
@@ -1305,4 +1325,14 @@ TEST_CASE("playtest: a give or flag write the game's frames put back is said at 
     CHECK(two.find("A written 1") != std::string::npos);
     CHECK(two.find("B written") == std::string::npos);
     CHECK(two.find("; C written 6") != std::string::npos);
+}
+
+TEST_CASE("playtest: flag refuses what it cannot write instead of answering done") {
+    CHECK(FlagSetRefusal("PlayerStatus.Life", "int", true).empty());
+    CHECK(FlagSetRefusal("IsGet.Item_Hammer", "bool", true).empty());
+    CHECK(FlagSetRefusal("Q.Step", "enum", false).empty());
+    CHECK(FlagSetRefusal("Q.Step", "enum", true).find("value's name") != std::string::npos);
+    CHECK(FlagSetRefusal("PlayerStatus.EquipArmor", "unknown", false).find("`wear`") != std::string::npos);
+    CHECK(FlagSetRefusal("A.Count", "uint", true).find("cannot write") != std::string::npos);
+    CHECK_FALSE(FlagSetRefusal("A.Bool", "bool", false).empty());
 }

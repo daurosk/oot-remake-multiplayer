@@ -4844,6 +4844,7 @@ private:
             break;
         }
         case EventKind::chat:
+            LOG_INFO(Core, "{}", CoopChat::ReceivedNote(event.player, ++lines_in_, false));
             if (event.player == 0) {  // the server's own line (a vote, a kick: fix-public-automod-0144)
                 chat_.Add("server: " + event.text, true);
                 break;
@@ -4853,6 +4854,7 @@ private:
             }
             break;
         case EventKind::whisper:  // WHISPER: for us or a seat of our game; never logged as text
+            LOG_INFO(Core, "{}", CoopChat::ReceivedNote(event.player, ++lines_in_, true));
             if (!CoopLobby::ChatHidden(event.player)) {  // the Lobby: muted by us
                 last_whisperer_ = event.player;
                 const bool ours = event.whisper_to == client.player_number();
@@ -6324,6 +6326,7 @@ private:
     std::string note_;  // network thread only
     std::uint64_t link_up_ms_ = 0;          // network thread only: SteadyMs() at the last WELCOME, 0: no link up
     CoopChat::Log chat_;  // locks itself
+    std::uint32_t lines_in_ = 0;  // chat lines and whispers that arrived (for ReceivedNote)
     CoopChat::Rate rate_;  // locks itself: both chats' send rate
     std::atomic<std::uint8_t> last_whisperer_ = 0;  // /r: the last player whose private line reached us
     const std::uint64_t serial_ = [] {   // Serial
@@ -6781,6 +6784,7 @@ void LocalFrameOff(Core::System& system, bool writes) {
         AfterSessionRest(system, after);
     } else {
         RogueSoloIdle();
+        CoopObjects::PlaytestSolo(system);  // (a test run only: the world list with no session)
     }
     if (after_session) {
         g_after_session.Step(CoopDbno::SettledNow() && !CoopEnemyFormsGame::EndingForSolo(), SteadyMs());

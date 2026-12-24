@@ -271,7 +271,13 @@ CoopTitleMenu::Options ReadOptions() {
     const std::string coop = ReadText(CoopIni());
     // (Longshot 4, LONGSHOT_PROFILE set: no split screen, whatever local_split says; the launcher's rule, local-coop.ps1)
     const char* profile = std::getenv("LONGSHOT_PROFILE");
-    auto o = CoopTitleMenu::Options::Read(coop, CoopTitle::ReadKitOptions(), profile != nullptr && *profile != '\0');
+    const std::string file = CoopTitleMenu::WithLaunchSwitches(CoopTitle::ReadKitOptions(), [](const std::string& k) {
+        return CoopStartEnv::TheOwn().Launched(k, [](const std::string& name) -> CoopStartEnv::Value {
+            const char* v = std::getenv(name.c_str());
+            return v ? CoopStartEnv::Value{v} : CoopStartEnv::Value{};
+        });
+    });
+    auto o = CoopTitleMenu::Options::Read(coop, file, profile != nullptr && *profile != '\0');
     // Row 63: the next Host's Gold Skulltula mode (a Host.bat start too: this is read at the module's start).
     CoopGoldMode::SetChoice(o.gold_own ? CoopGoldMode::Mode::own : CoopGoldMode::Mode::shared);
     CoopRaceMode::SetChoice(o.race);   // (race mode, the same way)

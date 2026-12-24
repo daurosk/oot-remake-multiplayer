@@ -27,6 +27,21 @@ public:
         if (seen_.insert(name).second && !was_set) ours_.insert(name);
     }
 
+    // The player changed this switch in the game and saved it: it is ours from now on, so the file's value counts, also
+    // after a restart, whatever a launcher gave it at the start.
+    void Take(const std::string& name) {
+        const std::lock_guard lock(mutex_);
+        seen_.insert(name);
+        ours_.insert(name);
+    }
+
+    // The value a launcher (or a test) gave this switch before the game started; nothing when it is one we set.
+    template <class Get>
+    Value Launched(const std::string& name, Get get) {
+        const std::lock_guard lock(mutex_);
+        return ours_.count(name) != 0 ? Value{} : get(name);
+    }
+
     // take() with none of our switches set; then each as it was (the game goes on when the restart fails).
     template <class Get, class Set, class Take>
     auto Without(Get get, Set set, Take take) {

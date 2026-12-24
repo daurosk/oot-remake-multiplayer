@@ -1582,10 +1582,18 @@ void SaveLook(const CoopLook::Look& look) {
     std::string options = kit ? ReadKitOptions() : std::string();
     std::string failed;
     CoopFileWrite::Failure why;
+    const auto had = CoopTitleMenu::IniGet(kit ? options : coop, "color");
     bool ok = !CoopLook::WriteSettings(look, coop, kit ? &options : nullptr);
     if (!ok) {
         ok = kit ? WriteKitOptions(options, &failed) : WriteText(CoopIni(), coop, &why);
         if (!kit && !ok) failed = why.file;
+    }
+    const auto given = CoopStartEnv::TheOwn().Launched("LICHII_COOP_COLOR", [](const std::string& name) -> CoopStartEnv::Value {
+        const char* v = std::getenv(name.c_str());
+        return v != nullptr ? CoopStartEnv::Value{v} : CoopStartEnv::Value{};
+    });
+    if (ok && CoopTitleMenu::ColourTaken(had, CoopTitleMenu::IniGet(kit ? options : coop, "color"), given)) {
+        CoopStartEnv::TheOwn().Take("LICHII_COOP_COLOR");   // (the player's choice, as a saved menu row)
     }
     const std::string colour = CoopLook::ColourText(look[CoopLook::Part::tunic]);
     LOG_INFO(Core, "coop: look: colour {} saved to {}{}", colour.empty() ? std::string("by player number") : colour,

@@ -511,6 +511,10 @@ std::optional<Request> ParseRequest(std::string_view line, std::string& error) {
         r.item = *item;
         return r;
     }
+    if (c == "to_title") {  // (`report` true: only how the drive stands, nothing is started)
+        r.report = v->Bool("report") == true;
+        return r;
+    }
     if (c == "dump" || c == "shot") {
         const auto tag = v->Text(c == "dump" ? "tag" : "name");
         if (c == "dump" && (!tag || !ValidTag(*tag))) {
@@ -559,7 +563,7 @@ std::optional<Request> ParseRequest(std::string_view line, std::string& error) {
         r.typed = KeyTyped(*key);
         return r;
     }
-    error = "cmd: hello, state, pause, resume, step, input, move, act, warp, flag, flag_read, text, give, dump, shot or key";
+    error = "cmd: hello, state, pause, resume, step, input, move, act, warp, flag, flag_read, text, give, dump, to_title, shot or key";
     return std::nullopt;
 }
 
@@ -700,6 +704,21 @@ bool EnumValues::Known(std::string_view name, std::uint32_t hash) const {
     return false;
 }
 
+std::string FlagSetRefusal(std::string_view name, std::string_view kind, bool number) {
+    const std::string flag(name);
+    if (kind == "unknown") {
+        return flag + " is no flag `flag` can write (no int, bool or enum of that name): nothing was written. What Link "
+                      "wears is text: use `wear` and `dress`";
+    }
+    if (number && (kind == "int" || kind == "bool" || kind == "key64")) return {};
+    if (!number && kind == "enum") return {};
+    if (kind == "enum") {
+        return flag + " is an Enum: give the value's name, or a hash flag_read gave";
+    }
+    if (kind == "int" || kind == "bool" || kind == "key64") return flag + " takes a number, not a name";
+    return flag + " is a " + std::string(kind) + " flag, which `flag` cannot write: nothing was written";
+}
+
 std::string EnumHashRefusal(const EnumValues& known, std::string_view name, std::string_view value) {
     const auto hash = HashValue(value);
     if (!hash) return "value: a 0x enum value hash is 0x and 1 to 8 hex digits, not 0";
@@ -713,7 +732,9 @@ std::string EnumHashRefusal(const EnumValues& known, std::string_view name, std:
 
 bool EnvIsOn(std::string_view value) { return !value.empty() && value != "0"; }
 
-bool GatedCommand(std::string_view cmd) { return cmd == "act" || cmd == "warp" || cmd == "flag" || cmd == "give"; }
+bool GatedCommand(std::string_view cmd) {
+    return cmd == "act" || cmd == "warp" || cmd == "flag" || cmd == "give" || cmd == "to_title";
+}
 
 std::string VerbRefusal(bool runner, bool cheats) {
     if (!runner) {
@@ -743,7 +764,7 @@ std::string WorldMember(bool enabled, const std::optional<CoopWorldSnapshot::Sna
     if (!enabled) return "";
     if (!snapshot) {
         return ",\"world\":{\"frame\":null,\"stale\":false,\"total\":0,\"other_count\":0,\"count\":0,"
-               "\"why\":\"no co-op session: the world list is read only while connected and sharing\",\"actors\":[]}";
+               "\"why\":\"no co-op session and no actor list yet: the title or a load (look again)\",\"actors\":[]}";
     }
     const std::uint64_t age = now_ms >= snapshot->taken_ms ? now_ms - snapshot->taken_ms : 0;
     const auto fresh = CoopWorldSnapshot::Judge(snapshot->frame, now_frame, age);
@@ -1067,9 +1088,9 @@ TeleportWait ReadTeleport(const CoopModJson::Value& reply, std::string_view scen
     return out;
 }
 
-bool WarpArrived(const CoopModJson::Value* status, std::string_view scene) {
+bool WarpArrived(const CoopModJson::Value* status, std::string_view scene, bool in_event) {
     const auto* game = GameOf(status);
-    if (!game || SnapshotIsOld(status) || SnapshotMissing(status) || game->Bool("event") != false || game->Bool("loading") != false) return false;
+    if (!game || SnapshotIsOld(status) || SnapshotMissing(status) || game->Bool("event") != in_event || game->Bool("loading") != false) return false;
     const auto map = status->Text("map");
     if (!map) return false;
     if (SameName(*map, scene)) return true;

@@ -672,6 +672,20 @@ std::optional<Script> Parse(std::string_view text, std::string& error) {
             step.kind = Kind::bossphase;
             step.mark = std::string(w[1]);
             step.start = std::string(w[2]);
+        } else if (cmd == "BOSSVAR") {
+            // bossvar ACTOR KEY VALUE [FRAMES]: test only: the boss of that name that our game owns has its blackboard
+            // key KEY held at VALUE for FRAMES frames through the game's own setter (CoopBrainState::Table::ForceVar),
+            // so its AI reads it when it next picks (Morpha's grab: ..._NextTentacleAttack 2).
+            if (w.size() != 4 && w.size() != 5) {
+                return fail("want: bossvar ACTOR KEY VALUE [FRAMES]");
+            }
+            step.kind = Kind::bossvar;
+            step.mark = std::string(w[1]);
+            step.start = std::string(w[2]) + " " + std::string(w[3]) + " " +
+                         (w.size() == 5 ? std::string(w[4]) : std::string("1"));
+            if (!ReadBossVar(step.start)) {
+                return fail("want: bossvar ACTOR KEY VALUE [FRAMES] (a whole number, true or false; 1 to 1200)");
+            }
         } else if (cmd == "HIT") {
             int amount = 0;
             std::size_t at = 1;
@@ -994,7 +1008,7 @@ void Runner::Advance(double now_s, std::optional<std::array<float, 2>> player,
             return;
         }
         if (s.kind == Kind::warp || s.kind == Kind::give || s.kind == Kind::wear ||
-            s.kind == Kind::assign || s.kind == Kind::dress || s.kind == Kind::chat || s.kind == Kind::kill || s.kind == Kind::drop || s.kind == Kind::verb || s.kind == Kind::bossphase || s.kind == Kind::hurt ||
+            s.kind == Kind::assign || s.kind == Kind::dress || s.kind == Kind::chat || s.kind == Kind::kill || s.kind == Kind::drop || s.kind == Kind::verb || s.kind == Kind::bossphase || s.kind == Kind::bossvar || s.kind == Kind::hurt ||
             s.kind == Kind::hit || s.kind == Kind::stun ||
             s.kind == Kind::setflag || s.kind == Kind::setenum || s.kind == Kind::menu || s.kind == Kind::dump ||
             s.kind == Kind::event || s.kind == Kind::autosave || s.kind == Kind::settime || s.kind == Kind::trialkill) {
@@ -1145,10 +1159,35 @@ std::optional<AimNudged> AimNudge(const std::array<float, 3>& at, const std::arr
 
 namespace CoopTestInput {
 
+std::optional<BossVar> ReadBossVar(std::string_view text) {
+    const auto a = text.find(' ');
+    const auto b = a == std::string_view::npos ? a : text.find(' ', a + 1);
+    if (a == 0 || b == std::string_view::npos) {
+        return std::nullopt;
+    }
+    const std::string_view value = text.substr(a + 1, b - a - 1);
+    const std::string_view frames = text.substr(b + 1);
+    BossVar out;
+    out.key = std::string(text.substr(0, a));
+    if (value == "true" || value == "false") {
+        out.value = value == "true" ? 1 : 0;
+    } else {
+        const auto r = std::from_chars(value.data(), value.data() + value.size(), out.value);
+        if (r.ec != std::errc{} || r.ptr != value.data() + value.size()) {
+            return std::nullopt;
+        }
+    }
+    const auto r = std::from_chars(frames.data(), frames.data() + frames.size(), out.frames);
+    if (r.ec != std::errc{} || r.ptr != frames.data() + frames.size() || out.frames < 1 || out.frames > 1200) {
+        return std::nullopt;
+    }
+    return out;
+}
+
 const std::vector<Kind>& ActKinds() {
     static const std::vector<Kind> kinds = {Kind::kill, Kind::hit,  Kind::hurt,    Kind::place, Kind::face,
                                             Kind::aim,  Kind::wear, Kind::dress,   Kind::assign, Kind::chat,
-                                            Kind::menu, Kind::setflag, Kind::setenum, Kind::verb, Kind::bossphase,
+                                            Kind::menu, Kind::setflag, Kind::setenum, Kind::verb, Kind::bossphase, Kind::bossvar,
                                             Kind::event, Kind::settime, Kind::trialkill};   // a boss stage's boot event after a warp (boss-hit-react-138)
     return kinds;
 }
@@ -1175,6 +1214,7 @@ const char* KindWord(Kind kind) {
     case Kind::drop: return "drop";
     case Kind::verb: return "verb";
     case Kind::bossphase: return "bossphase";
+    case Kind::bossvar: return "bossvar";
     case Kind::setflag: return "setflag";
     case Kind::setenum: return "setenum";
     case Kind::event: return "event";
@@ -1218,6 +1258,7 @@ std::string NotAllowed(const Script& script, const std::vector<Kind>& allowed) {
 #include "coop/host/flags.hpp"
 #include "coop/host/game_flags.hpp"
 #include "coop/host/player_reader.hpp"
+#include "coop_brain_state.h"
 #include "coop_cheat_give.h"
 #include "coop_cheats.h"
 #include "coop_every.h"
@@ -1474,6 +1515,19 @@ void Assign(Core::System& system, const std::string& item) {
     LOG_INFO(Core, "coop: test assign {}: {}", item, all ? "set" : "NOT set");
 }
 
+namespace {
+// A 0x name (0x and 1 to 8 hex digits, not 0) as its hash; else the flag_hash of the name.
+std::uint32_t NameHash(std::string_view name) {
+    if (name.size() > 2 && name.size() <= 10 && name[0] == '0' && (name[1] == 'x' || name[1] == 'X')) {
+        std::uint32_t hash = 0;
+        const char* end = name.data() + name.size();
+        if (std::from_chars(name.data() + 2, end, hash, 16).ptr == end && hash != 0) return hash;
+        return 0;
+    }
+    return coop::host::flag_hash(std::string(name));
+}
+}  // namespace
+
 // setflag: this game's Int flag, or else its Bool flag, of that name to the
 // value, through the game's own queue (issue 130: shop-buy empties the kit
 // saves' Deku Shield and fills the wallet). A max-rule item lowered so stays
@@ -1490,7 +1544,7 @@ void SetFlag(Core::System& system, const std::string& name, int value) {
         LOG_INFO(Core, "coop: test setflag {} (key64) {}: {}", name, value, ok ? "set" : "NOT set");
         return;
     }
-    const std::uint32_t hash = coop::host::flag_hash(name);
+    const std::uint32_t hash = NameHash(name);
     coop::host::GameFlags flags(memory);
     bool ok = false;
     const char* type = "unknown";
@@ -1571,19 +1625,6 @@ std::optional<std::string> AssignedItem(Core::System& system, std::string_view a
     }
     return std::nullopt;
 }
-
-namespace {
-// A 0x name (0x and 1 to 8 hex digits, not 0) as its hash; else the flag_hash of the name.
-std::uint32_t NameHash(std::string_view name) {
-    if (name.size() > 2 && name.size() <= 10 && name[0] == '0' && (name[1] == 'x' || name[1] == 'X')) {
-        std::uint32_t hash = 0;
-        const char* end = name.data() + name.size();
-        if (std::from_chars(name.data() + 2, end, hash, 16).ptr == end && hash != 0) return hash;
-        return 0;
-    }
-    return coop::host::flag_hash(std::string(name));
-}
-}  // namespace
 
 FlagReading ReadFlag(Core::System& system, std::string_view name) {
     std::lock_guard play_lock(g_play_mu);
@@ -1892,7 +1933,7 @@ bool NowKind(Kind k) {
     switch (k) {
     case Kind::mark: case Kind::give: case Kind::wear: case Kind::assign: case Kind::dress: case Kind::chat:
     case Kind::place: case Kind::face: case Kind::aim: case Kind::kill: case Kind::hurt: case Kind::hit:
-    case Kind::stun: case Kind::drop: case Kind::verb: case Kind::bossphase: case Kind::setflag: case Kind::setenum: case Kind::menu: case Kind::dump:
+    case Kind::stun: case Kind::drop: case Kind::verb: case Kind::bossphase: case Kind::bossvar: case Kind::setflag: case Kind::setenum: case Kind::menu: case Kind::dump:
     case Kind::event: case Kind::autosave: case Kind::settime: case Kind::trialkill:
         return true;
     default:
@@ -2005,6 +2046,14 @@ void Do(Core::System& system, const Runner::Request& request, double now,
         CoopObjects::QueueTestVerb(request.name, Whole(request.start));  // logged there
     } else if (request.kind == Kind::bossphase) {
         CoopObjects::QueueTestPhase(request.name, Whole(request.start));  // logged where it is done
+    } else if (request.kind == Kind::bossvar) {
+        if (const auto var = ReadBossVar(request.start)) {
+            const std::string why =
+                CoopBrainState::TheTable().ForceVar(request.name, var->key, var->value, var->frames);
+            // (taken: the table's own "test bossvar" lines say what was written and read back)
+            LOG_INFO(Core, "coop: test bossvar {} {} {}: {}", request.name, var->key, var->value,
+                     why.empty() ? std::string("asked of our boss") : why);
+        }
     } else if (request.kind == Kind::hurt) {
         if (g_state.link) {
             const std::array<float, 3> at = *g_state.link;

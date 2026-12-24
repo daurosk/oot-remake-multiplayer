@@ -2334,3 +2334,33 @@ TEST_CASE("fix-gohma-retry-freeze-0152: a body that waits for its fight takes no
     (void)Frame(u, h);
     CHECK(h.S32(kBoard, 2) == 2);
 }
+
+TEST_CASE("bossvar: ForceVar holds our boss's next attack for its frames through the game's setter, else says why") {
+    constexpr std::uint64_t kBoss = 0x1100000, kBoard = 0x2100000;
+    constexpr char kName[] = "Enemy_DungeonBoss_Morpha";
+    constexpr char kNext[] = "Enemy_DungeonBoss_Morpha_NextTentacleAttack";
+    constexpr char kNow[] = "Enemy_DungeonBoss_Morpha_NowTentacleAttack";
+    FakeGuest g;
+    g.Blackboard(kBoss, kBoard, {{kNext, 0}, {kNow, 0}}, {});
+    Table t;
+    t.Publish(std::vector<Member>{{kBoss, Role::owner, 1, kName, false}});
+    Frame(t, g);
+    t.TakeNotes();
+    CHECK(TestVarProblem(kName, kNext, 2).empty());
+    CHECK_FALSE(TestVarProblem(kName, "NoSuchKey", 2).empty());
+    CHECK_FALSE(TestVarProblem(kName, "Enemy_DungeonBoss_Morpha_IsHalfPhase", 2).empty());
+    CHECK_FALSE(t.ForceVar("Enemy_DungeonBoss_Koume", kNext, 2, 3).empty());
+    CHECK(t.ForceVar(kName, kNext, 2, 3).empty());
+    Frame(t, g);
+    CHECK(g.S32(kBoard, 0) == 2);
+    CHECK(g.sets == std::vector<std::string>{kNext});
+    for (int i = 0; i < 5; ++i) Frame(t, g);
+    CHECK(g.sets.size() == 1);  // it already reads 2: not written again
+    std::string said;
+    for (const auto& n : t.TakeNotes()) said += n + "\n";
+    CHECK(said.find("written, held 3 frames: reads 2") != std::string::npos);
+    CHECK(said.find("hold ended after 3 frames: reads 2") != std::string::npos);
+    // A copy is its owner's: refused.
+    t.Publish(std::vector<Member>{{kBoss, Role::copy, 2, kName, false}});
+    CHECK_FALSE(t.ForceVar(kName, kNext, 2, 3).empty());
+}

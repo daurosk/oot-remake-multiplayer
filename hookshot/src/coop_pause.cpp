@@ -34,6 +34,7 @@
 #include "coop_gold_mode.h"
 #include "coop_race_mode.h"
 #include "coop_own_file.h"
+#include "coop_start_env.h"
 #include "coop_hv_mode.h"
 #include "coop_hv_place_game.h"
 #include "coop_hv_setup_game.h"
@@ -1816,7 +1817,14 @@ void Save() {
         const bool written = CoopTitle::WriteKitOptions(options, &failed);
         // The next Save writes only what changes after this one, also when something else of this save fails (coop.ini,
         // which is written whole each time, or the mods list): a setting changed back is then written back too.
-        if (written) g_menu.Saved();
+        if (written) {
+            // A changed row is the player's now: the launcher's value no longer goes over the file's when the menu reads
+            // it. (Before Saved(), after which nothing counts as changed.)
+            for (const auto& key : CoopTitleMenu::ChangedSwitches(g_menu.shown(), g_menu.options())) {
+                CoopStartEnv::TheOwn().Take(key);
+            }
+            g_menu.Saved();
+        }
         ok = written && ok;
     }
     CoopRogueFeats::SetAllOpen(g_menu.options().trial_feats_all);   // our own Trial feats' rewards: at once
@@ -4707,6 +4715,11 @@ bool TestMenu(const std::string& page) {
     }
     if (page == "main") {   // (the Multiplayer page opened, nothing pressed: its rows for a shot, row 170)
         OpenAsPlayer(CoopPauseMenu::Page::kMain);
+        return true;
+    }
+    if (page == "window") {   // (the Squadala window, as its own key does: F1 on v3, F2 on v4; that key needs the game's window in front)
+        WantMultiplayerTab();
+        LOG_INFO(Core, "coop: test menu: the Squadala window asked for");
         return true;
     }
     // `menu open PAGE` (B #138, port-g7; CoopTestInput::kMenuPages): any page of the tab opened and nothing pressed, for

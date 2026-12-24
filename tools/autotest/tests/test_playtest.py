@@ -108,7 +108,7 @@ class Mcp(unittest.TestCase):
         self.assertEqual([m["id"] for m in out], [1, 2, 3, 4])  # the notification is not answered
         self.assertEqual(out[0]["result"]["protocolVersion"], "2025-06-18")
         self.assertEqual([t["name"] for t in out[1]["result"]["tools"]],
-                         ["state", "act", "shot", "checkpoint", "desync_check", "quit_game", "server", "relaunch", "client",
+                         ["state", "act", "shot", "checkpoint", "desync_check", "check_logs", "quit_game", "server", "relaunch", "client",
                           "wait_log", "sleep", *(t["name"] for t in kit_session.TOOLS)])
         self.assertTrue(out[2]["result"]["isError"])
         self.assertEqual(out[3]["error"]["code"], -32601)

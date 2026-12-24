@@ -42,6 +42,14 @@ struct Line {
     std::uint8_t peer = 0;
 };
 
+// The log line for a line that arrived: who from and how many so far, never its text (chat is private). A test tool
+// waits for it to know a sent line reached this game (docs/playtest.md, wait).
+inline std::string ReceivedNote(std::uint8_t player, std::uint32_t count, bool whisper) {
+    return std::string("coop: ") + (whisper ? "whisper" : "chat line") + " received from " +
+           (player == 0 ? std::string("the server") : "player " + std::to_string(player)) + " (number " +
+           std::to_string(count) + ")";
+}
+
 class Log {
 public:
     void Add(std::string text, bool notice) { Add(std::move(text), notice, Channel::all, 0, 0); }

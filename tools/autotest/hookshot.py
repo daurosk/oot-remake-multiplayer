@@ -80,13 +80,13 @@ STICK_KEYS = {  # full stick directions: (stick, x, y)
 WEAR_SLOTS = ("weapon", "shield", "head", "armor", "boots", "hand")
 # The `menu` step's words: lichii/hook/coop_testinput.h kMenuWords and kMenuPages, the one lists
 # (tests/test_ingame_menu_pages.py checks these copies against them).
-MENU_WORDS = ("customize", "close", "host", "paste", "leave", "main", "report")
+MENU_WORDS = ("customize", "close", "host", "paste", "leave", "main", "report", "window")
 MENU_PAGES = ("main", "host", "join", "local", "settings", "commands", "customize", "find",
               "your-game", "invite", "connection", "rules", "set-you", "set-voice", "set-controls", "set-map", "set-hosting",
               "set-game", "who-can-join", "down-but-not-out", "shared-items", "difficulty", "game-modes", "address",
               "find-options", "custom-difficulty", "hv-setup", "hv-rules", "trial",
               "trial-feats", "report")
-MODULE_ONLY = ("chat", "give", "wear", "dress", "assign", "place", "face", "guard", "aim", "kill", "hit", "stun", "drop", "verb", "bossphase", "hurt", "setflag", "setenum", "menu",
+MODULE_ONLY = ("chat", "give", "wear", "dress", "assign", "place", "face", "guard", "aim", "kill", "hit", "stun", "drop", "verb", "bossphase", "bossvar", "hurt", "setflag", "setenum", "menu",
                "dump", "event", "autosave")
 
 
@@ -492,6 +492,12 @@ def parse(text):
             if len(w) != 3 or _whole_in(w[2], 1, 9) is None:
                 fail("want: bossphase ACTOR N (1 to 9)")
             s.kind, s.name, s.start = "bossphase", w[1], w[2]
+        elif cmd == "BOSSVAR":
+            # A blackboard key of this game's own boss held at a value (test only): bossvar ACTOR KEY VALUE [FRAMES].
+            if (len(w) not in (4, 5) or not (w[3] in ("true", "false") or re.fullmatch(r"-?[0-9]+", w[3]))
+                    or (len(w) == 5 and _whole_in(w[4], 1, 1200) is None)):
+                fail("want: bossvar ACTOR KEY VALUE [FRAMES]")
+            s.kind, s.name, s.start = "bossvar", w[1], " ".join(w[2:])
         elif cmd == "STUN":
             if len(w) != 2:
                 fail("want: stun BOSS")

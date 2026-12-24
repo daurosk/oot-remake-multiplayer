@@ -2,9 +2,11 @@
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import kit_wait  # noqa: E402
+import playtest_helpers as ph  # noqa: E402
 
 
 class Client:
@@ -38,6 +40,69 @@ def stale(**kw):
 
 def no_session():
     return {"world": {"actors": [], "why": "no co-op session"}}
+
+
+class FreeClient:
+    """A bridge: `resume` lets it run 60 frames a second of its own clock; a state costs 5 ms running, 50 ms held."""
+    def __init__(self, met_at=None, stall_at=None):
+        self.frame, self.now, self.running, self.met_at, self.stall_at = 1000, 0.0, False, met_at, stall_at
+        self.steps, self.runs = [], 0
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, s):
+        self.now += s
+        if self.running and not (self.stall_at and self.frame >= self.stall_at):
+            self.frame += round(s * 60 + 0.3)
+
+    def resume(self):
+        self.running, self.runs = True, self.runs + 1
+
+    def pause(self):
+        self.running = False
+
+    def step(self, n):
+        self.steps.append(n)
+        self.now += n / 60.0
+        self.frame += n
+
+    def state(self):
+        self.now += 0.005 if self.running else 0.05
+        return st(frame=self.frame, prompt="Talk" if self.met_at and self.frame >= self.met_at else None)
+
+
+class FreeRun(unittest.TestCase):
+    def run_wait(self, c, **kw):
+        with mock.patch.object(ph.let_run, "__defaults__", (c.clock, c.sleep)):
+            return kit_wait.wait_until(c, "prompt", **kw)[0]
+
+    def test_a_wait_runs_the_game_free_and_holds_it_again(self):
+        c = FreeClient(met_at=1600)
+        out = self.run_wait(c, max_frames=1800)
+        self.assertTrue(out["met"])
+        self.assertLessEqual(600, out["frames_run"])
+        self.assertLess(out["frames_run"], 620)
+        self.assertEqual((c.steps, c.runs, c.running), ([], 1, False))
+        self.assertGreaterEqual(out["frames_run"] / c.now, 30)
+
+    def test_the_frame_limit_ends_it(self):
+        c = FreeClient()
+        out = self.run_wait(c, max_frames=300)
+        self.assertIn("not met after 30", out["why"])
+        self.assertEqual((c.steps, c.running), ([], False))
+
+    def test_a_small_chunk_is_stepped_to_the_frame(self):
+        c = FreeClient(met_at=1010)
+        out = self.run_wait(c, max_frames=30, chunk=2)
+        self.assertEqual((out["frames_run"], c.steps, c.runs), (10, [2] * 5, 0))
+
+    def test_a_game_that_stands_still_is_stepped_on(self):
+        c = FreeClient(met_at=1100, stall_at=1050)
+        out = self.run_wait(c, max_frames=300)
+        self.assertTrue(out["met"], out)
+        self.assertGreater(len(c.steps), 3)
+        self.assertFalse(c.running)
 
 
 class WaitTest(unittest.TestCase):

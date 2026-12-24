@@ -20,20 +20,26 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import desync_check  # noqa: E402
+import hookshot  # noqa: E402
 import live  # noqa: E402
 import kit_exits  # noqa: E402
 import kit_fight  # noqa: E402
 import kit_look  # noqa: E402
+import kit_menu  # noqa: E402
 import kit_move  # noqa: E402
+import kit_needs  # noqa: E402
 import kit_route  # noqa: E402
 import kit_screens  # noqa: E402
 import kit_session  # noqa: E402
+import kit_boss  # noqa: E402
 import kit_swim  # noqa: E402
 import kit_setup  # noqa: E402
 import kit_songs  # noqa: E402
 import ocarina_notes  # noqa: E402
+import scene_names  # noqa: E402
 import kit_tools  # noqa: E402
 import kit_wait  # noqa: E402
+import kit_window  # noqa: E402
 import playtest_client as pc  # noqa: E402
 import playtest_helpers as ph  # noqa: E402
 
@@ -46,7 +52,7 @@ SCRIPT_HELP = (
     "`settime TIME` (20:00, or night, dawn, day, dusk), `kill ACTOR`, `hit ACTOR N`, `hurt N`, `chat TEXT`, `mark NAME`. No `face` or `guard` line: a written yaw is not play "
     "(turn Link with the `face` tool, which uses the stick, or set him up with `place` and a facing).")
 
-FACE_REFUSED = ("`face` (and `guard`, which turns him the same way) is refused in act: no player can set Link's yaw. Turn him with the `face` tool (the stick) "
+FACE_REFUSED = ("`face` (and `guard`, which turns him the same way) is refused in act: no player can set Link's yaw. To shield, use the `guard` tool; to turn, the `face` tool (the stick) "
                 "or put him there with `place` and a facing (set-up).")
 
 
@@ -76,11 +82,19 @@ TOOLS = [
      "each game under a tag (letters, digits, - and _). Take one after every action that should sync, then run "
      "desync_check; open the shots for anything visible (flags alone are no proof of what a player sees).",
      "inputSchema": {"type": "object", "required": ["tag"], "properties": {"tag": {"type": "string"}}}},
-    {"name": "desync_check", "description": "Compare every checkpoint of the session: the first tag where the two "
-     "games' shared flags differ, and which flags.",
-     "inputSchema": {"type": "object", "properties": {"all": {"type": "boolean"}}}},
+    {"name": "desync_check", "description": "Compare every checkpoint of the session, `both checkpoint` and the p1/p2 "
+     "`checkpoint` (the same tag in both games): the first tag where the two games' shared flags differ, and which "
+     "flags.",
+     "inputSchema": {"type": "object", "properties": {"all": {"type": "boolean"}, "flags_only": {"type": "boolean"}}}},
+    {"name": "check_logs", "description": "Each game's new flagged co-op log lines (the p1/p2 check_logs): `games` by "
+     "player, or one with `player`. Every other p1/p2 tool also answers here with a `player` (get_state, log, "
+     "session_status, setup, preset and step also without one: both games).",
+     "inputSchema": {"type": "object", "properties": {"player": {"type": "string", "enum": ["p1", "p2", "A", "B"]},
+                                                      "since": {"type": "string", "enum": ["last_check", "boot"]},
+                                                      "names": {"type": "array", "items": {"type": "string"}}}}},
     {"name": "quit_game", "description": "Close one game in the middle of the session (asked to quit, or `kill`: at "
-     "once, as a crash ends it). A planned exit: the session goes on (live.py quit).",
+     "once, as a crash ends it). A planned exit: the session goes on (live.py quit). An attached session's game (started "
+     "elsewhere, as on PC 2) closes too, asked over its control pipe; only `kill` and `relaunch` cannot reach it.",
      "inputSchema": {"type": "object", "required": ["player"],
                      "properties": {"player": {"type": "string", "enum": ["A", "B"]}, "kill": {"type": "boolean"}}}},
     {"name": "server", "description": "Stop the session's server, or start it again (the boot's exe, port and "
@@ -202,6 +216,33 @@ def face_point(args):
     return float(_num(args, "x")) + math.sin(deg), float(_num(args, "z")) + math.cos(deg)
 
 
+TO_TITLE_FRAMES = 3600   # the drive itself gives up after 25 s of game time; this is the outer limit
+TO_TITLE_LOOK = 30
+
+
+def _name_text_box(c, e):
+    """A give refused or lost while a text box is open: say that the box is the thing to close."""
+    try:
+        screen = pc.game_of(c.state()).get("screen")
+    except (pc.BridgeError, OSError):
+        return
+    if isinstance(screen, dict) and screen.get("name") == "talk":
+        e.args = ("%s\nA text box is open: close it (press A or B until `screen.name` is not talk, or `talk` with a "
+                  "reply at its choices), then give again." % e,)
+
+
+def _to_title(c):
+    r = c.to_title()
+    used = 0
+    while not r.get("on_title") and r.get("going") and used < TO_TITLE_FRAMES:
+        c.step(TO_TITLE_LOOK)
+        used += TO_TITLE_LOOK
+        r = c.to_title(report=True)
+    if r.get("on_title"):
+        return {"ok": True, "on_title": True, "frames": used}
+    return {"ok": False, "on_title": False, "frames": used, "going": bool(r.get("going")), "end": r.get("end")}
+
+
 def act_line(name, args):
     """The one test line a verb tool sends (None: not a verb tool)."""
     if name == "kill":
@@ -226,7 +267,7 @@ def act_line(name, args):
             raise ValueError("part: one of all, " + ", ".join(PARTS))
         return "dress " + part
     if name == "assign":
-        return "assign " + _word(args, "item")
+        return "assign " + ph.button_item(_word(args, "item"))
     if name == "chat":
         text = str(args.get("text", ""))
         if not text.strip() or len(text) > 200 or any(ord(c) < 32 or c in ";#" for c in text):
@@ -234,9 +275,12 @@ def act_line(name, args):
         return "chat " + text
     if name == "menu":
         page = str(args.get("page", ""))
-        if page not in ("customize", "close"):
-            raise ValueError("page: customize or close")
-        return "menu " + page
+        if page in hookshot.MENU_WORDS:
+            return "menu " + page
+        if page.startswith("open ") and page[5:] in hookshot.MENU_PAGES:
+            return "menu " + page
+        raise ValueError("page: one of %s, or `open PAGE` (nothing pressed) with PAGE one of %s"
+                         % (", ".join(hookshot.MENU_WORDS), ", ".join(hookshot.MENU_PAGES)))
     if name == "set_time":
         return "settime %d" % kit_setup.time_of_day(args.get("time"))
     return None
@@ -258,7 +302,9 @@ ACT_TOOLS = [
     {"name": "hit", "description": "Hit an actor for N quarter hearts: `actor` is its NAME from get_world. `id` and the "
      "answer are as for kill (no `id`: the nearest of that name with a life; up to 12 frames pass). `real`: as a hit "
      "record through the game's damage step, so a boss's own hit reaction runs (Phantom Ganon's phase change); "
-     "refused while no sword or arrow could hit that boss, with what to wait for. " + ACT_NOTE,
+     "refused while no sword or arrow could hit that boss, with what to wait for (Phantom Ganon inside a painting, "
+     "'Run'). `ok` only when a life fell (`life_before`, `life`, and `move_before` / `move` from the log); "
+     "`no effect: life 42 -> 42` when the game did not take it. " + ACT_NOTE,
      "inputSchema": {"type": "object", "required": ["actor", "amount"],
                      "properties": {"actor": {"type": "string"}, "id": {"type": ["integer", "string"]},
                                     "amount": {"type": "integer", "minimum": 1, "maximum": 80},
@@ -273,7 +319,8 @@ ACT_TOOLS = [
                      "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "z": {"type": "number"},
                                     "facing": {"type": "number", "minimum": -360, "maximum": 360},
                                     "face_x": {"type": "number"}, "face_z": {"type": "number"}}}},
-    {"name": "wear", "description": "Set what Link wears in a slot (the flags only; `dress` puts it on). " + ACT_NOTE,
+    {"name": "wear", "description": "Set what Link wears in a slot (`part`: weapon, shield, head, armor for the tunics, boots, hand; the flags only, `dress` "
+     "puts it on). To put on the Goron tunic: wear {part: armor, name: Armor_Adult_Goron}, then dress {part: armor}. " + ACT_NOTE,
      "inputSchema": {"type": "object", "required": ["part", "name"],
                      "properties": {"part": {"type": "string", "enum": list(PARTS)}, "name": {"type": "string"}}}},
     {"name": "dress", "description": "Put on what `wear` set, through the game's own equip call. " + ACT_NOTE,
@@ -283,11 +330,15 @@ ACT_TOOLS = [
     {"name": "chat", "description": "Send a chat message as this player (1 to 200 characters; no ';', '#' or new "
      "line). " + ACT_NOTE,
      "inputSchema": {"type": "object", "required": ["text"], "properties": {"text": {"type": "string"}}}},
-    {"name": "menu", "description": "Open co-op's Customize page, or close co-op's menu. get_state's `coop_menu` "
+    {"name": "menu", "description": "Co-op's menu, without pressing through it: `page` customize (the Customize "
+     "page), close, host (press Host on the port and password the session started with), leave, main, paste, window (the "
+     "Squadala window, Longshot's own, with no key and no focus; close shuts it; a game built before this word refuses it), or "
+     "`open PAGE` (show any page of the Multiplayer tab, nothing pressed, e.g. `open join`, `open set-hosting`). "
+     "get_state's `coop_menu` "
      "member says which co-op page is open and `menu` its rows (a screenshot leaves the co-op pages out); neither "
      "sees the game's own pause screen (use screenshot). " + ACT_NOTE,
      "inputSchema": {"type": "object", "required": ["page"],
-                     "properties": {"page": {"type": "string", "enum": ["customize", "close"]}}}},
+                     "properties": {"page": {"type": "string"}}}},
     {"name": "set_time", "description": "Set this game's time of day, through the game's own time set (what the Sun's "
      "Song calls), solo or in a session. `time`: a 24 hour clock time (\"20:00\", \"23:30:15\"), seconds since "
      "midnight, or night (00:00), midnight, dawn (06:00), day or noon (12:00), dusk (18:00). Stalchildren rise in "
@@ -300,29 +351,34 @@ ACT_TOOLS = [
 ]
 
 # The helpers of playtest_helpers.py as tools: a few calls in one, each bounded to 120 frames, each saying why it stopped.
-# They take the `id` and the `name` get_world gave for the actor and look it up again on every leg and every press.
+# They take the `name` (and the `id`, else the nearest of that name) get_world gave for the actor and look it up again on every leg and every press.
 ACTOR_ARGS = {"id": {"type": ["integer", "string"]}, "name": {"type": "string"}}
 HELPER_NOTE = ("At most 120 frames pass (`max_frames` lowers it). The actor is looked up in the world list on every leg: it "
                "stops with `gone` when the id is not there any more or has another name, and never goes for another "
-               "actor of that name. It needs the world list (connected and sharing): without one it says why. "
+               "actor of that name. It needs the world list (none on the title or in a load): without one it says why. "
                "It acts on this game only: step the other game by the same frames yourself.")
 HELPER_TOOLS = [
     {"name": "go_to_actor", "description": "Walk Link to an actor, in legs of a few metres. `id` and `name` are the ones "
      "get_world gave. Stops near it (arrived), or says why: gone, stuck (no 0.3 m closer over 60 frames; `moved_m` is how "
      "far Link went), timed out, scene changed, loading, event. " + HELPER_NOTE,
-     "inputSchema": {"type": "object", "required": ["id", "name"],
+     "inputSchema": {"type": "object", "required": ["name"],
                      "properties": dict(ACTOR_ARGS, near_m={"type": "number", "minimum": 0.5, "maximum": 10},
                                         max_frames={"type": "integer", "minimum": 1, "maximum": 120})}},
-    {"name": "face", "description": "Turn Link toward an actor (`id` and `name` from get_world) with light pushes of the left stick, "
-     "until his facing is within 10 degrees (12 pushes of 2 frames at most). `turn` says the pushes, the degrees left "
-     "and how far he stepped.",
-     "inputSchema": {"type": "object", "required": ["id", "name"], "properties": ACTOR_ARGS}},
+    {"name": "face", "description": "Turn Link toward an actor (`id` and `name` from get_world), or toward a point "
+     "(`x` and `z`, no name), with light pushes of the left stick, until his facing is within 10 degrees (12 pushes of "
+     "2 frames at most). `turn` says the pushes, the degrees left and how far he stepped.",
+     "inputSchema": {"type": "object", "properties": dict(ACTOR_ARGS, x={"type": "number"}, z={"type": "number"})}},
     {"name": "attack", "description": "go_to_actor, face it, then press a button (the sword; `button` Y by default: "
      "Longshot's attack button) in rounds until its life is 0 or the frames run out. Returns `result` "
      "(dead, gone, alive, or stopped with `stopped` saying why) and its life before and after. " + HELPER_NOTE,
-     "inputSchema": {"type": "object", "required": ["id", "name"],
+     "inputSchema": {"type": "object", "required": ["name"],
                      "properties": dict(ACTOR_ARGS, button={"type": "string", "enum": list(pc.BUTTONS)},
                                         max_frames={"type": "integer", "minimum": 1, "maximum": 120})}},
+    {"name": "guard", "description": "Shield up at an actor (`name`, or `id` + `name`): turns to it with the stick, then "
+     "holds ZL (lock-on and shield) for `frames` (60; 120 at most). The way to guard: `act` refuses the `guard` line. "
+     "It acts on this game only.",
+     "inputSchema": {"type": "object", "required": ["name"],
+                     "properties": dict(ACTOR_ARGS, frames={"type": "integer", "minimum": 1, "maximum": 120})}},
     {"name": "use_item", "description": "Put an item on a button (`assign`), press that button, and say what changed in "
      "the state (life, rupees, event, prompt, equips, inventory). `button` is the one pressed: ZR by default, the "
      "button `assign` puts the item on (Y is the sword). About 14 frames pass. " + ACT_NOTE,
@@ -359,7 +415,7 @@ HELPER_TOOLS = [
     {"name": "interact", "description": "go_to_actor to within 1 m (`near_m`), face it, then as talk: press A only when "
      "the `prompt` says an action is there. `walk` is go_to_actor's answer; a walk or turn that did not get there says "
      "why and presses nothing. " + HELPER_NOTE,
-     "inputSchema": {"type": "object", "required": ["id", "name"],
+     "inputSchema": {"type": "object", "required": ["name"],
                      "properties": dict(ACTOR_ARGS, near_m={"type": "number", "minimum": 0.5, "maximum": 10},
                                         max_frames={"type": "integer", "minimum": 1, "maximum": 120})}},
 ]
@@ -369,21 +425,97 @@ MOVE_TOOLS = [
     {"name": "shoot", "description": "Take out an aimed item and fire it at a target the way a player aims: `assign` "
      "puts the item on ZR, Link turns to the target with the stick and ZL puts the camera behind him, ZR is held 60 frames to "
      "draw, then a stick turns the view until the target is under the reticle (from the state's `view`; which stick and "
-     "which way is learnt by a small push of each), ZR is held 30 more, the aim is checked again, ZR is let go, and the "
+     "which way is learnt by a small push of each), ZR is held 30 more, the aim is checked again, ZR is let go (the boomerang: B with ZR held), and the "
      "target is watched for `watch_frames`. `tilt_frames` (+ up, - down) tilts by hand after the aim. "
      "The target is `id` + `name` (from get_world) or a point `at` [x, y, z]. `result`: hit (its life fell, it died or "
      "left the list), changed (another field it shows changed), miss (the ammo went down, the target did not change), "
-     "fired (a point, or an item with no ammo count), not fired (with why: no ammo, a help box, not Link's item), "
-     "not aimed (the view could not be turned onto it; B puts the item away, no shot) or a stop. `aim` has the world "
+     "fired (a point, or the watch was cut short: NOT a hit, nothing judged it), not shown (boomerang, hookshot, longshot "
+     "or another item with no ammo count, and no change seen: no proof that it even left Link, take a screenshot), not fired (`why` always says it: no ammo, a help box, not Link's item, "
+     "no answer from the game), "
+     "not aimed (the view could not be turned onto it; Y puts the item away, no shot) or a stop. `aim` has the world "
      "yaw and pitch from Link to the target, the stick used, the turns and the last `error` on the screen. `assist` "
      "true adds the test `aim X Y Z` line: a shot whose flight is within 4 degrees and 0.5 m of the target is moved sideways onto "
-     "its line (a nudge; farther off it is left alone). " + ACT_NOTE
+     "its line (a nudge; farther off it is left alone). To fire AT A CHOSEN MOMENT give `on_log` (a text the co-op log "
+     "writes then, such as an anim name): the shot is drawn and aimed, held on the target until a new log line has "
+     "that text, then `delay_frames` more, then let go (`cue`: seen, waited_frames). `log_player` A or B reads the other "
+     "game's log. No such line in `cue_frames`: not fired. It answers within `budget_s` seconds (default 45), however "
+     "slow the games: past it the item is put away (`not fired`), and a game that does not answer is let go, not held. "
+     "`item` fire_arrow, ice_arrow and light_arrow are the bow's magic arrows. " + ACT_NOTE
      + MOVE_NOTE,
      "inputSchema": {"type": "object", "required": ["item"], "properties": dict(
          ACTOR_ARGS, item={"type": "string", "enum": list(kit_move.ITEMS)},
          at={"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
          assist={"type": "boolean"}, tilt_frames={"type": "integer", "minimum": -60, "maximum": 60},
-         watch_frames={"type": "integer", "minimum": 4, "maximum": 240})}},
+         watch_frames={"type": "integer", "minimum": 4, "maximum": 240},
+         on_log={"type": "string"}, log_player={"type": "string", "enum": ["A", "B"]},
+         delay_frames={"type": "integer", "minimum": 0, "maximum": 600},
+         cue_frames={"type": "integer", "minimum": 2, "maximum": 1800},
+         budget_s={"type": "number", "minimum": 10, "maximum": 600})}},
+    {"name": "return_balls", "description": "Send a boss's sword-returnable balls back (Ganondorf's light and charge "
+     "balls, Phantom Ganon's: any `..._Bullet_LightBall` / `..._Bullet_ChargeLightBall`): turns to the boss (`name`, or "
+     "`id` + `name`) with the stick, waits for a ball coming at OUR Link (one aimed at another player is left), presses "
+     "the sword (Y) `lead_frames` before it is `reach_m` from his chest, and watches it, until `count` balls. Real "
+     "presses only: nothing is written, no hit is forced. `balls` has each one's `result`: returned (it turned back), hit "
+     "(Link lost life) or missed (it went by or never turned), with the swing's `swing_distance_m` and `eta_frames`; "
+     "`returned` / `missed` / `hit` count them. Misses with the ball past: raise `lead_frames`; swings that are over "
+     "before it arrives: lower it. `result`: done, time (`max_frames` 3600, or `budget_s` 45: call again) or stopped "
+     "(with why). The games run at full speed until a ball comes; `waited` has the frames a second of that. "
+     "`shots`: every boss shot seen, {name: [how many, nearest metres]} (another player's too). NOT for Ganondorf: "
+     "two tries failed in a game (12-23: the swing came and the ball still hit Link): use the test `hit`. " + MOVE_NOTE,
+     "inputSchema": {"type": "object", "required": ["name"], "properties": dict(
+         ACTOR_ARGS, count={"type": "integer", "minimum": 1, "maximum": 20},
+         max_frames={"type": "integer", "minimum": 1, "maximum": 36000},
+         lead_frames={"type": "integer", "minimum": 0, "maximum": 30},
+         reach_m={"type": "number", "minimum": 1, "maximum": 6},
+         budget_s={"type": "number", "minimum": 10, "maximum": 600})}},
+    {"name": "shoot_moving", "description": "Shoot at a MOVING actor or boss part (`id` + `name`): draws as `shoot` does, "
+     "then follows it with the stick, a look every 2 held frames (12 while `on_log` has not come), aims where it will be when "
+     "the shot arrives, and lets go when that point crosses the reticle within `radius_m` (0.4). The list has only an actor's own place (often its base): "
+     "`up_m` and `toward_m` (metres over the place, and from it toward Link) shift the aim to a part. "
+     "`on_log` / `log_player` as in `shoot`: no shot before that line; it waits `cue_frames` (1200) for it, `track_frames` "
+     "(900) count after it, and a longer wait needs a longer `budget_s` too. `speed_m` (metres a frame) and `lead_frames` correct "
+     "a shot that passes behind (`speed_note` says when the speed is a guess); `assist` nudges it 4 degrees at most. "
+     "`result`: hit (life fell), stunned (a stun or down move began), `no effect` (it took nothing: `reason` has its life "
+     "and move before and after), not aimed, not fired, fired (not judged), not shown (hookshot, boomerang: no count). "
+     "`aim`: the nearest it came, `guess_off_m` how far its last guess of the target's path was off. Morpha's core is "
+     "Enemy_DungeonBoss_Morpha (life 48), not _Morpha_Tentacle. NOT for Bongo's hand, Morpha's core or Gohma's eye: two "
+     "tries each failed in a game (12-23: arrows stopped short, the hook went past, her move never came): use the test `hit`. " + ACT_NOTE
+     + MOVE_NOTE,
+     "inputSchema": {"type": "object", "required": ["item", "name"], "properties": dict(
+         ACTOR_ARGS, item={"type": "string", "enum": list(kit_boss.SPEED) + list(kit_boss.SPEED_GUESS)},
+         up_m={"type": "number", "minimum": -20, "maximum": 20}, toward_m={"type": "number", "minimum": -20, "maximum": 20},
+         radius_m={"type": "number", "minimum": 0.05, "maximum": 5}, speed_m={"type": "number", "minimum": 0.05, "maximum": 10},
+         lead_frames={"type": "integer", "minimum": -30, "maximum": 60}, assist={"type": "boolean"},
+         on_log={"type": "string"}, log_player={"type": "string", "enum": ["A", "B"]},
+         track_frames={"type": "integer", "minimum": 10, "maximum": 3600},
+         cue_frames={"type": "integer", "minimum": 10, "maximum": 14400},
+         watch_frames={"type": "integer", "minimum": 4, "maximum": 240},
+         budget_s={"type": "number", "minimum": 10, "maximum": 600})}},
+    {"name": "reflect", "description": "Take a Twinrova beam on the Mirror Shield: turns to the boss (`id` + `name`), "
+     "holds ZL before the beam comes, and turns to whichever watched sister starts one. `to` (part of the other sister's name): "
+     "while the beam is on the shield, turn toward her to send it into her (without it both are watched, no turn; seen 12-23: "
+     "ZL locks Link on the shooter and `to` turned him not at all). `beams`: how many to take before the answer "
+     "(3 of one kind charge the shield on the joined Twinrova: she shoots bullets, counted when they come near Link; "
+     "`blocked`: ended with no life lost, `bullets`: each one and how near it came; she shoots at one player, so hold it "
+     "with the one she aims at). Three took more than 180 s in a game (12-23): when the answer comes before the last one, call "
+     "it again; the third brought her down over two calls. `result`: hit, stunned, `no effect` (says whether the beam "
+     "bounced off at all, and lives and moves before and after), hurt, no beam, not shielded (no Mirror Shield worn). "
+     "`beam_off`: how many degrees off the shooter Link was at each beam's start (he turns to her again between beams). "
+     "`steer`: degrees each stick turned Link with the shield up." + MOVE_NOTE,
+     "inputSchema": {"type": "object", "required": ["name"], "properties": dict(
+         ACTOR_ARGS, to={"type": "string"}, beams={"type": "integer", "minimum": 1, "maximum": 10},
+         max_frames={"type": "integer", "minimum": 60, "maximum": 7200},
+         budget_s={"type": "number", "minimum": 10, "maximum": 600})}},
+    {"name": "bomb_mouth", "description": "King Dodongo: the game runs until the boss (`id` + `name`) BEGINS a move whose "
+     "name starts with `on_move` (Inhale), then Link turns to it, takes a bomb out and throws it. Stand him 4 to 6 m in "
+     "front first. `out_frames` (30): from the press to the throw; `strength`: the stick at the throw. `result`: hit, "
+     "stunned (Down), `no effect` (`move_at_throw`, and life and move before and after; it says when the throw was late), "
+     "not thrown (no such move, no bombs). Needs --session (the moves come from its log). " + ACT_NOTE + MOVE_NOTE,
+     "inputSchema": {"type": "object", "required": ["name"], "properties": dict(
+         ACTOR_ARGS, on_move={"type": "string"}, out_frames={"type": "integer", "minimum": 4, "maximum": 200},
+         strength={"type": "number", "minimum": 0, "maximum": 1},
+         max_frames={"type": "integer", "minimum": 60, "maximum": 36000},
+         budget_s={"type": "number", "minimum": 10, "maximum": 600})}},
     {"name": "climb", "description": "Climb a ladder or vines: the stick held up (`up` true, the default) or down, a "
      "look every 8 frames, until Link's height reaches `to_y` (metres), or with no `to_y` until it stops moving (the "
      "top or the bottom). `face_x`/`face_z`: turn to the wall first and lean into it to grab on; going down with an A "
@@ -395,7 +527,8 @@ MOVE_TOOLS = [
          "up": {"type": "boolean"}, "to_y": {"type": "number"}, "face_x": {"type": "number"},
          "face_z": {"type": "number"}, "max_frames": {"type": "integer", "minimum": 8, "maximum": kit_move.MAX_FRAMES}}}},
     {"name": "push", "description": "Grab a block (`id` + `name` from get_world) and push it, or `pull` it, "
-     "`distance_m` metres or `steps` (0.75 m each) along world yaw `yaw`, the way the block goes (0 = +z, 90 = +x; "
+     "`distance_m` metres or `steps` (each asks 0.75 m; the game moves a block by its own step, e.g. 1.5 m for the Deku "
+     "Tree basement block, so read `moved_m`) along world yaw `yaw`, the way the block goes (0 = +z, 90 = +x; "
      "none: the compass way nearest to Link's side of it, away from him, or toward him with `pull`; give it for a block "
      "not square to the compass). Link walks to the face, "
      "steps onto its middle line (the game offers Grab only within about 0.1 m of it, feet 0 to 0.25 m above the "
@@ -474,7 +607,7 @@ PLAYER_TOOLS = [
      + PAUSED,
      "inputSchema": {"type": "object", "properties": {"inventory": {"type": "boolean"},
                                                       "since": {"type": "integer", "minimum": 1}}}},
-    {"name": "get_world", "description": "The actors near Link in this game, nearest first: id, name, kind, position "
+    {"name": "get_world", "description": "The actors near Link in this game, nearest first ({kind: enemy} lists the enemies): id, name, kind, position "
      "[x,y,z] in metres, distance, life, owner (\"server\", a player number or null = unknown), alive. `kind` and "
      "`within_m` filter; at most `limit` (50 by default, 200 at most) come back, with `matched` and `truncated`. The "
      "list exists only while the games are connected and sharing: an EMPTY list with a `why` is not 'nothing here'. "
@@ -490,7 +623,7 @@ PLAYER_TOOLS = [
      "CHANGED since your last look. Yaw is the one `move` and `walk_to` use (0 = +z, 90 = +x). The text of a text box "
      "and the C buttons are not readable through the kit yet and it says so. " + PAUSED,
      "inputSchema": {"type": "object", "properties": {}}},
-    {"name": "wait_until", "description": "Let the game run (in chunks of 8 frames) until `what` happens, then reply with "
+    {"name": "wait_until", "description": "Let the game run (at full speed, a look about every 8 frames) until `what` happens, then reply with "
      "`met`, why it stopped and a `look` text. `what`: event_over, scene_changed, enemy_dead (with `id` from look), "
      "enemies_clear (none alive within 10 m), on_ground (height steady for two looks), prompt (A has something to do) or "
      "condition (with `condition`, as step_until). It stops early, and says so in `stopped`, when Link is hurt, dies, "
@@ -527,7 +660,7 @@ PLAYER_TOOLS = [
      "enemy's life never moves, `hint` says why it may be. `max_frames` is 600 by default, 1200 at most; "
      "no round starts that would pass it (a back-off when low adds 14). The enemy is looked up in the world list every round and never swapped for another "
      "of its name; it needs the world list. It acts on this game only.",
-     "inputSchema": {"type": "object", "required": ["id", "name"], "properties": dict(
+     "inputSchema": {"type": "object", "required": ["name"], "properties": dict(
          ACTOR_ARGS, max_frames={"type": "integer", "minimum": 1, "maximum": kit_fight.MAX_FRAMES},
          lock={"type": "string", "enum": list(pc.BUTTONS)}, sword={"type": "string", "enum": list(pc.BUTTONS)},
          shield={"type": "string", "enum": list(pc.BUTTONS)}, min_life={"type": "integer", "minimum": 0})}},
@@ -536,7 +669,8 @@ PLAYER_TOOLS = [
      "inputSchema": {"type": "object", "required": ["id"], "properties": {"id": {"type": ["integer", "string"]}}}},
     {"name": "walk_to", "description": "Walk Link to a point (x, z in metres) by world direction (the module "
      "makes the stick from each frame's camera), a few frames at a time. Stops on arrival (within tolerance metres), a scene change, a load or an event, "
-     "a walk that got no nearer for 15 pushes (reason `blocked: ...`), or after max_frames; says why, the frames used "
+     "a walk that got no nearer for 15 pushes (reason `blocked: ...`), or after max_frames; says why, the frames used and water when he did not start in it (`dry` is where he last stood out of it, to `place` him back: it "
+     "walks straight and does not see a bank), "
      "and the distance left. A walk that stopped short with no gain has `blocked`: `by` water, ledge, door, fence, "
      "object or wall, a `detail` (what to do) and `from` (the A prompt, the heights, the world list, or no progress). "
      "A walk that crosses into another scene records that exit for go_to (`exit_recorded`).",
@@ -545,15 +679,26 @@ PLAYER_TOOLS = [
                                     "tolerance": {"type": "number", "minimum": 0.05}, "max_frames": FRAMES}}},
     {"name": "press", "description": "Hold buttons (" + " ".join(pc.BUTTONS) + ") and optionally the stick "
      "(angle in degrees: 0 = away from the camera, 90 = right; strength 0..1) for N frames (default 2), then "
-     "pause. Returns the state after.",
+     "pause. Returns the state after. Or `key`, alone: a keyboard key (F1 to F12, A to Z, 0 to 9, Esc, Enter, Backspace, "
+     "Space, . - : _) given to co-op as the game's window gives it, with no window focus; `taken` says co-op used it. "
+     "Longshot's own keys (F2, F5, Esc for its window) do not come this way: `menu` window opens the Squadala window, "
+     "`menu` close shuts it.",
      "inputSchema": {"type": "object", "properties": {
+         "key": {"type": "string"},
          "buttons": {"type": "array", "items": {"type": "string", "enum": list(pc.BUTTONS)}},
          "stick_angle": {"type": "number"}, "stick_strength": {"type": "number", "minimum": 0, "maximum": 1},
          "frames": FRAMES}}},
+    {"name": "menu_row", "description": "In co-op's open menu (`menu open main`, then this): move the focus to the "
+     "row named `row` (get_state `coop.rows`; the whole name or a part only one row has) with the pad and press A on "
+     "it (`press` false: only move there). Returns the page and focused row after. A greyed, missing or doubled name "
+     "is refused with the rows that are there. Example: menu_row {\"row\": \"Join\"}.",
+     "inputSchema": {"type": "object", "required": ["row"],
+                     "properties": {"row": {"type": "string"}, "press": {"type": "boolean"}}}},
     {"name": "boot", "description": "From the title to play, by the state's `screen` (title, load_list, load_question, "
      "system_window: A on the focused button once it is ready; other screens and loads: a few frames run). `slot`: the "
      "save list's place to load, counted from the newest (0 the newest, 1 the one before; default the one focused, the newest). Ends `ok` in play, or says why "
-     "(stuck, timeout). Replies with the steps taken and the state.",
+     "(stuck, timeout). `timeout_s` default 100, to answer before a shell call's usual 2 minutes; after a time-out `boot` "
+     "again goes on. Replies with the steps taken and the state.",
      "inputSchema": {"type": "object", "properties": {"slot": {"type": "integer", "minimum": 0, "maximum": 99},
                                                       "timeout_s": {"type": "number", "minimum": 5, "maximum": 600}}}},
     {"name": "type_text", "description": "Type text (1 to 64 printable ASCII characters) into the co-op field that "
@@ -565,7 +710,11 @@ PLAYER_TOOLS = [
                                     "enter": {"type": "boolean"}}}},
     {"name": "play_song", "description": "Play an Ocarina song with the pad: D-pad Left to take the ocarina out (`take_out` "
      "false when it is already out), then each note's key held `hold` frames (24) with `gap` frames (90) between two "
-     "notes, from the one key table (ocarina_notes.py). Needs the ocarina held and Link free to play. Songs: " +
+     "notes, from the one key table (ocarina_notes.py). Needs the ocarina held, the song learned (`give` "
+     "Item_Melody_<song>) and Link free to play. With co-op connected it waits until the log says that Link "
+     "plays, and closes the game's first-use Ocarina Audio Input box (`box`: closed, none, not checked); "
+     "`heard` lists the notes the game played. After a warp song (ForestMinuet, FireBolero, WaterSerenade, "
+     "ShadowNocturne, SpiritRequiem, LightPrelude) answer the game's question yourself. Songs: " +
      ", ".join(sorted(ocarina_notes.SONGS)) + ". Replies with the notes, keys and frames, and the state after the song "
      "(`get_state`'s `event` and the log say whether the game took it).",
      "inputSchema": {"type": "object", "required": ["song"],
@@ -575,8 +724,9 @@ PLAYER_TOOLS = [
                                     "gap": {"type": "integer", "minimum": 1, "maximum": kit_songs.MAX_TICKS}}}},
     {"name": "step", "description": "Let the game run N frames with no input, then pause. " + PAUSED,
      "inputSchema": {"type": "object", "required": ["frames"], "properties": {"frames": FRAMES}}},
-    {"name": "step_until", "description": "Let the game run in steps of `chunk` frames (8 by default, up to 60) with no "
-     "input until a state field matches, then pause. `condition` is `field`, `!field` or `field OP value` (OP: == != < "
+    {"name": "step_until", "description": "Let the game run with no input until a state field matches, looking every "
+     "`chunk` frames (8 by default, up to 60), then pause. Under 8 it is stepped to the exact frame; from 8 up it runs "
+     "at full speed and can end a few frames later. `condition` is `field`, `!field` or `field OP value` (OP: == != < "
      "<= > >=; the value is JSON or a bare word; a dotted path such as `equips.weapon` or `pos.1`): `event == false` "
      "(a talk is over), `loading == false`, `scene == KokiriForest_Child`, `prompt` (something to talk to or open), "
      "`life == 0`, `rupees >= 50`. It looks first, so a condition that holds already costs no frame. At most `max_frames` "
@@ -593,13 +743,22 @@ PLAYER_TOOLS = [
      "with the reason). Longshot allows one teleport every 8 s per game and refuses one while an event plays (`failed`); a "
      "name ending in the other age than Link's sets that age first (30 frames) and goes by the map change event. It runs until Link is there with no event "
      "or load (up to `timeout` seconds, default 60), then is held. A warp asked while a talk is open waits until the "
-     "talk ends and answers `timeout` meanwhile: end the talk first (A or B until `event` is false).",
+     "talk ends and answers `timeout` meanwhile: end the talk first (A or B until `event` is false). A boss stage and "
+     "other maps that open with an event answer ok with `event` true once Link is there. A failed warp names the map's "
+     "entrances, or the close map names. Maps: " + scene_names.short_list(),
      "inputSchema": {"type": "object", "required": ["scene"],
                      "properties": {"scene": {"type": "string"}, "entrance": {"type": "string"},
                                     "timeout": {"type": "number", "minimum": 1, "maximum": 600}}}},
+    {"name": "to_title", "description": "Take a game back to its title screen the way a player does (the pause menu's "
+     "Title Screen and its question), pressed by the module. It runs until the title is up, then is held; nothing is "
+     "pressed on the title (`boot` or `press` goes on from there). `ok` false with `end`: gave_up (the menu did not get "
+     "there, e.g. during an event or a talk: end it and call again), left_no_title (the game left but never showed the "
+     "title: `relaunch`). Needs a test run with cheats, as `warp` does.",
+     "inputSchema": {"type": "object", "properties": {}}},
     {"name": "flag", "description": "Set a game flag (a GameData flag name or a 0x hash) to a value: a number, "
      "true/false, or an enum value's name. Done inside the held frame; replies with the old value (was). "
-     "It always writes: `value` must be given; to read a flag use `flag_read`.",
+     "It always writes: `value` must be given; to read a flag use `flag_read`. PlayerStatus.Life and MaxLife count "
+     "quarter hearts (12 = 3 hearts).",
      "inputSchema": {"type": "object", "required": ["name", "value"],
                      "properties": {"name": {"type": "string"},
                                     "value": {"type": ["integer", "boolean", "string"]}}}},
@@ -610,7 +769,8 @@ PLAYER_TOOLS = [
     {"name": "setup", "description": "Set a test up in ONE call (instead of many flag/give/warp calls): hearts "
      "(current life, 1-20), max_hearts (3-20), magic (0 none, 1 meter, 2 double), rupees, small_keys {Dungeon: n}, "
      "boss_keys / maps / compasses [Dungeon], items [give names], flags {name: value}, then a warp {scene, entrance} "
-     "and a place {x, y, z} after it (Link put at a point of the new scene). Dungeons: DekuTree, DodongoCavern, JabuJabu, ForestTemple, "
+     "and a place {x, y, z} after it (Link put at a point of the new scene; written once: after a death "
+     "or a void-out Link is back at the scene's entrance, so `place` again). Dungeons: DekuTree, DodongoCavern, JabuJabu, ForestTemple, "
      "FireTemple, WaterTemple, ShadowTemple, SpiritTemple, BottomOfTheWell, IceCavern, GerudoTrainingGround, "
      "GerudoFortress, GanonsCastle, FinalBattleField. Runs in that order, stops at the first refused call and says which. "
      "Needs the verb gate (LICHII_COOP_PLAYTEST_VERBS, LICHII_COOP_CHEATS). MaxLife may be written back by the game "
@@ -631,7 +791,8 @@ PLAYER_TOOLS = [
      "through it), before-dodongo and before-barinade (child), "
      "before-phantom-ganon, before-volvagia, before-morpha, before-bongo-bongo, before-twinrova, before-ganondorf, "
      "before-ganon (adult): the dungeon's entrance, then Link before the boss door (walk through it: the game's own "
-     "door event or room asker makes the boss; Ganondorf and Ganon: the arrival point), the boss put back. "
+     "door event or room asker makes the boss; Ganondorf and Ganon: where the boss starts), the boss put back. "
+     "An error says why when Link is in another scene or does not stay at the place (no floor there). "
      "A preset sets its age first. A wrong name lists the right ones. Needs the verb gate.",
      "inputSchema": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}}},
     {"name": "save_point", "description": "Save a test point under a tag (letters, digits, - and _): the module's shared flags "
@@ -649,7 +810,7 @@ PLAYER_TOOLS = [
      "once, with its IsGet flag and the ammo the game gives with it: the reply's `result` says each flag's old and "
      "new value (`no change: ... already N` when Link had it; `failed` with the reason when it was not given; `partial` "
      "true when the item is in but its IsGet or a grant was not; `not_ready` while a load runs). "
-     "get_state with inventory=true shows it without a step. Bombs and arrows are counts per player: `bombs` gives the small "
+     "A text box open refuses it: close the box first. get_state with inventory=true shows it without a step. Bombs and arrows are counts per player: `bombs` gives the small "
      "bag and 20 bombs; a bomb that can be lifted also needs PlayerStatus.LiftGrade (docs/items.md).",
      "inputSchema": {"type": "object", "required": ["item"], "properties": {"item": {"type": "string"}}}},
 ] + ACT_TOOLS + HELPER_TOOLS + MOVE_TOOLS + SWIM_TOOLS + [
@@ -690,8 +851,11 @@ PLAYER_TOOLS = [
      "does not count as a tester command for the idle watchdog. No frame passes.",
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "screenshot", "description": "A PNG of this game's screen (the path: open it to see). Use sparingly; "
-     "get_state is cheaper. Anything visible is proven only by a picture. A held game runs 1 frame for it.",
-     "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}}},
+     "get_state is cheaper. Anything visible is proven only by a picture. A held game runs 1 frame for it. The game's "
+     "own shot leaves out what is drawn over the game (co-op's menu pages, name tags, Longshot's menu): `window` true "
+     "copies the game's window from the screen instead, overlays included (Windows; refused while another window "
+     "covers the game).",
+     "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "window": {"type": "boolean"}}}},
 ]
 
 
@@ -718,7 +882,11 @@ class Game:
         self.check_offset = None   # where check_logs read to (None: from the boot)
         self.alive = live.lanes.hs.pid_alive   # (a test gives its own)
         # the last looks (get_state `since`); ids start at 100000 x the player's number, so p1's id means nothing to p2
-        self.history = kit_tools.StateHistory(start=pc.player_index(self.player) * 100000 + 1)
+        self.fresh = fresh or not log_dir
+        self.history = kit_tools.StateHistory(None if self.fresh else self._memory_file("state-ids"),
+                                              start=pc.player_index(self.player) * 100000 + 1)
+        if not self.fresh:
+            self._recall()
 
     def log_lines(self, match=None):
         """The game's new co-op log lines since the last call (live.py's session log: p1 = A, p2 = B)."""
@@ -739,6 +907,73 @@ class Game:
             return {"frame": self.client.last_frame, "lines": lines}
         lines = live.new_lines(self.session, {"games": s["games"], "offsets": self.offsets}, x)
         return {"frame": self.client.last_frame, "lines": lines}
+
+    def _game_log(self, x=None):
+        """(the game's tag, its log file) of game `x`, or of this player's; the file is None when the session has none."""
+        if x is None:
+            i = pc.player_index(self.player) - 1
+            x = live.TAGS[i] if i < len(live.TAGS) else None
+        if x not in live.TAGS:
+            return x, None
+        return x, (live.load(self.session)["games"].get(x) or {}).get("log")
+
+    def _song_lines(self):
+        """play_song's reader of the co-op lines since its last call (the first: all so far); None without a session's log."""
+        path = self._game_log()[1] if self.session else None
+        if not path or not os.path.isfile(path):
+            return None
+        at = [0]
+
+        def new():
+            lines, at[0] = pc.read_log_since(path, at[0])
+            return lines
+
+        return new
+
+    def _move_of(self, name):
+        """`hit`'s reader of the newest animation the log names for an actor; None without a session's log."""
+        path = self._game_log()[1] if self.session else None
+        if not path:
+            return None
+
+        def move():
+            try:
+                with open(path, "rb") as f:
+                    f.seek(0, os.SEEK_END)
+                    f.seek(max(0, f.tell() - (4 << 20)))
+                    data = f.read()
+            except OSError:
+                return None
+            return ph.last_move(data.decode("utf-8", "replace").splitlines(), name)
+
+        return move
+
+    def _log_cue(self, args):
+        """shoot's `on_log`: a call that says whether a line with that text reached the log since this call began."""
+        text = args.get("on_log")
+        if text is None:
+            return None
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("on_log: a text to look for in the co-op log")
+        if not self.session:
+            raise ValueError("on_log needs --session (games from live.py start)")
+        x, path = self._game_log(args.get("log_player"))
+        if x not in live.TAGS:
+            raise ValueError("log_player: A or B")
+        if not path:
+            raise ValueError("game %s has no log file in this session" % x)
+        start = os.path.getsize(path) if os.path.exists(path) else 0
+
+        def cue():
+            try:
+                with open(path, "rb") as f:
+                    f.seek(start)
+                    data = f.read()
+            except OSError:
+                return False
+            return any(text in ln and "coop:" in ln for ln in data.decode("utf-8", "replace").splitlines())
+
+        return cue
 
     def check_logs(self, since="last_check", names=()):
         """The new flagged `coop:` lines of this game's log, masked (its own offsets: `log` and check_logs never take
@@ -793,6 +1028,56 @@ class Game:
         return out
 
     def call(self, name, args):
+        """One tool. A server started for each call (--keep-setup) keeps where this game's logs were read to, its looks
+        and a route being recorded in the log folder."""
+        if name not in PLAYER_NAMES and name in SESSION_TOOLS:   # (a `both` tool asked of one game)
+            if not self.session:
+                raise ValueError("%s needs --session (games from live.py start)" % name)
+            args = dict(args)
+            if "player" in SESSION_TOOLS[name]["inputSchema"].get("properties", {}) and "player" not in args:
+                args["player"] = "p%d" % pc.player_index(self.player)
+            return call(self.session, name, args)
+        try:
+            return self._one(name, args)
+        finally:
+            self._keep()
+
+    def _memory_file(self, what):
+        return os.path.join(self.log_dir, "%s-%s.json" % (what, self.player))
+
+    def _recall(self):
+        try:
+            with open(self._memory_file("server"), encoding="utf-8") as f:
+                got = json.load(f)
+        except (OSError, ValueError):
+            return
+        self.offsets, self.check_offset = got.get("offsets"), got.get("check_offset")
+        self.match_offsets, self.last_look = got.get("match_offsets") or {}, got.get("last_look")
+        if got.get("route"):
+            self.recorder = kit_route.Recorder(got["route"]["scene"])
+            self.recorder.points = [tuple(p) for p in got["route"]["points"]]
+
+    def _keep(self):
+        if self.fresh:
+            return
+        r = self.recorder
+        data = {"offsets": self.offsets, "check_offset": self.check_offset, "match_offsets": self.match_offsets,
+                "last_look": self.last_look, "route": {"scene": r.scene, "points": r.points} if r else None}
+        try:
+            os.makedirs(self.log_dir, exist_ok=True)
+            text = json.dumps(data)
+            with open(self._memory_file("server"), "w", encoding="utf-8") as f:
+                f.write(text)
+        except (OSError, TypeError, ValueError):
+            pass   # (the next call starts from the boot, as a new server does)
+
+    def _actor(self, args):
+        """The actor a helper is for: its `id`, or the nearest of its `name`."""
+        ident = _ident(args)
+        name = args.get("name")
+        return ph.resolve(self.client, ident, name if isinstance(name, str) else None)
+
+    def _one(self, name, args):
         _refuse_unknown_args(name, args)
         if name == "session_status":
             return self.session_status()   # (also for an ended session; never counts as a tester command)
@@ -847,7 +1132,7 @@ class Game:
             data = kit_route.load(st.get("scene") or "", self.route_dir)
             out = kit_route.go_to(c, data, goal=_word(args, "place"))
         elif args.get("id") is not None:
-            out = ph.go_to_actor(c, _need_id(args), _word(args, "name"), _bounded(args, "near_m", ph.NEAR_M, 0.5, 10),
+            out = ph.go_to_actor(c, self._actor(args), _word(args, "name"), _bounded(args, "near_m", ph.NEAR_M, 0.5, 10),
                                  int(_bounded(args, "max_frames", ph.MAX_FRAMES, 1, ph.MAX_FRAMES)))
         elif "x" in args and "z" in args:
             out = kit_route.go_to(c, None, x=_num(args, "x"), z=_num(args, "z"))
@@ -886,9 +1171,17 @@ class Game:
         def num(key, lo=None, hi=None, default=None):
             return default if args.get(key) is None else float(_num(args, key, lo, hi))
 
-        frames = int(_bounded(args, "max_frames", 240 if name == "jump" else kit_move.MAX_FRAMES, 1, kit_move.MAX_FRAMES))
+        limit = 36000 if name == "return_balls" else kit_move.MAX_FRAMES   # (a rally takes longer than a move)
+        usual = 240 if name == "jump" else kit_move.BALL_FRAMES if name == "return_balls" else kit_move.MAX_FRAMES
+        frames = int(_bounded(args, "max_frames", usual, 1, limit))
         who = _word(args, "name") if args.get("name") is not None else None
-        if name == "shoot":
+        if name == "return_balls":
+            out = kit_move.return_balls(
+                c, self._actor(args), who, count=int(num("count", 1, 20, 1)), max_frames=frames,
+                lead_frames=int(num("lead_frames", 0, 30, kit_move.BALL_LEAD)),
+                reach_m=num("reach_m", 1, 6, kit_move.BALL_REACH_M),
+                budget_s=num("budget_s", 10, 600, kit_move.BALL_BUDGET_S))
+        elif name == "shoot":
             at = args.get("at")
             if at is not None:
                 if not isinstance(at, list) or len(at) != 3:
@@ -896,7 +1189,10 @@ class Game:
                 at = [float(_num({"at": v}, "at")) for v in at]
             out = kit_move.shoot(c, _word(args, "item"), ident=_ident(args), name=who, at=at,
                                  assist=bool(args.get("assist")), tilt_frames=int(num("tilt_frames", -60, 60, 0)),
-                                 watch_frames=int(num("watch_frames", 4, 240, kit_move.WATCH_FRAMES)))
+                                 watch_frames=int(num("watch_frames", 4, 240, kit_move.WATCH_FRAMES)),
+                                 cue=self._log_cue(args), delay_frames=int(num("delay_frames", 0, 600, 0)),
+                                 cue_frames=int(num("cue_frames", 2, 1800, kit_move.CUE_FRAMES)),
+                                 budget_s=num("budget_s", 10, 600, kit_move.SHOOT_BUDGET_S))
         elif name == "climb":
             face = None
             if args.get("face_x") is not None or args.get("face_z") is not None:
@@ -908,7 +1204,42 @@ class Game:
         else:
             out = kit_move.jump(c, num("x"), num("z"), land_y=num("land_y"), tolerance=num("tolerance", 0.2, 5, 0.6),
                                 max_frames=frames)
-        out["look"], self.last_look = kit_look.look(c.state(), self.last_look)
+        if not out.get("no_answer"):   # (a game that just did not answer is not asked again: that would wait and hold it)
+            out["look"], self.last_look = kit_look.look(c.state(), self.last_look)
+        return out
+
+    def _boss(self, name, args):
+        c, who = self._driver(), _word(args, "name")
+        ident = self._actor(args)
+
+        def num(key, lo, hi, default):
+            return default if args.get(key) is None else float(_num(args, key, lo, hi))
+        budget = num("budget_s", 10, 600, kit_boss.BUDGET_S)
+        row = pc.find_actor(c.world()["world"] or {}, ident)
+        full = who if args.get("id") is not None or row is None else row["name"]   # (a part of a name found it)
+        if name == "shoot_moving":
+            out = kit_boss.shoot_moving(
+                c, _word(args, "item"), ident, full, up_m=num("up_m", -20, 20, 0.0), toward_m=num("toward_m", -20, 20, 0.0),
+                radius_m=num("radius_m", 0.05, 5, kit_boss.RADIUS_M), lead_frames=int(num("lead_frames", -30, 60, 0)),
+                speed_m=num("speed_m", 0.05, 10, None), assist=bool(args.get("assist")), move=self._move_of(full),
+                cue=self._log_cue(args), track_frames=int(num("track_frames", 10, 3600, kit_boss.TRACK_MAX)),
+                watch_frames=int(num("watch_frames", 4, 240, kit_boss.WATCH_FRAMES)), budget_s=budget,
+                cue_frames=int(num("cue_frames", 10, 14400, kit_boss.CUE_MAX)))
+        elif name == "reflect":
+            to = _word(args, "to") if args.get("to") is not None else None
+            rows = [r["name"] for r in (c.world()["world"] or {}).get("actors") or [] if r.get("name")]
+            names = {full} | {n for n in rows if any(p in n.lower() for p in ([to.lower()] if to else kit_boss.SISTERS))}
+            out = kit_boss.reflect(c, ident, full, to=to, moves={n: self._move_of(n) for n in names},
+                                   beams=int(num("beams", 1, 10, 1)),
+                                   max_frames=int(num("max_frames", 60, 7200, kit_boss.REFLECT_MAX)), budget_s=budget)
+        else:
+            on_move = _word(args, "on_move") if args.get("on_move") is not None else "Inhale"
+            out = kit_boss.bomb_mouth(c, ident, full, self._move_of(full), on_move=on_move,
+                                      out_frames=int(num("out_frames", 4, 200, kit_boss.BOMB_OUT)),
+                                      strength=num("strength", 0, 1, 1.0),
+                                      max_frames=int(num("max_frames", 60, 36000, kit_boss.BOMB_MAX)), budget_s=budget)
+        if not out.get("no_answer"):
+            out["look"], self.last_look = kit_look.look(c.state(), self.last_look)
         return out
 
     def _swim(self, name, args):
@@ -943,6 +1274,13 @@ class Game:
         return c
 
     def _call(self, name, args):
+        """One tool on this game, unless its module is too old for it (kit_needs)."""
+        kit_needs.refuse_older(self.client, kit_needs.call_needs(name, args), name)
+        care = kit_needs.note_older(self.client, name)
+        out = self._run_tool(name, args)
+        return dict(out, older_build=care) if care and isinstance(out, dict) else out
+
+    def _run_tool(self, name, args):
         c = self._driver()
         if name == "get_state":
             s = c.state()
@@ -975,7 +1313,7 @@ class Game:
                 if b not in pc.BUTTONS:
                     raise ValueError("%s: one of %s" % (key, " ".join(pc.BUTTONS)))
                 return b
-            out = kit_fight.fight(c, _need_id(args), _word(args, "name"),
+            out = kit_fight.fight(c, self._actor(args), _word(args, "name"),
                                   int(_bounded(args, "max_frames", kit_fight.MCP_FRAMES, 1, kit_fight.MAX_FRAMES)),
                                   button("lock", kit_fight.LOCK), button("sword", kit_fight.SWORD),
                                   button("shield", kit_fight.SHIELD),
@@ -994,6 +1332,17 @@ class Game:
         if name == "walk_to":
             return pc.walk_to(c, float(args["x"]), float(args["z"]), float(args.get("tolerance", 0.5)),
                               int(args.get("max_frames", 600)))
+        if name == "press" and args.get("key") is not None:
+            if args.get("buttons") or args.get("stick_strength"):
+                raise ValueError("press: `key` alone, or `buttons` and the stick")
+            r = c.key(_word(args, "key"))
+            out = dict(c.step(int(args.get("frames", 2))), key=r.get("key"), taken=r.get("taken"))
+            if not r.get("taken") and r.get("longshot") == "close":
+                out["note"] = "Longshot closed its menu with it"
+            elif not r.get("taken"):
+                out["note"] = ("co-op does not use this key now, and Longshot's own keys do not come through the bridge: "
+                               "`menu` window opens the Squadala window, `menu` close shuts it")
+            return out
         if name == "press":
             buttons = [str(b).upper() for b in args.get("buttons") or []]
             bad = [b for b in buttons if b not in pc.BUTTONS]
@@ -1007,7 +1356,8 @@ class Game:
         if name == "type_text":
             return kit_screens.type_text(c, args.get("text"), bool(args.get("enter")))
         if name == "play_song":
-            return kit_songs.play_song(c, args.get("song"), args.get("take_out", True), args.get("hold"), args.get("gap"))
+            return kit_songs.play_song(c, args.get("song"), args.get("take_out", True), args.get("hold"), args.get("gap"),
+                                       self._song_lines())
         if name == "step":
             return c.step(int(args["frames"]))
         if name == "step_until":
@@ -1015,18 +1365,38 @@ class Game:
                                         int(_bounded(args, "chunk", kit_tools.CHUNK, 1, kit_tools.MAX_CHUNK)))
         if name == "warp":
             kit_setup.refuse_event(c, "the warp")
-            return c.warp(args["scene"], args.get("entrance"), _bounded(args, "timeout", 60, 1, 600))
+            try:
+                return c.warp(args["scene"], args.get("entrance"), _bounded(args, "timeout", 60, 1, 600))
+            except pc.BridgeError as e:
+                if e.code in ("failed", "not_in_event", "timeout", "refused", "bad_request"):
+                    e.args = ("%s\n%s" % (e, scene_names.warp_hint(args["scene"])),)
+                raise
         if name == "flag":
             if args.get("value") is None:
                 raise ValueError("flag writes: give a value (to read a flag, use flag_read); nothing was written")
-            return c.flag(args["name"], args["value"])
+            value = args["value"]
+            r = c.flag(args["name"], value)
+            if args["name"] == "PlayerStatus.Life" and isinstance(value, (int, float)):
+                r = dict(r, unit="quarter hearts: %g is %g hearts (`setup` `hearts` counts hearts)" % (value, value / 4))
+            if args["name"] == "PlayerStatus.Life" and isinstance(value, (int, float)) and value > 1 \
+                    and c.state().get("life") == 1:
+                r = dict(r, note=DOWNED_NOTE)
+            return r
+        if name == "menu_row":
+            return kit_menu.pick(c, args.get("row"), args.get("press", True))
         if name == "flag_read":
             return c.flag_read(args["name"])
         if name == "give":
-            return c.give(args["item"])
+            try:
+                return c.give(args["item"])
+            except pc.BridgeError as e:
+                _name_text_box(c, e)
+                raise
+        if name == "to_title":
+            return _to_title(c)
         if name == "preset":
             return {"preset": args["name"], "steps": kit_setup.apply(c, kit_setup.load_preset(args["name"]),
-                                                                      shared=args.get("_shared", True),
+                                                                      strict=True, shared=args.get("_shared", True),
                                                                       log_dir=self.log_dir, player=self.player)}
         if name == "save_point":
             return kit_setup.save_point(c, self.log_dir, self.player, args["tag"])
@@ -1042,19 +1412,30 @@ class Game:
         if line is not None:
             if name in ("kill", "hit"):
                 wait = int(_bounded(args, "wait_frames", ph.DEATH_FRAMES, 0, 600)) if name == "kill" else None
-                return ph.strike(c, line, _word(args, "actor"), _ident(args), death_frames=wait)
+                return ph.strike(c, line, _word(args, "actor"), _ident(args), death_frames=wait,
+                                 move=self._move_of(_word(args, "actor")) if name == "hit" else None)
             return c.act(line)
         if name == "go_to_actor":
-            return ph.go_to_actor(c, _need_id(args), _word(args, "name"), _bounded(args, "near_m", ph.NEAR_M, 0.5, 10),
+            return ph.go_to_actor(c, self._actor(args), _word(args, "name"), _bounded(args, "near_m", ph.NEAR_M, 0.5, 10),
                                   int(_bounded(args, "max_frames", ph.MAX_FRAMES, 1, ph.MAX_FRAMES)))
         if name in kit_move.VERBS:
             return self._move(name, args)
         if name in kit_swim.VERBS:
             return self._swim(name, args)
+        if name in kit_boss.VERBS:
+            return self._boss(name, args)
+        if name == "guard":
+            return ph.guard(c, self._actor(args), _word(args, "name"),
+                            int(_bounded(args, "frames", 60, 1, ph.MAX_FRAMES)))
         if name == "face":
-            return ph.face(c, _need_id(args), _word(args, "name"))
+            if args.get("x") is None and args.get("z") is None:
+                return ph.face(c, self._actor(args), _word(args, "name"))
+            if args.get("x") is None or args.get("z") is None or args.get("name") or args.get("id"):
+                raise ValueError("face: an actor (`name`), or a point (both `x` and `z`)")
+            t = ph.turn_to(c, float(args["x"]), float(args["z"]))
+            return {"faced": t["turned"], "reason": t["reason"], "turn": t}
         if name == "attack":
-            return ph.attack(c, _need_id(args), _button(args), _word(args, "name"),
+            return ph.attack(c, self._actor(args), _button(args), _word(args, "name"),
                              int(_bounded(args, "max_frames", ph.MAX_FRAMES, 1, ph.MAX_FRAMES)))
         if name == "use_item":
             return ph.use_item(c, _word(args, "item"), _button(args, ph.ITEM_BUTTON))
@@ -1081,7 +1462,7 @@ class Game:
         if name == "open":
             return ph.interact(c, name)
         if name == "interact":
-            return ph.interact_with(c, _need_id(args), _word(args, "name"),
+            return ph.interact_with(c, self._actor(args), _word(args, "name"),
                                     _bounded(args, "near_m", ph.INTERACT_M, 0.5, 10),
                                     int(_bounded(args, "max_frames", ph.MAX_FRAMES, 1, ph.MAX_FRAMES)))
         if name == "pause":
@@ -1092,8 +1473,8 @@ class Game:
             return pc.checkpoint(c, self.log_dir, self.player, args["tag"])
         if name == "desync_check":
             buf = io.StringIO()
-            code = desync_check.check_clients(self.log_dir, bool(args.get("all")),
-                                              out=lambda s: buf.write(s + "\n"), flags_only=bool(args.get("flags_only")))
+            code = desync_check.check_any(self.log_dir, bool(args.get("all")),
+                                          out=lambda s: buf.write(s + "\n"), flags_only=bool(args.get("flags_only")))
             return {"result": desync_check.RESULTS[code], "report": buf.getvalue()}
         if name == "log":
             return self.log_lines(args.get("match"))
@@ -1101,7 +1482,12 @@ class Game:
             label = args.get("name") or "shot"
             if not pc.TAG.match(label):
                 raise ValueError("a name is letters, digits, - and _")
-            r = c.shot("%s-%s-%d" % (self.player, label, int(time.time() * 1000)))
+            stem = "%s-%s-%d" % (self.player, label, int(time.time() * 1000))
+            if args.get("window"):
+                return {"path": kit_window.take(self.session, "A" if self.player == "p1" else "B",
+                                                os.path.join(self.log_dir, "shots", stem + "-window.png")),
+                        "window": True}
+            r = c.shot(stem)
             got = r.get("path")
             if got and os.path.isfile(got):   # a copy beside the run's logs: every game's shots in one place
                 folder = os.path.join(self.log_dir, "shots")
@@ -1112,11 +1498,21 @@ class Game:
 
 
 CALLS_FILE = "calls.jsonl"
+DOWNED_NOTE = ("life is still 1: this Link is downed, and co-op holds a downed player's life at 1. A teammate "
+               "standing beside him holds B to revive him, or he holds B himself to give up (with a teammate up).")
 
 
 # Two games from one server (--pair): every PLAYER_TOOLS tool with a `player`; the frames one game runs, the other runs too.
 NO_FRAME_TOOLS = frozenset(("get_state", "look", "get_world", "get_actor", "get_text", "checkpoint", "desync_check",
                             "pause", "resume", "log", "check_logs", "session_status"))
+
+ARGUMENT_HINTS = {   # wrong arguments seen most in the lane's call logs -> the right form
+    ("get_actor", "name"): 'get_actor takes the `id` from look or get_world: {"id": 123}',
+    ("get_actor", "actor"): 'get_actor takes the `id` from look or get_world: {"id": 123}',
+    ("press", "button"): 'write {"buttons": ["A"], "frames": 4}',
+    ("fight", "budget_s"): "fight is limited by `max_frames` (1200 at most), not by seconds",
+}
+
 
 def _refuse_unknown_args(name, args, tools=None):
     """An argument the tool's schema does not list is an error, never ignored: `button` for `buttons` pressed nothing
@@ -1126,12 +1522,42 @@ def _refuse_unknown_args(name, args, tools=None):
             known = set((t.get("inputSchema") or {}).get("properties") or {}) | {"player", "_shared"}
             bad = sorted(k for k in args if k not in known)
             if bad:
-                raise ValueError("no argument %s for %s (it takes: %s)" % (", ".join(bad), name,
-                                                                          ", ".join(sorted(known - {"player", "_shared"})) or "none"))
+                raise ValueError("no argument %s for %s (it takes: %s)%s" % (
+                    ", ".join(bad), name, ", ".join(sorted(known - {"player", "_shared"})) or "none",
+                    "".join("; " + ARGUMENT_HINTS[(name, k)] for k in bad if (name, k) in ARGUMENT_HINTS)))
             return
 
 
-BOTH_TOOLS = frozenset(("get_state", "step", "setup", "preset", "save_point", "load_point"))   # with no `player`: both games
+BOTH_TOOLS = frozenset(("get_state", "step", "setup", "preset", "save_point", "load_point",   # with no `player`: both games
+                        "check_logs", "log", "session_status", "screenshot"))
+PLAYER_NAMES = frozenset(t["name"] for t in PLAYER_TOOLS)
+SESSION_TOOLS = {t["name"]: t for t in TOOLS}
+LETTERS = {"p1": "A", "p2": "B", "a": "A", "b": "B"}   # (the session tools say A and B, the player tools p1 and p2)
+
+
+def player_tool(session, name, args):
+    """A p1/p2 tool asked of `both`: of `player`'s game, or of both for a tool that has no one game."""
+    d = os.path.abspath(session)
+    p = args.get("player")
+    rest = {k: v for k, v in args.items() if k != "player"}
+    if p is not None:
+        x = LETTERS.get(str(p).lower())
+        if not x:
+            raise ValueError("player: p1 or p2 (A or B)")
+        p = "p%d" % (live.TAGS.index(x) + 1)
+    if name not in ("check_logs", "session_status"):
+        return session_player_call(d)(p, name, rest)
+    # these two read files only: they answer after the games are gone too
+    games = live.load(d).get("games") or {}
+    out = {}
+    for x in [live.TAGS[pc.player_index(p) - 1]] if p else [x for x in live.TAGS if x in games]:
+        q = "p%d" % (live.TAGS.index(x) + 1)
+        g = Game(q, pc.Client((games.get(x) or {}).get("playtest_port") or pc.port_for(q)), d, d, fresh=False)
+        try:
+            out[q] = g.call(name, dict(rest))
+        finally:
+            g.client.close()
+    return out[p] if p else {"games": out}
 ALWAYS_BOTH = frozenset(("pause", "resume"))    # both games always: one running free would leave the other behind
 IN_STEP = (" Both games run the same frames: every frame this player's game runs, the other game runs too (walks, "
            "presses and steps as they happen; a warp's or a test line's frames right after it). `player` is the game. ")
@@ -1173,12 +1599,17 @@ class Pair:
         player = args.get("player")
         if name in ALWAYS_BOTH or (player is None and name in BOTH_TOOLS):
             if name in ("setup", "preset", "load_point"):
-                # Small keys are shared by count deltas: written in both games they would be added twice. The first
-                # game writes them; the second leaves them out and gets them by the share.
-                return {"games": {p: g.call(name, dict(rest, _shared=(i == 0))) for i, (p, g) in enumerate(self.games.items())}}
+                # One game at a time, the other catching up after each, as a call with `player` does: a held game
+                # receives nothing, and a second start run before it had the first one's frames failed (a talk box
+                # open, a warp time-out). Small keys are shared by count deltas: written in both games they would be
+                # added twice. The first game writes them; the second leaves them out and gets them by the share.
+                out = {p: self.call(name, dict(rest, player=p, _shared=(i == 0))) for i, p in enumerate(self.games)}
+                self.last_other = None
+                return {"games": out}
             return {"games": {p: g.call(name, dict(rest)) for p, g in self.games.items()}}
         if player not in self.games:
-            raise ValueError("player is one of %s" % ", ".join(self.games))
+            raise ValueError("player is one of %s: %s is for one game at a time: ask p1 or p2, or give "
+                             "\"player\": \"p1\"" % (", ".join(self.games), name))
         game, other = self.games[player], self._other(player)
         if name in NO_FRAME_TOOLS:
             return game.call(name, rest)
@@ -1245,8 +1676,32 @@ def session_player_call(session):
     return run
 
 
+def _one_game(session, name, args):
+    """A two-game tool in a session with one game (`live.py attach` of one, `start --only`): `player` defaults to that
+    game, and a tool that needs two says so instead of failing somewhere inside. A folder with no session.json (desync_check
+    reads a plain log folder) is left to the tool, which says itself what it misses."""
+    try:
+        games = live.load(os.path.abspath(session)).get("games") or {}
+    except FileNotFoundError:
+        return args
+    tags = [x for x in live.TAGS if x in games]
+    if len(tags) == 1:
+        if name == "compare":
+            raise ValueError("compare needs two games: this session has only game %s (use p1 or p2 `look` / "
+                             "`get_world`, or `live.py attach` both)" % tags[0])
+        need = next((t["inputSchema"].get("required", []) for t in TOOLS if t["name"] == name), [])
+        if "player" in need and args.get("player") is None:
+            return dict(args, player=tags[0])
+    return args
+
+
 def call(session, name, args):
+    if name in PLAYER_NAMES and name not in ("checkpoint", "desync_check"):
+        return player_tool(session, name, args)
+    if str(args.get("player")).lower() in LETTERS:
+        args = dict(args, player=LETTERS[str(args["player"]).lower()])
     _refuse_unknown_args(name, args, TOOLS)
+    args = _one_game(session, name, args)
     if name in kit_session.NAMES:
         return _done(kit_session.call(session, name, args, refuse=refuse_face,
                                       player_call=session_player_call(os.path.abspath(session))))
@@ -1261,8 +1716,8 @@ def call(session, name, args):
         return live.checkpoint(Args(session=session, tag=args["tag"]))
     if name == "desync_check":
         buf = io.StringIO()
-        code = desync_check.check(session, bool(args.get("all")), out=lambda s: buf.write(s + "\n"))
-        return {"result": ["agree", "desync", "nothing to compare", "incomplete"][code], "report": buf.getvalue()}
+        code = desync_check.check_any(session, bool(args.get("all")), out=lambda s: buf.write(s + "\n"))
+        return {"result": desync_check.RESULTS[code], "report": buf.getvalue()}
     if name == "quit_game":
         return _done(live.quit_one(Args(session=session, player=args["player"], kill=bool(args.get("kill")))))
     if name == "server":

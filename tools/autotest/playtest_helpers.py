@@ -12,6 +12,8 @@ other (the held game of a pair must be stepped by the same frames, or the two dr
 """
 import math
 import re
+import threading
+import time
 
 import playtest_client as pc
 
@@ -23,6 +25,7 @@ LEG_FRAMES = 30
 STUCK_FRAMES = 60      # no 0.3 m closer to the actor over this many frames: stuck
 STRIKE_FRAMES = 12     # a kill or hit waits at most this many frames for the walk's result
 STRIKE_LOOK = 2        # ... looking every this many frames
+HIT_FRAMES = 24        # a hit that struck waits at most this many more frames for a life to fall
 DEATH_FRAMES = 36      # a kill that struck waits at most this many more frames for the actor's death (a guess: S8 saw one
 DEATH_LOOK = 6         # ... die only after Link came near it; looking every this many frames
 PRESS_FRAMES = 6
@@ -78,6 +81,29 @@ class InStep:
         self._other(self._ran(frames))
         return r
 
+    def together(self, frames=1):
+        """step() with both games running at the same time, not one after the other: for frames that only pass (a ball
+        on its way). A step cut short on the primary leaves the other game that much ahead."""
+        failed = []
+
+        def run():
+            try:
+                self.other.step(frames)
+            except Exception as e:   # raised below, in the caller's thread
+                failed.append(e)
+
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        try:
+            r = self.primary.step(frames)
+        finally:
+            t.join()
+        self._ran(frames)
+        if failed:
+            raise failed[0]
+        self.stepped += frames
+        return r
+
     def catch_up(self):
         """Steps the other game by what the primary ran since the last input, move or step (a warp, a test line, a shot,
         or a call that failed after running some frames), from its frame count. Returns the frames added."""
@@ -86,15 +112,105 @@ class InStep:
         return added
 
 
+def _layers(client):
+    """The client and everything under its wrappers (a time limit, a recorded route, two games in step)."""
+    out = [client]
+    for k, v in getattr(client, "__dict__", {}).items():
+        if k in ("client", "primary", "other"):
+            out += _layers(v)
+    return out
+
+
+def free_run(client, done, poll_s=0.02, sleep=time.sleep):
+    """Lets the game (both games of a pair) run at full speed until `done(state)` is true, then holds again. The states
+    are read from the running game, which does not hold it. Whatever ends it (an error, a time limit), every game is
+    held again as before. Returns the last state. `client` must have `resume` and `pause` (a bridge)."""
+    layers = _layers(client)
+    games = [c for c in layers if isinstance(c, pc.Client)] or [client]
+    try:
+        for g in games:
+            g.resume()
+        while True:
+            st = pc.game_of(client.state())
+            if done(st):
+                return st
+            sleep(poll_s)
+    finally:
+        for g in games:
+            try:
+                g.pause()
+            except (OSError, ValueError, pc.BridgeError):
+                pass   # (a load: the next call holds the game or says why)
+        for c in layers:
+            if isinstance(c, InStep):   # both ran by themselves: nothing to catch up
+                c.seen = getattr(c.primary, "last_frame", c.seen)
+
+
+FREE_CHUNK = 8         # a wait that looks this seldom or less lets the game run free between its looks
+FREE_STALL_S = 0.5     # ... until its frame count stands still this long (a load): then it steps
+
+
+def let_run(client, see, max_frames, chunk, clock=time.monotonic, sleep=time.sleep):
+    """Lets the game run with no input until `see(state, frames run)` gives something, which is returned. `see` is asked
+    first at 0 frames, then about every `chunk` frames, and must give something at `max_frames`. From FREE_CHUNK
+    up the game (both games of a pair) runs at full speed between the looks, so the count can be a few frames over;
+    below that, or on a client that cannot let it run, it is stepped to the exact frame."""
+    st = pc.game_of(client.state())
+    out, used, first = see(st, 0), 0, st.get("frame")
+    if out is not None:
+        return out
+    if chunk >= FREE_CHUNK and first is not None and hasattr(client, "resume"):
+        last, moved = [first, first], [clock()]   # (the frame of the last look, the newest frame), when it moved
+        got = []
+
+        def done(now_st):
+            now = now_st.get("frame")
+            if now is None or now < last[1]:
+                return True
+            if now > last[1]:
+                last[1], moved[0] = now, clock()
+            elif clock() - moved[0] >= FREE_STALL_S:
+                return True
+            if now - last[0] < chunk and now - first < max_frames:
+                return False
+            last[0] = now
+            got.append(see(now_st, now - first))
+            return got[-1] is not None
+
+        free_run(client, done, sleep=sleep)
+        if got and got[-1] is not None:
+            return got[-1]
+        used = last[1] - first
+    while True:
+        n = max(1, min(chunk, max_frames - used))
+        client.step(n)
+        used += n
+        out = see(pc.game_of(client.state()), used)
+        if out is not None:
+            return out
+
+
 def _pos(state):
     p = state.get("pos")
     return p if isinstance(p, (list, tuple)) and len(p) >= 3 else None
 
 
 def _look(client, ident):
-    """(the actor, its world list) for the id now. One `dump`: the walk's newest snapshot."""
+    """(the actor, its world list) for the id now. One `dump`: the walk's newest snapshot, every actor of it."""
     w = client.world()["world"] or {}
     return pc.find_actor(w, ident), w
+
+
+def look_near(client, ident):
+    """_look for a tool that looks again and again at one actor near Link. `state` lists the 40 nearest known actors of
+    the same walk and costs little; the whole list, which holds the game for up to half a second, is read only when the
+    id is not among them. (The list it returns can be the short one: not for judging other actors.)"""
+    w = pc.game_of(client.state()).get("world")
+    if isinstance(w, dict) and _no_list(w) is None:
+        a = pc.find_actor(w, ident)
+        if a is not None:
+            return a, w
+    return _look(client, ident)
 
 
 def _no_list(w):
@@ -120,6 +236,35 @@ def _interrupted(st, scene, w):
 
 def _gone(a, name):
     return a is None or (name is not None and a.get("name") != name)
+
+
+def resolve(client, ident, name):
+    """`ident`, or without one the id of the nearest actor of that name (the exact name first, then part of it, one with a
+    life before one without: 'Koume' is the sister, not Enemy_KotakeKoumeBattleManager)."""
+    if ident is not None:
+        return ident
+    if not name:
+        raise ValueError("which actor? give `name` (from get_world), and `id` for one of several")
+    w = client.world()["world"] or {}
+    why = _no_list(w)
+    if why:
+        raise ValueError(why)
+    rows = [r for r in w.get("actors") or [] if r.get("name")]
+    hit = [r for r in rows if r["name"].lower() == name.lower()] or [r for r in rows if name.lower() in r["name"].lower()]
+    if not hit:
+        raise ValueError("no actor named %r in this game's list (get_world)" % name)
+    hit = [r for r in hit if isinstance(r.get("life"), (int, float))] or hit
+    return min(hit, key=lambda r: r.get("dist") if r.get("dist") is not None else 1e9)["id"]
+
+
+def guard(client, ident, name=None, frames=60):
+    """Shield up at an actor the way a player does it: turn to it with the stick, then hold ZL (lock-on and shield)."""
+    t = face(client, ident, name)
+    if not t["faced"]:
+        return dict(t, guarded=0)
+    client.input(None, ["ZL"], frames)
+    client.step(frames)
+    return dict(t, guarded=frames)
 
 
 def go_to_actor(client, ident, name=None, near_m=NEAR_M, max_frames=MAX_FRAMES, stuck_after=STUCK_FRAMES,
@@ -330,10 +475,17 @@ def _changed(before, after):
 ITEM_BUTTON = "ZR"    # the button `assign` puts an item on (lichii/hook/coop_testinput.cpp; Y is the sword)
 
 
+def button_item(word):
+    """The name `assign` takes. `give` and the inventory call an item `Item_Hammer`; the button's list says `Hammer`."""
+    word = str(word or "").strip()
+    return word[5:] if word.lower().startswith("item_") else word
+
+
 def use_item(client, item, button=ITEM_BUTTON, frames=PRESS_FRAMES):
     """`assign` the item (the bridge's `assign ITEM`), press `button` for `frames` frames and step as many, and return
     what changed in the state (life, rupees, event, prompt, equips, inventory). The button is ZR, the one `assign` puts
     the item on (the bridge's `assign`, docs/testing.md); Y would swing the sword."""
+    item = button_item(item)
     before = pc.game_of(client.state())
     client.act("assign " + item)
     client.step(2)
@@ -429,7 +581,67 @@ def _death(client, line, name, ident, out, death_frames=None):
         waited += look
 
 
-def strike(client, line, name, ident=None, frames=STRIKE_FRAMES, death_frames=None):
+def _lives(client, name, ident):
+    """{id: life} of the actors a strike by this id, or this name, could land on. Empty: none shows a life (or there is
+    no world list), so nothing can be said about it."""
+    w = client.world()["world"] or {}
+    if _no_list(w):
+        return {}
+    return {a.get("id"): a["life"] for a in w.get("actors") or []
+            if (str(a.get("id")) == str(ident) if ident else a.get("name") == name)
+            and isinstance(a.get("life"), (int, float)) and a["life"] > 0}
+
+
+def last_move(lines, name):
+    """The animation the newest `coop: objects: anim NAME 0xADDR 'MOVE'` line of `lines` gives for `name`; None: none."""
+    mark = "coop: objects: anim %s " % name
+    for ln in reversed(lines):
+        if mark in ln:
+            part = ln.split(mark, 1)[1].split("'")
+            if len(part) >= 3:
+                return part[1]
+    return None
+
+
+def _took(client, before, out, move=None, move_before=None):
+    """A `hit` is `ok` only when a life fell: the walk's "done" says the hit was made, not that the game took it (a
+    real hit on a Twinrova sister or on Phantom Ganon answered ok and took nothing). `life_before` and `life` are what
+    the actor showed; with `move` (the newest animation the log names) also `move_before` and `move`."""
+    was_life = next(iter(before.values()), None)
+
+    def seen(d, life):
+        d.update(life_before=was_life, life=life)
+        if move:
+            d.update(move_before=move_before, move=move())
+        return d
+
+    def unread(why):
+        return dict(out, result="unknown: the hit was made, but its effect could not be read (%s): look with "
+                                "get_actor" % why)
+
+    if not before:
+        return unread("no life was readable before it")
+    waited = 0
+    while True:
+        w = client.world()["world"] or {}
+        if _no_list(w):
+            return unread(_no_list(w))
+        now = {a.get("id"): a.get("life") for a in w.get("actors") or []}
+        fell = [i for i, was in before.items() if not isinstance(now.get(i), (int, float)) or now[i] < was]
+        if fell:
+            return seen(dict(out, frames=out["frames"] + waited), now.get(fell[0]))
+        if waited >= HIT_FRAMES:
+            d = seen(dict(out, frames=out["frames"] + waited), was_life)
+            moved = (", move '%s' -> '%s'" % (d["move_before"], d["move"])) if d.get("move") else ""
+            d["result"] = ("no effect: life %s -> %s in %d frames%s (it cannot be hurt that way now, or it has its own "
+                           "way, as a Twinrova sister has the other's beam, or a sitting Iron Knuckle, which wakes to a "
+                           "sword blow: attack; get_world)" % (was_life, was_life, waited, moved))
+            return d
+        client.step(DEATH_LOOK)
+        waited += DEATH_LOOK
+
+
+def strike(client, line, name, ident=None, frames=STRIKE_FRAMES, death_frames=None, move=None):
     """Send one `kill [ID] NAME` or `hit [ID] NAME N` line (built and checked by mcp_playtest.act_line) and wait up to
     `frames` frames, looking every STRIKE_LOOK, for the objects walk's result in `state.strike`, matched by the strike's
     number (no retry, no other actor). `ident` (the id in the line) is for the words and, for a `kill`, to see the actor
@@ -440,6 +652,8 @@ def strike(client, line, name, ident=None, frames=STRIKE_FRAMES, death_frames=No
     queue is full ...`, or `unknown: no result after 12 frames` (the strike may still land: look with get_world)."""
     who = "%d " % ident if ident else ""
     label = "actor %s (%s)" % (who.strip(), name) if who else "an actor named %s" % name
+    before = _lives(client, name, ident) if line.startswith("hit") else {}
+    move_before = move() if move and line.startswith("hit") else None
     try:
         r = client.act(line)
     except pc.BridgeError as e:
@@ -464,7 +678,9 @@ def strike(client, line, name, ident=None, frames=STRIKE_FRAMES, death_frames=No
     word = last.get("result")
     if word == "done":
         out = {"result": "ok", "line": line, "seq": seq, "frames": used}
-        return _death(client, line, name, ident, out, death_frames) if line.startswith("kill") else out
+        if line.startswith("kill"):
+            return _death(client, line, name, ident, out, death_frames)
+        return _took(client, before, out, move, move_before) if line.startswith("hit") else out
     if word == "gone":
         return {"result": "refused: %s is gone" % label, "line": line, "seq": seq, "frames": used}
     if word == "not shared":

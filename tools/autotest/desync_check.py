@@ -108,6 +108,25 @@ def check(session, show_all=False, out=print):
 RESULTS = ["agree", "desync", "nothing to compare", "incomplete"]
 
 
+def check_any(folder, show_all=False, out=print, flags_only=False):
+    """Every checkpoint kept in `folder`, whoever wrote it: `both checkpoint` (checkpoints/*.json) and the players' own
+    `checkpoint` (pN.checkpoints.jsonl, the same tag in two games). Either tool's desync_check reads both."""
+    codes = []
+    if glob.glob(os.path.join(folder, "checkpoints", "*.json")):
+        codes.append(check(folder, show_all, out=out))
+    players = sorted(read_clients(folder))
+    if len(players) > 1:
+        codes.append(check_clients(folder, show_all, out=out, flags_only=flags_only))
+    elif players and not codes:
+        out("only %s has checkpoints in %s: call checkpoint with the same tag on the other game too (or `both "
+            "checkpoint`)" % (players[0], folder))
+        return 2
+    if not codes:
+        out("no checkpoints in %s: call `both checkpoint`, or checkpoint with the same tag on p1 and p2" % folder)
+        return 2
+    return next(c for c in (1, 3, 0, 2) if c in codes)
+
+
 def read_clients(log_dir):
     """{player: [checkpoint, ...]} from each game's checkpoint log (<player>.checkpoints.jsonl, one JSON per line,
     written by playtest_client.checkpoint), each game's in frame order. A line that is not JSON is skipped."""

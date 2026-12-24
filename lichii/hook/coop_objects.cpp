@@ -3991,7 +3991,7 @@ public:
                 LOG_INFO(Core, "coop: bosses: {}", note);
             }
             for (const std::string& note : CoopBrainState::TheTable().TakeNotes()) {
-                LOG_INFO(Core, "coop: bosses: {}", note);
+                LOG_INFO(Core, "coop: {}{}", note.starts_with("test ") ? "" : "bosses: ", note);
             }
             return;
         }
@@ -4740,7 +4740,7 @@ public:
                     board.Receive(address, CoopBrainState::FromKeyed(state));
                 }
                 for (const std::string& note : board.TakeNotes()) {
-                    LOG_INFO(Core, "coop: bosses: {}", note);
+                    LOG_INFO(Core, "coop: {}{}", note.starts_with("test ") ? "" : "bosses: ", note);
                 }
                 for (const std::string& line : board.TakeFightLines()) {  // design-boss-sync-adult2 P0
                     // design-boss-owner-model-0144 P2: the owner's copy delay and its starved share, beside it.
@@ -5621,8 +5621,15 @@ public:
                 });
             }
             auto& last = anim_logged_[s.address];
-            if (last != s.animation->name && anim_lines_ < 400) {
-                ++anim_lines_;
+            // A test run waits on these lines (`wait`), so it keeps them all; a player's log stops at 400.
+            static const unsigned anim_cap = [] {
+                const char* v = std::getenv("LICHII_COOP_PLAYTEST_VERBS");
+                return v != nullptr && v[0] != '\0' && std::string_view(v) != "0" ? 100000u : 400u;
+            }();
+            if (last != s.animation->name && anim_lines_ < anim_cap) {
+                if (++anim_lines_ == anim_cap) {
+                    LOG_INFO(Core, "coop: objects: anim: {} lines logged, no more of them in this run", anim_cap);
+                }
                 LOG_INFO(Core, "coop: objects: anim {} {:#x} '{}'{}", s.name, s.address,
                          s.animation->name,
                          sync_.OwnerOf(sync_.IdOf(s.address).value_or(coop::protocol::ObjectId{})) ==
@@ -6935,6 +6942,14 @@ private:
     u64 gs_until_us_ = 0;
     std::unordered_map<u64, std::pair<ActorStamp, std::string>> gs_names_;  // GsSolo's name cache
 
+public:
+    void PlaytestSoloWalk(Core::System& system) {
+        if (CoopWorldSnapshot::TheStore().Enabled() && Ready(system)) {
+            SoloWorld(system);
+        }
+    }
+private:
+
     // The play-test bridge's world list in solo play: with no session the sharing walk (Collect) does not run, so
     // this light walk lists the actors by name and place for PublishWorld and nothing else (no sharing state is read
     // or kept; a session's first walk starts from its own empty cache). Names are cached by the walk's ActorStamp.
@@ -6952,6 +6967,7 @@ private:
         }
         std::unordered_map<u64, std::pair<std::string, u64>> names;
         std::unordered_map<u64, ActorStamp> stamps;
+        std::unordered_map<u64, std::string> anims;
         std::optional<coop::protocol::Vec3> player;
         bool link_seen = false;
         std::string player_like;
@@ -6991,9 +7007,21 @@ private:
                          : -1,
                     std::memory_order_release);
             }
+            // A test run waits on an enemy's or a boss's animation changes (a boss's attack starting and ending); with no
+            // session the sharing walk that logs them does not run, so the same line comes from here.
+            if (CoopWorldSnapshot::KindOf(known.first) == CoopWorldSnapshot::Kind::enemy) {
+                if (const auto anim = Animation(r, a)) {
+                    const auto last = solo_anims_.find(a);
+                    if (last == solo_anims_.end() || last->second != anim->name) {
+                        LOG_INFO(Core, "coop: objects: anim {} {:#x} '{}' (ours)", known.first, a, anim->name);
+                    }
+                    anims.emplace(a, anim->name);
+                }
+            }
             stamps.emplace(a, stamp);
             names.emplace(a, std::move(known));
         }
+        solo_anims_ = std::move(anims);
         solo_names_ = std::move(names);
         solo_stamps_ = std::move(stamps);
         SoloSay(link_seen ? "our Link found" : fmt::format("no Player_Child/Player_Adult among {} actors (Player-like "
@@ -7034,6 +7062,7 @@ private:
     std::string solo_said_;
     std::unordered_map<u64, std::pair<std::string, u64>> solo_names_;  // SoloWorld's cache (solo play only)
     std::unordered_map<u64, ActorStamp> solo_stamps_;
+    std::unordered_map<u64, std::string> solo_anims_;  // the animation each enemy played at the last solo walk
 
     // An enemy or a boss: its life is never written (the native rule), only changed by its game's own steps.
     bool NativeOnly(u64 actor) const {
@@ -13085,6 +13114,10 @@ void ProbeLink(Core::System& system, std::uint64_t main, std::uint64_t* bsa, int
 
 void GsItemsSolo(Core::System& system, bool event_running) {
     Instance().GsSolo(system, event_running);
+}
+
+void PlaytestSolo(Core::System& system) {
+    Instance().PlaytestSoloWalk(system);
 }
 
 std::uint64_t SoloLinkBsa() { return SoloLinkBsaAtomic().load(std::memory_order_acquire); }

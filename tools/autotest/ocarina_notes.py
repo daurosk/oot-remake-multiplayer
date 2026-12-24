@@ -25,7 +25,15 @@ SONGS = {
     "SunSong": ["A", "F", "HighD", "A", "F", "HighD"],
     "TimeSong": ["A", "D", "F", "A", "D", "F"],
     "StormSong": ["D", "F", "HighD", "D", "F", "HighD"],
+    # the warp songs, by the names of their items (IsGet.Item_Melody_<name>, docs/items.md)
+    "ForestMinuet": ["D", "HighD", "B", "A", "B", "A"],
+    "FireBolero": ["F", "D", "F", "D", "A", "F", "A", "F"],
+    "WaterSerenade": ["D", "F", "A", "A", "B"],
+    "ShadowNocturne": ["B", "A", "A", "D", "B", "A", "F"],
+    "SpiritRequiem": ["D", "F", "D", "A", "F", "D"],
+    "LightPrelude": ["HighD", "A", "HighD", "A", "B", "HighD"],
 }
+WARP_SONGS = ("ForestMinuet", "FireBolero", "WaterSerenade", "ShadowNocturne", "SpiritRequiem", "LightPrelude")
 NOT_PLAYED = set(SONGS)   # none yet: hs-epona-seen plays EponaSong next
 
 

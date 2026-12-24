@@ -149,3 +149,10 @@ TEST_CASE("chat log: the send rate, 5 lines in any 5 seconds") {
     CoopChat::Rate quiet;
     for (int i = 0; i < 20; ++i) CHECK(quiet.Allowed(t0));
 }
+
+
+TEST_CASE("chat log: the note for an arrived line says who and how many, never what") {
+    CHECK(CoopChat::ReceivedNote(2, 1, false) == "coop: chat line received from player 2 (number 1)");
+    CHECK(CoopChat::ReceivedNote(0, 3, false) == "coop: chat line received from the server (number 3)");
+    CHECK(CoopChat::ReceivedNote(4, 2, true) == "coop: whisper received from player 4 (number 2)");
+}

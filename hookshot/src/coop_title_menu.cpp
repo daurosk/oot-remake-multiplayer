@@ -794,6 +794,32 @@ std::vector<std::pair<std::string, std::string>> Options::Environment() const {
     };
 }
 
+std::string WithLaunchSwitches(
+    std::string_view options_ini, const std::function<std::optional<std::string>(const std::string&)>& launched) {
+    std::string o(options_ini);
+    for (const auto& [key, unused] : Options{}.Environment()) {
+        if (const auto value = launched(key); value && !value->empty()) {
+            o = IniSet(o, key == "LICHII_COOP_COLOR" ? "color" : key, *value, false);
+        }
+    }
+    return o;
+}
+
+bool ColourTaken(const std::optional<std::string>& had, const std::optional<std::string>& now,
+                 const std::optional<std::string>& given) {
+    return now != had || (given && *given != now.value_or(""));
+}
+
+std::vector<std::string> ChangedSwitches(const Options& shown, const Options& saved) {
+    const auto was = shown.Environment();
+    const auto now = saved.Environment();
+    std::vector<std::string> out;
+    for (std::size_t i = 0; i < now.size(); ++i) {
+        if (was[i].second != now[i].second) out.push_back(now[i].first);
+    }
+    return out;
+}
+
 std::string Options::VoiceMode() const { return voice_ptt ? "ptt" : "open"; }
 
 std::string CoopIniFor(std::string_view coop_ini, std::string_view server, std::string_view name,

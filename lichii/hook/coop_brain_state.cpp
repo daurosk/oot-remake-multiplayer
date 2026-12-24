@@ -269,6 +269,91 @@ std::vector<BrainValue> CopyPlan(std::span<const Key> keys, const BrainState& th
     return out;
 }
 
+std::string TestVarProblem(std::string_view actor, std::string_view key, std::int32_t value) {
+    for (const Key& k : KeysOf(actor)) {
+        if (k.name != key || (k.kind != Kind::s32 && k.kind != Kind::boolean)) {
+            continue;
+        }
+        if (k.kind == Kind::boolean && value != 0 && value != 1) {
+            return "a bool key takes 0 or 1";
+        }
+        return {};
+    }
+    return "not a carried blackboard key (kKeys) of that actor";
+}
+
+std::string Table::ForceVar(std::string_view name, std::string_view key, std::int32_t value, std::uint32_t frames) {
+    if (std::string why = TestVarProblem(name, key, value); !why.empty()) {
+        return why;
+    }
+    std::lock_guard lock(mutex_);
+    for (auto& [actor, e] : entries_) {
+        if (e.lock_only || e.member.role != Role::owner || e.member.name != name) {
+            continue;
+        }
+        for (const Slot& s : e.slots) {
+            if (s.key.name == key) {
+                e.var = TestVar{s.key, value, std::clamp<std::uint32_t>(frames, 1, kTestVarMaxFrames)};
+                return {};
+            }
+        }
+    }
+    return "no listed boss of that name that is ours";
+}
+
+std::optional<CoopPuppet::Call> Table::HoldVar(CoopPuppet::Guest& guest, std::uint64_t actor, Entry& e,
+                                               std::uint64_t main_base) {
+    TestVar& t = *e.var;
+    const std::string head = "test bossvar " + e.member.name + " " + std::string(t.key.name) + " " +
+                             std::to_string(t.value) + ": ";
+    (void)FindBoard(guest, e);
+    const auto slot = std::find_if(e.slots.begin(), e.slots.end(),
+                                   [&t](const Slot& s) { return s.key.id == t.key.id && s.name_at != 0; });
+    if (e.blackboard == 0 || slot == e.slots.end()) {
+        Note(head + "not found in its blackboard: " + (t.written ? "hold ended" : "not written"));
+        e.var.reset();
+        return std::nullopt;
+    }
+    const std::optional<BrainState> now = ReadValues(guest, e);
+    const BrainValue* have = now ? ValueOf(*now, t.key.id) : nullptr;
+    const std::string reads = have != nullptr ? std::to_string(have->value) : std::string("not read");
+    if (t.written) {
+        // A "_Next..." key: say when the matching "_Now..." key takes the value.
+        std::string now_name(t.key.name);
+        if (const auto at = now_name.find("_Next"); !t.now_said && now && at != std::string::npos) {
+            now_name.replace(at, 5, "_Now");
+            const BrainValue* v = ValueOf(*now, KeyId(now_name));
+            if (v != nullptr && v->value == t.value) {
+                t.now_said = true;
+                Note(head + now_name + " is " + std::to_string(v->value) + " (frame " +
+                     std::to_string(frame_ - t.start) + " of the hold)");
+            }
+        }
+        if (frame_ - t.start >= t.frames) {
+            Note(head + "hold ended after " + std::to_string(frame_ - t.start) + " frames: reads " + reads);
+            e.var.reset();
+            return std::nullopt;
+        }
+    }
+    if (block_ == 0 || t.wrote == frame_ || (t.written && have != nullptr && have->value == t.value)) {
+        return std::nullopt;
+    }
+    std::array<std::uint8_t, addr::kValueBytes> block{};
+    std::memcpy(block.data(), &t.value, sizeof t.value);
+    if (!guest.Write(block_, block.data(), block.size())) {
+        return std::nullopt;
+    }
+    CoopPuppet::Call c;
+    c.function = main_base + (t.key.kind == Kind::s32 ? addr::kSetS32 : addr::kSetBool);
+    c.x[0] = e.blackboard;
+    c.x[1] = slot->name_at;
+    c.x[2] = block_;
+    t.wrote = frame_;
+    pending_ = Pending::var;
+    pending_actor_ = actor;
+    return c;
+}
+
 void Table::Note(std::string text) {
     if (notes_.size() < 64) {
         notes_.push_back(std::move(text));
@@ -315,6 +400,10 @@ void Table::Publish(std::span<const Member> members) {
                 e.states.push_back(Slot{k, 0, 0});  // build-twinrova-idle-2-0144 B2
             }
         } else if (e.member.role != m.role) {
+            if (e.var) {
+                Note("test bossvar " + e.member.name + ": hold ended: its owner changed");
+                e.var.reset();
+            }
             e.todo.clear();
             e.planned = false;
             e.mine.reset();
@@ -354,6 +443,10 @@ void Table::Publish(std::span<const Member> members) {
     // listed one's entry was moved into `next`.)
     for (auto& [actor, e] : entries_) {
         if (next.count(actor) == 0) {
+            if (e.var) {
+                Note("test bossvar " + e.member.name + ": hold ended: the boss is no longer listed");
+                e.var.reset();
+            }
             if (!e.lock_only) {
                 SayCounts(e);
             }
@@ -924,6 +1017,21 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                      (now ? std::to_string(*now ? 1 : 0) : std::string("not read")));
             }
             break;
+        case Pending::var:
+            // ForceVar's write: the first one is noted with what the key reads now.
+            if (const auto it = entries_.find(pending_actor_); it != entries_.end() && it->second.var) {
+                TestVar& t = *it->second.var;
+                if (!t.written) {
+                    t.written = true;
+                    t.start = frame_;
+                    const std::optional<BrainState> now = ReadValues(guest, it->second);
+                    const BrainValue* v = now ? ValueOf(*now, t.key.id) : nullptr;
+                    Note("test bossvar " + it->second.member.name + " " + std::string(t.key.name) + " " +
+                         std::to_string(t.value) + ": written, held " + std::to_string(t.frames) + " frames: reads " +
+                         (v != nullptr ? std::to_string(v->value) : std::string("not read")));
+                }
+            }
+            break;
         case Pending::none:
             break;
         }
@@ -935,7 +1043,7 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
         std::any_of(entries_.begin(), entries_.end(), [&guest](const auto& listed) {
             // (an actor with a blackboard key of ours, or a CCT: the others carry nothing, so no block for them)
             return listed.second.slots.size() > 1 || listed.second.force_ask || listed.second.force_merge ||
-                   listed.second.clear_lock ||
+                   listed.second.clear_lock || listed.second.var.has_value() ||
                    MoveOf(guest, listed.first).has_value();
         })) {
         // Made while the boss is still a copy, so the values go in the frame it is made ours.
@@ -1016,6 +1124,10 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
             pending_actor_ = actor;
             return c;
         }
+    }
+    for (auto& [actor, e] : entries_) {
+        if (!e.var || e.lock_only) continue;
+        if (auto call = HoldVar(guest, actor, e, main_base)) return call;
     }
     for (auto& [actor, e] : entries_) {
         if (e.lock_only) {

@@ -696,6 +696,12 @@ std::string FightLine(const Member& m, std::span<const Key> keys, const BrainSta
                       std::span<const Key> watch, const BrainState& watched,
                       const std::map<std::uint32_t, std::uint64_t>& back);
 
+// Test only (the bridge's act line `bossvar`): a key is held at most this many frames.
+inline constexpr std::uint32_t kTestVarMaxFrames = 1200;
+// Why KEY cannot be forced to VALUE on ACTOR ("": it can): KEY is an s32 or bool key of that actor in kKeys, and a
+// bool takes 0 or 1.
+std::string TestVarProblem(std::string_view actor, std::string_view key, std::int32_t value);
+
 class Table {
 public:
     static constexpr int kCallerOrder = CoopCallerOrders::kBrainState;
@@ -755,6 +761,10 @@ public:
     // table's caller sets her brain verb (kBrainState < kBossTable). Already false, or no such key: no call, one note.
     // False: not listed, or an actor with no lock key.
     bool ClearLock(std::uint64_t actor);
+    // Test only: OUR listed boss `name` has its key held at `value` for `frames` Step frames (1 to kTestVarMaxFrames),
+    // written through the game's own setter whenever it differs, at most once a frame. Its notes start "test bossvar".
+    // Returns why not ("": taken). A second one for the same boss replaces the first.
+    std::string ForceVar(std::string_view name, std::string_view key, std::int32_t value, std::uint32_t frames);
     // ... and the flag as the last Step read it (nothing: not read).
     std::optional<bool> LockRead(std::uint64_t actor) const;
     // build-twinrova-idle-2-0144 B2: "main=1 pre=0 interval=? start-anime=0 lock=1" as the last Step read them (?: not
@@ -772,7 +782,17 @@ private:
         std::uint64_t name_at = 0;  // where the group's names array holds this key's name pointer (0: not found)
         std::uint32_t index = 0;
     };
+    struct TestVar {             // ForceVar's hold
+        Key key;
+        std::int32_t value = 0;
+        std::uint32_t frames = 1;
+        std::uint64_t start = 0;  // the frame of its first write
+        std::uint64_t wrote = 0;  // the frame of its last write call
+        bool written = false;     // the first call was made
+        bool now_said = false;    // its _Now key took the value (noted once)
+    };
     struct Entry {
+        std::optional<TestVar> var;
         Member member;
         std::vector<Slot> slots;         // its keys (KeysOf), found in `blackboard`
         std::uint64_t blackboard = 0;    // the one the slots were found in (0: not yet)
@@ -851,6 +871,9 @@ private:
     void Note(std::string text);
     // r8 (L4): one summary note per key of the entry with any count (mutex_ held).
     void SayCounts(const Entry& e);
+    // ForceVar's hold for this entry: its write call, its end (mutex_ held).
+    std::optional<CoopPuppet::Call> HoldVar(CoopPuppet::Guest& guest, std::uint64_t actor, Entry& e,
+                                            std::uint64_t main_base);
     void DropGame();  // (mutex_ held)
     // Finds what the entry carries: its blackboard and its keys in it, and its CCT (false: neither now). Reads only.
     bool Find(CoopPuppet::Guest& guest, Entry& e);
@@ -892,7 +915,7 @@ private:
     std::uint64_t block_ = 0;
     bool allocating_ = false;
     bool malloc_failed_ = false;
-    enum class Pending : std::uint8_t { none, malloc, set, ask, merge, lock } pending_ = Pending::none;  // ask: ForceAsk's
+    enum class Pending : std::uint8_t { none, malloc, set, ask, merge, lock, var } pending_ = Pending::none;  // ask: ForceAsk's
     std::uint64_t pending_actor_ = 0;
     std::uint64_t frame_ = 0;  // Step's frames (a call of Step with after_call false), for CopyPlan
     // boss-copy-sync: the game's setter call for one s32 or bool value (the block written first). Nothing: no slot of

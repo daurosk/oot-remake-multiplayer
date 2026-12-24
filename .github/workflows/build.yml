@@ -462,6 +462,10 @@ jobs:
         run: python tools/autotest/tests/test_kit_look.py -v
       - name: Play-test wait_until tests
         run: python tools/autotest/tests/test_kit_wait.py -v
+      - name: Play-test kit, do the tools and the module match
+        run: python tools/autotest/tests/test_kit_needs.py -v
+      - name: Play-test kit, the tool check
+        run: python tools/autotest/tests/test_tool_check.py -v
       - name: Play-test fight tests
         run: python tools/autotest/tests/test_kit_fight.py -v
       - name: Play-test go_to and record_route (routes) tests
@@ -470,8 +474,12 @@ jobs:
         run: python tools/autotest/tests/test_kit_exits.py -v
       - name: Play-test kit moves tests (shoot, climb, push, jump)
         run: python tools/autotest/tests/test_kit_move.py -v
+      - name: Play-test menu_row and window screenshot tests
+        run: python tools/autotest/tests/test_kit_menu.py -v
       - name: Play-test kit swim and Epona tests (swim, dive, mount, ride, dismount)
         run: python tools/autotest/tests/test_kit_swim.py -v
+      - name: Play-test boss openings tests (shoot_moving, reflect, bomb_mouth)
+        run: python tools/autotest/tests/test_kit_boss.py -v
       - name: Play-test kit doctor tests
         run: python tools/autotest/tests/test_kit_doctor.py -v
       - name: Live kit reach tests (menu join, puppet pack check, crash dialog, items-off chest)

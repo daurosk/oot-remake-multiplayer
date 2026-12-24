@@ -159,6 +159,7 @@ enum class Kind {
     hurt,    // test only: our own Link hit for N quarter hearts (the game's own hit)
     hit,     // test only: the nearest actor of that name hit by our Link for N of its life (its Life step)
     verb,    // test only (row 287): the boss of that name that is OURS runs an action verb (the game's own request)
+    bossvar, // test only: a blackboard key of OUR boss held at a value (CoopBrainState::Table::ForceVar)
     stun,    // test only: our copy of the nearest boss of that name says its owner a stun (DAMAGE 0)
     drop,    // test only (row 178): the nearest boss of that name that is OURS moved N m straight down
     setflag, // test only: an Int or Bool flag of this game set to a value (issue 130: shop-buy)
@@ -224,9 +225,18 @@ bool ParseTimeOfDay(std::string_view text, std::uint32_t& seconds);
 
 // The kinds the play-test bridge's `act` command may run (hookshot/src/coop_playtest.cpp): kill, hit, hurt, place, face,
 // aim, wear, dress, assign, chat, menu, setflag, setenum, verb (row 287: a boss move the harness cannot bring about,
-// queued like kill), bossphase (a boss's later phase, queued like kill). The rest of what a script can do has its own bridge command or makes no sense while the game is
+// queued like kill), bossphase (a boss's later phase, queued like kill), bossvar (a boss's next attack forced through its own
+// blackboard). The rest of what a script can do has its own bridge command or makes no sense while the game is
 // held (wait, hold, press, goto, toward, sync, mark, dump, warp, give, stun, drop).
 const std::vector<Kind>& ActKinds();
+// A bossvar step's words after the actor, "KEY VALUE FRAMES" (VALUE a whole int32, true or false; FRAMES 1 to 1200):
+// nothing for anything else.
+struct BossVar {
+    std::string key;
+    std::int32_t value = 0;
+    std::uint32_t frames = 1;
+};
+std::optional<BossVar> ReadBossVar(std::string_view text);
 // The word a script line starts with for this kind ("kill", "goto", ...; a timed step: "timed").
 const char* KindWord(Kind kind);
 // Empty when every step of `script` is one of `allowed`; else "line N: WORD is not allowed here (allowed: ...)". The check is
@@ -454,9 +464,10 @@ bool SetEnumHash(Core::System& system, std::string_view name, std::uint32_t valu
 // `menu WORD`: "customize" opens the Customize page, "close" closes the menu, "host" hosts through the Host page's Host
 // row, "paste" joins with the clipboard's code, "leave" leaves as the Leave row does, "main" opens the Multiplayer page
 // (row 170; the same as `menu open main`), "report" does what the window's Report a problem key (F7) asks the module, with
-// <game>/screenshots/system/squadala/report.png as its picture when that file is there.
-inline constexpr std::array<std::string_view, 7> kMenuWords{"customize", "close", "host", "paste", "leave", "main",
-                                                             "report"};
+// <game>/screenshots/system/squadala/report.png as its picture when that file is there, "window" opens the Squadala
+// window (Longshot's own window on co-op's tab), which a key only opens with the game's window in front.
+inline constexpr std::array<std::string_view, 8> kMenuWords{"customize", "close", "host",   "paste",
+                                                            "leave",     "main",  "report", "window"};
 // `menu open PAGE` (B #138, port-g7): any page of the Multiplayer tab opened, nothing pressed, as the title's rows open
 // them (CoopPause::Open). The words are CoopPauseMenu::PageWord's, the same the bridge state's menu.coop.page shows.
 inline constexpr std::array<std::string_view, 31> kMenuPages{

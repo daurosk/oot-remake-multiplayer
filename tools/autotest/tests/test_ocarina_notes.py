@@ -25,11 +25,11 @@ class OcarinaNotesTest(unittest.TestCase):
         self.assertNotIn("Buttons(", frame)
         self.assertIn("out.notes", frame)
 
-    def test_every_song_is_five_key_notes_and_maps_back(self):
+    def test_every_song_is_key_notes_and_maps_back(self):
         self.assertEqual(sorted(on.NOTE_KEY), sorted(NOTE_NUMBER))
         for song, notes in on.SONGS.items():
             with self.subTest(song=song):
-                self.assertEqual(len(notes), 6)
+                self.assertIn(len(notes), (5, 6, 7, 8))
                 self.assertEqual([on.KEY_NOTE[k] for k in on.keys(song)], notes)
         self.assertEqual(on.keys("EponaSong"), ["X", "Y", "A", "X", "Y", "A"])
 
@@ -85,11 +85,13 @@ class SongStepTest(unittest.TestCase):
                 if w[0] == "press" and len(w) >= 2 and w[1] in on.KEY_NOTE:
                     run.append(w[1])
                     continue
-                for i in range(len(run) - 5):
-                    for table in tables:
-                        notes = [table[k] for k in run[i:i + 6]]
-                        self.assertNotIn(notes, list(on.SONGS.values()),
-                                         "%s: a song typed by hand (%s): use `song NAME`" % (path, " ".join(run[i:i + 6])))
+                for song in on.SONGS.values():
+                    n = len(song)
+                    for i in range(len(run) - n + 1):
+                        for table in tables:
+                            self.assertNotEqual([table[k] for k in run[i:i + n]], song,
+                                                "%s: a song typed by hand (%s): use `song NAME`"
+                                                % (path, " ".join(run[i:i + n])))
                 run = []
 
     @unittest.skipUnless(os.name == "nt", "run.ps1 is Windows PowerShell")

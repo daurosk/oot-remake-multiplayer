@@ -1,6 +1,7 @@
 """Tests for kit_move.py (shoot, climb, push, jump) against a small simulated game: no game, no bridge. Each test
 builds the world the move meets (a ladder, a block, a gap, a target) and checks the result and the reason.
 Run: python -I tools/autotest/tests/test_kit_move.py"""
+import json
 import math
 import os
 import sys
@@ -122,6 +123,10 @@ class Sim:
             if "ZL" in buttons:
                 self.cam_yaw, self.cam_pitch = self.facing, 0.0
             if "B" in buttons and self.zr:
+                if self.zr >= 30:
+                    self._fire()                          # B fires with ZR still down
+                self.zr = -1
+            if "Y" in buttons and self.zr:
                 self.zr = -1                              # put away: no shot on the let-go
             if "ZR" in buttons and self.zr >= 0:
                 self.zr += 1
@@ -130,8 +135,8 @@ class Sim:
                 if self.event_on_draw and self.zr == 10:
                     self.event = True
             elif "ZR" not in buttons:
-                if self.zr >= 30:
-                    self._fire()
+                if self.zr >= 30 and self.assigned != "Boomerang":
+                    self._fire()                          # (the boomerang is only lowered)
                 self.zr = 0
             look = None
             if self.zr > 0 and rstick and self.aim_stick == "right":
@@ -186,12 +191,13 @@ class Sim:
             self.hurt_at = None
 
     def _fire(self):
-        if self.assigned != "SlingShot" or not self.item_owned:
+        if self.assigned not in ("SlingShot", "Boomerang") or not self.item_owned:
             return
-        n = self.inv["PouchData.Item_DekuSeed.StockNum"]
-        if n <= 0:
-            return
-        self.inv["PouchData.Item_DekuSeed.StockNum"] = n - 1
+        if self.assigned == "SlingShot":
+            n = self.inv["PouchData.Item_DekuSeed.StockNum"]
+            if n <= 0:
+                return
+            self.inv["PouchData.Item_DekuSeed.StockNum"] = n - 1
         f, e = self._forward(), self._eye()
         # The reticle is a little over the middle (km.RETICLE): the shot goes along its line, not the camera's.
         y, p = math.radians(self.cam_yaw), math.radians(self.cam_pitch)
@@ -287,6 +293,113 @@ class Shoot(unittest.TestCase):
         self.assertAlmostEqual(r["aim"]["pitch"], math.degrees(math.atan2(3, 8)), places=1)
         self.assertFalse(r["aim"]["pitch_read"])
 
+    def test_no_answer_says_why_and_lets_the_game_go(self):
+        # (a hung bridge: a real client on a socket that takes the calls and never answers a draw)
+        import socket
+        import threading
+        import playtest_client as pc
+        sim, srv = Sim(actors=[eye()]), socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(srv.close)
+
+        def serve():
+            hung = False
+            while True:
+                try:
+                    con, _ = srv.accept()
+                except OSError:
+                    return
+                with con, con.makefile("rb") as lines:
+                    for line in lines:
+                        m = json.loads(line)
+                        hung = hung or (m["cmd"] == "input" and "ZR" in m.get("buttons", ()))
+                        if hung:
+                            continue
+                        r = {"state": sim.state, "dump": sim.state}.get(m["cmd"], dict)()
+                        if m["cmd"] == "act":
+                            r = sim.act(m["lines"]) or {}
+                        elif m["cmd"] == "step":
+                            r = sim.step(m["frames"]) or {}
+                        elif m["cmd"] == "input":
+                            r = sim.input(m.get("stick"), m["buttons"], m["frames"], m.get("rstick")) or {}
+                        con.sendall((json.dumps(dict(r, id=m["id"], ok=True)) + "\n").encode())
+        threading.Thread(target=serve, daemon=True).start()
+        c = pc.Client(srv.getsockname()[1])
+        old = km.SHOOT_LATE_S, km.SHOOT_AWAY_S
+        km.SHOOT_LATE_S, km.SHOOT_AWAY_S = 0.2, 0.5
+        self.addCleanup(lambda: (setattr(km, "SHOOT_LATE_S", old[0]), setattr(km, "SHOOT_AWAY_S", old[1])))
+        r = km.shoot(c, "slingshot", at=[0, 1, 5], budget_s=1)
+        self.assertEqual((r["result"], r["no_answer"], r["why"]), ("not fired", True, r["reason"]), r)
+        self.assertIn("1 s passed", r["why"])
+        self.assertIn("connection was closed", r["why"])
+        self.assertIsNone(c.sock)
+        self.assertIsNone(c.max_wait)
+
+    def test_a_refused_call_ends_the_shot_with_its_reason(self):
+        import playtest_client as pc
+        g = Sim(actors=[eye()])
+        sent = g.input
+
+        def refuse(stick=None, buttons=(), frames=1, rstick=None):
+            if list(buttons) == ["ZR"]:
+                raise pc.BridgeError({"error": "busy", "message": "a load"})
+            return sent(stick, buttons, frames, rstick)
+        g.input = refuse
+        r = km.shoot(g, "slingshot", ident=7, name="Obj_Eye")
+        self.assertEqual(r["result"], "not fired")
+        self.assertIn("busy: a load", r["why"])
+
+    def test_a_cue_times_the_let_go(self):
+        g = Sim(actors=[eye()])
+        looks = []
+
+        def cue():
+            looks.append(g.frame)
+            return len(looks) == 6
+
+        r = km.shoot(g, "slingshot", ident=7, name="Obj_Eye", cue=cue, delay_frames=12)
+        self.assertEqual((r["result"], r["cue"]["seen"], r["cue"]["waited_frames"]), ("hit", True, 10), r)
+        g = Sim(actors=[eye()])
+        r = km.shoot(g, "slingshot", ident=7, name="Obj_Eye", cue=lambda: False, cue_frames=20)
+        self.assertEqual(r["result"], "not fired", r)
+        self.assertIn("did not come", r["reason"])
+        self.assertEqual(r["ammo_before"], 5)
+
+    def test_a_shot_that_takes_too_long_is_put_away_and_answered(self):
+        for released in (False, True):
+            g = Sim(actors=[eye(takes=False)])
+            now = [0.0]
+            spent = []
+
+            def clock():
+                # Time stands still until the chosen point: in the cue wait, or right after the let-go.
+                return now[0]
+
+            def cue():
+                now[0] = 0.0 if released else 100.0
+                return released
+
+            step = g.step
+
+            def slow_step(frames=1):
+                out = step(frames)
+                if released and g.inv["PouchData.Item_DekuSeed.StockNum"] < 5:
+                    now[0] = 100.0
+                return out
+
+            g.step = slow_step
+            sent = g.input
+            g.input = lambda stick=None, buttons=(), frames=1, rstick=None: (
+                spent.append(tuple(buttons)), sent(stick, buttons, frames, rstick))[1]
+            r = km.shoot(g, "slingshot", ident=7, name="Obj_Eye", cue=cue, budget_s=45, clock=clock)
+            self.assertIn("45 s passed", r["reason"], r)
+            if released:
+                self.assertEqual(r["result"], "fired", r)
+                self.assertNotIn(("ZR", "Y"), spent)
+            else:
+                self.assertEqual(r["result"], "not fired", r)
+                self.assertEqual(spent[-1], ("ZR", "Y"))
+                self.assertEqual(g.inv["PouchData.Item_DekuSeed.StockNum"], 5)
+
     def test_miss_when_the_target_does_not_take_it(self):
         g = Sim(actors=[eye(takes=False)])
         r = km.shoot(g, "slingshot", ident=7, name="Obj_Eye")
@@ -350,13 +463,21 @@ class Shoot(unittest.TestCase):
         self.assertEqual(r["result"], "hit", r)
         self.assertEqual(r["aim"]["stick"], "left")
 
+    def test_the_boomerang_is_thrown_with_b(self):
+        g = Sim(actors=[eye()])
+        r = km.shoot(g, "boomerang", ident=7, name="Obj_Eye")
+        self.assertEqual(r["result"], "hit", r)
+        g = Sim(actors=[eye(takes=False)])
+        r = km.shoot(g, "boomerang", ident=7, name="Obj_Eye")
+        self.assertEqual(r["result"], "not shown", r)     # no ammo count: "fired" would claim too much
+
     def test_no_stick_turns_the_view_is_not_fired(self):
         g = Sim(actors=[eye()])
         g.aim_stick = None
         r = km.shoot(g, "slingshot", ident=7, name="Obj_Eye")
         self.assertEqual(r["result"], "not aimed", r)
         self.assertIn("neither stick", r["reason"])
-        self.assertEqual(g.inv["PouchData.Item_DekuSeed.StockNum"], 5)   # put away with B, no seed spent
+        self.assertEqual(g.inv["PouchData.Item_DekuSeed.StockNum"], 5)   # put away with Y, no seed spent
 
     def test_no_view_is_not_fired(self):
         g = Sim(actors=[eye()])
@@ -492,6 +613,216 @@ class Shoot(unittest.TestCase):
                                                                          orig(stick, buttons, frames, rstick))[1]
         km.shoot(g, "slingshot", ident=7, name="Obj_Eye", tilt_frames=-6)
         self.assertIn(([180, 1.0], ["ZR"], 6), calls)
+
+
+class BallSim(Sim):
+    """The held game with one rally ball: it flies at Link 0.5 m a frame; a sword press (Y) with the ball within
+    `sword_m` turns it back; one that reaches him takes 2 life."""
+
+    def __init__(self, sword_m=4.0, aim_x=0.0, returns=1, **kw):
+        super().__init__(**kw)
+        self.sword_m, self.aim_x, self.presses = sword_m, aim_x, 0
+        self.ball = None
+        self.balls_left = returns
+        self.actors = [{"id": 1, "name": "Enemy_Boss", "kind": "enemy", "pos": [0.0, 1.0, 20.0], "life": 10, "alive": True}]
+
+    def input(self, stick=None, buttons=(), frames=1, rstick=None):
+        if "Y" in buttons:
+            self.presses += 1
+            b = self.ball
+            if b and math.dist(b["pos"], (self.pos[0], 1.0, self.pos[2])) <= self.sword_m:
+                b["vel"] = [-v for v in b["vel"]]
+        return super().input(stick, buttons, frames, rstick)
+
+    def _frames(self, n):
+        for _ in range(n):
+            self.frame += 1
+            b = self.ball
+            if b is None:
+                if self.balls_left and self.frame % 10 == 0:
+                    self.balls_left -= 1
+                    self.ball = {"pos": [self.aim_x, 1.0, 18.0], "vel": [0.0, 0.0, -0.5]}
+                continue
+            b["pos"] = [p + v for p, v in zip(b["pos"], b["vel"])]
+            at_link = math.dist(b["pos"], (self.pos[0], 1.0, self.pos[2])) <= 0.5
+            if at_link:
+                self.life -= 2
+            if at_link or not -10 < b["pos"][2] < 19:
+                self.ball = None
+
+    def world(self):
+        actors = [dict(a, pos=list(a["pos"])) for a in self.actors]
+        if self.ball:
+            actors.append({"id": 2, "name": "DungeonBossGanondrof_Bullet_LightBall", "kind": "other",
+                           "pos": list(self.ball["pos"])})
+        return {"frame": self.frame, "world": {"frame": self.frame, "actors": actors}}
+
+
+class ReturnBalls(unittest.TestCase):
+    def test_when_a_ball_is_in_reach(self):
+        link = (0.0, 0.0, 0.0)
+        # straight at his chest from 12 m at 0.5 m a frame: 2.5 m reach after 19 frames
+        self.assertAlmostEqual(km.ball_eta((0.0, 1.0, 12.0), (0.0, 0.0, -0.5), link, reach_m=2.5), 19.0)
+        self.assertEqual(km.ball_eta((0.0, 1.0, 2.0), (0.0, 0.0, -0.5), link), 0.0)
+        self.assertIsNone(km.ball_eta((0.0, 1.0, 12.0), (0.0, 0.0, 0.5), link))    # going away
+        self.assertIsNone(km.ball_eta((4.0, 1.0, 12.0), (0.0, 0.0, -0.5), link))   # another player's: passes 4 m off
+        self.assertIsNone(km.ball_eta((0.0, 1.0, 12.0), (0.0, 0.0, 0.0), link))    # standing
+
+    def test_returns_the_next_balls_with_the_button(self):
+        g = BallSim(returns=2)
+        r = km.return_balls(g, 1, "Enemy_Boss", count=2, lead_frames=2)
+        self.assertEqual((r["result"], r["returned"], r["missed"], r["hit"]), ("done", 2, 0, 0), r)
+        self.assertEqual(g.presses, 2)
+        self.assertEqual(g.wrote_yaw, 0)
+        self.assertLessEqual(r["balls"][0]["swing_distance_m"], 4.0, r)
+
+    def test_a_swing_too_early_counts_as_hit(self):
+        g = BallSim(sword_m=1.0)
+        r = km.return_balls(g, 1, "Enemy_Boss", lead_frames=8)
+        self.assertEqual((r["result"], r["hit"], r["returned"]), ("done", 1, 0), r)
+
+    def test_another_players_ball_is_left_and_the_time_ends_it(self):
+        g = BallSim(aim_x=8.0)
+        r = km.return_balls(g, 1, "Enemy_Boss", max_frames=80)
+        self.assertEqual((r["result"], r["balls"], g.presses), ("time", [], 0), r)
+
+    def test_he_turns_again_to_a_boss_that_moved_and_names_the_shots(self):
+        g = BallSim(returns=1, aim_x=8.0)          # (another player's ball; the lane's Ganondorf, 12-23)
+        frames = g._frames
+
+        def move(n):
+            frames(n)
+            if g.frame > 150:
+                g.actors[0]["pos"] = [-20.0, 1.0, 0.0]
+        g._frames = move
+        r = km.return_balls(g, 1, "Enemy_Boss", max_frames=400)
+        self.assertEqual((r["result"], r["balls"]), ("time", []), r)
+        self.assertEqual(r["shots"]["DungeonBossGanondrof_Bullet_LightBall"][0], 1, r)
+        self.assertLess(abs((g.facing + 90 + 180) % 360 - 180), 15, g.facing)
+
+    def test_a_turn_that_does_not_take_is_tried_again_and_does_not_end_it(self):
+        g = BallSim(returns=0)
+        g.facing = 100.0
+        move, still = g.move, g.frame + 60         # Link lies on the floor: the stick turns nothing for 60 frames
+
+        def down(yaw, *a, **k):
+            was = g.facing
+            r = move(yaw, *a, **k)
+            if g.frame < still:
+                g.facing = was
+            elif not g.balls_left and g.ball is None and not g.presses:
+                g.balls_left = 1
+            return r
+        g.move = down
+        r = km.return_balls(g, 1, "Enemy_Boss", lead_frames=2, max_frames=600)
+        self.assertEqual((r["result"], r["returned"]), ("done", 1), r)
+        self.assertGreaterEqual(r["turns_failed"], 1, r)
+        self.assertLess(abs(g.facing), 11, r)
+
+    def test_a_ball_just_seen_is_met_before_any_turn(self):
+        g = BallSim(returns=0)
+        g.facing = 100.0
+        g.ball = {"pos": [0.0, 1.0, 6.0], "vel": [0.0, 0.0, -0.5]}   # in reach in 7 frames: no time for pushes
+        r = km.return_balls(g, 1, "Enemy_Boss", lead_frames=2)
+        self.assertEqual((r["result"], r["returned"]), ("done", 1), r)
+        self.assertEqual(r["balls"][0]["faced"], False, r)
+
+
+class LiveBallSim(BallSim):
+    """BallSim on a bridge: `resume` lets it run 60 frames a second of its own clock until `pause`; a held read costs
+    `held_s` and a state from the running game 5 ms. The ball comes after `ball_at` frames at 0.3 m a frame."""
+
+    def __init__(self, ball_at=1200, held_s=0.4, **kw):
+        super().__init__(returns=0, **kw)
+        self.part = 0.0
+        self.ball_at, self.held_s, self.now, self.running, self.calls = self.frame + ball_at, held_s, 0.0, False, []
+
+        self.again = None                                             # frames from a swing to the next ball
+        self.cut_at = None                                            # a frame at which something else hurts Link
+
+    def clock(self):
+        return self.now
+
+    def input(self, stick=None, buttons=(), frames=1, rstick=None):
+        if "Y" in buttons and self.again:
+            self.ball_at = self.frame + self.again
+        return super().input(stick, buttons, frames, rstick)
+
+    def sleep(self, s):
+        self.now += s
+        if self.running:
+            self.part += s * 60
+            n = int(self.part)
+            self.part -= n
+            self._frames(n)
+
+    def _frames(self, n):
+        for _ in range(n):
+            if self.frame + 1 == self.cut_at:
+                self.life -= 2
+            if self.frame + 1 == self.ball_at:
+                self.ball = {"pos": [0.0, 1.0, 18.0], "vel": [0.0, 0.0, -0.3]}
+            super()._frames(1)
+
+    def resume(self):
+        self.running = True
+
+    def pause(self):
+        self.running = False
+
+    def state(self):
+        self.sleep(0.005 if self.running else self.held_s)
+        return dict(super().state(), world={"other_count": 3 + (self.ball is not None)})
+
+    def world(self):
+        self.calls.append(("world", self.frame))
+        self.running = False
+        self.sleep(self.held_s)
+        r = super().world()
+        r["world"]["other_count"] = 3 + (self.ball is not None)
+        return dict(r, state=Sim.state(self))
+
+    def step(self, frames=1):
+        self.running = False
+        self.calls.append(("step", frames))
+        self.now += frames / 60.0
+        self._frames(frames)
+        return {"ok": True}
+
+
+class ReturnBallsLive(unittest.TestCase):
+    def test_the_game_runs_at_speed_until_a_ball_comes(self):
+        g = LiveBallSim()
+        r = km.return_balls(g, 1, "Enemy_Boss", lead_frames=2, clock=g.clock, sleep=g.sleep)
+        self.assertEqual((r["result"], r["returned"]), ("done", 1), r)
+        self.assertGreaterEqual(r["waited"]["fps"], 30, r)
+        self.assertGreater(r["waited"]["frames"], 1000, r)
+        before = [c for c in g.calls if c[0] == "world" and c[1] < g.ball_at]
+        self.assertLess(len(before), 25, before)                      # 20 s of waiting: about a look a second
+        self.assertEqual([c for c in g.calls if c[0] == "step"][-1][1], km.BALL_WATCH_LOOK)
+        self.assertLess(sum(c == ("step", 1) for c in g.calls), 8, g.calls)
+        self.assertFalse(g.running)                                   # held again at the end
+
+    def test_the_next_ball_soon_after_a_judged_one_is_seen(self):
+        g = LiveBallSim(ball_at=300)
+        g.again = 75                                                  # about 60 frames after the first is judged
+        r = km.return_balls(g, 1, "Enemy_Boss", count=2, lead_frames=2, clock=g.clock, sleep=g.sleep)
+        self.assertEqual((r["result"], r["returned"]), ("done", 2), r)
+        self.assertGreaterEqual(r["waited"]["fps"], 30, r)
+        self.assertEqual(r["waited"]["life_lost"], 0, r)
+
+    def test_life_lost_in_the_wait_is_in_the_answer(self):
+        g = LiveBallSim(ball_at=10 ** 6)
+        g.cut_at = 300
+        r = km.return_balls(g, 1, "Enemy_Boss", budget_s=10, clock=g.clock, sleep=g.sleep)
+        self.assertEqual((r["result"], r["balls"], r["waited"]["life_lost"]), ("time", [], 2), r)
+
+    def test_the_time_limit_holds_the_game_again(self):
+        g = LiveBallSim(ball_at=10 ** 6)
+        r = km.return_balls(g, 1, "Enemy_Boss", budget_s=10, clock=g.clock, sleep=g.sleep)
+        self.assertEqual((r["result"], g.running), ("time", False), r)
+        self.assertGreaterEqual(r["waited"]["fps"], 30, r)
+        self.assertLess(g.now, 12)
 
 
 class Climb(unittest.TestCase):
@@ -835,12 +1166,67 @@ class Mcp(unittest.TestCase):
         out = g._call("push", {"id": 7, "name": "Obj_Eye", "distance_m": 1})
         self.assertEqual(out["result"], "no prompt")   # (an eye is no block: nothing to grab)
 
+    def test_press_gives_a_key_without_buttons(self):
+        class C:
+            def key(self, name):
+                return {"key": name, "vk": 1, "taken": name == "F1", "longshot": "none"}
+
+            def step(self, frames):
+                return {"frame": 100 + frames}
+        g = self.game(C())
+        self.assertEqual(g._call("press", {"key": "F1"}), {"frame": 102, "key": "F1", "taken": True})
+        self.assertIn("`menu` window", g._call("press", {"key": "F5"})["note"])
+        with self.assertRaises(ValueError):
+            g._call("press", {"key": "F1", "buttons": ["A"]})
+        self.assertEqual(mcp_playtest.act_line("menu", {"page": "window"}), "menu window")
+
     def test_bad_arguments_are_refused(self):
         g = self.game(Sim(actors=[eye()]))
         for name, args in (("shoot", {"item": "slingshot", "at": [1, 2]}), ("push", {"distance_m": 1}),
                            ("jump", {"x": "far", "z": 1}), ("climb", {"max_frames": 99999})):
             with self.assertRaises(ValueError, msg=name):
                 g._call(name, args)
+
+
+class AimLook(unittest.TestCase):
+    def test_the_view_in_an_input_reply_is_not_asked_for_again(self):
+        """Each look at a held game costs time: aiming reads the state that `input` already returned."""
+        class Game:
+            asked = 0
+            view = {"clip": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0]}
+
+            def state(self):
+                self.asked += 1
+                return {"view": self.view}
+
+            def input(self, *args, **kw):
+                return {"ok": True, "state": {"view": self.view}}
+        g = Game()
+        out = {"frames": 0}
+        km._settle(g, [0.0, 0.0, 5.0], out, (0.0, 0.0))
+        self.assertGreater(out["frames"], 0)
+        self.assertEqual(g.asked, 0)
+        g.input = lambda *a, **k: {"ok": True}   # an older module: no state in the reply
+        km._settle(g, [0.0, 0.0, 5.0], out, (0.0, 0.0))
+        self.assertGreater(g.asked, 0)
+
+    def test_a_view_read_twice_while_it_coasts_is_not_taken_for_still(self):
+        """The renderer may not have finished the new frame: the reply repeats the last view once, then goes on."""
+        moves = [0.10, 0.05, 0.0, 0.0375, 0.00625, 0.003, 0.0015] + [0.0] * 60   # the third look repeats the second
+
+        class Game:
+            x = 0.0
+
+            def input(self, *args, **kw):
+                self.x += moves.pop(0)
+                return {"ok": True, "state": {"view": {"clip": [1, 0, 0, self.x, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]}}}
+        g = Game()
+        out = {"frames": 0}
+        _, start = km._aim_error(g, [0.0, 0.0, 5.0], {"state": {"view": {
+            "clip": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]}}})
+        _, err = km._settle(g, [0.0, 0.0, 5.0], out, start)
+        self.assertGreater(out["frames"], 7)
+        self.assertAlmostEqual(err[0] - start[0], 0.19825, places=4)
 
 
 if __name__ == "__main__":

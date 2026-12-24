@@ -191,6 +191,15 @@ TEST_CASE("objects: a scene's own enemy gets the same id on both games") {
     CHECK(one.IdOf(0x300)->kind == proto::ObjectKind::placed);
 }
 
+TEST_CASE("objects: Ganondorf's chain lock is no shared object, another boss door's is") {
+    // Shared, a player's shut lock played the other's 'Open' and his door then let nobody in.
+    Sync s;
+    Tick(s, 0, {Enemy(0x100, 13270606936311844433ull, 2, 1.0f, "Obj_DoorChainLock_A_02"),
+                Enemy(0x200, 2416674380212775721ull, 2, 5.0f, "Obj_DoorChainLock_A_02")});
+    CHECK_FALSE(s.IdOf(0x100).has_value());
+    CHECK(s.IdOf(0x200).has_value());
+}
+
 TEST_CASE("objects: a hand we own holding our Link lists Dead Hand with grabbed_here (row 232)") {
     CHECK(CoopObjects::GrabbingSummoner("Enemy_DeadHand_Hand") == "Enemy_DeadHand");
     CHECK(CoopObjects::GrabbingSummoner("Enemy_DeadHand").empty());

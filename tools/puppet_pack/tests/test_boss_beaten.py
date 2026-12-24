@@ -153,7 +153,7 @@ class AgainstTheCode(unittest.TestCase):
     def test_not_shared_matches_coop_dungeon(self):
         text = read("coop_dungeon.cpp")
         block = text[text.index("kNotShared{"):]
-        names = set(re.findall(r'"(\w+)"', block[:block.index("};")]))
+        names = set(re.findall(r'"([\w.]+)"', block[:block.index("};")]))
         self.assertEqual(names, bb.NOT_SHARED)
 
     def test_the_committed_table_hashes_its_names(self):

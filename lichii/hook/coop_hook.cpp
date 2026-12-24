@@ -2656,7 +2656,7 @@ public:
                                    "build played the intro alone): {}, so the boss door makes the boss again",
                              name, ok ? "cleared" : "could not clear");
                 } else {
-                    LOG_INFO(Core, "coop: boss: {} was left set in this save (an older co-op build shared it): {}",
+                    LOG_INFO(Core, "coop: boss: {} was set in this save outside the boss room: {}",
                              name, ok ? "cleared" : "could not clear");
                 }
             }

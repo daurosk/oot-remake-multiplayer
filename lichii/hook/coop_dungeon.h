@@ -77,7 +77,7 @@ struct LockDoorFlag {
     bool boss;           // a boss door (its lock wants the boss key, spends no small key)
 };
 
-// Shared as the named flags are (Merge).
+// Shared as the named flags are (Merge), but for Ganondorf's (IsOwnLock).
 std::span<const LockDoorFlag> LockDoorFlags();
 
 // A Song of Time sign's saved Bool (sot-blocks, sync-coverage "Song of Time blocks"): one per
@@ -141,6 +141,10 @@ std::span<const LockDoor> LockDoors();
 
 // The lock placement's entry, or nullptr when `lock` is no dungeon lock.
 const LockDoor* LockDoorOf(std::uint64_t lock);
+
+// Ganondorf's chain lock: each player opens their own (kNotShared in the .cpp says why). Its Bool, its break and its
+// animations are not shared; the boss key is.
+bool IsOwnLock(std::uint64_t lock);
 
 // The locks of the door whose Bool is `flag` (empty when it is none).
 std::span<const LockDoor> LocksOfDoorFlag(std::uint32_t flag);

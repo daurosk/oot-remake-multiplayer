@@ -42,12 +42,23 @@ namespace {
 //   DodongoCavern_BossGroundChange, FireTemple_BossGroundChange (the arena's
 //   floor, warp and heart container after the boss's death: each game's own death sets it, and the beaten set
 //   gives it to a game that did not see the death, coop_boss_beaten.inc).
+//   IsChainLockDoorOpen.4569037702968299446 and ...14259177240930796551, Ganondorf's door
+//   (Obj_InsideGanonCastle_SwitchShutter_A_03) in his castle and in the boss rush (DreamWorld): the event
+//   that takes its chain off also carries the player in and plays his intro
+//   (Common_Dungeon_OpenDoorChainLock_UnlockGanonBossRoomMoveTo0, the door's OpenChainEvent and OpenChainShutterEvent). With the
+//   chain gone the door asks the plain walk-through, and the lattice right behind it stays shut (its LockPlusZ is
+//   constant true in Logic/DungeonSwitchShutterBossWithChainLockSet_15e6 there), so whoever finds the chain gone never
+//   gets in. Every other boss door's chain event is a plain walk-through: their Bools stay shared (IsOwnLock).
 // The boss beaten (..._Boss_Defeat and the heart container) and a boss door's
 // lock opened with the boss key (ForestTemple_BossRoom_LockOpne) stay shared.
-constexpr std::array<std::string_view, 6> kNotShared{
+constexpr bool IsGanondorfDoor(std::uint32_t flag) {  // the two Bools above, in kLockDoorFlags and kLockDoors
+    return flag == 0x41d7e4ce || flag == 0x1f3d2692;
+}
+constexpr std::array<std::string_view, 8> kNotShared{
     "InsideTheDekuTree_BossArea_ShutIn", "InsideTheDekuTree_BossArea_ChangeENVForBoss",
     "ShadowTemple_Level_StartBossBattle", "InsideGanonCastle_IsEnterBossRoom",
-    "DodongoCavern_BossGroundChange", "FireTemple_BossGroundChange"};
+    "DodongoCavern_BossGroundChange", "FireTemple_BossGroundChange",
+    "IsChainLockDoorOpen.4569037702968299446", "IsChainLockDoorOpen.14259177240930796551"};
 
 // Also left out (issue 149): records of one player's failed or reset try that
 // a room graph sets (InsideTheDekuTree_RoomK_Failure, the Scrub Brothers' wrong
@@ -2214,6 +2225,12 @@ const LockDoor* LockDoorOf(std::uint64_t lock) {
     return nullptr;
 }
 
+bool IsOwnLock(std::uint64_t lock) {
+    // Asked for every object of every walk: the two locks of IsGanondorfDoor's doors by name, no search of kLockDoors
+    // (dungeon_test checks them against the table).
+    return lock == 13270606936311844433ull || lock == 7934496846596328412ull;
+}
+
 std::span<const LockDoor> LocksOfDoorFlag(std::uint32_t flag) {
     const auto first = std::find_if(kLockDoors.begin(), kLockDoors.end(),
                                     [flag](const LockDoor& l) { return l.flag == flag; });
@@ -2387,6 +2404,9 @@ std::size_t Merge(std::optional<coop::host::SharedFlags>& shared, bool on) {
         keys.push_back(coop::host::FlagKey(f.hash, std::uint16_t{0}));
     }
     for (const LockDoorFlag& f : kLockDoorFlags) {  // row 73: a door any player opened is open for all
+        if (IsGanondorfDoor(f.hash)) {
+            continue;  // each player's own (kNotShared)
+        }
         keys.push_back(coop::host::FlagKey(f.hash, std::uint16_t{0}));
     }
     for (const SongOfTimeFlag& f : kSongOfTimeFlags) {  // a block any player moved with the song is moved for all

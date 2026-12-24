@@ -3944,6 +3944,9 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                 }
             }
         }
+        if (CoopDungeon::IsOwnLock(s.hash)) {
+            continue;  // Ganondorf's chain: a shut one here would play another player's 'Open'
+        }
         // Two reasons not to share it: row 212 (the fortress's carpenters are each game's own), and
         // fix-brain-root-null-c9a58-0152 (another enemy than its owner's here: our own game's).
         // (a Trial run's chest is shared though no chest is by its name: IsPropAt)

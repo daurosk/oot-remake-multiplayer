@@ -694,6 +694,16 @@ TEST_CASE("boss: a shut boss door left in a save by an older build is opened onc
     CHECK(stale.Check(std::string("Graveyard_Child"), Vec{}, is_set).empty());
 }
 
+TEST_CASE("boss: Ganondorf's door left without its chain in a save is chained again, no other boss door is") {
+    CoopBoss::StaleBossFlags stale;
+    const std::set<std::string> set{"IsChainLockDoorOpen.4569037702968299446",    // Ganondorf's
+                                    "IsChainLockDoorOpen.11429592239509371885"};  // Phantom Ganon's: a plain walk in
+    const auto is_set = [&](std::string_view n) { return set.contains(std::string(n)); };
+    const auto out = stale.Check(std::string("InsideGanonCastle"), Vec{0.0f, 0.0f, 0.0f}, is_set);
+    REQUIRE(out.size() == 1);
+    CHECK(out[0] == "IsChainLockDoorOpen.4569037702968299446");
+}
+
 TEST_CASE("boss: fix-boss-intro-unmade-0143: our own fight's floor is kept, an intro played with no boss is put back") {
     CoopBoss::StaleBossFlags stale;
     std::set<std::string> set{"FireTemple_BossGroundChange", "DodongoCavern_BossGroundChange"};

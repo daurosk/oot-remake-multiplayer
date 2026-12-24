@@ -1117,6 +1117,37 @@ TEST_CASE("doors: a door Bool for a lock with a record already, not loaded, or o
     }
 }
 
+TEST_CASE("doors: Ganondorf's chain lock is each player's own, the other boss locks are the group's") {
+    // Obj_DoorChainLock_A_02 13270606936311844433: his door lets a player in by the chain's own event only.
+    constexpr std::uint64_t kOwn = 13270606936311844433ull;
+    constexpr std::uint64_t kOwnRush = 7934496846596328412ull;  // the same door in the boss rush
+    constexpr std::uint64_t kGroup = 2416674380212775721ull;  // the Dream World's boss door
+    const auto at = [](std::uint64_t lock) {
+        return std::vector<Seen>{Thing(0x100, lock, std::nullopt, "Obj_DoorChainLock_A_02")};
+    };
+    for (const std::uint64_t lock : {kOwn, kOwnRush, kGroup}) {
+        CAPTURE(lock);
+        const bool shared = lock == kGroup;
+        // Opened here: only the group's goes out.
+        WorldSync opener;
+        TempleWalk(opener, 1000, at(lock));
+        TempleWalk(opener, 5000, at(lock));
+        std::size_t sent = 0;
+        for (std::uint64_t t = 5100; t < 8000; t += 100) sent += TempleWalk(opener, t, {}).send.size();
+        CHECK(sent == (shared ? 1u : 0u));
+        // Opened elsewhere (an older game still sends it): no record here for ours.
+        WorldSync other;
+        TempleWalk(other, 1000, at(lock));
+        other.Receive(BreakOf(lock, proto::world_break::kept, kTemple));
+        TempleWalk(other, 1100, at(lock));
+        CHECK(other.Broken(lock) == shared);
+        WorldSync by_bool;
+        TempleWalk(by_bool, 1000, at(lock));
+        by_bool.DoorOpenedElsewhere(lock, 1, 1100 * kMs);
+        CHECK(by_bool.Broken(lock) == shared);
+    }
+}
+
 TEST_CASE("doors: a boss lock opened elsewhere is never lent a small key") {
     // Obj_DoorChainLock_A_02 2416674380212775721, the Dream World boss door 0xddd94d9d (lock_doors.py): it opens on the
     // boss key and spends no small key, so a lent one was only taken back again.

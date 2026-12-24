@@ -432,8 +432,8 @@ private:
 std::string_view VerdictName(TargetGate::Verdict v);
 
 // design-boss-darklink-morpha-0144 phase C1: Morpha and her tentacles go at every player on land.
-// - LandOnly: her QueryTargetIsSwim (LandBattle actionseq.root [4]) picks her attack from her target's swimming, which a
-//   friend's real-Player copy may not show. So another player is a candidate only while their own game says they are
+// - LandOnly: her QueryTargetIsSwim (LandBattle actionseq.root [4]) picks her attack from her target's swimming, read from
+//   the target's own action verbs, a copy's too (coop_boss_game.cpp SwimsForTheGame). So another player is a candidate only while their own game says they are
 //   not in the water: the InWater bit of their sample's as_move (kAsVarMoveBools; not sent by an older build: on land).
 //   Our own Link is always a candidate (the game reads it itself); nobody else on land: our Link, as before.
 // - KeepsOwnTarget (fix-morpha-stuck-0153): slot 0 of a tentacle is never set from outside. It asks for its own

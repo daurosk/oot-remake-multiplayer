@@ -1375,6 +1375,84 @@ a brain re-choice, mid-attack still the start-over). **Not proven in game.** Che
 `made ours mid-move: its move (slot 0 verb 1|104) starts over`, the row 325 line instead; KD's y stays 73.2-73.5
 (no `diag 325` / roll centre at y 75.03) and every roll ends; screenshots on both games.
 
+## Morpha stops for good after a hand-over between attacks: her ride records (NEXT2-158 step 3)
+
+**Cause** (read from the game's code, build e0f3ccfaf50065ae; addresses in `lichii/hook/coop_morpha_ride.h`). Her actor
+holds a native block, `DungeonBossMorphaCustom`: 16 records, one per tentacle, each with a state and a "ridden" flag. It
+is no blackboard key, so the carried move state (row 149) does not cover it. Her attack (verb 112) flags the tentacle she
+goes into. Her brain picks the ride (verb 24) while any record is flagged and any has state 2 (ready), but the ride starts
+only when one record is both, and is given up only when none is flagged. Only the ride's own end clears the flags. A copy
+runs her attack's body, so it flags a tentacle; the ride and its end ran in the old owner's game. Taken over then, she
+asks verb 24 for good. Choosing again (row 325) asks the same records and gets the same answer.
+
+**Fix.** At every way she becomes ours (between moves, mid-move, by a hit, after a short event of ours, at the session's
+end) her records are cleared before her AI chooses, as the game leaves a sleeping tentacle's; the game fills them again
+from the tentacles' own messages. They are kept only when her old owner was in the ride and it can go on here. Log:
+`made ours, her old owner in verb V, ride records here ...: cleared, no ride of ours`.
+**Last net.** Our Morpha in verb 24 with a tentacle flagged and none that is flagged and ready, for 15 s without a break
+(`kRideWaitMs`, real time, counted only while her AI asks the ride: a frame cap or a menu that stops the world does not
+shorten it): cleared, and her AI chooses again (`waited 15 s for a ride that cannot start`). It asks for that
+exact state, so an intro, a stun, a down or another move never counts, nor does any event or her death; with co-op idle
+nothing is watched.
+
+**Other bosses.** Two more have a native block. Volvagia's names her holes; its readers found so far ask for hole places,
+none waits. Phantom Ganon had the same kind of fault: the next section. Meg's brain waits for no message
+(only her dummies listen, to her), and Dead Hand's wait for a hand's message has timers and other ways out. What else a boss waits for between moves is in blackboard keys
+(carried) or has its own rule (rows 325, 361, the Twinrova sisters' lock flag). **Not proven in a game.** Tests: `boss_native_test` ("Morpha hand-over", "our Morpha waiting").
+
+## Morpha stops in her tentacle attack after a hand-over: the copy had deleted its own tentacle (2026-12-23)
+
+**Seen.** Two games: after a hand-over she stays in action verb 112 for good, and the new owner's game has no tentacle.
+
+**Cause.** Her ActorHolder makes the main tentacle once (`TentacleMain`, `IsAutoRecreate` false) and never again: her
+AI puts it to sleep after an attack and wakes the same actor for the next one, and attack 112 waits for that with no
+time limit. A copy runs her attack's body too, so its own tentacle woke, no owner's word named its slot in 1.5 s, and
+the child slot rule deleted it (docs/objects.md, "Children named by their maker's slot"). One watched attack was
+enough. The owner's word was there but named another item: the guessed path to the holder's word differed between the
+games.
+
+**Fix.** A copy never deletes such a child of a boss (`BossHoldsForGood`, from the holder table, so every boss's). It
+is put to sleep with the game's own call (main+0x99230, reason 0: the reason her holder's wake clears) each time the
+copy's AI wakes it (`Sync::Sleeps`). Made the boss's owner, we leave it to our AI and share it as ours. One that its
+owner's game says died is still deleted. Only a child found in its maker's holder slot counts; one refused by another
+rule (a boss's minion with no slot read) is deleted as before. With co-op idle nothing is asked. Log: `no owner's word: put to sleep`.
+**Server.** A part whose own game cannot keep it went to its root's owner even when that game did not have the part;
+the hand-over was dropped and asked again on every tick (`nobody fit: the root's owner`). Now none is asked then.
+
+**Known limits.** Only Morpha's AI was read for the wait; for the other bosses the table says the child is made once.
+A second player's create wrap (docs/objects.md, phase 2) can still stop such a child as it is made; not seen in the
+logs read. **Not proven in a game.** Tests: `objects_test` ("a copy puts the child", "a held child bound"),
+`boss_parts_test`.
+
+**Still open: she idles after a hand-over in 'Wait' (2026-12-23).** In a later game a copy was made ours between moves and
+only ever asked verb 40. Her Target slot 0 named our Link, but its time stood at 0.0 for minutes; on the other game, in
+the same fight, it ran before and after her copy life. The game's BSA update runs that time on, in the Target component's
+own update (main+0xd4680), only without an update gate on the actor and with bit 0 of the component's byte +0x20 set
+(main+0xcc7dc). Which of these stopped is not known: no line said it. Her core on the floor is probably a result (nothing
+holds her up then), not the cause. The log now says it: `boss update:` (`UpdateWatch`), for a boss of ours or a copy,
+when its gate, its update kind, the component's switch or the slot's time changes. It changes nothing in the game.
+
+## Phantom Ganon stays in 'Run' for good: a painting still waits for him (NEXT2-158 step 3, related case)
+
+**Cause** (read from the game's code; addresses in `lichii/hook/coop_phantom_painting.h`). His ride is a chain: 'Run' and
+a request for the next painting, the jump out, his attack, 'disappear' (verb 96) into a painting. 'Disappear' tells the
+painting to take him in at its first frame and sends "he is in" about 37 frames later. Until then that painting is busy,
+and no next painting is picked while one is busy. Made ours between the two (his turn may pass there), his AI starts its
+chain from the top (row 287) and nobody sends "he is in": the request stays open and he is in 'Run' for good. Row 287's
+one take-over that hung in 'Run' for minutes, with new choices of his AI that did not help, fits this; so may a hit that
+cuts 'disappear' with no hand-over.
+**Fix.** Our Phantom Ganon whose request for a next painting stays open for 5 s (`kPaintingWaitMs`, real time) has his own
+game code send the message he owes (request bit 2 of his native block `PhantomGanonCustomType`). The painting plays its
+end and the ride goes on by itself. Copies, events, his death and co-op idle are left alone. Log: `waited 5 s for his next
+painting`. That this is what row 287's hang was is inferred. Test: `boss_native_test` ("our Phantom Ganon waiting").
+**Seen in a game** (NEXT2-229, two owners killed after verb 96): he came out and attacked both times, but 26 s after the
+hand-over; his attacks are 19 s apart in a healthy fight. The take-over watch (`StillWatch`) took his ride for a held
+move, as he stands in one place in his painting, and started it over at 3 to 5 s and again 3 s later. It leaves his ride
+alone now, by the move he is in and not by its animation (`CoopPhantomPainting::RideVerb`: verbs 96, 40 and 4; verb 40
+plays 'Run', at times 'Wait', and verb 103 plays 'Wait' too but is no ride). None of the ride's moves has the Attack
+attribute, so the watch's 20 s limit, `Hold` and the server's 40 s check do not look at it either: only the 5 s painting
+release above frees a stuck ride. The 5 s wait stays: how long a painting's end takes in a healthy ride is not known.
+
 ## Blackboard move state: a boss made ours goes on from its old owner's state (tracker row 149, 0.12.0)
 
 **Seen.** Geno, 0.11.12 (2026-11-24): "Dodongo dragon boss bugged out on us and kept rolling in the lava". Row 325's

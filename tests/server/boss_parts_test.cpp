@@ -157,6 +157,8 @@ TEST_CASE("pick_part_owner: an unfit or missing owner's part: the fewest held, t
   auto also_down = pl(2, 0);
   also_down.fit = false;
   CHECK(pick_part_owner(view(1, {down, also_down})) == Pick{1, Why::nobody_fit});
+  // The root's owner has no such part in its game: no hand-over can end there, so none is asked.
+  CHECK_FALSE(pick_part_owner(view(1, {also_down})).to);
 }
 
 TEST_CASE("pick_part_owner: even out (2+ held while a fit player holds none) goes to the nearest of the fewest") {

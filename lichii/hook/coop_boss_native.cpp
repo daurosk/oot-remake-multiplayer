@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "coop_boss_native.h"
 #include "coop/protocol/animation_words.hpp"
+#include "coop_morpha_ride.h"
+#include "coop_phantom_painting.h"
 #include "coop_objects_sync.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -682,6 +685,9 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                 }
                 if (e.role == Role::copy && b.role == Role::owner && !OwnTime(e)) {
                     QueueLockClear(e, b.name, b.actor);  // (a sister's; build-twinrova-sisters-idle-0144 P1)
+                    if (e.wanted) {
+                        ArmRideSettle(e, b.name);  // (Morpha's: every plan, a hit's too)
+                    }
                 }
                 EndStartHold(e, "role changed");
                 e.own_last_verb.clear();
@@ -1082,7 +1088,12 @@ void Table::StillWatch(Entry& e, const Boss& b, bool member_waits) {
     if (!same) {
         e.still_since = 0;  // (a new stretch: the one before keeps no watch open, TakeoverWatched)
     }
-    const bool takeover = TakeoverWatched(e);
+    // Phantom Ganon's ride (RideVerb) is a wait in one place by itself: he stands in his painting for about 10 s until
+    // the next one is picked (NEXT2-229). Cut short here he only starts the same ride over, twice, and comes out some
+    // 6 s later. None of the ride's moves has the Attack attribute, so the 20 s limit below, Hold and the server's 40 s
+    // check pass it by too: a ride that cannot end is freed by PhantomPainting alone.
+    const bool riding = e.phantom_verb && CoopPhantomPainting::RideVerb(*e.phantom_verb);
+    const bool takeover = TakeoverWatched(e) && !riding;
     // design-boss-takeover-stuck-0153 P3: short only for the hold it was handed over in; a state its AI entered as
     // ours (a knock-down, a wait for its partner) may be meant to last.
     const std::uint64_t limit =
@@ -2183,6 +2194,22 @@ std::vector<std::uint64_t> Table::EndSession() {
             // Its own AI is in the move its body runs (or its roll goes on to its wall): nothing to do.
             Note(e.name + ": the session ended: its own AI goes on (it last asked the move its body runs)");
             QueueLockClear(e, e.name, e.actor);  // (fix-boss-takeover-edges-0145 (1): a sister's, as in Publish)
+            ArmRideSettle(e, e.name);
+            if (e.ride_settle_until == 0) {
+                continue;
+            }
+            // Morpha: kept until Step looked at her ride records, no other call.
+            EndStartHold(e, "the session ended");
+            e.role = Role::owner;
+            e.released = true;
+            e.released_at = steps_;
+            e.roll_rechoose = false;
+            e.resumed_at.reset();
+            e.due.clear();
+            e.own_late.clear();
+            e.asking = Entry::Asking::none;
+            e.record_after_event = false;
+            kept.emplace(bsa, std::move(e));
             continue;
         }
         if (plan == MadeOurs::restart_move && IsTwinrovaSister(e.name)) {
@@ -2204,6 +2231,7 @@ std::vector<std::uint64_t> Table::EndSession() {
         // fix-boss-takeover-edges-0145 (1): a sister's lock clear, as Publish's take-over queues it (her re-choice
         // waits for it). No session runs Share's consumer any more: the caller delivers the returned list now.
         QueueLockClear(e, e.name, e.actor);
+        ArmRideSettle(e, e.name);
         EndStartHold(e, "the session ended");
         e.role = Role::owner;
         e.released = true;
@@ -2240,6 +2268,101 @@ void Table::QueueLockClear(Entry& e, std::string_view name, std::uint64_t actor)
     lock_clears_.push_back(actor);
 }
 
+void Table::ArmRideSettle(Entry& e, std::string_view name) {
+    if (name != CoopMorphaRide::kMorpha || e.dying) {
+        return;
+    }
+    e.ride_settle_until = steps_ + kRideSettleSteps;
+    e.ride_owner_verb = e.put_action ? std::optional(e.put_action->verb) : std::nullopt;
+    e.ride_waited_ms = 0;
+}
+
+void Table::MorphaRide(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e) {
+    if (e.name != CoopMorphaRide::kMorpha) {
+        return;
+    }
+    if (e.dying || e.event_held) {
+        e.ride_settle_until = 0;
+        e.ride_waited_ms = 0;
+        return;
+    }
+    std::int32_t verb = 0;
+    const bool rides = guest.Read(addr::ActionVerbAt(bsa, 0), &verb, sizeof verb) && verb == CoopMorphaRide::kRideVerb;
+    if (e.ride_settle_until == 0 && !rides) {
+        e.ride_waited_ms = 0;  // (no ride asked: nothing can wait for one)
+        return;
+    }
+    const auto block = CoopMorphaRide::Find(guest, e.actor);
+    const auto records = block ? CoopMorphaRide::Read(guest, *block) : std::nullopt;
+    if (!records) {
+        e.ride_waited_ms = 0;
+        if (e.ride_settle_until != 0 && steps_ >= e.ride_settle_until) {
+            e.ride_settle_until = 0;
+            Note(e.name + ": made ours, her ride records not read: left as they are");
+        }
+        return;
+    }
+    if (std::exchange(e.ride_settle_until, 0) != 0) {
+        // NEXT2-158 step 3: her attack's body flagged a tentacle here as a copy; the ride's end ran in her old owner's
+        // game only. Left so, her AI asks the ride (verb 24) for good (coop_morpha_ride.h).
+        const bool keep = CoopMorphaRide::KeepAtTakeover(*records, e.ride_owner_verb);
+        const bool cleared = !keep && CoopMorphaRide::Clear(guest, *block);
+        ++(keep ? counts_.rides_kept : counts_.rides_cleared);
+        Note(e.name + ": made ours, her old owner in verb " +
+             (e.ride_owner_verb ? std::to_string(*e.ride_owner_verb) : std::string("?")) + ", ride records here " +
+             CoopMorphaRide::Text(*records) +
+             (keep ? ": the ride goes on" : cleared ? ": cleared, no ride of ours" : ": not cleared (write refused)"));
+        return;
+    }
+    // The last net: ours, in the ride's verb, a tentacle flagged and none that can be ridden. The game leaves that only
+    // through that tentacle's own message; a tentacle's whole attack is shorter than kRideWaitMs.
+    if (!CoopMorphaRide::Flagged(*records) || CoopMorphaRide::CanRide(*records)) {
+        e.ride_waited_ms = 0;
+        return;
+    }
+    const auto ask = e.game_asks.find(0);
+    if (ask == e.game_asks.end() || ask->second.first != CoopMorphaRide::kRideVerb || steps_ - ask->second.second > 1) {
+        return;  // (her AI stands: a menu that stops the world; the wait goes on with its next ask)
+    }
+    e.ride_waited_ms += step_ms_;
+    if (e.ride_waited_ms < kRideWaitMs) {
+        return;
+    }
+    e.ride_waited_ms = 0;
+    if (CoopMorphaRide::Clear(guest, *block)) {
+        e.rechoose = true;
+        ++counts_.rides_stuck;
+        Note(e.name + ": waited " + std::to_string(kRideWaitMs / 1000) + " s for a ride that cannot start (records " +
+             CoopMorphaRide::Text(*records) + "): cleared, its AI chooses again");
+    }
+}
+
+void Table::PhantomPainting(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e) {
+    if (e.name != CoopPhantomPainting::kPhantomGanon) {
+        return;
+    }
+    std::int32_t verb = 0;
+    e.phantom_verb = guest.Read(addr::ActionVerbAt(bsa, 0), &verb, sizeof verb) ? std::optional(verb) : std::nullopt;
+    const auto block =
+        e.dying || e.event_held ? std::nullopt : CoopPhantomPainting::Find(guest, e.actor);
+    if (!block || !CoopPhantomPainting::WaitsForPainting(guest, *block).value_or(false)) {
+        e.painting_waited_ms = 0;
+        return;
+    }
+    // (A menu that stops the world counts too: a notification more is one his painting got already, or gets a little
+    // early. It changes no choice of his.)
+    e.painting_waited_ms += step_ms_;
+    if (e.painting_waited_ms < kPaintingWaitMs) {
+        return;
+    }
+    e.painting_waited_ms = 0;
+    if (CoopPhantomPainting::SendDisappear(guest, *block)) {
+        ++counts_.paintings_freed;
+        Note(e.name + ": waited " + std::to_string(kPaintingWaitMs / 1000) +
+             " s for his next painting (his way into the last one was cut): that one told he is in it");
+    }
+}
+
 void Table::PlanAfterEvent(Entry& e, const Boss& b) {
     // fix-boss-takeover-edges-0145 (2): made ours inside our own event (or its after-time), which held every plan.
     // Its own AI ran its body all that time (OwnTime: its asks made, its skipped ones made late at the event's start),
@@ -2269,6 +2392,7 @@ void Table::PlanAfterEvent(Entry& e, const Boss& b) {
     e.rechoose = true;
     const std::size_t clears = lock_clears_.size();
     QueueLockClear(e, b.name, b.actor);
+    ArmRideSettle(e, b.name);
     // fix-twinrova-hostquit-koume-hangs-0144 F1, as Publish's mid-attack plan: her after-attack verb first (none when
     // her own AI asks the put attack itself), only when her copy was in an attack (never asked outside one).
     const bool sister = IsTwinrovaSister(b.name) && e.seen_attacking == true;
@@ -2632,6 +2756,11 @@ bool Table::KeepsLinkAsAttacker(std::uint64_t actor) const {
     // Every boss keeps our Link (row 178: a puppet in its memory held its attacks; with boss turns every boss
     // fights only the Player of the game it runs in, and the server's turn aggro counts every player's hits).
     return e != nullptr && !e->plain;
+}
+
+void Table::SetClock(std::function<std::uint64_t()> now_ms) {
+    std::lock_guard lock(mutex_);
+    clock_ms_ = std::move(now_ms);
 }
 
 void Table::SetTurns(bool on) {
@@ -3112,6 +3241,8 @@ bool Table::StepOne(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e, std::
         EndStartHold(e, "its AI asks it no more");
     }
     if (e.role == Role::owner) {
+        MorphaRide(guest, bsa, e);  // (before any choice of its AI's below)
+        PhantomPainting(guest, bsa, e);
         // What we send as the brain now is what our game's boss is in
         // (also right after we took the boss over from a copy).
         // Not during our event: its verbs are the cutscene's; once it is
@@ -3607,11 +3738,22 @@ bool Table::StepOne(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e, std::
     return false;
 }
 
+namespace {
+std::uint64_t SteadyMs() {
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                          std::chrono::steady_clock::now().time_since_epoch())
+                                          .count());
+}
+}  // namespace
+
 std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after_call, std::uint64_t result,
                                             std::uint64_t main_base) {
     std::unique_lock lock(mutex_);
     if (!after_call) {
         ++steps_;  // once a frame (coop_callers.h)
+        const std::uint64_t now = clock_ms_ ? clock_ms_() : SteadyMs();
+        step_ms_ = step_at_ms_ == 0 || now < step_at_ms_ ? 0 : std::min(now - step_at_ms_, kRideStepMaxMs);
+        step_at_ms_ = now;
         std::erase_if(early_, [&](const auto& x) { return steps_ - x.second.step > kEarlySteps; });  // B3 (3.4)
     }
     if (!after_call && pending_ != Pending::none) {
@@ -3802,7 +3944,7 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
     for (auto it = by_bsa_.begin(); it != by_bsa_.end();) {
         const Entry& e = it->second;
         if (e.released && (pending_ == Pending::none || it->first != pending_bsa_) &&
-            ((!e.rechoose && !e.restart_action && e.after_attack_at == 0) || e.dying ||
+            ((!e.rechoose && !e.restart_action && e.after_attack_at == 0 && e.ride_settle_until == 0) || e.dying ||
              steps_ > e.released_at + kReleasedSteps)) {
             it = by_bsa_.erase(it);
         } else {

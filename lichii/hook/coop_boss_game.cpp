@@ -23,6 +23,7 @@
 #include "coop_boss_beaten.h"
 #include "coop_caller_orders.h"
 #include "coop_boss_native.h"
+#include "coop_form_anchor.h"
 #include "coop_event_refused.h"  // design-pause-run-v2 phase 3: BossEventHolds
 #include "coop_boss_scenes.h"
 #include "coop_boss_watch.h"
@@ -1008,6 +1009,10 @@ std::atomic<bool> aim_forget{false};  // ForgetFights (present thread) asks Stee
 bool aim_event = false;  // design-boss-twinrova-ganondorf-0144 G1: an event runs (no refill in it)
 CoopBossWatch::AimWatch& TheAimWatch() {
     static CoopBossWatch::AimWatch watch;
+    return watch;
+}
+CoopBossWatch::UpdateWatch& TheUpdateWatch() {
+    static CoopBossWatch::UpdateWatch watch;
     return watch;
 }
 // design-boss-target-steer-0142 phase 1: the owner's pick per steered boss (calc thread only).
@@ -2044,6 +2049,19 @@ std::optional<CoopPuppet::Call> AimFrame(CoopPuppet::Guest& guest, std::uint64_t
                                                 })
                        .value_or(0);
         r.who = CoopBossWatch::Classify(r.target, link, bodies, &r.player);
+        r.seen_word = slot[A::kSlotSeenWord];
+        if (std::uint8_t on = 0; guest.Read(target + A::kTargetOn, &on, 1)) r.target_on = on;
+        namespace N = CoopBossNative::addr;
+        if (std::uint32_t mask = 0; guest.Read(key + N::kActorRequestMask, &mask, 4)) {
+            r.request_mask = mask & (N::kActorUpdateGate | N::kActorCalcSkip);  // (its other bits stop no update)
+            // (the list starts with a blank)
+            if (*r.request_mask != 0) r.requests = CoopFormAnchor::RequestList(guest, key).substr(1);
+        }
+        std::uint64_t bsa = 0;
+        std::uint32_t kind = 0;
+        if (guest.Read(table + N::kComponentBsa, &bsa, 8) && bsa != 0 && guest.Read(bsa + N::kBsaUpdateKind, &kind, 4)) {
+            r.update_kind = kind;
+        }
         return r;
     };
     // No boss of ours or nobody else's body here (solo never has a walk): nothing read, nothing published, but a
@@ -2075,6 +2093,7 @@ std::optional<CoopPuppet::Call> AimFrame(CoopPuppet::Guest& guest, std::uint64_t
     std::vector<std::string> lines;
     {
         std::lock_guard lock(aim_mutex);
+        for (const auto& line : TheUpdateWatch().Step(reads, copy_reads)) LOG_INFO(Core, "coop: {}", line);
         if (reads.empty() && contacts.empty() && TheAimWatch().Watched() == 0) return call;
         lines = TheAimWatch().Step(CoopEvery::NowUs(), reads, contacts);
     }
@@ -2190,6 +2209,7 @@ void ForgetFights(bool guest) {
         std::lock_guard lock(aim_mutex);
         aim_bosses.clear();
         aim_copies.clear();
+        TheUpdateWatch().Forget();
         TheAimWatch().Forget();  // design-boss-target-steer-0142 phase 0: no end lines for a forgotten fight
         aim_forget.store(true, std::memory_order_release);  // the calc thread's own (Steer): policy, first pick, ...
         g_forget_refill.store(true);  // fix-crash-gohma-fight-update-0152: G1's ask of the old save's boss

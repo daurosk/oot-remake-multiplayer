@@ -46,7 +46,7 @@ struct PartState {
 
 struct PartView {
   std::optional<PlayerKey> owner;       // the part's owner
-  std::optional<PlayerKey> root_owner;  // nobody fit: the part goes here
+  std::optional<PlayerKey> root_owner;  // nobody fit: the part goes here, when its game has it
   std::vector<PartPlayer> players;          // every game that has the part (the owner too)
   PartState part;
   TurnRule rule;                        // the ROOT's row
@@ -125,7 +125,12 @@ inline Pick pick_part_owner(const PartView& v) {
     return {owner->id, Why::keep};
   }
   if (best) return {best->id, v.owner ? Why::owner_unfit : Why::first_pick};
-  return {v.root_owner, Why::nobody_fit};
+  // Only when the root's owner has the part: Session drops a hand-over to a game without it, and it was asked again
+  // on every tick (Morpha's tentacle, 2026-12-23).
+  for (const PartPlayer& p : v.players) {
+    if (v.root_owner && p.id == *v.root_owner) return {p.id, Why::nobody_fit};
+  }
+  return {};
 }
 
 }  // namespace coop::server::boss_parts

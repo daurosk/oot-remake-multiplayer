@@ -15126,6 +15126,119 @@ TEST_CASE("objects: a copy maker's own fill waits for the owner's word, then goe
     CHECK(std::find(removes.begin(), removes.end(), 0x200) != removes.end());
 }
 
+// Morpha's second stop (2026-12-23): her AI holds one main tentacle for good. The copy deleted its own after one
+// watched attack, and after a hand-over her attack waited for it for good.
+namespace {
+constexpr std::uint32_t kTentacleHolder = 0x49170557u;  // Murmur3("Tentacle"), coop_holders.inc
+constexpr const char* kMorpha = "Enemy_DungeonBoss_Morpha";
+constexpr const char* kTentacle = "Enemy_DungeonBoss_Morpha_Tentacle";
+Seen Morpha() { return Enemy(0x100, 0x11, 48, 0.0f, kMorpha); }
+Seen OwnTentacle(std::uint8_t item) {
+    Seen s = Enemy(0x200, 0, 1, 2.0f, kTentacle);
+    s.child_slot = CoopObjects::ChildSlotSeen{0x100, kTentacleHolder, item};
+    return s;
+}
+}  // namespace
+
+TEST_CASE("objects: a copy puts the child its boss's AI holds for good to sleep, never deletes it, through two hand-overs") {
+    CHECK(CoopObjects::BossHoldsForGood(kTentacle));
+    CHECK(CoopObjects::BossHoldsForGood("Enemy_DungeonBoss_BongoBongo_LeftHand"));
+    CHECK_FALSE(CoopObjects::BossHoldsForGood("Enemy_Leever"));        // no boss's
+    CHECK_FALSE(CoopObjects::BossHoldsForGood("Enemy_Gohma_Larva"));   // its egg's
+    const std::vector<Seen> fight{Morpha(), OwnTentacle(24)};
+    const auto shared = [](const Step& step) {
+        const auto all = All<proto::ObjectSpawn>(step);
+        return std::any_of(all.begin(), all.end(), [](const auto& s) { return s.actor == kTentacle; });
+    };
+    Sync sync;
+    Tick(sync, 10 * kMs, {Morpha()});
+    Own(sync, kBigLeever, 2);
+    // We watch one attack: our copy's body woke our own tentacle, no word of the owner's for its slot.
+    Tick(sync, 20 * kMs, fight);
+    CHECK(sync.Sleeps().empty());  // held first
+    Tick(sync, 20 * kMs + Sync::kSlotWaitUs, fight);
+    CHECK(sync.Removes().empty());
+    CHECK(sync.Sleeps() == std::vector<std::uint64_t>{0x200});
+    // Asleep: off the walk. Handed to us: her attack wakes it, and it is ours.
+    const std::uint64_t ours = 2000 * kMs;
+    Tick(sync, ours, {Morpha()});
+    Own(sync, kBigLeever, 1, 1);
+    Tick(sync, ours + 10 * kMs, {Morpha()});
+    CHECK(shared(Tick(sync, ours + 20 * kMs, fight)));
+    CHECK(sync.Removes().empty());
+    CHECK(sync.Sleeps().empty());
+    // Handed back between attacks: watched again, put to sleep again.
+    const std::uint64_t back = 4000 * kMs;
+    Tick(sync, back, {Morpha()});
+    Tick(sync, back + 10 * kMs, {Morpha()});
+    Own(sync, kBigLeever, 2, 2);
+    Tick(sync, back + 20 * kMs, {Morpha()});  // the owner's word is taken after the walk
+    Tick(sync, back + 1000 * kMs, fight);
+    Tick(sync, back + 1000 * kMs + Sync::kSlotWaitUs, fight);
+    CHECK(sync.Removes().empty());
+    CHECK(sync.Sleeps() == std::vector<std::uint64_t>{0x200});
+}
+
+TEST_CASE("objects: a held child refused here is not put to sleep once its boss is ours, from that Tick on") {
+    const std::vector<Seen> fight{Morpha(), OwnTentacle(24)};
+    Sync sync;
+    Tick(sync, 10 * kMs, {Morpha()});
+    Own(sync, kBigLeever, 2);
+    Tick(sync, 20 * kMs, fight);
+    Tick(sync, 20 * kMs + Sync::kSlotWaitUs, fight);
+    REQUIRE(sync.Sleeps() == std::vector<std::uint64_t>{0x200});
+    // Ours while it is still awake.
+    sync.TakeOursNow();
+    Own(sync, kBigLeever, 1, 1);
+    Tick(sync, 30 * kMs + Sync::kSlotWaitUs, fight);
+    CHECK(sync.Sleeps().empty());
+    CHECK(sync.Removes().empty());  // nor deleted
+    const auto ours = sync.TakeOursNow();
+    CHECK(std::count(ours.begin(), ours.end(), 0x200) == 1);
+    Tick(sync, 40 * kMs + Sync::kSlotWaitUs, fight);
+    REQUIRE(sync.IdOf(0x200));
+    CHECK(sync.IdOf(0x200)->maker == 1);
+    CHECK(sync.Sleeps().empty());
+}
+
+TEST_CASE("objects: a held child bound to its owner's sleeps when the owner's goes, and goes when it was killed") {
+    const std::vector<Seen> fight{Morpha(), OwnTentacle(24)};
+    for (const bool killed : {false, true}) {
+        CAPTURE(killed);
+        Sync sync;
+        Tick(sync, 10 * kMs, {Morpha()});
+        Own(sync, kBigLeever, 2);
+        proto::ObjectSpawn s = OwnersLeever(1, 2.0f, 24);
+        s.actor = kTentacle;
+        s.state.slot->holder = kTentacleHolder;
+        sync.Receive(s);
+        Tick(sync, 15 * kMs, {Morpha()});  // the spawn is taken after the walk
+        Tick(sync, 20 * kMs, fight);
+        REQUIRE(sync.IdOf(0x200));
+        CHECK(*sync.IdOf(0x200) == s.id);
+        sync.Receive(proto::ObjectRemove{2, s.id, 0, killed ? proto::RemoveReason::dead : proto::RemoveReason::gone, {}});
+        Tick(sync, 30 * kMs, fight);
+        CHECK(sync.Removes().empty() == !killed);
+        CHECK(sync.Sleeps().empty() == killed);
+        if (killed) continue;
+        // Made ours while it is still awake: it is our AI's now, not put to sleep under it.
+        Own(sync, kBigLeever, 1, 1);
+        sync.TakeOursNow();
+        Tick(sync, 40 * kMs, fight);
+        CHECK(sync.Sleeps().empty());  // from the very Tick that brings the word
+        CHECK(sync.Removes().empty());
+        CHECK(sync.OwnerOf(0x200).has_value());  // never off the list: the native boss table keeps its entry
+        CHECK(sync.TakeOursNow() == std::vector<std::uint64_t>{Morpha().address});  // the boss alone: the word names her
+        Tick(sync, 50 * kMs, fight);
+        CHECK(sync.OwnerOf(0x200) == std::optional<std::uint8_t>{1});
+        CHECK(sync.TakeOursNow() == std::vector<std::uint64_t>{0x200});  // its hold as a copy ends
+        CHECK(sync.Sleeps().empty());
+        REQUIRE(sync.IdOf(0x200));
+        CHECK(sync.IdOf(0x200)->maker == 1);  // shared as ours
+        CHECK(sync.Removes().empty());
+    }
+}
+
 TEST_CASE("objects: Barinade's jellyfish in his slots, their maker leaves and comes back: bound, not deleted (larvae-return)") {
     // NEXT2-181: player 2 shared three jellyfish by their slots, left, player 1 took them over. Back in, the replayed
     // words were dropped (player 2 is their maker), and the ones its own Barinade made waited and were deleted.

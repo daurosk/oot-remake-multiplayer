@@ -520,6 +520,41 @@ TEST_CASE("boss aim: one line a second with the changes and re-sets of that seco
     CHECK(w.Watched() == 0);
 }
 
+TEST_CASE("boss update: said when a boss's updates or its slot's time stop, ours and a copy, not every frame") {
+    CoopBossWatch::UpdateWatch w;
+    AimRead r = Slot(kLink, 1.0f);
+    r.request_mask = 0u;
+    r.update_kind = 1u;
+    r.target_on = std::uint8_t{1};
+    std::vector<std::string> all;
+    const auto frames = [&](int n, bool ours, bool runs) {
+        for (int i = 0; i < n; ++i) {
+            if (runs) r.since_set += 1.0f;
+            const std::vector<AimRead> reads{r};
+            const auto lines = ours ? w.Step(reads, {}) : w.Step({}, reads);
+            all.insert(all.end(), lines.begin(), lines.end());
+        }
+    };
+    frames(200, false, true);
+    REQUIRE(all.size() == 1);
+    CHECK(Has(all, "a copy, requests 0, update kind 0x1, Target component on, slot 0 ours, its time runs"));
+    all.clear();
+    // made ours with its component off: the owner's line at once, then one when its time has stood a second
+    r.target_on = std::uint8_t{0};
+    r.since_set = 0.0f;
+    frames(200, true, false);
+    REQUIRE(all.size() == 2);
+    CHECK(Has(all, "ours, requests 0, update kind 0x1, Target component off, slot 0 ours, its time stands"));
+    all.clear();
+    // an update gate: who asks it
+    r.request_mask = 0x4u;
+    r.requests = "f4f9e7ca:00000004";
+    r.update_kind = 2u;
+    frames(5, true, false);
+    REQUIRE(all.size() == 1);
+    CHECK(Has(all, "requests 0x4 (f4f9e7ca:00000004), update kind 0x2"));
+}
+
 TEST_CASE("boss aim: a boss's hits on other players' bodies are said and summed per player (N2)") {
     AimWatch w;
     const std::vector<AimRead> reads{Slot(kCopy2, 1.0f)};

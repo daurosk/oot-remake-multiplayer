@@ -894,6 +894,11 @@ bool IsBossPart(std::string_view name);
 // A boss or one of its parts named as one (what IsBoss was before row 149): the rules every boss actor shares
 // (its life, its hits, its slots and animations, its own native boss sync entry).
 bool IsBossOrPart(std::string_view name);
+// A child a boss's ActorHolder makes once and never again (coop_holders.inc, IsAutoRecreate false; Morpha's
+// tentacles): her AI puts it to sleep between uses, wakes the same actor again and waits for it with no time limit.
+// Our copy's own one is therefore put to sleep, never deleted (Sync::Sleeps): deleted, a hand-over hung the boss.
+// A child of a child (the larva in Gohma's egg) is not the boss's: its maker goes with it.
+bool BossHoldsForGood(std::string_view name);
 
 // design-enemy-health-display P2 (hookshot/src/coop_enemy_hp.h): the boss copies' owner life by Life component, for
 // the game's thread. A boss copy here is held at life 1+ and never follows its owner (docs/boss-multiplayer.md), so
@@ -1985,6 +1990,9 @@ public:
     // The loaded actors to delete: pickups another game took, and rolled
     // enemies this game made while another one decides the scene's rolls.
     std::vector<std::uint64_t> Removes() const;
+    // Those of ours to put to sleep instead (BossHoldsForGood), with the game's own sleep (reason 0, the one the
+    // holder's wake clears). Asked again whenever our copy's AI woke one.
+    std::vector<std::uint64_t> Sleeps() const;
     // Present thread, before Tick: the enemy copies the director made (key
     // to actor), so a fresh one on the list gets the decided id.
     void Bind(const std::map<std::uint64_t, std::uint64_t>& live);
@@ -2812,6 +2820,7 @@ private:
         // Our copy left the walk dead (life 0 or a death animation): the
         // director must not make it again (issue 124).
         bool dead = false;
+        bool killed = false;  // its owner's OBJECT_REMOVE said dead (removed is set too)
         // Row 348: our own spawn of the same name that this one stands for (deleted here), at most one, and
         // where its maker made it (position moves with the copy).
         std::uint64_t twin = 0;  // kTwinRetired once that actor left our walk (the game may reuse the address)
@@ -3034,6 +3043,11 @@ private:
     bool MadeRogue(const coop::protocol::ObjectId& id) const { return id.maker == self_ && self_ != 0; }
     std::uint8_t decider_ = 0;
     std::set<std::uint64_t> refused_;  // our own rolls, to delete
+    // Those of refused_ to put to sleep instead (BossHoldsForGood), with the boss that made each.
+    std::map<std::uint64_t, coop::protocol::ObjectId> resting_;
+    bool HeldForGood(std::uint64_t key) const;   // a decided child of a boss, gone in its owner's game, not killed
+    void FreeRefusedForGood(std::uint8_t self);  // after Apply: those of resting_ whose boss is ours now
+    void FreeBoundForGood(std::uint8_t self);    // before the walk: those of slot_bound_ whose boss is ours now
     std::size_t refused_count_ = 0;
     // Row 231: when each boss minion name was last refused here (new actors only), and the names refused in a loop
     // (over kMinionLoopMax within kMinionLoopUs): logged once a scene, still refused.

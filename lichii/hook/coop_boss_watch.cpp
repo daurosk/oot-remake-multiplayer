@@ -332,6 +332,39 @@ std::vector<std::string> AimWatch::Step(std::uint64_t now_us, std::span<const Ai
     return lines;
 }
 
+std::vector<std::string> UpdateWatch::Step(std::span<const AimRead> ours, std::span<const AimRead> copies) {
+    std::vector<std::string> lines;
+    std::erase_if(bosses_, [&](const auto& e) {
+        const auto same = [&e](const AimRead& r) { return r.key == e.first; };
+        return std::none_of(ours.begin(), ours.end(), same) && std::none_of(copies.begin(), copies.end(), same);
+    });
+    const auto step = [&](const AimRead& r, bool is_ours) {
+        Seen& s = bosses_[r.key];
+        const bool moved = s.read && r.since_set != s.since_set;  // (set again or running on)
+        s.still = r.target == 0 || moved ? 0 : std::min(s.still + 1, kUpdateStillFrames);
+        s.read = true;
+        s.since_set = r.since_set;
+        const auto word = [](const auto& v) { return v ? Hex(*v) : std::string("not read"); };
+        const std::string said =
+            std::string(is_ours ? "ours" : "a copy") + ", requests " + word(r.request_mask) +
+            (r.requests.empty() ? std::string{} : " (" + r.requests + ")") + ", update kind " + word(r.update_kind) +
+            ", Target component " +
+            (!r.target_on ? "not read" : (*r.target_on & 1u) != 0 ? "on" : "off") + ", slot 0 " + AimWhoName(r.who) +
+            (r.target == 0 ? "" : s.still >= kUpdateStillFrames ? ", its time stands" : ", its time runs");
+        if (said == s.said || s.lines >= kUpdateLines) return;
+        s.said = said;
+        ++s.lines;
+        char tail[80];
+        std::snprintf(tail, sizeof tail, " (since_set=%.1f flags=%#x seen=%#x)", static_cast<double>(r.since_set),
+                      r.flags, static_cast<unsigned>(r.seen_word));
+        lines.push_back("boss update: " + r.actor + " " + Hex(r.key) + ": " + said + tail +
+                        (s.lines == kUpdateLines ? "; no more of these lines for it" : ""));
+    };
+    for (const AimRead& r : ours) step(r, true);
+    for (const AimRead& r : copies) step(r, false);
+    return lines;
+}
+
 void AimContacts::Publish(std::span<const AimBody> bodies, std::span<const std::uint64_t> bosses) {
     std::size_t i = 0;
     for (const AimBody& b : bodies) {

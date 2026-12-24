@@ -2735,6 +2735,41 @@ TEST_CASE("pause tab (design-menu-ux G3a): the Multiplayer tab's buttons are the
     CHECK(b.menu_row == std::array<int, kRows>{-1, -1, -1, -1, -1});
 }
 
+// A293: TreeRows drops what comes after the fifth row, so the first page never has more, whatever shows.
+TEST_CASE("pause tab: every row of the Multiplayer tab's first page has a button (A293)") {
+    CoopPauseMenu::Session over;   // (out of the game, still in the friend's save)
+    over.title_row = true;
+    for (const CoopPauseMenu::Session& s : {CoopPauseMenu::Session{}, over, TreeHosting()}) {
+        for (const bool model : {false, true}) {
+            CAPTURE(s.title_row);
+            CAPTURE(model);
+            CoopPauseMenu::Menu m = TreeMenu(s);
+            if (model) m.SetModels({"SSLink"}, "");
+            const auto page = m.view().rows;
+            const auto rows = TreeRows(m.view()).rows;
+            const auto has = [&rows](const char* row) { return std::find(rows.begin(), rows.end(), row) != rows.end(); };
+            CHECK(page.size() <= static_cast<std::size_t>(kRows));
+            CHECK(has("Settings"));
+            CHECK(has("Local co-op"));
+            CHECK(has("Title screen") == s.title_row);
+            CHECK(has("Customize Link") == !s.title_row);
+        }
+    }
+    // Beside Title screen, Customize Link is on Settings > You, and Back from it goes there.
+    CoopPauseMenu::Menu m = TreeMenu(over);
+    m.Open(CoopPauseMenu::Page::kSetYou);
+    const auto you = m.view().rows;
+    CHECK(std::any_of(you.begin(), you.end(), [](const CoopPauseMenu::Row& r) { return r.name == "Customize Link"; }));
+    m.Open(CoopPauseMenu::Page::kCustomize);
+    REQUIRE(m.page() == CoopPauseMenu::Page::kCustomize);
+    m.Press(CoopPauseMenu::Input::kBack);
+    CHECK(m.page() == CoopPauseMenu::Page::kSetYou);
+    CoopPauseMenu::Menu plain = TreeMenu({});
+    plain.Open(CoopPauseMenu::Page::kCustomize);
+    plain.Press(CoopPauseMenu::Input::kBack);
+    CHECK(plain.page() == CoopPauseMenu::Page::kMain);
+}
+
 TEST_CASE("pause tab (design-menu-ux G3a): the list is the page of the button under the cursor, the page A opens") {
     for (const CoopPauseMenu::Session& s : {CoopPauseMenu::Session{}, TreeHosting()}) {
         const CoopPauseMenu::Menu m = TreeMenu(s);

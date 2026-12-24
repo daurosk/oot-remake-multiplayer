@@ -2956,6 +2956,16 @@ class BossAskedEventLine(unittest.TestCase):  # fix-problem-filter-boss-asked-01
         self.assertEqual(pr.line_kind(asked + "'InsideTheDekuTree_BossArea_ShutIn' (not taken): our game failed"), "problem")
 
 
+class VariationPutInLine(unittest.TestCase):  # fix-problem-filter-variation-put-0152 (rows 2376-2378)
+    def test_variation_status_is_routine_other_not_taken_counts(self):
+        put = "[hos host] coop: bosses: Enemy_IronKnuckle_Black: variation put in, not taken yet: "
+        for tail in ("verb 112 plain (seq 1391)", "verb 22 'Quick' (seq 3873)", "verb 22 plain (seq 705) after 3 more plain"):
+            self.assertEqual(pr.line_kind(put + tail), "", tail)
+        self.assertEqual(pr.line_kind(put + "verb 22 plain (seq 705): failed"), "problem")
+        other = "[hos host] coop: bosses: Enemy_IronKnuckle_Black: its own move made late was not taken"
+        self.assertEqual(pr.line_kind(other), "problem")
+
+
 class SteamLobbyRefusedLine(unittest.TestCase):
     def test_refused_lobby_is_context_other_steam_failures_count(self):
         why = "Steam did not let this game into that lobby (a wrong code, the host left, or not friends)"

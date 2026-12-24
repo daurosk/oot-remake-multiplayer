@@ -74,6 +74,8 @@ $script:ProblemRoutine = 'coop: mods: .+ \([^()\s]+ [^()]*\): (?:on|off)(?:, gam
     'coop: boss: \S+: our game asked it again \d+ s after it ended here, not taken \(refused at the request\): one intro per fight(?: \(asked as [^)]*\))?\s*$|' +
     # fix-problem-filter-boss-asked-0152 (row 2368): a note of each event the game asks for, not a failure
     'coop: boss: the game asked the event ''[^'']*'' \(not taken\)(?:: refused by co-op)?\s*$|' +
+    # fix-problem-filter-variation-put-0152 (rows 2376-2378): the feint test log's line of a copy's move, not a failure
+    'coop: bosses: \S+: variation put in, not taken yet: verb \d+ (?:plain|''[^'']*'') \(seq \d+\)(?: after \d+ more plain)?\s*$|' +
     # tooling-problem-filter-zzl-0152 (row 2267): link-down navi notes, a fall rescue refused while down, the boss aim's own fallback
     'coop: navi state: ours type \d+ lock \d+ hidden \d+ target (?:none|P\d+ \([^)]*\)), sending NAVI_STATE \(not sent\)\s*$|coop: navi: our Npc_Navi is out at [-\d. ]+ from our Link, sending NAVI_SAMPLE \(not sent\)\s*$|coop: unstuck: (?:you kept falling: refused: unstuck: not while you are down \(|refused: unstuck: not while you are down\s*$)|coop: boss aim: \S+ lost its target: slot 0 holds no actor for \d+ ms \(kind [^)]*\): its own AI picks again'
 # CONTEXT lines (filter-13): a notice the player already reads in the game; never a report by itself, not counted, kept in

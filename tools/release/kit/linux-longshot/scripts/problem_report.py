@@ -127,6 +127,8 @@ PROBLEM_ROUTINE = re.compile(
     r"coop: boss: \S+: our game asked it again \d+ s after it ended here, not taken \(refused at the request\): one intro per fight(?: \(asked as [^)]*\))?\s*$|"
     # fix-problem-filter-boss-asked-0152 (row 2368): a note of each event the game asks for, not a failure
     r"coop: boss: the game asked the event '[^']*' \(not taken\)(?:: refused by co-op)?\s*$|"
+    # fix-problem-filter-variation-put-0152 (rows 2376-2378): the feint test log's line of a copy's move, not a failure
+    r"coop: bosses: \S+: variation put in, not taken yet: verb \d+ (?:plain|'[^']*') \(seq \d+\)(?: after \d+ more plain)?\s*$|"
     # tooling-problem-filter-zzl-0152 (row 2267): link-down navi notes, a fall rescue refused while down, the boss aim's own fallback
     r"coop: navi state: ours type \d+ lock \d+ hidden \d+ target (?:none|P\d+ \([^)]*\)), sending NAVI_STATE \(not sent\)\s*$|"
     r"coop: navi: our Npc_Navi is out at [-\d. ]+ from our Link, sending NAVI_SAMPLE \(not sent\)\s*$|"

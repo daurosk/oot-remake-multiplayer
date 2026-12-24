@@ -1101,6 +1101,14 @@ foreach ($l in @(
 )) { Check ((Get-ProblemKind ($asked + $l)) -eq '') "row 2368 routine: $l" }
 Check ((Get-ProblemKind ($asked + '''InsideTheDekuTree_BossArea_ShutIn'' (not taken): our game failed')) -eq 'problem') 'row 2368: a longer line counts'
 
+# fix-problem-filter-variation-put-0152 (rows 2376-2378): the feint test log of a copy's move is routine.
+$put = '[hos host] coop: bosses: Enemy_IronKnuckle_Black: variation put in, not taken yet: '
+foreach ($l in @('verb 112 plain (seq 1391)', 'verb 22 ''Quick'' (seq 3873)', 'verb 22 plain (seq 705) after 3 more plain')) {
+    Check ((Get-ProblemKind ($put + $l)) -eq '') "rows 2376-2378 routine: $l"
+}
+Check ((Get-ProblemKind ($put + 'verb 22 plain (seq 705): failed')) -eq 'problem') 'rows 2376-2378: a longer line counts'
+Check ((Get-ProblemKind '[hos host] coop: bosses: Enemy_IronKnuckle_Black: its own move made late was not taken') -eq 'problem') 'rows 2376-2378: other not-taken lines count'
+
 # tooling-problem-filter-run-teleport-0152 (row 2316): the designed refusal is routine; other teleport refusals count.
 Check ((Get-ProblemKind '[hos host] coop: rogue: /teleport refused: a run is on') -eq '') 'row 2316 routine'
 foreach ($l in @(

@@ -44,6 +44,7 @@
 
 #include "coop/presence/blend.hpp"
 #include "coop/protocol/messages.hpp"
+#include "coop_actor_live.h"
 #include "coop_boss_mirror.h"
 #include "coop_boss_watch.h"
 #include "coop_digest.h"
@@ -234,6 +235,8 @@ struct Seen {
     // fix-copy-asleep-hit-doubled-0144: what its game's Life step took of a change kept for it (GivenFate::keep)
     // since the last walk (the kept give's Pending went to 0). That part of a fall is its owner's, never our hit.
     std::int32_t kept_taken = 0;
+    // fix-enemy-double-on-return-0152: with no placement hash, which actor it is (CoopActorLive::BodyOf). nullopt: not read.
+    std::optional<CoopActorLive::Body> body{};
 };
 
 // An animation a copy should play (the owner's AS slot 0 command). The
@@ -2447,6 +2450,7 @@ private:
     struct Object {
         coop::protocol::ObjectId id;
         std::uint64_t address = 0;
+        std::optional<CoopActorLive::Body> body{};  // one with no placement hash (Seen)
         std::optional<coop::protocol::ObjectSlot> slot;  // design-child-ids-0142 P1: a made child's maker slot
         std::optional<std::int32_t> life;  // as last read or written
         std::int32_t max = 0;
@@ -2983,6 +2987,19 @@ private:
         bool deleted = false;             // fix-527-boss K2: our game deleted it (at our room change / event): not held
     };
     std::vector<Away> away_;
+    // fix-enemy-double-on-return-0152: an enemy with no placement hash that went by its order in the scene
+    // (SceneSpawnId) and left our walk alive, by its address. Our game may only have put it to sleep: the same actor
+    // back on the walk goes on by the id it had, as a placed one does by its hash. A new id made it a second enemy
+    // for a player who had stayed beside theirs.
+    struct Slept {
+        CoopActorLive::Body body{};
+        coop::protocol::ObjectId id{};
+        std::string name{};
+        bool dead = false;  // it left dead: alive again, a spawner used the same actor for its next enemy, a new one
+    };
+    std::map<std::uint64_t, Slept> slept_;
+    // The id the actor `s` had before it slept (nullopt: none, or another actor there now); forgotten once asked.
+    std::optional<coop::protocol::ObjectId> WokeAs(const Seen& s);
     std::map<std::uint64_t, std::uint32_t> away_held_;  // sweep-fix-b2: SetAwayHeld
     // log-spam-0140 (owner rc0130 game B: 15401 "away ... owner kept" lines, ~300 a minute): the game takes a far NPC
     // (its far stand-in) off the walk's list and back about once a second, so each return made a fresh Away and its

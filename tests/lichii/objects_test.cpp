@@ -13151,6 +13151,75 @@ TEST_CASE("objects: an enemy a game makes during play is shared, made in every g
     CHECK(c.Removes() == std::vector<std::uint64_t>{0x300});
 }
 
+TEST_CASE("objects: an enemy with no placement hash that slept off the walk comes back as itself, not as a new one") {
+    // fix-enemy-double-on-return-0152: both games made the same two at the scene's load (order ids). Player 2 goes far,
+    // comes back, and its game wakes the same actors: shared as spawns, player 1 saw each of them double.
+    const std::string baba = "Enemy_Dekubaba";
+    const auto at = [&](std::uint64_t address, float x, std::uint64_t record, std::uint32_t generation) {
+        Seen s = Enemy(address, ~0ULL, 2, x, baba);
+        s.body = CoopActorLive::Body{record, generation};
+        return s;
+    };
+    const Seen b1 = at(0x100, 5.0f, 0x9000, 7), b2 = at(0x200, 6.0f, 0x9100, 8);  // 1 m apart
+    Sync a, b;
+    Tick(a, 0, {Enemy(0x700, ~0ULL, 2, 5.0f, baba), Enemy(0x800, ~0ULL, 2, 6.0f, baba)}, 1);
+    Tick(b, 0, {b1, b2}, 2);
+    const proto::ObjectId id1 = *b.IdOf(0x100), id2 = *b.IdOf(0x200);
+    CHECK(id1.kind == proto::ObjectKind::placed);
+    CHECK_FALSE(id1 == id2);
+    CHECK(*a.IdOf(0x700) == id1);
+    CHECK(*a.IdOf(0x800) == id2);
+    for (std::uint64_t t = 1000; t <= 20'000; t += 500) Tick(b, t * kMs, {}, 2);
+    REQUIRE_FALSE(b.IdOf(0x100).has_value());
+
+    SUBCASE("the same actors: the ids they had, nothing announced, and both stay") {
+        CHECK(All<proto::ObjectSpawn>(Tick(b, 21'000 * kMs, {b2}, 2)).empty());  // (in another order)
+        CHECK(All<proto::ObjectSpawn>(Tick(b, 21'500 * kMs, {b1, b2}, 2)).empty());
+        CHECK(*b.IdOf(0x100) == id1);
+        CHECK(*b.IdOf(0x200) == id2);
+        CHECK(b.Removes().empty());
+        // And once more.
+        for (std::uint64_t t = 22'000; t <= 40'000; t += 500) Tick(b, t * kMs, {}, 2);
+        CHECK(All<proto::ObjectSpawn>(Tick(b, 41'000 * kMs, {b1, b2}, 2)).empty());
+        CHECK(*b.IdOf(0x100) == id1);
+    }
+    SUBCASE("another actor of that name at the address: a new enemy, shared") {
+        const auto spawns = All<proto::ObjectSpawn>(Tick(b, 21'000 * kMs, {at(0x100, 5.0f, 0x9000, 9), b2}, 2));
+        REQUIRE(spawns.size() == 1);
+        CHECK(spawns[0].id.kind == proto::ObjectKind::made);
+        CHECK(*b.IdOf(0x200) == id2);
+    }
+    SUBCASE("one that left dead and is alive again: a spawner's next enemy, a new one") {
+        Tick(b, 21'000 * kMs, {b1, b2}, 2);
+        Seen dead = b1;
+        dead.life->life = 0;
+        Tick(b, 21'500 * kMs, {dead, b2}, 2);
+        for (std::uint64_t t = 22'000; t <= 30'000; t += 500) Tick(b, t * kMs, {b2}, 2);
+        const auto spawns = All<proto::ObjectSpawn>(Tick(b, 31'000 * kMs, {b1, b2}, 2));
+        REQUIRE(spawns.size() == 1);
+        CHECK_FALSE(*b.IdOf(0x100) == id1);
+        CHECK(*b.IdOf(0x200) == id2);
+    }
+    SUBCASE("its body read only after it was first seen: known all the same") {
+        Sync c;
+        Seen early = b1;
+        early.body.reset();
+        Tick(c, 0, {early}, 2);
+        const proto::ObjectId id = *c.IdOf(0x100);
+        Tick(c, 500 * kMs, {b1}, 2);
+        for (std::uint64_t t = 1000; t <= 20'000; t += 500) Tick(c, t * kMs, {}, 2);
+        CHECK(All<proto::ObjectSpawn>(Tick(c, 21'000 * kMs, {b1}, 2)).empty());
+        CHECK(*c.IdOf(0x100) == id);
+    }
+    SUBCASE("another scene since: nothing is kept") {
+        Tick(b, 21'000 * kMs, {}, 2, "Other");
+        Tick(b, 22'000 * kMs, {}, 2);
+        Tick(b, 30'000 * kMs, {b1}, 2);
+        CHECK_FALSE(*b.IdOf(0x100) == id2);
+        CHECK(b.IdOf(0x100)->kind == proto::ObjectKind::made);
+    }
+}
+
 TEST_CASE("objects: a boss sample with no shots clears the copy's owner shots (Twinrova hand-over)") {
     const std::string twinrova = "Enemy_DungeonBoss_Twinrova";
     Sync owner;

@@ -1953,6 +1953,7 @@ void Sync::Reset() {
     eggs_.clear();
     copy_eggs_.clear();
     away_.clear();
+    slept_.clear();
     away_held_.clear();
     away_said_.clear();  // log-spam-0140
     still_ours_.clear();
@@ -2019,6 +2020,20 @@ std::uint8_t Sync::DeciderOf(std::uint8_t self, std::uint64_t now_us) const {
         }
     }
     return decider;
+}
+
+std::optional<proto::ObjectId> Sync::WokeAs(const Seen& s) {
+    const auto it = slept_.find(s.address);
+    if (it == slept_.end()) {
+        return std::nullopt;
+    }
+    const Slept was = std::move(it->second);
+    slept_.erase(it);
+    if (!s.body || *s.body != was.body || s.name != was.name || (was.dead && s.life && s.life->life > 0) ||
+        std::any_of(objects_.begin(), objects_.end(), [&was](const auto& e) { return e.second.id == was.id; })) {
+        return std::nullopt;
+    }
+    return was.id;
 }
 
 bool Sync::SpawnTwin(const Seen& s, std::uint64_t /*now_us: no time limit since review c123-28*/) {
@@ -3978,6 +3993,9 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             o.velocity = {};
         }
         o.seen_at = now_us;
+        if (s.body) {
+            o.body = s.body;  // (first seen before the game gave it its record: read since)
+        }
         o.position = s.position;
         o.rotation = s.rotation;
         // Issue 150: a boss copy whose own game went into a stun the owner's
@@ -4450,6 +4468,11 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         // Our rolled enemy is gone (killed, or the game took it away): the
         // others delete their copies.
         const Object& o = it->second;
+        if (o.body && o.id.kind == proto::ObjectKind::placed && !deleted) {
+            const bool dead = (o.life && *o.life <= 0 && ZeroIsDeath(o)) ||
+                              (o.animation && IsDeathAnimation(o.animation->name));
+            slept_[o.address] = {*o.body, o.id, o.name, dead};
+        }
         const auto owner = owners_.find(o.id);
         if (PropKind(o.id) != CoopRogueProp::Kind::none && owner != owners_.end() && owner->second.player != 0 &&
             owner->second.player != self) {
@@ -4677,6 +4700,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
     for (const Seen* s : fresh) {
         Object o;
         o.address = s->address;
+        o.body = s->body;
         o.position = s->position;
         o.rotation = s->rotation;
         o.animation = s->animation;
@@ -4949,6 +4973,8 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                               Distance(d.position, s->position) < kClaimDistance;
                    })) {
             continue;  // the copy of another game's hatchling, not yet bound
+        } else if (const auto woke = WokeAs(*s)) {
+            o.id = *woke;  // fix-enemy-double-on-return-0152: only asleep since
         } else if (std::any_of(decided_.begin(), decided_.end(), [&](const auto& e) {
                        const Decided& d = e.second;
                        return d.address == 0 && !d.removed && d.name == s->name &&

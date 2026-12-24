@@ -1289,6 +1289,73 @@ TEST_CASE("difficulty: an extra's address is its own only while its actor is the
   CHECK_FALSE(y.All()[0].gone);
 }
 
+TEST_CASE("difficulty: an extra our game only put to sleep is the same extra when it is back on the walk") {
+  // fix-enemy-double-on-return-0152: forgotten, it was shared as a new enemy and stood double for a player who stayed.
+  World w;
+  const World::Data& d = w.Grid("Dungeon", "Enemy_Dekubaba", 0x5a17'0000'0001ULL, 2);
+  CoopDifficulty::Extras x(w.Lookup());
+  auto walk = Walk(d);
+  for (std::size_t i = 0; i < walk.size(); ++i) walk[i].address = 0x100 + i * 0x10;
+  REQUIRE(x.Plan("Dungeon", walk, 200, false, 0) == 2);
+  const auto first = x.All()[0];
+  const auto second = x.All()[1];
+  constexpr std::uint64_t kFirst = 0x8000, kSecond = 0x8100;
+  std::map<std::uint64_t, CoopActorLive::Body> bodies{{kFirst, {0x9000, 7}}, {kSecond, {0x9100, 8}}};
+  const auto body_at = [&](std::uint64_t a) -> std::optional<CoopActorLive::Body> {
+    const auto it = bodies.find(a);
+    return it != bodies.end() ? std::optional(it->second) : std::nullopt;
+  };
+  x.Bind({{first.key, kFirst}, {second.key, kSecond}});
+  x.Keep({kFirst, kSecond}, body_at);
+  x.Keep({}, body_at);  // our Link went far: both off the list, still live
+  x.Keep({}, body_at);
+  CHECK_FALSE(x.HashOf(kFirst, "Enemy_Dekubaba").has_value());
+  SUBCASE("awake again: the same ids, each its own, as often as it happens") {
+    for (int i = 0; i < 3; ++i) {
+      x.Keep({kFirst, kSecond}, body_at);
+      CHECK(x.HashOf(kFirst, "Enemy_Dekubaba") == first.hash);
+      CHECK(x.HashOf(kSecond, "Enemy_Dekubaba") == second.hash);
+      CHECK_FALSE(x.All()[0].gone);
+      x.Keep({}, body_at);
+    }
+  }
+  SUBCASE("deleted while away: the address is no extra's, whoever gets it") {
+    bodies.erase(kFirst);
+    x.Keep({}, body_at);
+    bodies[kFirst] = {0x9000, 7};
+    x.Keep({kFirst, kSecond}, body_at);
+    CHECK_FALSE(x.HashOf(kFirst, "Enemy_Dekubaba").has_value());
+    CHECK(x.HashOf(kSecond, "Enemy_Dekubaba") == second.hash);
+  }
+  SUBCASE("another actor there when we are back: not the extra") {
+    bodies[kFirst].generation = 9;
+    x.Keep({kFirst, kSecond}, body_at);
+    CHECK_FALSE(x.HashOf(kFirst, "Enemy_Dekubaba").has_value());
+  }
+  SUBCASE("a load at another number with one still asleep: not forgotten") {
+    x.Loaded([](const auto&) { return false; });
+    for (auto& o : walk) o.address += 0x1000;
+    x.Keep({}, body_at);
+    x.Plan("Dungeon", walk, 300, false, 1100);
+    x.Keep({kFirst, kSecond}, body_at);
+    CHECK(x.HashOf(kFirst, "Enemy_Dekubaba") == first.hash);
+    CHECK(x.HashOf(kSecond, "Enemy_Dekubaba") == second.hash);
+  }
+  SUBCASE("a load: one still asleep is not made a second time, one that went with it is") {
+    x.Plan("Dungeon", walk, 200, false, 1000);
+    x.Loaded([](const auto&) { return false; });
+    bodies.erase(kSecond);
+    x.Keep({}, body_at);
+    for (auto& o : walk) o.address += 0x1000;
+    x.Plan("Dungeon", walk, 200, false, 1100);
+    CHECK(x.Remade() == 1);
+    CHECK(x.All()[0].key == first.key);
+    CHECK(x.All()[1].key != second.key);
+    x.Keep({kFirst}, body_at);
+    CHECK(x.HashOf(kFirst, "Enemy_Dekubaba") == first.hash);
+  }
+}
+
 TEST_CASE("difficulty: the game's own spots table is well formed") {
   // A placement it has: its area holds it, every marker is near one of its enemies.
   constexpr std::uint64_t kMeadowMoblin = 0x1671480c27778737ULL;

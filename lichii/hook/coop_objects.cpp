@@ -7856,6 +7856,12 @@ private:
         return held;
     }
 
+    // Which actor stands at `a` (coop_actor_live.h); nullopt: no live one.
+    static std::optional<CoopActorLive::Body> BodyAt(Reader& r, u64 a) {
+        return CoopActorLive::BodyOf(
+            a, [&r](std::uint64_t at, auto* out, std::size_t size) { return r.Read(at, out, size); });
+    }
+
     bool Collect(Reader& r, std::vector<Seen>& out) {
         gimmicks_.clear();  // dungeon gimmicks for the probe
         ride_lifts_.clear();  // jabu-lifts (#65)
@@ -8009,7 +8015,8 @@ private:
                     return (hash == 0 || hash == ~u64{0}) && r.Name(e.address) == e.name;
                 });
             }
-            extras_.Keep(actors);  // (a whole walk: List) one whose actor is gone frees its address
+            // (a whole walk: List) one whose actor is gone frees its address; one asleep keeps its id
+            extras_.Keep(actors, [&](u64 a) { return BodyAt(r, a); });
             extras_.Bind(live);
             std::map<u64, u64> horde;
             for (const auto& [key, actor] : CoopSpawn::TheDirector().Live()) {
@@ -8487,6 +8494,9 @@ private:
                 s.address = a;
                 s.name = known.first;
                 s.hash = known.second;
+                if (s.hash == 0 || s.hash == ~u64{0}) {
+                    s.body = BodyAt(r, a);  // fix-enemy-double-on-return-0152: told again after it slept
+                }
                 for (std::size_t i = 0; i < 3; ++i) {
                     s.position[i] = r.Get<float>(a + kActorPosition + 4 * i).value_or(0.0f);
                 }

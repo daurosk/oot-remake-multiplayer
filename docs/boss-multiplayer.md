@@ -170,7 +170,12 @@ except the split shots below.
   - **The asked knock-down lands** (fix-phantom-return-stall-0152): his AI asks its slot's move again every frame, before
     our caller's turn, so the game answered our ask busy every time and he never fell. While the ask waits (30 frames at
     most) his AI's own asks of that slot are answered busy and kept from the game, and a busy answer of ours is asked
-    again. While his fall plays his AI's new starts wait; when it is over the move his AI asks starts over as ours.
+    again. While his fall plays **every** ask of his AI for another move waits, a repeat too (fix-phantom-return-fall-r3-0152:
+    the game's request function puts any other verb in the slot whatever its "changed" argument, so his AI's repeat of
+    Fly replaced the taken knock-down after one frame, gpg-B 36073-36076; in the game's own hit reaction the ask carries
+    the interrupt flag, `addr::kReqInterrupt`, and his action sequence is not run at all). His death, the game's own
+    reaction and the knock-down's verb pass. At the fall's last animation (`KnockDownLastAnimation`) the move his AI asks
+    starts over as ours.
     The test verb 139 goes the same way. Not proven in game yet.
   - **A ball that hit the player is no return** (`CoopBossRally::ReturnCounts`): the hit list of a ball that is asleep
     may still hold that player's swing; said as a return, the owner asked a fall for a ball nobody sent back.

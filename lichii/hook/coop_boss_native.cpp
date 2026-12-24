@@ -1573,19 +1573,30 @@ bool Table::OnActionVerb(std::uint64_t bsa, const Request& request, bool changed
                 const bool stun = KnockDownAnimation(e->seen_animation);
                 e->knock_fell = e->knock_fell || stun;
                 const std::uint64_t played = steps_ - e->knock_taken;
-                const bool over = (e->knock_fell && !stun) || (!e->knock_fell && played > kKnockNoFallSteps) ||
-                                  played > kKnockPlaySteps;
-                if (!over && changed) {
+                // fix-phantom-return-fall-r3-0152 (Entry::knock_fall_held): over also at the fall's last animation, from
+                // where its AI's next ask is the move he gets up into.
+                const bool over = (e->knock_fell && (!stun || KnockDownLastAnimation(e->seen_animation))) ||
+                                  (!e->knock_fell && played > kKnockNoFallSteps) || played > kKnockPlaySteps;
+                if (!over && !KnockFallPasses(verb, Get<std::uint16_t>(request, addr::kReqFlags))) {
+                    // Every ask of its AI for another move, a repeat (changed 0) too: the game puts any other verb in
+                    // the slot whatever that argument says (main+0xc0f44 -> 0xc120c), which cut his fall after a frame.
+                    if (e->knock_fall_held++ == 0) {
+                        Note(e->name + ": knock-down: his fall plays (now '" + e->seen_animation + "'): its AI's ask verb " +
+                             std::to_string(verb) + " (changed " + (changed ? "1" : "0") +
+                             ") is kept from the game, and every ask of another move until his fall is over");
+                    }
                     if (answer != nullptr) {
                         *answer = addr::kActionSlotBusy;
                     }
-                    return true;  // his fall is not over: its AI asks that start again
+                    return true;
                 }
                 if (over) {
                     Note(e->name + ": knock-down: " +
                          (e->knock_fell ? "his fall ('" : "no fall was seen (now '") + e->seen_animation + "') " +
                          (e->knock_fell ? "is over after " : "after ") + std::to_string(played) + " frames: its AI's verb " +
-                         std::to_string(verb) + (changed ? " starts" : " starts over as ours"));
+                         std::to_string(verb) + (changed ? " starts" : " starts over as ours") + " (" +
+                         std::to_string(e->knock_fall_held) + " of its AI's asks kept from the game while it played)");
+                    e->knock_fall_held = 0;
                     e->knock_taken = 0;
                     e->knock_fell = false;
                     if (!changed && !e->restart_action) {
@@ -2938,6 +2949,7 @@ void Table::ArmKnock(Entry& e) {
     e.knock_asks = 0;
     e.knock_taken = 0;
     e.knock_fell = false;
+    e.knock_fall_held = 0;
 }
 
 void Table::EndKnock(Entry& e) {
@@ -2948,6 +2960,7 @@ void Table::EndKnock(Entry& e) {
     e.knock_busy = 0;
     e.knock_taken = 0;
     e.knock_fell = false;
+    e.knock_fall_held = 0;
 }
 
 void Table::AskMove(Entry& e, std::int32_t verb) {

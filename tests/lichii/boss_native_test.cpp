@@ -10166,13 +10166,15 @@ TEST_CASE("native boss: fix-phantom-return-stall-0152: a knock-down holds its AI
     CHECK(c->function == kMain + addr::kRequestActionVerb);
     CHECK(g.Get<std::int32_t>(kBlock + addr::kReqVerb) == addr::kInterruptWeakPointHit);
     CHECK(t.Totals().knock_taken == 0);
-    // Taken: his fall plays. Its AI's repeats go to the game (they start nothing), a new start waits.
+    // Taken: his fall plays. Its AI's repeats of another move wait too (fix-phantom-return-fall-r3-0152: the game
+    // starts any other verb, whatever "changed" says), and so does a new start.
     (void)t.Step(g, true, addr::kActionTaken, kMain);
     CHECK(t.Totals().knock_taken == 1);
     Boss down = Phantom(Role::owner);
     down.animation = "DownTimeReaction_Start";
     t.Publish({down});
-    CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(7, kNode), false, false, std::nullopt, nullptr, &answer));
+    CHECK(t.OnActionVerb(kBsa, GameRequest(7, kNode), false, false, std::nullopt, nullptr, &answer));
+    CHECK(answer == addr::kActionSlotBusy);
     answer = addr::kActionTaken;
     CHECK(t.OnActionVerb(kBsa, GameRequest(112, kNode), true, false, std::nullopt, nullptr, &answer));
     CHECK(answer == addr::kActionSlotBusy);
@@ -10262,6 +10264,121 @@ TEST_CASE("native boss: fix-phantom-return-fall-r2-0152: a slot busy with its AI
     answer = addr::kActionTaken;
     CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(7, kNode), false, false, std::nullopt, nullptr, &answer));
     CHECK(answer == addr::kActionTaken);  // its AI is held no more
+}
+
+// fix-phantom-return-fall-r3-0152: what the game was seen to do (gpg-B, owner log 36068-36076): the knock-down was TAKEN
+// ('attack starts (action verbs 139'), and in the very next frame its AI's repeat of its own move ('ours asks slot 0
+// verb 7 (changed 0)') reached the game, which put that verb in the slot: anim 'Fly', no fall, 4 of 4. The game's
+// request function starts any other verb whatever its "changed" argument (main+0xc0f44 -> 0xc120c). So while his fall
+// plays no ask of its AI for another move may reach the game, a repeat as little as a new start.
+TEST_CASE("native boss: fix-phantom-return-fall-r3-0152: its AI's repeat of another move does not cut his asked fall") {
+    FakeGuest g;
+    const std::int32_t brain = 14;
+    g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    Table t;
+    t.SetOn(true, true);
+    t.Publish({Phantom(Role::owner)});
+    CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(7, kNode), true, false));
+    REQUIRE(t.KnockDown(kActor));
+    std::uint64_t answer = addr::kActionTaken;
+    CHECK(t.OnActionVerb(kBsa, GameRequest(7, kNode), false, false, std::nullopt, nullptr, &answer));
+    auto c = t.Step(g, false, 0, kMain);
+    REQUIRE(c);
+    if (c->function == kMain + addr::kMalloc) {
+        c = t.Step(g, true, kBlock, kMain);
+        REQUIRE(c);
+    }
+    REQUIRE(c->function == kMain + addr::kRequestActionVerb);
+    (void)t.Step(g, true, addr::kActionTaken, kMain);
+    REQUIRE(t.Totals().knock_taken == 1);
+    const auto ai_asks = [&](std::int32_t verb, bool changed) {
+        answer = addr::kActionTaken;
+        const bool kept = t.OnActionVerb(kBsa, GameRequest(verb, kNode), changed, false, std::nullopt, nullptr, &answer);
+        CHECK(kept == (answer == addr::kActionSlotBusy));
+        return kept;
+    };
+    // The frame after the take: his animation is still the old one, and its AI repeats Fly (changed 0). Given to the
+    // game, this is the ask that replaced verb 139.
+    CHECK(ai_asks(7, false));
+    // The whole fall: repeats and new starts of other moves are kept from the game.
+    for (const char* a : {"DownTimeReaction_Start", "DownTimeReaction_Fall", "DownTimeReaction_Landing",
+                          "DownTimeReaction_Loop", "DownTimeReaction_Damage", "DownTimeReaction_End_Start",
+                          "DownTimeReaction_End_Rise"}) {
+        CAPTURE(a);
+        Boss down = Phantom(Role::owner);
+        down.animation = a;
+        t.Publish({down});
+        CHECK(ai_asks(7, false));
+        CHECK(ai_asks(112, true));
+    }
+    // The fall's last animation: its AI's ask goes to the game, and the move starts over as ours.
+    Boss last = Phantom(Role::owner);
+    last.animation = "DownTimeReaction_End";
+    t.Publish({last});
+    CHECK_FALSE(ai_asks(7, false));
+    std::optional<CoopPuppet::Call> again;
+    for (int i = 0; i < 4 && !again; ++i) {
+        again = t.Step(g, false, 0, kMain);
+    }
+    REQUIRE(again);
+    CHECK(again->function == kMain + addr::kRequestActionVerb);
+    CHECK(g.Get<std::int32_t>(kBlock + addr::kReqVerb) == 7);
+    (void)t.Step(g, true, addr::kActionTaken, kMain);
+    // He goes on: nothing of its AI is kept after the fall.
+    CHECK_FALSE(ai_asks(7, false));
+    CHECK_FALSE(ai_asks(112, true));
+    CHECK_FALSE(ai_asks(112, false));
+}
+
+// The game's own reaction (an ask with the interrupt flag, as EnemyCommon.interruptseq.root makes it), the knock-down's
+// own verb and his death are never kept from the game while he lies there.
+TEST_CASE("native boss: fix-phantom-return-fall-r3-0152: the game's own reaction passes while his asked fall plays") {
+    CHECK(KnockFallPasses(addr::kInterruptWeakPointHit, 0));
+    CHECK(KnockFallPasses(addr::kInterruptDie, 0));
+    CHECK(KnockFallPasses(134, addr::kReqInterrupt));
+    CHECK(KnockFallPasses(134, addr::kReqInterrupt | addr::kReqStartOver));
+    CHECK_FALSE(KnockFallPasses(7, 0));
+    CHECK_FALSE(KnockFallPasses(7, addr::kReqStartOver));
+    CHECK_FALSE(KnockFallPasses(112, addr::kReqStartOver));
+    CHECK(KnockDownLastAnimation("DownTimeReaction_End"));
+    CHECK(KnockDownLastAnimation("LightBallDamage_End"));  // Ganondorf's
+    CHECK_FALSE(KnockDownLastAnimation("DownTimeReaction_End_Start"));
+    CHECK_FALSE(KnockDownLastAnimation("DownTimeReaction_End_Rise"));
+    CHECK_FALSE(KnockDownLastAnimation("DownTimeReaction_Loop"));
+    CHECK_FALSE(KnockDownLastAnimation("LightBallDamage_Loop"));
+    CHECK_FALSE(KnockDownLastAnimation("Fly"));
+
+    FakeGuest g;
+    const std::int32_t brain = 14;
+    g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    Table t;
+    t.SetOn(true, true);
+    t.Publish({Phantom(Role::owner)});
+    CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(7, kNode), true, false));
+    REQUIRE(t.KnockDown(kActor));
+    auto c = t.Step(g, false, 0, kMain);
+    REQUIRE(c);
+    if (c->function == kMain + addr::kMalloc) {
+        c = t.Step(g, true, kBlock, kMain);
+        REQUIRE(c);
+    }
+    (void)t.Step(g, true, addr::kActionTaken, kMain);
+    REQUIRE(t.Totals().knock_taken == 1);
+    Boss down = Phantom(Role::owner);
+    down.animation = "DownTimeReaction_Loop";
+    t.Publish({down});
+    std::uint64_t answer = addr::kActionTaken;
+    Request reaction = GameRequest(134, kNode);
+    const std::uint16_t flags = addr::kReqInterrupt;
+    std::memcpy(reaction.data() + addr::kReqFlags, &flags, sizeof flags);
+    CHECK_FALSE(t.OnActionVerb(kBsa, reaction, true, false, std::nullopt, nullptr, &answer));
+    CHECK(answer == addr::kActionTaken);
+    CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(addr::kInterruptWeakPointHit, kNode), false, false, std::nullopt, nullptr,
+                               &answer));
+    CHECK(answer == addr::kActionTaken);
+    // ... and its AI's other moves still wait.
+    CHECK(t.OnActionVerb(kBsa, GameRequest(7, kNode), false, false, std::nullopt, nullptr, &answer));
+    CHECK(answer == addr::kActionSlotBusy);
 }
 
 // Killed while the knock-down waits, or while he lies there: his death's move is never held or cut by ours.

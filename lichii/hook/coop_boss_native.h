@@ -206,6 +206,14 @@ inline constexpr std::size_t kReqFlags = 0x50;    // u16
 // Flags bit the request function reads as a new move (main+0xc0f4c: the same verb then counts as another, the
 // move starts over from its start, its module's own sub-state with it).
 inline constexpr std::uint16_t kReqStartOver = 0x100;
+// fix-phantom-return-fall-r3-0152: flags bit 0 is the game's interrupt ask. Only ExecuteBSASetInterruptActionVerb and
+// ...WithArgs set it (their vtable slot 42, main+0x262c9b0 / 0x262e800, returns 1; every other asking node's returns
+// 0, main+0x262c430; main+0xc0730 puts it in the request). For slot 0 the request function then ends the running
+// action sequence and marks the slot interrupted (main+0xc0ecc..0xc0ef8, 0xc1320: BSA +0x3c50 -> +0x3c58, byte
+// +0x3ce8 = 1), and the BSA update runs no action sequence while that byte is 1 or 2 (main+0xcbe7c). That is how
+// EnemyCommon.interruptseq.root (node 12) starts a hit reaction that its AI's every-frame ask cannot replace. We
+// never set it; an ask of the game's that carries it is its own reaction and is never held.
+inline constexpr std::uint16_t kReqInterrupt = 0x1;
 // fix-phantom-ganon-rally-0152: ActionVerb InterruptWeakPointHit (the game's enum): the fall of Phantom Ganon
 // ('DownTimeReaction_*') and Ganondorf ('LightBallDamage_*') when a returned ball hits them.
 inline constexpr std::int32_t kInterruptWeakPointHit = 139;
@@ -385,6 +393,17 @@ bool PlainDeath(std::optional<std::int32_t> life, bool owner_dead);
 inline bool KnockDownAnimation(std::string_view animation) {
     return animation.starts_with("DownTimeReaction") || animation.starts_with("LightBallDamage") ||
            coop::protocol::anim::IsStun(animation);
+}
+// fix-phantom-return-fall-r3-0152: the last animation of that knock-down (PhantomGanon.actioninterruptfalldown node 14
+// EndASName, Ganondorf's LightBallDamage_End): the fall's module ends with it and plays nothing after, so his
+// animation never leaves it by itself.
+inline bool KnockDownLastAnimation(std::string_view animation) {
+    return animation == "DownTimeReaction_End" || animation == "LightBallDamage_End";
+}
+// Which of its AI's asks for slot 0 reach the game while his asked knock-down plays: the knock-down's own verb, his
+// death, and the game's own reaction (addr::kReqInterrupt). Every other one would replace the fall.
+constexpr bool KnockFallPasses(std::int32_t verb, std::uint16_t flags) {
+    return verb == addr::kInterruptWeakPointHit || verb == addr::kInterruptDie || (flags & addr::kReqInterrupt) != 0;
 }
 bool StallJudged(std::string_view animation, std::optional<std::int32_t> life,
                  std::optional<bool> own_attack = std::nullopt);
@@ -1577,14 +1596,24 @@ private:
         // 36594, 36642: 'not taken by the game (3: its slot had taken a request this frame)', then 'RALLY LOST'; the
         // test verb at 47798-47800 the same). While the ask waits (knock_waits, at most kKnockAskSteps) its AI's own
         // asks of that slot are answered busy and not given to the game, and a busy answer of ours is asked again
-        // (knock_busy, kBusyAsks). Once taken (knock_taken) his fall plays: his AI's repeats change nothing (changed
-        // 0), its new starts (changed 1) are answered busy until his stun animation was seen and is over
+        // (knock_busy, kBusyAsks). Once taken (knock_taken) his fall plays: its AI's asks of other moves (round 3:
+        // knock_fall_held) are answered busy until his stun animation was seen and is over
         // (knock_fell), kKnockNoFallSteps with none, or kKnockPlaySteps; then the move its AI asks starts over as ours.
         bool knock_waits = false;
         std::uint64_t knock_since = 0;
         int knock_busy = 0;
         std::uint64_t knock_taken = 0;
         bool knock_fell = false;
+        // fix-phantom-return-fall-r3-0152: the taken knock-down ran ONE frame and was replaced (gpg-B owner log 36073
+        // 'attack starts (action verbs 139', 36075 'ours asks slot 0 verb 7 (changed 0)', 36076 anim 'Fly'; 32626 ->
+        // 32801 IsCompletedFirstRally 0 -> 1, the fall module's first step, with no DownTimeReaction animation). The
+        // game's request function puts ANY other verb in the slot, whatever its "changed" argument (main+0xc0f44:
+        // another verb -> 0xc120c, a new move); "changed" only matters for the same verb. So its AI's repeat of Fly
+        // (changed 0), which round 1 let through as "changing nothing", was what cut the fall. In the game's own hit
+        // reaction that ask never comes (addr::kReqInterrupt). Now every ask of its AI for slot 0 is kept from the
+        // game while his fall plays, but KnockFallPasses; its AI's next ask goes through when his knock-down
+        // animation is over or at its last one (KnockDownLastAnimation). The count of asks kept, for the log.
+        int knock_fall_held = 0;
         // fix-phantom-return-fall-r2-0152: the game takes ONE request per slot between two updates of the BSA
         // (kActionSlotBusy), and KnockDown is armed after its AI's ask of that frame went to the game: ours of the
         // arming frame is always answered busy. The first round asked again at once (our caller's next call of the

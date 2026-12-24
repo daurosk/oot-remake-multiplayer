@@ -3405,6 +3405,161 @@ TEST_CASE("native boss: fix-enemy-frozen-until-hit-0144: a plain copy whose own 
     CHECK_FALSE(PlainBrainElsewhere(false, 9, 6));  // a boss: never judged here
 }
 
+TEST_CASE("native boss: fix-scrub-brother-stays-down-0152: a copy's skipped wake is made when it becomes ours") {
+    // Deku Tree, lane i856: made ours in the wait phase (1) after their own brains had asked the fight (12) as copies,
+    // the Scrub Brothers' wait phase was set again. The verb it is in enters no phase, so their search kept our Link as
+    // its (not new) target: none woke for 82 to 105 s, one later went in alone, and the last one stayed down.
+    FakeGuest g;
+    const auto set_brain = [&](std::int32_t v) { g.Write(kBsa + addr::kBsaBrainVerb, &v, 4); };
+    auto wait = ActionFromRequest(GameRequest(40, 0));
+    REQUIRE(wait);
+    wait->flags = 0;
+    Boss ours = Baba(Role::owner);
+    ours.name = "Enemy_Scrub_Deku_Brothers";
+    ours.attacking = false;
+    const auto copy_of = [&](Table& t, bool plain, bool same_move) {
+        set_brain(kBrainWait);
+        t.SetOn(true, true);
+        t.SetTurns(true);
+        Boss copy = ours;
+        copy.role = Role::copy;
+        copy.plain = plain;
+        t.Publish({copy});
+        CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(same_move ? 40 : 90, kNode), true, false));
+        t.Receive(kActor, BossBsa{3, kBrainWait, wait, {}});
+        REQUIRE(t.Step(g, false, 0, kMain));
+        REQUIRE(t.Step(g, true, kBlock, kMain));
+        CHECK_FALSE(t.Step(g, true, 0, kMain));
+    };
+    for (const bool same_move : {true, false}) {
+        // Between moves (its own AI asked the owner's move) and mid-move (row 325: two of the three brothers).
+        CAPTURE(same_move);
+        Table t;
+        copy_of(t, true, same_move);
+        CHECK(t.OnBrainVerb(kBsa, kBrainLandBattle, false, false));  // it found our Link: skipped
+        t.Publish({ours});
+        const auto c = t.Step(g, false, 0, kMain);
+        REQUIRE(c);
+        CHECK(c->function == kMain + addr::kSetBrainVerb);
+        CHECK(c->x[0] == kBsa);
+        CHECK(c->x[1] == static_cast<std::uint32_t>(kBrainLandBattle));  // (before the fix: 1, its wait again)
+        CHECK_FALSE(t.Step(g, true, 0, kMain));
+        CHECK(t.Totals().made_ours_wakes == 1);
+        CHECK_FALSE(t.Step(g, false, 0, kMain));  // once
+    }
+    {
+        // It found nobody as a copy: its own wait phase goes on or is set again, never a fight.
+        Table t;
+        copy_of(t, true, false);
+        t.Publish({ours});
+        const auto c = t.Step(g, false, 0, kMain);
+        REQUIRE(c);
+        CHECK(c->x[1] == static_cast<std::uint32_t>(kBrainWait));
+        CHECK_FALSE(t.Step(g, true, 0, kMain));
+        CHECK(t.Totals().made_ours_wakes == 0);
+    }
+    {
+        // It lost him again as a copy (its own brain asked its wait phase): no wake.
+        Table t;
+        copy_of(t, true, false);
+        CHECK(t.OnBrainVerb(kBsa, kBrainLandBattle, false, false));
+        CHECK(t.OnBrainVerb(kBsa, kBrainWait, false, false));
+        t.Publish({ours});
+        const auto c = t.Step(g, false, 0, kMain);
+        REQUIRE(c);
+        CHECK(c->x[1] == static_cast<std::uint32_t>(kBrainWait));
+    }
+    {
+        // Its own AI started again since (brain 0: its targets are cleared): that old wake is over.
+        Table t;
+        copy_of(t, true, false);
+        CHECK(t.OnBrainVerb(kBsa, kBrainLandBattle, false, false, kBrainWait));
+        CHECK_FALSE(t.OnBrainVerb(kBsa, kBrainWait, false, false, 0));
+        t.Publish({ours});
+        const auto c = t.Step(g, false, 0, kMain);
+        REQUIRE(c);
+        CHECK(c->x[1] == static_cast<std::uint32_t>(kBrainWait));
+        CHECK_FALSE(t.Step(g, true, 0, kMain));
+        CHECK(t.Totals().made_ours_wakes == 0);
+    }
+    {
+        // Whether its move is an attack was not read: its wake is made, its wait move is not started over (row 178).
+        Table t;
+        copy_of(t, true, true);
+        CHECK(t.OnBrainVerb(kBsa, kBrainLandBattle, false, false));
+        Boss unread = ours;
+        unread.attacking.reset();
+        t.Publish({unread});
+        const auto c = t.Step(g, false, 0, kMain);
+        REQUIRE(c);
+        CHECK(c->function == kMain + addr::kSetBrainVerb);
+        CHECK(c->x[1] == static_cast<std::uint32_t>(kBrainLandBattle));
+        CHECK_FALSE(t.Step(g, true, 0, kMain));
+        CHECK(t.Totals().made_ours_wakes == 1);
+    }
+    {
+        // Its owner fought and went back to waiting since: the copy entered its wait phase anew (targets cleared).
+        Table t;
+        copy_of(t, true, false);
+        CHECK(t.OnBrainVerb(kBsa, kBrainLandBattle, false, false));
+        for (const std::int32_t verb : {kBrainLandBattle, kBrainWait}) {
+            const std::uint32_t seq = verb == kBrainLandBattle ? 4 : 5;
+            t.Receive(kActor, BossBsa{seq, verb, wait, {BossChange{seq, BossBrain{verb, true}}}});
+            const auto put = t.Step(g, false, 0, kMain);
+            REQUIRE(put);
+            CHECK(put->function == kMain + addr::kSetBrainVerb);
+            CHECK(put->x[1] == static_cast<std::uint32_t>(verb));
+            set_brain(verb);
+            (void)t.Step(g, true, 0, kMain);
+        }
+        t.Publish({ours});
+        const auto c = t.Step(g, false, 0, kMain);
+        REQUIRE(c);
+        CHECK(c->x[1] == static_cast<std::uint32_t>(kBrainWait));
+    }
+    {
+        // Its body already left the wait phase when the call is made: that phase, as before.
+        Table t;
+        copy_of(t, true, false);
+        CHECK(t.OnBrainVerb(kBsa, kBrainLandBattle, false, false));
+        t.Publish({ours});
+        set_brain(20);
+        const auto c = t.Step(g, false, 0, kMain);
+        REQUIRE(c);
+        CHECK(c->x[1] == 20u);
+        CHECK_FALSE(t.Step(g, true, 0, kMain));
+        CHECK(t.Totals().made_ours_wakes == 0);
+    }
+    {
+        // The session ends with it as a copy: the same.
+        Table t;
+        copy_of(t, true, false);
+        CHECK(t.OnBrainVerb(kBsa, kBrainLandBattle, false, false));
+        t.EndSession();
+        t.Publish({});
+        const auto c = t.Step(g, false, 0, kMain);
+        REQUIRE(c);
+        CHECK(c->function == kMain + addr::kSetBrainVerb);
+        CHECK(c->x[1] == static_cast<std::uint32_t>(kBrainLandBattle));
+        CHECK_FALSE(t.Step(g, true, 0, kMain));
+        CHECK(t.Totals().made_ours_wakes == 1);
+        CHECK(t.Totals().session_end_copies == 1);
+    }
+    {
+        // The session ends and it had found nobody: left to its own AI, as before.
+        Table t;
+        copy_of(t, true, false);
+        t.EndSession();
+        t.Publish({});
+        CHECK_FALSE(t.Step(g, false, 0, kMain));
+        CHECK(t.Totals().session_end_copies == 0);
+    }
+    CHECK(IsSkippedWake(true, kBrainLandBattle, kBrainWait));
+    CHECK_FALSE(IsSkippedWake(false, kBrainLandBattle, kBrainWait));  // a boss: its own rules
+    CHECK_FALSE(IsSkippedWake(true, kBrainLandBattle, 16));           // its owner's goes home: not a wake
+    CHECK_FALSE(IsSkippedWake(true, kBrainWait, kBrainWait));
+}
+
 TEST_CASE("native boss: row 361: resumed between moves only when its own AI's LAST ask is the owner's move") {
     // Row 361 (3-player Phantom Ganon hovering in his phase-2 Fly, no light ball, no turn on): a copy's own asks of
     // other moves are skipped and answered as taken. Its AI had asked Fly once (learnt), then his spear (116) or ball

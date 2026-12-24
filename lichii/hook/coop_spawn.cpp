@@ -90,6 +90,17 @@ float Distance(const Vec3& a, const Vec3& b) {
     return std::sqrt(x * x + y * y + z * z);
 }
 
+// From `p` to the nearest point between `a` and `b`.
+float DistanceToLeg(const Vec3& a, const Vec3& b, const Vec3& p) {
+    float along = 0.0f, length2 = 0.0f;
+    for (int i = 0; i < 3; ++i) {
+        along += (p[i] - a[i]) * (b[i] - a[i]);
+        length2 += (b[i] - a[i]) * (b[i] - a[i]);
+    }
+    const float t = length2 > 0.0f ? std::clamp(along / length2, 0.0f, 1.0f) : 0.0f;
+    return Distance({a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t}, p);
+}
+
 bool Finite(const Vec3& v) {
     return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
 }
@@ -274,6 +285,7 @@ void Sync::Reset() {
     mine_.clear();
     copies_.clear();
     copy_addresses_.clear();
+    asks_.clear();
     local_.clear();
     impacts_.clear();  // issue 166: the old scene's sparks
     carriers_.clear();
@@ -445,6 +457,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             copy_addresses_.insert(c.address);
         }
     }
+    SettleAsks(copies_live, now_us);
     for (auto& [id, r] : copies_) {
         if (const auto it = copies_live.find(r.key); it != copies_live.end() && it->second != 0) {
             r.address = it->second;
@@ -709,18 +722,8 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         // A copy the director made but has not reported yet: the nearest
         // unclaimed copy of that name. Trial of Courage P1b: never one our Effect Runner made (ours, below).
         const bool runner = runner_made_.count(s.address) != 0;
-        bool claimed = false;
-        for (auto& [id, r] : copies_) {
-            if (enemy_shot || rock || s.flower || runner) {
-                break;  // (row 332: a lifted bomb flower is ours, never another player's copy)
-            }
-            if (r.address == 0 && r.actor == s.name && Distance(r.Position(), s.position) < kClaimDistance) {
-                r.address = s.address;
-                copy_addresses_.insert(s.address);
-                claimed = true;
-                break;
-            }
-        }
+        // (row 332: a lifted bomb flower is ours, never another player's copy)
+        bool claimed = !enemy_shot && !rock && !s.flower && !runner && ClaimAsked(s);
         for (Carrier& c : carriers_) {  // issue 166: made, not reported yet
             if (!claimed && !runner && !enemy_shot && !s.flower && c.address == 0 && c.actor == s.name &&
                 Distance(c.position, s.position) < kClaimDistance) {
@@ -1103,6 +1106,9 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             ++it;
             continue;
         }
+        if (!made && c.act != Act::remove && !(r.live && r.blasted)) {
+            NoteAsk(c, now_us);
+        }
         copies.push_back(std::move(c));
         ++it;
     }
@@ -1388,7 +1394,7 @@ void Sync::Adopt(std::uint64_t now_us) {
             ++it;
             continue;
         }
-        if (r.address == 0) {
+        if (r.address == 0 || !r.live) {  // (not on a guess: the director's own word on its actor)
             ++it;
             continue;
         }
@@ -1422,6 +1428,93 @@ void Sync::Adopt(std::uint64_t now_us) {
 bool Sync::HasBombchuCopy() const {
     return std::any_of(copies_.begin(), copies_.end(),
                        [](const auto& e) { return CoopBombShare::IsBombchu(e.second.actor); });
+}
+
+void Sync::NoteAsk(const Copy& c, std::uint64_t now_us) {
+    Ask& ask = asks_[c.key];
+    ask.actor = c.actor;
+    ask.asked_us = now_us;
+    if (!Finite(c.position) || (!ask.places.empty() && Distance(ask.places.back(), c.position) < kAskPlaceStepM)) {
+        return;
+    }
+    if (ask.places.size() >= kAskPlaces) {
+        ask.places.erase(ask.places.begin());
+    }
+    ask.places.push_back(c.position);
+}
+
+void Sync::ForgetGuess(std::uint64_t key, Ask& ask) {
+    copy_addresses_.erase(ask.address);
+    for (auto& [id, r] : copies_) {
+        if (r.key == key && r.address == ask.address) {
+            r.address = 0;
+        }
+    }
+    ask.address = 0;
+}
+
+void Sync::SettleAsks(const std::map<std::uint64_t, std::uint64_t>& copies_live, std::uint64_t now_us) {
+    std::set<std::uint64_t> reported;
+    for (auto it = asks_.begin(); it != asks_.end();) {
+        Ask& ask = it->second;
+        const auto live = copies_live.find(it->first);
+        const bool made = live != copies_live.end() && live->second != 0;
+        if (made) {
+            reported.insert(live->second);
+        }
+        if (made || now_us - ask.asked_us > kAskKeptUs) {
+            if (ask.address != 0 && !(made && live->second == ask.address)) {
+                ForgetGuess(it->first, ask);  // another actor's: looked at again this walk
+            }
+            it = asks_.erase(it);
+            continue;
+        }
+        ++it;
+    }
+    for (auto& [key, ask] : asks_) {
+        if (ask.address != 0 && reported.count(ask.address) != 0) {
+            ForgetGuess(key, ask);  // it is that copy's
+        }
+    }
+    copy_addresses_.insert(reported.begin(), reported.end());
+}
+
+bool Sync::ClaimAsked(const Seen& s) {
+    auto best = asks_.end();
+    float best_m = kClaimDistance;
+    for (auto it = asks_.begin(); it != asks_.end(); ++it) {
+        const Ask& ask = it->second;
+        if (ask.address != 0 || ask.actor != s.name || ask.places.empty()) {
+            continue;
+        }
+        // Anywhere on the way it was asked for along, and on to its owner's newest place (the director carries it on
+        // between two walks).
+        std::vector<Vec3> way = ask.places;
+        for (const auto& [id, r] : copies_) {
+            if (r.key == it->first && !r.track.Empty() && Finite(r.Position())) {
+                way.push_back(r.Position());
+            }
+        }
+        float away = Distance(way.front(), s.position);
+        for (std::size_t i = 1; i < way.size(); ++i) {
+            away = std::min(away, DistanceToLeg(way[i - 1], way[i], s.position));
+        }
+        if (away < best_m) {
+            best = it;
+            best_m = away;
+        }
+    }
+    if (best == asks_.end()) {
+        return false;
+    }
+    best->second.address = s.address;
+    copy_addresses_.insert(s.address);
+    for (auto& [id, r] : copies_) {
+        if (r.key == best->first) {
+            r.address = s.address;
+        }
+    }
+    return true;
 }
 
 void Sync::Rekey(Remote& r, bool held) {

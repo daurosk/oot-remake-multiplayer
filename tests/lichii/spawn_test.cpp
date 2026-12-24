@@ -3050,6 +3050,148 @@ TEST_CASE("bomb share: a lifted copy is asked for once, made ours by the hand-ov
     CHECK_FALSE(run.sync.Fuse().Fuse());
 }
 
+// fix-extra-bomb-at-throw-0152: P`from`'s bomb `id` at x, moving at `speed` m/s; a spawn or a later sample of it.
+proto::ObjectState FlyingState(const BombRun& run, float x, float speed, bool held, std::uint32_t sequence) {
+    proto::ObjectState state;
+    state.time = {run.now, sequence};
+    state.position = proto::Vec3{x, 1.0f, 2.0f};
+    state.velocity = proto::Vec3{speed, 0.0f, 0.0f};
+    state.fuse = 5.0f;
+    state.state = held ? proto::object_state::held : std::uint8_t{0};
+    return state;
+}
+
+void FlyingSpawn(BombRun& run, float x, float speed, bool held, std::string actor = "Item_Bomb", std::uint8_t from = 1) {
+    proto::ObjectSpawn spawn;
+    spawn.id = {proto::ObjectKind::made, from, 77};
+    spawn.actor = std::move(actor);
+    spawn.flags = proto::object_spawn::projectile;
+    spawn.state = FlyingState(run, x, speed, held, 0);
+    run.sync.Receive(Wire(spawn, from));
+}
+
+void FlyingSample(BombRun& run, float x, float speed, bool held, std::uint32_t sequence, std::uint8_t from = 1) {
+    proto::ObjectSample sample;
+    sample.id = {proto::ObjectKind::made, from, 77};
+    sample.state = FlyingState(run, x, speed, held, sequence);
+    run.sync.Receive(Wire(sample, from));
+}
+
+TEST_CASE("spawn: a thrown bomb's copy made behind its owner's newest place is never sent as ours") {
+    for (const char* actor : {"Item_Bomb", "Item_Bombchu"}) {
+        CAPTURE(actor);
+        BombRun run;
+        run.Tick();
+        FlyingSpawn(run, 10.0f, 30.0f, false, actor);
+        run.Tick();
+        REQUIRE(run.copies.size() == 1);
+        const std::uint64_t key = run.copies[0].key;
+        const float asked = run.copies[0].position[0];
+        for (std::uint32_t i = 1; i <= 5; ++i) {
+            FlyingSample(run, 10.0f + 1.0f * float(i), 30.0f, false, i);
+            run.Tick();
+        }
+        // On the game's list where it was asked for, 5 m behind the newest place; the director has not said so yet.
+        run.Tick({Made(0x9000, asked, actor)});
+        CHECK(Of<proto::ObjectSpawn>(run.send).empty());
+        CHECK(run.sync.Mine() == 0);
+        run.live[key] = 0x9000;
+        run.Tick({Made(0x9000, asked + 1.0f, actor)});
+        CHECK(Of<proto::ObjectSpawn>(run.send).empty());
+        CHECK(run.sync.Mine() == 0);
+        CHECK(run.sync.Copies() == 1);
+    }
+}
+
+TEST_CASE("spawn: thrown at once after the pull, the held copy still in the making is not ours either") {
+    BombRun run;
+    run.Tick();
+    FlyingSpawn(run, 10.0f, 0.0f, true);
+    run.Tick();
+    REQUIRE(run.copies.size() == 1);
+    const std::uint64_t held = run.copies[0].key;
+    const float hands = run.copies[0].position[0];
+    for (std::uint32_t i = 1; i <= 5; ++i) {
+        FlyingSample(run, 10.0f + 1.0f * float(i), 30.0f, false, i);
+        run.Tick();
+    }
+    REQUIRE(run.copies.size() == 1);
+    const std::uint64_t thrown = run.copies[0].key;
+    const float at = run.copies[0].position[0];
+    REQUIRE(thrown != held);
+    // Both come on the list before the director's word: the one asked for in the hands, and the thrown one.
+    run.Tick({Made(0x9000, hands), Made(0xA000, at)});
+    CHECK(Of<proto::ObjectSpawn>(run.send).empty());
+    run.live[held] = 0x9000;
+    run.live[thrown] = 0xA000;
+    run.Tick({Made(0x9000, hands), Made(0xA000, at)});
+    CHECK(Of<proto::ObjectSpawn>(run.send).empty());
+    run.live.erase(held);
+    run.Tick({Made(0x9000, hands), Made(0xA000, at)});  // deleted by the director, still on the list a walk
+    CHECK(Of<proto::ObjectSpawn>(run.send).empty());
+    CHECK(run.sync.Mine() == 0);
+}
+
+TEST_CASE("spawn: a copy whose owner's bomb went before it was made is not ours when it comes") {
+    BombRun run;
+    run.Tick();
+    FlyingSpawn(run, 10.0f, 0.0f, false);
+    run.Tick();
+    REQUIRE(run.copies.size() == 1);
+    proto::ObjectRemove gone;
+    gone.id = kTheirs;
+    gone.reason = proto::RemoveReason::gone;
+    gone.position = proto::Vec3{10.0f, 1.0f, 2.0f};
+    run.sync.Receive(Wire(gone, 1));
+    for (int i = 0; i < 70; ++i) {  // past the 2 s its Remote is kept
+        run.Tick();
+    }
+    REQUIRE(run.sync.Copies() == 0);
+    run.Tick({Made(0x9000, 10.0f)});
+    CHECK(Of<proto::ObjectSpawn>(run.send).empty());
+}
+
+TEST_CASE("spawn: our own bomb taken for a copy in the making is ours once the director names the copy's actor") {
+    BombRun run;
+    run.Tick();
+    FlyingSpawn(run, 10.0f, 0.0f, false);
+    run.Tick();
+    REQUIRE(run.copies.size() == 1);
+    const std::uint64_t key = run.copies[0].key;
+    run.Tick({Made(0xB000, 10.5f)});  // ours, right beside it
+    CHECK(Of<proto::ObjectSpawn>(run.send).empty());
+    run.live[key] = 0x9000;
+    run.Tick({Made(0xB000, 10.5f), Made(0x9000, 10.0f)});
+    CHECK(Of<proto::ObjectSpawn>(run.send).size() == 1);
+    CHECK(run.sync.Mine() == 1);
+}
+
+TEST_CASE("spawn: two players' thrown bombs in the making at once, neither is ours") {
+    BombRun run;
+    run.self = 3;
+    run.Tick();
+    FlyingSpawn(run, 10.0f, 30.0f, false, "Item_Bomb", 1);
+    FlyingSpawn(run, 11.0f, 30.0f, false, "Item_Bomb", 2);
+    run.Tick();
+    REQUIRE(run.copies.size() == 2);
+    const Copy one = run.copies[0], two = run.copies[1];
+    for (std::uint32_t i = 1; i <= 5; ++i) {
+        FlyingSample(run, 10.0f + 1.0f * float(i), 30.0f, false, i, 1);
+        FlyingSample(run, 11.0f + 1.0f * float(i), 30.0f, false, i, 2);
+        run.Tick();
+    }
+    const std::vector<Seen> both{Made(0xA000, two.position[0]), Made(0x9000, one.position[0])};
+    run.Tick(both);
+    CHECK(Of<proto::ObjectSpawn>(run.send).empty());
+    run.live[one.key] = 0x9000;  // one is named first
+    run.Tick(both);
+    CHECK(Of<proto::ObjectSpawn>(run.send).empty());
+    run.live[two.key] = 0xA000;
+    run.Tick(both);
+    CHECK(Of<proto::ObjectSpawn>(run.send).empty());
+    CHECK(run.sync.Mine() == 0);
+}
+
 TEST_CASE("bomb share: a refused or unanswered lift gives the copy back, and is not asked again until let go") {
     BombRun run;
     run.sync.SetBombShare(true);

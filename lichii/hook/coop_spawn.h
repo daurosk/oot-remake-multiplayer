@@ -186,6 +186,9 @@ public:
     static constexpr std::uint64_t kAheadMaxUs = CoopProjectiles::Track::kAheadMaxUs;
     static constexpr std::uint64_t kCopyLifeUs = 20'000'000; // no remove came: dropped
     static constexpr float kClaimDistance = 1.5f;            // a fresh copy found on the list
+    static constexpr std::uint64_t kAskKeptUs = 5'000'000;   // an ask no longer made: its actor may still come
+    static constexpr float kAskPlaceStepM = 0.25f;           // a new place of an ask, from the one before
+    static constexpr std::size_t kAskPlaces = 64;
     static constexpr unsigned kGoneWalks = 2;
     // design-farore-puppet (Not proven 4): an OwnMade point at a scene's first walk within this of our Link is
     // where we came out of a warp (arrived), farther or Link unknown: it was already there (settled).
@@ -517,6 +520,23 @@ private:
         Vec3 Position() const { return track.Empty() ? Vec3{} : track.Last().position; }
     };
 
+    // fix-extra-bomb-at-throw-0152: a copy the director was asked for and has not reported yet (Live), by its key. Its
+    // actor can be on the game's list some walks before the report, where it was asked for: behind its owner's newest
+    // place (the show delay), so a thrown bomb's is metres away from that. Kept over a Rekey or an erase of its Remote
+    // (the director still makes what it had asked the game for, then deletes it), for kAskKeptUs after the last ask.
+    struct Ask {
+        std::string actor;
+        std::vector<Vec3> places;   // where it was asked for, oldest first (at most kAskPlaces)
+        std::uint64_t asked_us = 0;
+        std::uint64_t address = 0;  // the actor on the list taken for it, until the director's own word
+    };
+    void NoteAsk(const Copy& c, std::uint64_t now_us);
+    // The director's word on the asked copies: its actors are never ours, and a wrong guess is given back.
+    void SettleAsks(const std::map<std::uint64_t, std::uint64_t>& copies_live, std::uint64_t now_us);
+    // A new actor `s` on the list is an asked copy not reported yet (the nearest one's): noted as such.
+    bool ClaimAsked(const Seen& s);
+    void ForgetGuess(std::uint64_t key, Ask& ask);
+
     void Apply(std::uint64_t now_us);
     // Issue 169: a copy that starts or stops being held gets a new key.
     void Rekey(Remote& r, bool held);
@@ -541,6 +561,7 @@ private:
     std::map<std::uint64_t, Own> mine_;  // by address
     std::map<coop::protocol::ObjectId, Remote> copies_;
     std::set<std::uint64_t> copy_addresses_;
+    std::map<std::uint64_t, Ask> asks_;  // by key
     std::uint64_t counter_ = 0;
     std::uint64_t next_key_ = 1;
     CoopProjectiles::FuseClock fuse_;  // kept across scenes: the game's fuse

@@ -1418,7 +1418,7 @@ std::vector<Menu::Line> Menu::Lines() const {
         // design-ingame-bug-report-0153: over Settings, where the page's 7 rows have the room (a custom model's Restart
         // row or the title's extra rows take it for a while; the key opens the page all the same)
         if (report_.here && out.size() + 2 + (title_ && !InSession() && session_.trial.shown ? 1 : 0) <= 7) {
-            out.push_back({PageRow("Report a problem", ""), Act::kOpenReport, kReportHelp});
+            out.push_back({PageRow("Report a problem", report_.with.empty() ? "" : "Add yours"), Act::kOpenReport, kReportHelp});
         }
         out.push_back({PageRow("Settings", ""), Act::kOpenSettings, kSettingsHelp});   // (M17: a button, no value)
         // design-rogue-core P1b: on the title (no file played, no Game rules page there) Trial of Courage starts from
@@ -2660,8 +2660,8 @@ void Menu::SetReport(ReportState state) {
     const auto before = Lines();
     const Act act = selected_ < before.size() ? before[selected_].act : Act::kNone;
     report_ = std::move(state);
-    if (page_ != Page::kMain) return;   // (its own page's rows stay in place)
-    const auto after = Lines();   // (the first page's row came: the cursor stays on its row)
+    if (page_ != Page::kMain && page_ != Page::kReport) return;
+    const auto after = Lines();   // (a row came or went, here or on the page itself: the cursor stays on its row)
     const auto same = std::find_if(after.begin(), after.end(), [act](const Line& l) { return l.act == act; });
     if (same != after.end()) selected_ = static_cast<std::size_t>(same - after.begin());
     Clamp();
@@ -2678,6 +2678,13 @@ void Menu::ReportLines(std::vector<Line>& out) const {
     out.push_back({Choice("About", kind >= 0 && kind < kinds ? CoopPlayerReport::kKinds[static_cast<std::size_t>(kind)].label
                                                              : "Choose"),
                    Act::kReportAbout, "What went wrong: Left and Right pick the nearest one. That alone is enough to send."});
+    if (!report_.with.empty()) {   // phase 2A: another player's report went out; ours goes beside it unless they say no
+        Row with = Choice("Together with", report_draft_.with ? report_.with : "Nobody");
+        with.own_value = report_draft_.with;   // (their name)
+        out.push_back({std::move(with), Act::kReportWith,
+                       "This player just sent a report. Yours goes beside it, so the team sees both sides. Nobody: a report "
+                       "of its own."});
+    }
     // (the row shows the text's end while it is typed, its start else; the window's field has it whole: Field)
     constexpr std::size_t kShown = 24;
     const std::string& text = report_draft_.text;
@@ -2722,8 +2729,11 @@ void Menu::ReportLines(std::vector<Line>& out) const {
                    false, true});
     const bool ready = CoopPlayerReport::CanSend(kind, text);
     out.push_back({Action("Send", report_.sending ? "Sending..." : "", !ready || report_.sending), Act::kReportSend,
-                   ready ? "Sends this report to the Squadala team. The game goes on."
-                         : "Pick what it is about, or type at least 10 letters, first."});
+                   !ready ? "Pick what it is about, or type at least 10 letters, first."
+                   : InSession() && (report_.with.empty() || !report_draft_.with)
+                       ? "Sends this report to the Squadala team. The others in your game are told you sent one, so they can "
+                         "add theirs."
+                       : "Sends this report to the Squadala team. The game goes on."});
     out.push_back({Action("Cancel", ""), Act::kReportCancel, "Drops this report. Nothing is sent."});
 }
 
@@ -3265,6 +3275,7 @@ void Menu::Decide(Act act) {
         typing_fresh_ = false;
         break;
     case Act::kReportAbout:
+    case Act::kReportWith:
     case Act::kReportPicture:
         Change(act, 1);
         break;
@@ -3863,6 +3874,7 @@ void Menu::Change(Act act, int step) {
         kind = kind < 0 ? (step < 0 ? n - 1 : 0) : (kind + (step < 0 ? n - 1 : 1)) % n;
         break;
     }
+    case Act::kReportWith: report_draft_.with = !report_draft_.with; break;
     case Act::kReportPicture:
         if (report_.picture != ReportState::Picture::kNone) report_draft_.picture = !report_draft_.picture;
         break;

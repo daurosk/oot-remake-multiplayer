@@ -114,6 +114,9 @@ from the game"): `problem-report.txt` with the first line `Squadala! problem rep
 - Its own limits: 3 an hour and 10 a day per install, beside the automatic ones (the per-address and overall ones count both).
 - The same install, scene and "About" again within 30 minutes joins the first row (`+1 at ...`), its files numbered `-2`,
   `-3` in the same folder. `auto-intake.json` keeps these rows (`players`); an older file still loads.
+- A report whose `About:` names another player's report (a player of the same game added theirs, docs/protocol.md
+  "Problem reports together") joins that report's row whatever its place and kind: `+1 from another player (auto-...)`.
+  A bot from before this files it as a row of its own.
 
 Redeploy the bot before the first kit that sends them: an older bot refuses the picture.
 

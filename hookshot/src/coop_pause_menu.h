@@ -531,6 +531,7 @@ public:
         bool menu_open = false;   // kNone: the key was pressed over a menu, so none was taken
         bool sending = false;
         std::string said{};       // the gold line, in English ("" none)
+        std::string with{};       // phase 2A: the player whose report ours can go beside ("" nobody's)
         bool operator==(const ReportState&) const = default;
     };
     void SetReport(ReportState state);
@@ -539,6 +540,7 @@ public:
         int kind = -1;   // CoopPlayerReport::kKinds; -1 not picked
         std::string text{};
         bool picture = true;
+        bool with = true;   // beside ReportState::with's report, when there is one
     };
     const ReportDraft& report_draft() const { return report_draft_; }
     void ClearReport();
@@ -712,7 +714,7 @@ private:
         kJoinUnsaved,   // design-join-in-game-save-first-0153: Join a game's Join without saving
         kToTitle,       // guest-leave-to-title-0153: the first page's Title screen, still in a friend's save
         // design-ingame-bug-report-0153
-        kOpenReport, kReportAbout, kReportText, kReportPicture, kReportWhat, kReportSend, kReportCancel
+        kOpenReport, kReportAbout, kReportWith, kReportText, kReportPicture, kReportWhat, kReportSend, kReportCancel
     };
     struct Line;   // a row, what it does and its help
     std::vector<Line> Lines() const;

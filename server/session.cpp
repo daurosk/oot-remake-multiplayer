@@ -1472,6 +1472,19 @@ void Session::dispatch_player_message(ConnectionId id, Connection& c, std::uint8
     on_player_name(id, c, name->nickname);
     return;
   }
+  if (std::holds_alternative<ReportOffer>(message)) {
+    // design-ingame-bug-report-0153 phase 2A: said in the others' chat, so the host's chat mute holds it too; never kept.
+    if ((lobby_mutes_of(c) & lobby_mute::chat) != 0 ||
+        (c.report_offer_us && now_us - *c.report_offer_us < kReportOfferApartUs)) {
+      ++stats_.report_offers_dropped;
+      return;
+    }
+    c.report_offer_us = now_us;
+    set_sender(message, c.number);
+    send_to_others(id, kChannelSession, message);
+    ++stats_.relayed;
+    return;
+  }
   if (const auto* lobby = std::get_if<LobbyAction>(&message)) {
     on_lobby(id, *lobby, now_us);
     return;

@@ -628,6 +628,31 @@ class PlayerReports(unittest.TestCase):
         self.assertIn("picture.png: 218 bytes, saved beside", desc)
         self.assertEqual(self.file(player_zip(), PLAYER_ID, 3)["kind"], "duplicate")
 
+    def test_another_players_report_joins_the_one_it_names(self):
+        first = self.file(player_zip(), PLAYER_ID)
+        self.seen = intake.SeenIds(self.seen.path)                # (a bot restart between them)
+        beside = PLAYER.replace("About: -", "About: " + PLAYER_ID)
+        self.assertNotEqual(beside, PLAYER)
+        # player_zip would put the new id in About too, so the header alone is changed here
+        def upload(rid, text, kind="boss"):
+            text = text.replace("player report " + PLAYER_ID, "player report " + rid).replace("Kind: door", "Kind: " + kind)
+            return make_zip({"problem-report.txt": text, "picture.png": PICTURE})
+        other = "9" * 32
+        got = self.file(upload("b" * 32, beside), "b" * 32, 60, install=other)   # (another kind, an hour later)
+        self.assertEqual((got["kind"], got["number"], got["folder"]), ("player-joined", first["number"], first["folder"]))
+        self.assertEqual(len(self.rows()), 2)
+        self.assertIn(f"+1 from another player (auto-{intake.install_tag(other)}) at ", self.rows()[0])
+        self.assertIn("(picture: picture-2.png)", self.rows()[0])
+        self.assertEqual(self.rows()[0].count("|"), 9)
+        self.assertIn("One more from another player in that game", (first["folder"] / "description.txt").read_text(encoding="utf-8"))
+        # one that names the second's id is in the same row too
+        third = self.file(upload("c" * 32, PLAYER.replace("About: -", "About: " + "b" * 32)), "c" * 32, 61, install="8" * 32)
+        self.assertEqual(third["number"], first["number"])
+        # a report the bot does not have, or no id at all: a row of its own
+        for rid, about in (("d" * 32, "e" * 32), ("f" * 32, "../x")):
+            new = self.file(upload(rid, PLAYER.replace("About: -", "About: " + about)), rid, 62, install=rid)
+            self.assertEqual(new["kind"], "player")
+
     def test_same_place_and_kind_joins(self):
         first = self.file(player_zip(), PLAYER_ID)
         self.seen = intake.SeenIds(self.seen.path)                # (a bot restart between them)

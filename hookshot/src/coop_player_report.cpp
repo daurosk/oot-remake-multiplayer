@@ -136,7 +136,26 @@ std::string Json(const Report& r) {
            ",\"scene\":" + JsonString(r.scene) + ",\"room\":" + std::to_string(r.room) + ",\"pos\":[" +
            std::to_string(Whole(r.pos[0])) + "," + std::to_string(Whole(r.pos[1])) + "," + std::to_string(Whole(r.pos[2])) +
            "],\"age\":" + JsonString(r.adult ? "adult" : "child") + ",\"form\":" + JsonString(r.form) +
-           ",\"seed\":" + yes(r.seed) + ",\"paused\":" + yes(r.paused) + ",\"about\":\"\"}\n";
+           ",\"seed\":" + yes(r.seed) + ",\"paused\":" + yes(r.paused) +
+           ",\"about\":" + JsonString(IdOk(r.about) ? r.about : "") + "}\n";
+}
+
+std::optional<IdBytes> ToBytes(std::string_view id) {
+    if (!IdOk(id)) return std::nullopt;
+    const auto digit = [](char c) { return c <= '9' ? c - '0' : c - 'a' + 10; };
+    IdBytes out{};
+    for (std::size_t i = 0; i < out.size(); ++i) out[i] = static_cast<std::uint8_t>(digit(id[2 * i]) * 16 + digit(id[2 * i + 1]));
+    return out;
+}
+
+std::string ToId(const IdBytes& bytes) {
+    constexpr const char* kHex = "0123456789abcdef";
+    std::string out;
+    for (const std::uint8_t b : bytes) {
+        out.push_back(kHex[b >> 4]);
+        out.push_back(kHex[b & 15]);
+    }
+    return out;
 }
 
 std::string Marker(std::string_view id) {

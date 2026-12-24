@@ -2483,6 +2483,31 @@ TEST_CASE("an emote has its number, channel and layout, and only a known range o
   CHECK(encode(Emote{17, 1}, out) == Error::bad_value);
 }
 
+TEST_CASE("a report offer has its number, channel and layout, and an id") {
+  CHECK(static_cast<int>(MessageType::report_offer) == 675);
+  CHECK(channel_of(MessageType::report_offer) == kChannelSession);
+  CHECK_FALSE(allowed_on_channel(MessageType::report_offer, kChannelProgress));
+  CHECK(may_send(Sender::client, MessageType::report_offer));
+  CHECK(may_send(Sender::server, MessageType::report_offer));
+  CHECK(type_name(675) == "REPORT_OFFER");
+  ReportOffer o{0, {}};
+  for (std::size_t i = 0; i < o.id.size(); ++i) o.id[i] = static_cast<std::uint8_t>(i);
+  Message n = o;
+  CHECK(check_received(n, Sender::client, kChannelSession) == Error::none);
+  CHECK(check_received(n, Sender::server, kChannelSession) == Error::wrong_sender);
+  CHECK(set_sender(n, 7));
+  CHECK(sender_of(n) == 7);
+  const Bytes b = must_encode(n);
+  REQUIRE(b.size() == kHeaderSize + 17);
+  Message back;
+  REQUIRE(decode(b, back) == Error::none);
+  CHECK(back == n);
+  Bytes out;
+  CHECK(encode(ReportOffer{0, {}}, out) == Error::bad_value);
+  o.player_number = 17;
+  CHECK(encode(o, out) == Error::bad_value);
+}
+
 TEST_CASE("a name change has its number, channel and layout, and holds a name") {
   CHECK(static_cast<int>(MessageType::player_name) == 630);
   CHECK(channel_of(MessageType::player_name) == kChannelSession);

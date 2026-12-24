@@ -2272,6 +2272,11 @@ std::uint64_t g_report_ms = 0;               // (g_mutex) the page showed, or th
 std::uint64_t g_report_taken_ms = 0;         // (g_mutex) the picture's time
 bool g_report_menu_open = false;             // (g_mutex) the key was pressed over a menu: no picture
 std::string g_report_sending;                // (g_mutex) the id of the report on its way to the disk
+std::string g_report_with;                   // (g_mutex) ... and the other player's report it goes beside ("" none)
+std::uint64_t g_report_tell = 0;             // (g_mutex) ... and the session whose others are to be told of it (0 nobody)
+std::string g_report_offer;                  // (g_mutex) our report the others are told of once the team has it ("" none)
+std::uint64_t g_report_offer_session = 0;    // (g_mutex) ... in this session only: not the players of a later game
+CoopPlayerReport::Offers g_report_offers;    // (g_mutex) phase 2A: the others' reports ours can go beside
 std::atomic<bool> g_report_used{false};      // the page or the key was used in this run: ReportStep follows it
 std::atomic<bool> g_report_preview{false};   // the page shows, its picture On
 
@@ -2329,6 +2334,10 @@ void ReportSend() {   // (g_mutex)
     r.scene = place.scene, r.pos = place.pos, r.adult = place.adult, r.form = place.form, r.paused = place.paused;
     const CoopRando::Rando* rando = CoopModsRuntime::Rando();
     r.seed = rando != nullptr && rando->PlaysSeed();
+    // Phase 2A: beside the other player's report; else, in a session, ours is offered to the others once it is sent.
+    if (const auto& offer = g_report_offers.Open(); offer && draft.with) r.about = offer->id;
+    g_report_with = r.about;
+    g_report_tell = r.role != "solo" && r.about.empty() ? CoopHook::SessionSerial() : 0;
     g_report_sending = r.id;
     ReportDesk().Send(CoopFiles::BugReports(), std::move(r));
 }
@@ -3526,9 +3535,27 @@ static void ReportPressed(const std::optional<std::string>& picture) {
     g_menu.SetReportByKey(true);
 }
 
+// Phase 2A: another player's report went to the team. The chat says so, and our page offers to put ours beside it; nothing
+// of ours goes without our own Send.
+static void ReportOffersIn() {
+    const auto in = CoopHook::TakeReportOffers();
+    if (in.empty() || CoopFiles::BugReports().empty()) return;   // (no folder: no page to add one on)
+    {
+        MenuLock lock(__func__);
+        for (const auto& o : in) g_report_offers.Take({CoopPlayerReport::ToId(o.id), o.name, NowMs()});
+        g_report_used = true;
+    }
+    for (const auto& o : in) {
+        LOG_INFO(Core, "coop: player report: player {} sent one: ours can go beside it", o.player);
+        CoopHook::LocalNotice(CoopI18n::TrAround(
+            "", o.name, " sent a problem report. Add yours: - menu > Multiplayer > Report a problem"));
+    }
+}
+
 static void ReportStep() {
     using CoopPlayerReport::Desk;
     using State = CoopPlayerReport::State;
+    ReportOffersIn();
     std::optional<std::optional<std::string>> key;
     {
         std::lock_guard lock(g_report_key_mutex);
@@ -3554,6 +3581,20 @@ static void ReportStep() {
             CoopHook::LocalNotice(CoopI18n::Tr("Report a problem") + ": " + CoopI18n::Tr(CoopPlayerReport::Said(said)));
         }
     }
+    if (seen.status.state == State::kSent) {   // (phase 2A: the team has ours: the others may add theirs)
+        std::string id;
+        std::uint64_t session = 0;
+        {
+            MenuLock lock(__func__);
+            if (!g_report_offer.empty() && seen.written == g_report_offer) id = std::exchange(g_report_offer, {});
+            session = g_report_offer_session;
+        }
+        if (const auto bytes = CoopPlayerReport::ToBytes(id)) {
+            LOG_INFO(Core, "coop: player report: {}", CoopHook::SendReportOffer(*bytes, session)
+                                                            ? "the others are told of it"
+                                                            : "nobody of that game here to tell of it");
+        }
+    }
     static CoopPauseMenu::Menu::ReportState last;
     MenuLock lock(__func__);
     const bool page = g_menu.page() == CoopPauseMenu::Page::kReport && (g_shown || g_native);
@@ -3565,6 +3606,11 @@ static void ReportStep() {
                                                              : CoopPauseMenu::Menu::ReportState::Picture::kNone;
     if (!g_report_sending.empty() && seen.written == g_report_sending) {   // (on the disk: the draft is done with)
         g_report_sending.clear();
+        g_report_offers.Done(std::exchange(g_report_with, {}));
+        if (const std::uint64_t session = std::exchange(g_report_tell, 0); session != 0) {
+            g_report_offer = seen.written;
+            g_report_offer_session = session;
+        }
         ReportDrop();
         state.picture = CoopPauseMenu::Menu::ReportState::Picture::kNone;
     } else if (!page && g_report_ms != 0 && now - g_report_ms > kReportKeepMs) {
@@ -3578,6 +3624,8 @@ static void ReportStep() {
         state.taken_s = s < 60 ? s / 10 * 10 : s / 60 * 60;
     }
     state.menu_open = g_report_menu_open;
+    g_report_offers.Step(page, now);
+    if (const auto& offer = g_report_offers.Open()) state.with = offer->name;
     state.sending = seen.status.state == State::kSending;
     state.said = CoopPlayerReport::Said(seen.status);
     g_report_preview = page && g_menu.report_draft().picture;

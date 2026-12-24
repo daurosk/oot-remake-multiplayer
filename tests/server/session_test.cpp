@@ -10344,6 +10344,42 @@ std::optional<Refused> join_keyed(Harness& h, ConnectionId id, const std::string
 
 }  // namespace
 
+TEST_CASE("a report offer goes to the others once a minute, never from a muted player, never to a late joiner") {
+  Harness h;
+  h.join(1, "Link");
+  h.join(2, "Zelda");
+  h.join(3, "Saria");
+  h.clear();
+  const ReportOffer offer{0, {1, 2, 3}};
+  h.receive(2, offer, kChannelSession);
+  CHECK(h.to(2).empty());
+  for (ConnectionId id : {1u, 3u}) {
+    const auto got = all_to<ReportOffer>(h, id);
+    REQUIRE(got.size() == 1);
+    CHECK(got[0] == ReportOffer{2, {1, 2, 3}});
+  }
+  h.clear();
+  h.receive(2, offer, kChannelSession);  // too soon
+  CHECK(all_to<ReportOffer>(h, 1).empty());
+  CHECK(h.session.stats().report_offers_dropped == 1);
+  h.receive(3, offer, kChannelSession);  // another player's is its own
+  CHECK(all_to<ReportOffer>(h, 1).size() == 1);
+  h.clear();
+  h.now += kReportOfferApartUs;
+  h.receive(2, offer, kChannelSession);
+  CHECK(all_to<ReportOffer>(h, 1).size() == 1);
+  h.clear();
+  h.join(4, "Sam");
+  CHECK(all_to<ReportOffer>(h, 4).empty());
+  // The host muted their chat: nothing of theirs is said there.
+  h.receive(1, LobbyAction{LobbyActionKind::mute_chat, 3}, kChannelSession);
+  h.clear();
+  h.now += kReportOfferApartUs;
+  h.receive(3, offer, kChannelSession);
+  CHECK(all_to<ReportOffer>(h, 1).empty());
+  CHECK(h.session.stats().report_offers_dropped == 2);
+}
+
 TEST_CASE("lobby: a muted player who comes back under another name, with the same key, is still muted") {
   Harness h;
   REQUIRE_FALSE(join_keyed(h, 1, "Link", 1));

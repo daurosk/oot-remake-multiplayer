@@ -127,6 +127,51 @@ TEST_CASE("player report: an id is 32 hex digits, each its own") {
     CHECK_FALSE(IdOk("../../etc"));
 }
 
+TEST_CASE("player report: an id to the wire's bytes and back, and in report.json as what ours goes beside") {
+    const auto bytes = ToBytes(kId);
+    REQUIRE(bytes);
+    CHECK((*bytes)[0] == 0x5f);
+    CHECK((*bytes)[15] == 0x15);
+    CHECK(ToId(*bytes) == kId);
+    CHECK_FALSE(ToBytes(""));
+    CHECK_FALSE(ToBytes("5F0C2A7BE19D4C3F8A61D2E4B7093C15"));
+    Report r;
+    r.id = NewId();
+    r.about = kId;
+    CHECK(CoopModJson::Parse(Json(r))->Text("about") == kId);
+    r.about = "x\"";
+    CHECK(CoopModJson::Parse(Json(r))->Text("about") == "");
+}
+
+TEST_CASE("player report: another player's report: the newest, not swapped while the page shows, half an hour") {
+    const std::string a(32, 'a'), b(32, 'b');
+    Offers o;
+    o.Step(false, 0);
+    CHECK_FALSE(o.Open());
+    o.Take({a, "Saria", 1000});
+    o.Step(false, 1000);
+    REQUIRE(o.Open());
+    CHECK(o.Open()->name == "Saria");
+    o.Take({b, "Zelda", 2000});
+    o.Step(true, 2000);
+    CHECK(o.Open()->id == a);   // (the page shows it)
+    o.Step(true, 1000 + 2 * Offers::kKeepMs);
+    CHECK(o.Open()->id == a);
+    o.Step(false, 3000);
+    CHECK(o.Open()->id == b);
+    o.Done("");
+    o.Done(a);
+    CHECK(o.Open());
+    o.Step(false, 2000 + Offers::kKeepMs);
+    CHECK(o.Open());
+    o.Step(false, 2001 + Offers::kKeepMs);
+    CHECK_FALSE(o.Open());
+    o.Take({a, "Saria", 5000});
+    o.Step(false, 5000);
+    o.Done(a);
+    CHECK_FALSE(o.Open());
+}
+
 TEST_CASE("player report: one every 2 minutes, 3 an hour") {
     CHECK(WaitFor("", kNow).minutes == 0);
     std::string sent = SentAfter("", kNow);

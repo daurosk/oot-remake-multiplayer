@@ -133,6 +133,7 @@ inline std::vector<Message> object_messages() {
   all.push_back(Emote{2, 5});
   all.push_back(Emote{0, 1});
   all.push_back(PlayerName{2, "Zelda"});
+  all.push_back(ReportOffer{2, {0x5f, 0x0c, 0x2a, 0x7b, 0xe1, 0x9d, 0x4c, 0x3f, 0x8a, 0x61, 0xd2, 0xe4, 0xb7, 0x09, 0x3c, 0x15}});
   all.push_back(PlayerLook{0, {}});
   all.push_back(PlayerLook{3, {{0, 0xC83020}, {4, 0x2050FF}, {63, 0}}});
   all.push_back(DropSpawn{0, kMadeId, "Graveyard", "Obj_Rupee_Green", {1.0f, 2.0f, 3.0f}, 123456789, drop_spawn::owned});

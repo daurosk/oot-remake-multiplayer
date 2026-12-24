@@ -23,6 +23,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace CoopPlayerReport {
@@ -62,11 +63,16 @@ struct Report {
     std::string form = "none";
     bool seed = false;
     bool paused = false;
+    std::string about{};     // phase 2A: the id of another player's report this one goes beside ("" none)
 };
 
 // 32 lower-case hex digits, from the system's random source.
 std::string NewId();
 bool IdOk(std::string_view id);
+// An id as REPORT_OFFER carries it, and back; nothing for one that is not IdOk.
+using IdBytes = std::array<std::uint8_t, 16>;
+std::optional<IdBytes> ToBytes(std::string_view id);
+std::string ToId(const IdBytes& bytes);
 // "2026-12-24T00:31:03Z"
 std::string Utc(std::int64_t s);
 // The words as they are sent: one line, no control characters, kMaxChars characters at most.
@@ -100,6 +106,34 @@ struct Status {
 std::optional<Status> ReadResult(std::string_view line);
 // The page's gold line and the chat's, in English ("" kNone).
 std::string Said(const Status& s);
+
+// Another player's report went to the team (REPORT_OFFER, phase 2A): ours can go beside it. The newest is kept, half an
+// hour long. One the page shows is not swapped under the player's hands: a newer one waits until the page is shut.
+struct Offer {
+    std::string id{};
+    std::string name{};       // who sent it, as the chat names them
+    std::uint64_t at_ms = 0;
+};
+class Offers {
+public:
+    static constexpr std::uint64_t kKeepMs = 30 * 60 * 1000;
+    void Take(Offer offer) { next_ = std::move(offer); }
+    // Each look: `page` the Report page shows.
+    void Step(bool page, std::uint64_t now_ms) {
+        if (page) return;
+        if (next_) open_ = std::exchange(next_, std::nullopt);
+        if (open_ && now_ms > open_->at_ms + kKeepMs) open_.reset();
+    }
+    const std::optional<Offer>& Open() const { return open_; }
+    // Ours for `id` was written: that offer is done with.
+    void Done(std::string_view id) {
+        if (open_ && open_->id == id) open_.reset();
+        if (next_ && next_->id == id) next_.reset();
+    }
+
+private:
+    std::optional<Offer> open_{}, next_{};
+};
 
 // The request written under reports/coop-player/<id>: the picture ("" none), then report.json whole. `marker` runs right
 // before report.json is there to be read, so the marker is in the log before the kit looks. False with *why; nothing is

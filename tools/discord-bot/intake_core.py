@@ -284,9 +284,10 @@ def _first_line(text):
 
 def parse_player(files):
     """A player report (docs/problem-reports.md, "A report from the game") -> its fields, or None for any other upload:
-    id, kind (one of PLAYER_KINDS), scene (for the grouping), where, session, said, version (the module's).
+    id, about (the id of another player's report this one goes beside, or None), kind (one of PLAYER_KINDS), scene (for the
+    grouping), where, session, said, version (the module's).
 
-    Read from the lines above the log only. All but id and kind is the upload's own text: cleaned, still untrusted."""
+    Read from the lines above the log only. All but id, about and kind is the upload's own text: cleaned, still untrusted."""
     lines = re.split(r"\r?\n", files["problem-report.txt"])
     m = PLAYER_HEADER.match(lines[0].strip())
     if not m:
@@ -302,9 +303,11 @@ def parse_player(files):
         if not said and (v := re.search(r"\bModule: *(\S+)", line)):
             head.setdefault("Module", v.group(1))
     kind = (head.get("Kind") or "").split(" ")[0].lower()
+    about = re.search(r"\bAbout: *([0-9a-f]{32})$", head.get("Kind") or "")
     where = core.clean_description(head.get("Where"), 200)
     return {
         "id": m.group(1),
+        "about": about.group(1) if about else None,
         "kind": kind if kind in PLAYER_KINDS else "other",
         "scene": core.table_cell(where.split(", room ")[0], 60),
         "where": where,
@@ -654,8 +657,8 @@ def format_note_row(number, when, install, version, about, note, logs_rel):
     return "| " + " | ".join(cells) + " |"
 
 
-def join_player(folder, tracker_path, number, when, report_id, player, data, files):
-    """One more player report for row `number`: its zip and picture saved in that row's folder as -2, -3 ..., its words
+def join_player(folder, tracker_path, number, when, report_id, player, data, files, other=None):
+    """One more player report (other: the install tag when it is another player's) for row `number`: its zip and picture saved in that row's folder as -2, -3 ..., its words
     added to the row and to description.txt. False, with nothing left behind, when the folder or the row is gone."""
     if not folder.is_dir():
         return False
@@ -668,11 +671,12 @@ def join_player(folder, tracker_path, number, when, report_id, player, data, fil
     joined = False
     stamp = when.astimezone(_dt.timezone.utc)
     more = f" (picture: picture-{n}.png)" if PICTURE_NAME in files else ""
+    by = f" from another player (auto-{other})" if other else ""
     try:
         for path, content in saved.items():
             path.write_bytes(content)
         joined = core.update_row(tracker_path, number,
-                                 lambda cell: f"{cell} +1 at {stamp:%m-%d %H:%M} UTC. {_player_cell(player)}{more}")
+                                 lambda cell: f"{cell} +1{by} at {stamp:%m-%d %H:%M} UTC. {_player_cell(player)}{more}")
     finally:
         if not joined:
             for path in saved:
@@ -681,7 +685,7 @@ def join_player(folder, tracker_path, number, when, report_id, player, data, fil
         return False
     try:
         with open(folder / "description.txt", "a", encoding="utf-8") as f:
-            f.write("\n".join(["", f"One more from the same player (UTC): {stamp:%Y-%m-%d %H:%M:%S} (report id {report_id},"
+            f.write("\n".join(["", f"One more from {'another player in that game, auto-' + other if other else 'the same player'} (UTC): {stamp:%Y-%m-%d %H:%M:%S} (report id {report_id},"
                                    f" files numbered -{n})", ""] + _file_blocks(files)))
     except OSError:
         pass  # the zip has it all; description.txt is the copy
@@ -689,16 +693,21 @@ def join_player(folder, tracker_path, number, when, report_id, player, data, fil
 
 
 def file_player_report(logs_dir, tracker_path, seen, when, install, report_id, data, files, player):
-    """file_upload for a player report: "player" (a new row at the top) or "player-joined" (its row had one of the
-    same kind and place from this install in the last half hour)."""
+    """file_upload for a player report: "player" (a new row at the top) or "player-joined": the row of the report
+    it names in About (another player's of the same game, phase 2A), else the row that had one of the same kind and place
+    from this install in the last half hour."""
     if player["id"] != report_id:
         raise Refused(422, "the report id differs from the header's")
     if core.over_budget(core.stored_size(logs_dir), len(data) + len(files.get(PICTURE_NAME, b""))):
         raise Refused(503, "the report box is full; try again later", retry_after=3600)
-    row = seen.player_row(install, player, when)
-    if row:
+    tag = install_tag(install)
+    about = seen.row(player["about"]) if player["about"] else None
+    for row in (about, seen.player_row(install, player, when)):
+        if not row:
+            continue
         number, folder = row[0], Path(logs_dir) / row[1]
-        if join_player(folder, tracker_path, number, when, report_id, player, data, files):
+        other = tag if row is about and about[2] != tag else None
+        if join_player(folder, tracker_path, number, when, report_id, player, data, files, other):
             seen.add(report_id, number, folder.name, install)
             return {"kind": "player-joined", "number": number, "folder": folder, "note": None}
     number, folder = save_upload(logs_dir, tracker_path, when, install, report_id, data, files)

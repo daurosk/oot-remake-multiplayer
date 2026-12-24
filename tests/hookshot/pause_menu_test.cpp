@@ -8041,6 +8041,45 @@ TEST_CASE("pause menu: report: picked and typed, sent, cancelled") {
     CHECK(m.report_draft().picture);
 }
 
+TEST_CASE("pause menu: report: beside another player's report, or on its own") {
+    Menu m;
+    m.Show(CoopTitleMenu::Options{});
+    m.SetSession(Joined());
+    m.SetReport(ReportHere());
+    SelectRow(m, "Report a problem");
+    CHECK(SelectedValue(m).empty());
+    Menu::ReportState s = ReportHere();
+    s.with = "None";   // (a player's own name, never looked up)
+    m.SetReport(s);
+    CHECK(Selected(m) == "Report a problem");
+    CHECK(SelectedValue(m) == "Add yours");
+    m.Press(Input::kDecide);
+    CHECK(Names(m) == std::vector<std::string>{"About", "Together with", "What happened?", "Picture", "What is sent", "Send",
+                                               "Cancel"});
+    SelectRow(m, "Together with");
+    CHECK(SelectedValue(m) == "None");
+    CHECK(m.view().rows[1].own_value);
+    CHECK_FALSE(m.view().help.empty());
+    CHECK(m.report_draft().with);
+    SelectRow(m, "About");
+    m.Press(Input::kRight);
+    SelectRow(m, "Send");
+    CHECK(m.view().help.find("are told") == std::string::npos);   // (they were told of the first one)
+    SelectRow(m, "Together with");
+    m.Press(Input::kRight);
+    CHECK(SelectedValue(m) == "Nobody");
+    CHECK_FALSE(m.report_draft().with);
+    SelectRow(m, "Send");
+    CHECK(m.view().help.find("are told") != std::string::npos);
+    m.SetReport(ReportHere());   // (done with: the row goes, the cursor stays on its own)
+    CHECK(Selected(m) == "Send");
+    CHECK(Names(m).size() == 6u);
+    m.SetSession(Session{});
+    CHECK(m.view().help.find("are told") == std::string::npos);   // (alone: nobody is told)
+    m.ClearReport();
+    CHECK(m.report_draft().with);
+}
+
 TEST_CASE("pause menu: report: opened by its key, Back and Cancel close the menu, and opened by its row they go back") {
     Menu m;
     m.Show(CoopTitleMenu::Options{});

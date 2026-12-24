@@ -83,7 +83,7 @@ using Public = List<Hello, Welcome, Refused, PlayerJoined, PlayerLeft, Ping, Pon
                     PvpResult, PvpNative, Emote, PartyWaitMode, NaviSample, NaviState, PlayerInput, PlayerForm, FormMoves, KillCredit,
                     HorseHit, PlayerName, OcarinaSound, SidePick, SideState, PossessAsk, PossessState, RoundState, SideSet, HvScore, OcarinaBend, Whisper,
                     HvReady, HvPreflight, HvSetup, MaliceState, RaiseAsk, GrabState, KillOwed, EventRing,
-                    PeerOffer, PeerLink, PeerEnd, SteamHere, SteamPath, MirrorBody, LobbyBans, LobbyBanEdit>;
+                    PeerOffer, PeerLink, PeerEnd, SteamHere, SteamPath, MirrorBody, LobbyBans, LobbyBanEdit, ReportOffer>;
 using Envelope = List<LocalSample, LocalMessage>;   // judged by what they carry
 
 template <std::size_t I>

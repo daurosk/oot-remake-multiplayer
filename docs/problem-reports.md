@@ -224,6 +224,11 @@ never carries a crash record or the whole log. Formats and golden files: `tests/
 - A dev or test kit (no release tag) keeps the zip in `logs/problem-send/held` and sends nothing, unless
   `OOT_COOP_PROBLEM_SEND_URL` is set.
 
+- **The others' side of it.** Once a report sent from a session was taken, the other players' chat boxes say so and their
+  Report a problem page gets the row **Together with** (that player, or Nobody) for half an hour. A report sent with it on
+  names the first one in `About:` (`about` in `report.json`), and the bot files both under one number. Only the first report's
+  random id goes to the other games ([protocol.md](protocol.md#problem-reports-together-report_offer)), and each player's report still needs their own Send.
+
 Tests: `tools/release/tests/player_report_test.ps1` and `test_problem_report_py.py` (PlayerReport).
 
 ### From the Squadala window

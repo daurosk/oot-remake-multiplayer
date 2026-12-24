@@ -645,6 +645,9 @@ using Action = std::variant<SendAction, DisconnectAction, EncryptAction>;
 // the games refuse the next with a notice, the server drops one that comes anyway: Stats::chat_limited).
 inline constexpr std::size_t kChatLines = 5;
 inline constexpr std::uint64_t kChatWindowUs = 5'000'000;
+// REPORT_OFFER, per player: one a minute. A game sends one report every 2 minutes at most, but the offer goes only once
+// the upload is through, so two may come closer together than that.
+inline constexpr std::uint64_t kReportOfferApartUs = 60'000'000;
 
 struct Stats {
   // Packets refused by decode or check_received, by error. unknown_type is
@@ -753,6 +756,7 @@ struct Stats {
   std::uint64_t join_answers_stray = 0;  // JOIN_ALLOW not from the host, or for no open knock
   std::uint64_t chat_muted = 0;      // CHAT or WHISPER from a player the host muted: dropped
   std::uint64_t chat_limited = 0;    // CHAT or WHISPER past kChatLines in kChatWindowUs: dropped
+  std::uint64_t report_offers_dropped = 0;  // REPORT_OFFER within kReportOfferApartUs of the last, or its sender's chat muted
   std::uint64_t whispers_relayed = 0;  // WHISPER handed to its target's game
   std::uint64_t whisper_dropped = 0;   // WHISPER muted, to nobody, to the sender, or to a seat of the sender's game
   std::uint64_t voice_muted = 0;     // VOICE_FRAME from a player the host muted: dropped
@@ -1378,6 +1382,7 @@ class Session {
     std::deque<std::uint64_t> horse_hit_times;
     // CHAT and WHISPER: when its last lines came (the last kChatWindowUs).
     std::deque<std::uint64_t> chat_times;
+    std::optional<std::uint64_t> report_offer_us{};  // when its last REPORT_OFFER was relayed
     // As a victim: strikes relayed to it and not answered yet. A PVP_RESULT
     // is relayed only for one of these, once.
     struct PvpPending {

@@ -547,7 +547,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             // (bomb-putaway-0131, the game's own word: Director::LiftedByUs), or the copy's own animation says
             // Lifted while its owner's does not, beside our own Link, its place known.
             for (auto& [id, r] : copies_) {
-                if (r.address != s.address) {
+                if (r.address != s.address || !r.live) {  // (not on a guess: it may be our own bomb in our hands)
                     continue;
                 }
                 const bool lifted = CoopBombShare::TakenByOurLift(
@@ -1106,7 +1106,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             ++it;
             continue;
         }
-        if (!made && c.act != Act::remove && !(r.live && r.blasted)) {
+        if (!made && !r.live && c.act != Act::remove) {  // (made once and gone: the director makes no other of its key)
             NoteAsk(c, now_us);
         }
         copies.push_back(std::move(c));
@@ -1457,6 +1457,9 @@ void Sync::SettleAsks(const std::map<std::uint64_t, std::uint64_t>& copies_live,
     std::set<std::uint64_t> reported;
     for (auto it = asks_.begin(); it != asks_.end();) {
         Ask& ask = it->second;
+        if (ask.address != 0 && copy_addresses_.count(ask.address) == 0) {
+            ForgetGuess(it->first, ask);  // off the game's list before the director's word: the copy may still come
+        }
         const auto live = copies_live.find(it->first);
         const bool made = live != copies_live.end() && live->second != 0;
         if (made) {

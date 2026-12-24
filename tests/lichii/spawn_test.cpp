@@ -3166,6 +3166,55 @@ TEST_CASE("spawn: our own bomb taken for a copy in the making is ours once the d
     CHECK(run.sync.Mine() == 1);
 }
 
+TEST_CASE("spawn: another player's arrow copy made and gone here takes no arrow of ours for itself") {
+    BombRun run;
+    run.Tick();
+    FlyingSpawn(run, 10.0f, 0.0f, false, "NormalArrow");
+    run.Tick();
+    REQUIRE(run.copies.size() == 1);
+    run.live[run.copies[0].key] = 0x9000;
+    run.Tick({Made(0x9000, 10.0f, "NormalArrow")});
+    run.live.clear();  // it hit something here, its owner's word is still on the way
+    run.Tick();
+    run.Tick();
+    REQUIRE(run.sync.Copies() == 1);
+    run.Tick({Made(0xB000, 10.5f, "NormalArrow")});
+    CHECK(Of<proto::ObjectSpawn>(run.send).size() == 1);
+    CHECK(run.sync.Mine() == 1);
+}
+
+TEST_CASE("bomb share: our own bomb in our hands, taken for a copy in the making, asks for nobody's bomb") {
+    BombRun run;
+    run.sync.SetBombShare(true);
+    run.Tick();
+    FlyingSpawn(run, 10.0f, 0.0f, false);
+    run.Tick();
+    REQUIRE(run.copies.size() == 1);
+    const std::uint64_t key = run.copies[0].key;
+    run.Tick({BombAt(0xB000, "Lifted")});
+    run.Tick({BombAt(0xB000, "Lifted")});
+    CHECK(Of<proto::BombTake>(run.send).empty());
+    run.live[key] = 0x9000;
+    run.Tick({BombAt(0xB000, "Lifted"), Made(0x9000, 10.0f)});
+    CHECK(Of<proto::BombTake>(run.send).empty());
+    CHECK(Of<proto::ObjectSpawn>(run.send).size() == 1);
+    CHECK(run.sync.Mine() == 1);
+}
+
+TEST_CASE("spawn: our own bomb taken for a copy in the making and gone, the copy is still not ours when it comes") {
+    BombRun run;
+    run.Tick();
+    FlyingSpawn(run, 10.0f, 0.0f, false);
+    run.Tick();
+    REQUIRE(run.copies.size() == 1);
+    run.Tick({Made(0xB000, 10.5f)});
+    run.Tick();
+    run.Tick();
+    run.Tick({Made(0x9000, 10.0f)});
+    CHECK(Of<proto::ObjectSpawn>(run.send).empty());
+    CHECK(run.sync.Mine() == 0);
+}
+
 TEST_CASE("spawn: two players' thrown bombs in the making at once, neither is ours") {
     BombRun run;
     run.self = 3;

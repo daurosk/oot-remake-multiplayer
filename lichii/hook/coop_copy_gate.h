@@ -59,6 +59,7 @@ struct RefusedAsk {
     std::uint64_t address = 0;
     std::string name;
     std::int32_t slot = 0;  // (another slot: boss copies only, S2)
+    bool passed = false;    // not refused: its own AI's play just after the lift (NotePassed), newer than any refused one
 };
 
 class Table {
@@ -183,6 +184,20 @@ public:
         const int i = Find(controller);
         return i >= 0 && !Lifted(actor_[static_cast<std::size_t>(i)].load(std::memory_order_acquire));
     }
+    // Any game thread: lifted, its entry not rebuilt yet (between its hand-over to us and the writer's next Update).
+    // One load when nothing was lifted.
+    bool JustLifted(std::uint64_t controller) const {
+        if (lifts_.load(std::memory_order_acquire) == 0 || count_.load(std::memory_order_acquire) == 0 ||
+            controller <= kGone) {
+            return false;
+        }
+        const int i = Find(controller);
+        return i >= 0 && Lifted(actor_[static_cast<std::size_t>(i)].load(std::memory_order_acquire));
+    }
+    // Any game thread, at the slot play of a JustLifted one: its own AI's play runs. Told to the writer (Take, `passed`):
+    // no older play may be given back over it.
+    void NotePassed(std::uint64_t controller, std::int32_t slot) { Push(controller, {}, slot, true); }
+
     // Any game thread (phase 6): the own stun a gated copy still plays (Pass::none when not gated).
     Pass PassOf(std::uint64_t controller) const {
         if (count_.load(std::memory_order_acquire) == 0 || controller <= kGone) {
@@ -247,6 +262,7 @@ public:
             }
             const std::uint64_t controller = cell.controller.load(std::memory_order_relaxed);
             const std::int32_t slot = cell.slot.load(std::memory_order_relaxed);
+            const bool passed = cell.passed.load(std::memory_order_relaxed);
             std::array<char, kName> name{};
             for (std::size_t i = 0; i < kName; ++i) {
                 name[i] = cell.name[i].load(std::memory_order_relaxed);
@@ -260,7 +276,7 @@ public:
             if (a == address_.end()) {
                 continue;
             }
-            out.push_back({a->second, std::string(name.data()), slot});
+            out.push_back({a->second, std::string(name.data()), slot, passed});
         }
         return out;
     }
@@ -330,16 +346,18 @@ private:
         std::atomic<std::uint64_t> ready{0};  // ticket + 1 once written
         std::atomic<std::uint64_t> controller{0};
         std::atomic<std::int32_t> slot{0};
+        std::atomic<bool> passed{false};
         std::array<std::atomic<char>, kName> name{};
     };
 
-    void Push(std::uint64_t controller, std::string_view name, std::int32_t slot) {
+    void Push(std::uint64_t controller, std::string_view name, std::int32_t slot, bool passed = false) {
         const std::uint64_t t = head_.fetch_add(1, std::memory_order_acq_rel);
         Cell& cell = ring_[t % kRing];
         cell.ready.store(0, std::memory_order_relaxed);
         std::atomic_thread_fence(std::memory_order_release);  // (a reader sees 0 before any of the new name)
         cell.controller.store(controller, std::memory_order_relaxed);
         cell.slot.store(slot, std::memory_order_relaxed);
+        cell.passed.store(passed, std::memory_order_relaxed);
         for (std::size_t i = 0; i < kName; ++i) {
             cell.name[i].store(i < name.size() && i + 1 < kName ? name[i] : '\0', std::memory_order_relaxed);
         }
@@ -378,7 +396,26 @@ public:
         if (released_.size() >= 256 && !released_.contains(actor)) {
             return;
         }
-        released_[actor] = Record{last_old_list, now_ms, true};
+        Record& r = released_[actor];  // (told twice in one hand-over, GiveBack then Release: its newer plays stay known)
+        r.last_old_list = last_old_list;
+        r.at_ms = now_ms;
+        r.fresh = true;
+    }
+    // Was wish list `list` made before `actor` became ours? Its plays are the old owner's: never played again.
+    bool OldList(std::uint64_t actor, std::uint64_t list) const {
+        const auto r = released_.find(actor);
+        return r != released_.end() && list <= r->second.last_old_list;
+    }
+    // Its own AI played this slot as ours, or that play is on its way (TakeFresh): one refused before is over.
+    void NoteNewer(std::uint64_t actor, std::int32_t slot) {
+        if (const auto r = released_.find(actor); r != released_.end() && !Newer(actor, slot)) {
+            r->second.newer.push_back(slot);
+        }
+    }
+    bool Newer(std::uint64_t actor, std::int32_t slot) const {
+        const auto r = released_.find(actor);
+        return r != released_.end() &&
+               std::find(r->second.newer.begin(), r->second.newer.end(), slot) != r->second.newer.end();
     }
     // GateFrame: may wish list `list` gate `actor`? False for a list from before its release; a newer one ends
     // the record (a copy again: gated as any copy).
@@ -430,9 +467,75 @@ private:
         std::uint64_t last_old_list = 0;
         std::uint64_t at_ms = 0;
         bool fresh = true;  // made ours since the last GateFrame
+        std::vector<std::int32_t> newer{};  // slots its own AI played since (NoteNewer)
     };
     std::unordered_map<std::uint64_t, Record> released_;
 };
+
+// One own play of an enemy just made ours, for the Mover's next walk (its wake path, issue 157).
+struct Wake {
+    std::uint64_t address = 0;
+    std::string name{};
+    std::int32_t slot = 0;
+    std::string over{};  // only while the slot still shows this animation (empty: whatever it shows)
+};
+inline constexpr std::size_t kMaxWakes = 64;
+
+// One wake per actor and slot, the newest: two would play one over the other in one walk.
+inline bool QueueWake(std::vector<Wake>& wakes, Wake wake) {
+    std::erase_if(wakes, [&](const Wake& w) { return w.address == wake.address && w.slot == wake.slot; });
+    if (wakes.size() >= kMaxWakes) {
+        return false;
+    }
+    wakes.push_back(std::move(wake));
+    return true;
+}
+
+// fix-pr-511-handover-r2-0152: `actor` is ours: the old owner's plays leave the list the Mover walks (`list`, its
+// number) at once, and the one handed in next was made before it too. A walk between the give-back and the next list
+// played the own 'Appear' and, in the same walk, the old owner's 'InGroundWait' over it: Volvagia stayed down for good.
+// A play that is no enemy's body (a door shown open) stays.
+template <class Plays>
+void EndOldPlays(Handover& handover, Plays& plays, std::uint64_t actor, std::uint64_t list, std::uint64_t now_ms) {
+    handover.Released(actor, list + 1, now_ms);
+    std::erase_if(plays, [actor](const auto& p) { return p.address == actor && (p.gate || p.boss); });
+}
+// A new wish list, or the one being walked: the old owner's plays of what became ours since it was made.
+template <class Play>
+bool OldPlay(const Handover& handover, const Play& p, std::uint64_t list) {
+    return (p.gate || p.boss) && handover.OldList(p.address, list);
+}
+
+// The boss table gives a refused play back (a boss resumed between moves): queued, with the old owner's plays ended in
+// the same step. False: its own AI played that slot since, the older play is over.
+template <class Plays>
+bool GiveBack(Handover& handover, std::vector<Wake>& wakes, Plays& plays, Wake wake, std::uint64_t list,
+              std::uint64_t now_ms) {
+    const std::uint64_t actor = wake.address;
+    const bool over = handover.Newer(actor, wake.slot);
+    EndOldPlays(handover, plays, actor, list, now_ms);
+    return !over && QueueWake(wakes, std::move(wake));
+}
+
+// GateFrame, first: the plays its own AI made since the lift, taken out of `asks` with every older one of that slot
+// (still in `asks`, or queued). Returns how many queued ones went.
+inline std::size_t TakePassed(std::vector<RefusedAsk>& asks, Handover& handover, std::vector<Wake>& wakes) {
+    std::size_t gone = 0;
+    std::vector<std::pair<std::uint64_t, std::int32_t>> passed;
+    for (const RefusedAsk& a : asks) {
+        if (a.passed) {
+            passed.emplace_back(a.address, a.slot);
+            handover.NoteNewer(a.address, a.slot);
+            gone += std::erase_if(wakes, [&](const Wake& w) { return w.address == a.address && w.slot == a.slot; });
+        }
+    }
+    if (!passed.empty()) {
+        std::erase_if(asks, [&](const RefusedAsk& a) {
+            return std::find(passed.begin(), passed.end(), std::pair(a.address, a.slot)) != passed.end();
+        });
+    }
+    return gone;
+}
 
 // The session ended: the Mover's last wish lists (the owners' plays and places, the removes, the idle gate) are over.
 // Nothing hands in a newer list then, so the owner's last play was put over the copy's own AI's every game frame for

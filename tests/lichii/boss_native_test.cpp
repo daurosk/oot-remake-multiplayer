@@ -2721,6 +2721,158 @@ TEST_CASE("native boss: a boss resumed between moves gets the play its own AI wa
     }
 }
 
+TEST_CASE("fix-pr-511-handover-r2-0152: a covered play, a late read ask, and the stuck watch play it, never an older move's") {
+    FakeGuest g;
+    const std::int32_t brain = 12;
+    g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    const auto move = [](std::int32_t verb) {
+        auto a = ActionFromRequest(GameRequest(verb, 0));
+        REQUIRE(a);
+        a->flags = 0;
+        return a;
+    };
+    const auto boss = [](Role role, const char* animation = "InGroundWait") {
+        Boss b = Phantom(role);
+        b.name = "Enemy_DungeonBoss_Volvagia";
+        b.attacking = false;
+        b.animation = animation;
+        b.position = coop::protocol::Vec3{1.0f, 2.0f, 3.0f};
+        b.life = 60;
+        return b;
+    };
+    const auto put = [&](Table& t, std::uint32_t seq, std::int32_t verb) {
+        t.Receive(kActor, BossBsa{seq, 12, move(verb), {}});
+        for (int i = 0; i < 4; ++i) {
+            if (auto c = t.Step(g, false, 0, kMain)) {
+                (void)t.Step(g, true, kBlock, kMain);
+                (void)t.Step(g, true, 0, kMain);
+            }
+        }
+    };
+    const auto copy_in = [&](Table& t, const char* before = "InGroundWait") {
+        t.SetOn(true, true);
+        t.SetTurns(true);
+        t.Publish({boss(Role::copy, before)});
+        CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(95, kNode), true, false));  // (no owner's state yet: it runs)
+        put(t, 3, 95);
+    };
+    {
+        // The second player leaves too (A 34303-36598): her AI played 'Appear' itself, the owner's went over it.
+        Table t;
+        copy_in(t);
+        t.NoteCoveredPlay(kActor, "Appear");
+        t.NoteCoveredPlay(kActor + 8, "Other");  // (not in the table)
+        t.Publish({boss(Role::owner)});
+        const auto plays = t.TakeStartPlays();
+        REQUIRE(plays.size() == 1);
+        CHECK(plays[0].command == "Appear");
+        CHECK(plays[0].given_back);
+        CHECK(plays[0].over.empty());
+    }
+    {
+        // Covered before the same move was put in: her module goes on, the play stays known.
+        Table t;
+        t.SetOn(true, true);
+        t.SetTurns(true);
+        t.Publish({boss(Role::copy)});
+        CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(95, kNode), true, false));
+        t.NoteCoveredPlay(kActor, "Appear");
+        put(t, 3, 95);
+        t.Publish({boss(Role::owner)});
+        CHECK(t.TakeStartPlays().size() == 1);
+    }
+    {
+        // What was left on the body from the move before the put one is over.
+        Table t;
+        copy_in(t, "Dive");
+        t.Publish({boss(Role::copy, "Dive")});
+        CHECK(t.OnActionVerb(kBsa, GameRequest(96, kNode), true, false));
+        put(t, 4, 96);
+        t.NoteCoveredPlay(kActor, "Dive");
+        t.NoteCoveredPlay(kActor, "Breath", 2);
+        t.Publish({boss(Role::owner)});
+        CHECK(t.TakeStartPlays().empty());
+    }
+    {
+        // Her body is a step ahead of her AI (A 54318-54374): the owner's 'InGroundWait' was shown, 'Appear' runs.
+        // Nothing is played over it. Another slot's is its own; a play shown in the move before counts no more.
+        Table t;
+        copy_in(t);
+        t.NoteShownPlay(kActor, "InGroundWait");
+        t.NoteShownPlay(kActor, "InGroundWait");
+        t.NoteShownPlay(kActor, "Appear");
+        t.NoteRefusedPlay(kActor, "InGroundWait");
+        t.NoteRefusedPlay(kActor, "Appear", 2);
+        t.Publish({boss(Role::owner, "Appear")});
+        const auto plays = t.TakeStartPlays();
+        REQUIRE(plays.size() == 1);
+        CHECK(plays[0].slot == 2);
+        Table u;
+        copy_in(u);
+        u.NoteShownPlay(kActor, "Appear");
+        CHECK(u.OnActionVerb(kBsa, GameRequest(96, kNode), true, false));
+        put(u, 4, 96);
+        u.NoteRefusedPlay(kActor, "Appear");
+        u.Publish({boss(Role::owner)});
+        CHECK(u.TakeStartPlays().size() == 1);
+    }
+    {
+        // Refused before the lift, read after she became ours: given back in the next frame. Much later: none.
+        Table t;
+        copy_in(t);
+        t.Publish({boss(Role::owner)});
+        CHECK(t.TakeStartPlays().empty());
+        t.NoteRefusedPlay(kActor, "Appear");
+        const auto plays = t.TakeStartPlays();
+        REQUIRE(plays.size() == 1);
+        CHECK(plays[0].given_back);
+        for (std::uint64_t i = 0; i <= Table::kReleasedSteps; ++i) {
+            (void)t.Step(g, false, 0, kMain);
+        }
+        t.NoteRefusedPlay(kActor, "Appear");
+        CHECK(t.TakeStartPlays().empty());
+    }
+    for (const bool shown : {false, true}) {
+        // Still down 3 s later: the play that never showed goes first, once, over that animation only; then the
+        // re-choice. A body that showed it is not played over again.
+        CAPTURE(shown);
+        Table t;
+        copy_in(t);
+        t.NoteRefusedPlay(kActor, "Appear");
+        t.Publish({boss(Role::owner)});
+        CHECK(t.TakeStartPlays().size() == 1);
+        (void)t.TakeNotes();
+        if (shown) {
+            t.Publish({boss(Role::owner, "Appear")});
+        }
+        std::vector<Table::StartPlay> plays;
+        bool brain_set = false;
+        const auto run = [&](std::uint64_t frames) {
+            for (std::uint64_t i = 0; i < frames; ++i) {
+                t.Publish({boss(Role::owner)});
+                for (auto& p : t.TakeStartPlays()) {
+                    plays.push_back(p);
+                }
+                if (const auto c = t.Step(g, false, 0, kMain)) {
+                    brain_set = brain_set || c->function == kMain + addr::kSetBrainVerb;
+                    (void)t.Step(g, true, 0, kMain);
+                }
+            }
+        };
+        run(Table::kTakeoverStillSteps + 4);
+        CHECK(plays.size() == (shown ? 0u : 1u));
+        if (!shown) {
+            CHECK(plays[0].command == "Appear");
+            CHECK(plays[0].over == "InGroundWait");
+            CHECK_FALSE(plays[0].given_back);
+            CHECK_FALSE(brain_set);
+            run(Table::kTakeoverStillSteps + 4);
+            CHECK(plays.size() == 1);
+            CHECK(brain_set);
+        }
+    }
+}
+
 TEST_CASE("native boss: row 178: a boss on the brain path gets no issue-157 animation replay, a plain enemy does") {
     Table t;
     t.Publish({Phantom(Role::copy)});

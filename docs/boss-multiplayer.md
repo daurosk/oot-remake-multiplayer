@@ -199,6 +199,13 @@ except the split shots below.
     the game's reflect request writes its asked state into any record, also one whose ball is asleep, and Phantom Ganon
     picks his attack only while his one ball is at rest (`PickConditionShootableRest`), else he only flies. A record
     read as asleep or only prepared is left alone in the owner's game and in a copy's; the return is still listed.
+  - **Why he only flies, logged (fix-phantom-no-attack-r5-0152, a log build, no fix):** 'boss gate: <boss>: attack OPEN /
+    CLOSED by ...' for a rally boss of ours with another player here, at a change and every 5 s (`coop_boss_attack_gate.h`,
+    read only). His action sequence flies while his Target slot 0 says isForbidAttackPermission (bit 0 of the slot's u8
+    at +0xdc, written by the game from its target's flags, main+0x37ea88) and asks his attack selector only when it does
+    not; the selector picks his basic attack only with his LightBall at rest (main+0x2eb4500), else another 'Fly'. The
+    line gives both with every value the game reads. Seen so far (b445bd824, 3 falls): he attacks again when our Link
+    was in slot 0 during his fall, and never again when the rally had put the other player's copy there just before it.
   - **A ball that hit the player is no return** (`CoopBossRally::ReturnCounts`): the hit list of a ball that is asleep
     may still hold that player's swing; said as a return, the owner asked a fall for a ball nobody sent back.
   - **A flight with no attack ends** (fix-phantom-return-stall-0152): his 'Fly' waits on the game's attack permission

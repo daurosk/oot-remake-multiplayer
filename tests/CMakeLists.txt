@@ -132,6 +132,7 @@ add_executable(coop_tests
   lichii/made_diff_test.cpp
   lichii/objects_world_test.cpp
   lichii/strike_test.cpp
+  lichii/boss_phase_test.cpp
   lichii/bomb_share_test.cpp
   lichii/lift_player_test.cpp
   lichii/lift_probe_test.cpp

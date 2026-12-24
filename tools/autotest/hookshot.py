@@ -9,7 +9,7 @@ Windows, a Unix socket on Linux, newline-delimited JSON. This module is our clie
   wait, hold, press, stick and rstick as bridge inputs let go by `release` when their time is up; `mark` logged and
   shot; `warp` as the bridge's teleport (retried until the game takes it, as the hook does); `goto` and `toward`
   steered from Link's position read through guest memory (`HOS_CONTROL_MEM=ro`). Steps that need the co-op module
-  inside the game (chat, give, wear, assign, place, kill, hit, stun, drop, verb, hurt, setflag, setenum, menu) are written, as the script has them, to
+  inside the game (chat, give, wear, assign, place, kill, hit, stun, drop, verb, bossphase, hurt, setflag, setenum, menu) are written, as the script has them, to
   the game's LICHII_COOP_TEST_COMMANDS file: the module (lichii/hook/coop_testinput.cpp) plays them on its next
   check (4 a second) and empties the file, so the player knows they were taken. Without that file they are logged as
   skipped.
@@ -86,7 +86,7 @@ MENU_PAGES = ("main", "host", "join", "local", "settings", "commands", "customiz
               "set-game", "who-can-join", "down-but-not-out", "shared-items", "difficulty", "game-modes", "address",
               "find-options", "custom-difficulty", "hv-setup", "hv-rules", "trial",
               "trial-feats", "report")
-MODULE_ONLY = ("chat", "give", "wear", "dress", "assign", "place", "face", "guard", "aim", "kill", "hit", "stun", "drop", "verb", "hurt", "setflag", "setenum", "menu",
+MODULE_ONLY = ("chat", "give", "wear", "dress", "assign", "place", "face", "guard", "aim", "kill", "hit", "stun", "drop", "verb", "bossphase", "hurt", "setflag", "setenum", "menu",
                "dump", "event", "autosave")
 
 
@@ -487,6 +487,11 @@ def parse(text):
             if len(w) != 3 or _whole_in(w[2], 1, 500) is None:
                 fail("want: verb ACTOR N (1 to 500)")
             s.kind, s.name, s.start = "verb", w[1], w[2]
+        elif cmd == "BOSSPHASE":
+            # The boss of that name is brought into phase N the game's own way, in the game that owns it (test only).
+            if len(w) != 3 or _whole_in(w[2], 1, 9) is None:
+                fail("want: bossphase ACTOR N (1 to 9)")
+            s.kind, s.name, s.start = "bossphase", w[1], w[2]
         elif cmd == "STUN":
             if len(w) != 2:
                 fail("want: stun BOSS")

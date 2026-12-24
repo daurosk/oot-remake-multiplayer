@@ -660,6 +660,18 @@ std::optional<Script> Parse(std::string_view text, std::string& error) {
             step.kind = Kind::verb;
             step.mark = std::string(w[1]);
             step.start = std::string(w[2]);
+        } else if (cmd == "BOSSPHASE") {
+            // bossphase ACTOR N: test only (coop_boss_phase.h): the boss of that name is brought into phase N of its
+            // fight the game's own way (Phantom Ganon 2: the ball half), in the game that owns it.
+            int phase = 0;
+            const std::string_view n = w.size() == 3 ? std::string_view(w[2]) : std::string_view();
+            const auto r = std::from_chars(n.data(), n.data() + n.size(), phase);
+            if (w.size() != 3 || r.ec != std::errc{} || r.ptr != n.data() + n.size() || phase < 1 || phase > 9) {
+                return fail("want: bossphase ACTOR N (1 to 9)");
+            }
+            step.kind = Kind::bossphase;
+            step.mark = std::string(w[1]);
+            step.start = std::string(w[2]);
         } else if (cmd == "HIT") {
             int amount = 0;
             std::size_t at = 1;
@@ -982,7 +994,7 @@ void Runner::Advance(double now_s, std::optional<std::array<float, 2>> player,
             return;
         }
         if (s.kind == Kind::warp || s.kind == Kind::give || s.kind == Kind::wear ||
-            s.kind == Kind::assign || s.kind == Kind::dress || s.kind == Kind::chat || s.kind == Kind::kill || s.kind == Kind::drop || s.kind == Kind::verb || s.kind == Kind::hurt ||
+            s.kind == Kind::assign || s.kind == Kind::dress || s.kind == Kind::chat || s.kind == Kind::kill || s.kind == Kind::drop || s.kind == Kind::verb || s.kind == Kind::bossphase || s.kind == Kind::hurt ||
             s.kind == Kind::hit || s.kind == Kind::stun ||
             s.kind == Kind::setflag || s.kind == Kind::setenum || s.kind == Kind::menu || s.kind == Kind::dump ||
             s.kind == Kind::event || s.kind == Kind::autosave || s.kind == Kind::settime || s.kind == Kind::trialkill) {
@@ -1136,7 +1148,7 @@ namespace CoopTestInput {
 const std::vector<Kind>& ActKinds() {
     static const std::vector<Kind> kinds = {Kind::kill, Kind::hit,  Kind::hurt,    Kind::place, Kind::face,
                                             Kind::aim,  Kind::wear, Kind::dress,   Kind::assign, Kind::chat,
-                                            Kind::menu, Kind::setflag, Kind::setenum, Kind::verb,
+                                            Kind::menu, Kind::setflag, Kind::setenum, Kind::verb, Kind::bossphase,
                                             Kind::event, Kind::settime, Kind::trialkill};   // a boss stage's boot event after a warp (boss-hit-react-138)
     return kinds;
 }
@@ -1162,6 +1174,7 @@ const char* KindWord(Kind kind) {
     case Kind::stun: return "stun";
     case Kind::drop: return "drop";
     case Kind::verb: return "verb";
+    case Kind::bossphase: return "bossphase";
     case Kind::setflag: return "setflag";
     case Kind::setenum: return "setenum";
     case Kind::event: return "event";
@@ -1879,7 +1892,7 @@ bool NowKind(Kind k) {
     switch (k) {
     case Kind::mark: case Kind::give: case Kind::wear: case Kind::assign: case Kind::dress: case Kind::chat:
     case Kind::place: case Kind::face: case Kind::aim: case Kind::kill: case Kind::hurt: case Kind::hit:
-    case Kind::stun: case Kind::drop: case Kind::verb: case Kind::setflag: case Kind::setenum: case Kind::menu: case Kind::dump:
+    case Kind::stun: case Kind::drop: case Kind::verb: case Kind::bossphase: case Kind::setflag: case Kind::setenum: case Kind::menu: case Kind::dump:
     case Kind::event: case Kind::autosave: case Kind::settime: case Kind::trialkill:
         return true;
     default:
@@ -1990,6 +2003,8 @@ void Do(Core::System& system, const Runner::Request& request, double now,
         CoopObjects::QueueTestDrop(request.name, static_cast<float>(Whole(request.start)));  // logged there
     } else if (request.kind == Kind::verb) {
         CoopObjects::QueueTestVerb(request.name, Whole(request.start));  // logged there
+    } else if (request.kind == Kind::bossphase) {
+        CoopObjects::QueueTestPhase(request.name, Whole(request.start));  // logged where it is done
     } else if (request.kind == Kind::hurt) {
         if (g_state.link) {
             const std::array<float, 3> at = *g_state.link;

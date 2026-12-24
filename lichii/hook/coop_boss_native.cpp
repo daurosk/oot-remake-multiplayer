@@ -828,6 +828,11 @@ void Table::Publish(const std::vector<Boss>& bosses) {
             // own AI for kStartSteps and up to 10 s while its 'Appear' played, then the owner's state snapped in).
             // It is held from the owner's first state (phase 2), the owner's start put in as any move.
         }
+        if (e.role != b.role || e.owner != b.owner) {
+            e.show = Entry::Show::off;  // fix-phantom-guest-invisible-0152: another owner's copy: shown again
+            e.shown = false;
+            e.show_fails = 0;
+        }
         e.role = b.role;
         e.name = b.name;
         e.owner = b.owner;
@@ -1742,7 +1747,9 @@ bool Table::OnActionVerb(std::uint64_t bsa, const Request& request, bool changed
     // fix-enemy-move-not-taken-0141: the owner's next move for this slot was answered busy last frame because this
     // same repeat (let through below) took the slot first; it goes in again this frame, so the repeat waits (answered
     // taken, as every other own ask of a copy) and the slot is free for it.
-    const bool held_for_owner = !changed && node != 0 && OwnerMoveWaits(*e, ask_slot);
+    // fix-phantom-guest-invisible-0152: nor while the copy's show asks (the slot takes one request a frame).
+    const bool held_for_owner = !changed && node != 0 && (OwnerMoveWaits(*e, ask_slot) ||
+                                                          (e->show != Entry::Show::off && ask_slot == 0));
     if (held_for_owner) {
         // (not Kept as skipped: the owner's next move replaces this repeat, so a hit's late moves must not bring it back)
         ++counts_.own_repeats_held;
@@ -2082,6 +2089,96 @@ bool SlotRuns(CoopPuppet::Guest& guest, std::uint64_t bsa, std::int32_t slot, st
     return guest.Read(addr::ActionVerbAt(bsa, static_cast<std::size_t>(slot)), &now, sizeof now) && now == verb;
 }
 }  // namespace
+
+bool Table::ShowStep(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e, std::uint64_t main_base,
+                     std::optional<CoopPuppet::Call>& call) {
+    if (!ShownByAppear(e.name) || !actions_on_ || block_ == 0 || !e.due.empty() || !e.put_action || !e.put_taken ||
+        e.put_action->slot != 0 || e.show_step == steps_ || e.busy_step == steps_ || e.taken_step == steps_) {
+        return false;
+    }
+    if (e.show == Entry::Show::off && !e.shown && e.put_action->verb == kSkyFlyVerb) {
+        e.show = Entry::Show::start;
+        e.show_left = kShowRepeats;
+        e.show_busy = 0;
+    }
+    if (e.show == Entry::Show::off) {
+        return false;
+    }
+    BossAction a;
+    if (e.show == Entry::Show::owners) {
+        a = *e.put_action;  // (with the owner's places)
+        a.flags = static_cast<std::uint16_t>(a.flags & ~addr::kReqStartOver);
+    } else {
+        a.slot = 0;
+        a.verb = kAppearVerb;
+    }
+    a.changed = e.show == Entry::Show::start;
+    if (a.changed) {
+        e.show_ask = OwnAsk{AskFor(e.own_asks, e.own_slot_asks, e.own_node, a).value_or(OwnAsk{e.own_node}).node};
+    }
+    const Request r = RequestFromAction(a, e.show_ask, KindFor(std::nullopt, e.own_asks, a));
+    if (!guest.Write(block_, r.data(), r.size())) {
+        return false;
+    }
+    CoopPuppet::Call c;
+    c.function = main_base + addr::kRequestActionVerb;
+    c.x[0] = bsa;
+    c.x[1] = block_;
+    c.x[2] = a.changed ? 1 : 0;
+    c.copy_game = true;
+    e.show_step = steps_;
+    pending_ = Pending::show;
+    pending_bsa_ = bsa;
+    call = std::move(c);
+    return true;
+}
+
+void Table::ShowAnswer(Entry& e, std::uint64_t result) {
+    if (e.show == Entry::Show::off) {
+        return;
+    }
+    if (result != addr::kActionTaken) {
+        if (++e.show_busy >= kShowBusyAsks) {
+            ++counts_.shows_lost;
+            Note(e.name + ": show: his Appear was not taken in our copy (answer " + std::to_string(result) + ", " +
+                 std::to_string(e.show_busy) + " frames): given up, he may stay unseen here");
+            e.shown = ++e.show_fails >= kShowFails;
+            EndShow(e, false);
+        }
+        return;  // (asked again next frame)
+    }
+    e.show_busy = 0;
+    e.ours_took[0] = {kAppearVerb, steps_, false};
+    if (e.show == Entry::Show::start) {
+        e.show = Entry::Show::run;
+        return;
+    }
+    if (--e.show_left <= 0) {
+        EndShow(e, true);
+    }
+}
+
+void Table::EndShow(Entry& e, bool shown) {
+    const Entry::Show was = std::exchange(e.show, Entry::Show::off);
+    if (was == Entry::Show::owners) {
+        if (shown) {
+            ++counts_.shows_owners;
+            Note(e.name + ": show: the owner's Appear asked on " + std::to_string(kShowRepeats) +
+                 " times in our copy: past its second step, he is seen and can be hit");
+        }
+        return;
+    }
+    if (shown) {
+        e.shown = true;
+        ++counts_.shows_ours;
+        Note(e.name + ": show: our copy is in his ball half: his Appear run here once (start and " +
+             std::to_string(kShowRepeats) + " repeats): he is seen and can be hit, the owner's move goes in again");
+    }
+    if (e.wanted && e.wanted->action) {
+        e.own_action_ran = true;  // (its body left the owner's move: asked again though it is the one put in)
+        QueueMoveNow(e);
+    }
+}
 
 void Table::QueueMoveNow(Entry& e) {
     const BossBsa& state = *e.wanted;
@@ -3501,6 +3598,8 @@ bool Table::StepOne(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e, std::
     if (OwnTime(e)) {
         // Our event or our hit: the copy's own changes run; the ones it
         // made a moment before we knew are made now, late.
+        e.show = Entry::Show::off;  // fix-phantom-guest-invisible-0152: his brain hides him after an event (its [71])
+        e.shown = false;
         e.held = true;
         e.drift = 0;
         if (!e.own_late.empty() && e.late_busy_step != steps_) {  // (answered busy this step: next frame)
@@ -3662,6 +3761,7 @@ bool Table::StepOne(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e, std::
         if (!guest.Write(block_, r.data(), r.size())) {
             break;
         }
+        e.show_ask = ask;  // fix-phantom-guest-invisible-0152: his Appear's repeats name what its start named
         if (ask.node == addr::kNoNode) {
             ++counts_.action_no_node;
             if (!std::exchange(e.no_node_noted, true)) {
@@ -3691,6 +3791,9 @@ bool Table::StepOne(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e, std::
         pending_ = Pending::action;
         pending_bsa_ = bsa;
         call = std::move(c);
+        return true;
+    }
+    if (ShowStep(guest, bsa, e, main_base, call)) {
         return true;
     }
     const bool put_now = e.due.empty() && actions_on_ && e.wanted->action && e.put_action &&
@@ -3950,6 +4053,11 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
             Made(true, result == addr::kActionTaken);  // (a brain verb's x0 is no answer: late is null, not read)
             break;
         }
+        case Pending::show:
+            if (Entry* e = Find(std::exchange(pending_bsa_, 0)); e != nullptr && e->role == Role::copy) {
+                ShowAnswer(*e, result);
+            }
+            break;
         case Pending::rechoose:
             if (Entry* e = Find(std::exchange(pending_bsa_, 0)); e != nullptr && std::exchange(pending_stand_, false)) {
                 e->stand_due = false;  // design-boss-softlocks-0144 P3: the stand-up made (counted as throne_stood)
@@ -4110,6 +4218,16 @@ void Table::Made(bool made, bool late_ran) {
                               e->put_taken ? "put in" : "put in, not taken yet");
             }
             e->own_action_ran = false;
+            if (action->slot == 0 && ShownByAppear(e->name)) {
+                // fix-phantom-guest-invisible-0152: a new move ends the show under way; his Appear starts one.
+                e->show = action->verb == kAppearVerb && e->put_taken ? Entry::Show::owners : Entry::Show::off;
+                e->show_left = kShowRepeats;
+                e->show_busy = 0;
+                if (PaintingHalfMove(action->verb)) {
+                    e->shown = false;
+                    e->show_fails = 0;
+                }
+            }
         }
         e->due.pop_front();
     } else if (asking == Entry::Asking::late && !e->own_late.empty()) {

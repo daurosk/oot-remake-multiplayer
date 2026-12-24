@@ -184,6 +184,12 @@ except the split shots below.
     139, changed 0, the taken ask's node), written over the request by the wrap. Asked with the game's interrupt flag
     from outside, the reaction would last one update only (main+0xcd570: no request for slot 0 inside the update ends it).
     The test verb 139 goes the same way. Not proven in game yet.
+  - **A copy is shown** (fix-phantom-guest-invisible-0152, `Table::ShowStep`): for the same reason a copy's move runs one
+    update when its own AI asks another verb (the owner's verb is put in once). His Appear shows him, and ends his
+    no-hit bodies, only in its second update, and no move of the ball half does either: a guest could not see or hit him
+    there. The owner's Appear is now asked on for a few frames on a copy, and a copy that is in the ball half (the
+    owner's Fly, verb 7) and was not shown there yet runs his Appear once, then the owner's move again: after the phase
+    change, for a late joiner, after an event and with a new owner. Log: `show: ...`. Not proven in game yet.
   - **A return after its ball ended asks no reflect** (fix-phantom-only-flies-r4-0152, `CoopBossShooterTable::Table::NotFlying`):
     the game's reflect request writes its asked state into any record, also one whose ball is asleep, and Phantom Ganon
     picks his attack only while his one ball is at rest (`PickConditionShootableRest`), else he only flies. A record

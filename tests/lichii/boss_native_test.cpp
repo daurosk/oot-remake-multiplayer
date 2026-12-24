@@ -2244,6 +2244,160 @@ TEST_CASE("native boss: row 177, a copy names its own node of the owner's move (
     CHECK(g.Get<std::int32_t>(kBlock + addr::kReqVerb) == 4);
 }
 
+// fix-phantom-guest-invisible-0152: the game's rule for a move (main+0xc0f44): another verb, or "changed", starts it; the
+// same verb asked again runs its module one update. His Appear shows him in its second update; his Disappear and his
+// hurt move hide him.
+namespace {
+struct SkyGame {
+    Table t;
+    FakeGuest g;
+    std::int32_t verb = 0;
+    int updates = 0;
+    int appears = 0;  // Appears started
+    bool seen = false;
+    bool took = false;    // the slot took a request this frame
+    int busy_frames = 0;  // frames another holder has the slot
+    explicit SkyGame(const char* name = "Enemy_DungeonBoss_PhantomGanon", Role role = Role::copy) {
+        t.SetOn(true, true);
+        t.Publish({Boss{kActor, kBsa, role, name, 2}});
+        const std::int32_t brain = 2;
+        g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    }
+    std::uint64_t Ask(std::int32_t v, bool changed) {
+        if (took || busy_frames > 0) {
+            return addr::kActionSlotBusy;
+        }
+        took = true;
+        if (changed || v != verb) {
+            verb = v;
+            updates = 1;
+            appears += v == 95 ? 1 : 0;
+        } else {
+            ++updates;
+        }
+        if (verb == 95 && updates >= 2) {
+            seen = true;
+        } else if (verb == 96 || verb == 134) {
+            seen = false;
+        }
+        return addr::kActionTaken;
+    }
+    void Owner(std::uint32_t seq, std::int32_t v) {
+        BossAction a = *ActionFromRequest(GameRequest(v, 0, false));
+        a.changed = true;
+        t.Receive(kActor, BossBsa{seq, 2, a, {}});
+    }
+    // Frames of the game: the copy's own AI asks `own` each frame, then our caller's calls.
+    void Run(int frames, std::int32_t own, bool own_changed = false) {
+        for (int i = 0; i < frames; ++i) {
+            took = false;
+            if (!t.OnActionVerb(kBsa, GameRequest(own, kNode, false), own_changed, false)) {
+                Ask(own, own_changed);
+            }
+            auto c = t.Step(g, false, 0, kMain);
+            for (int n = 0; c && n < 8; ++n) {
+                std::uint64_t answer = 0;
+                if (c->function == kMain + addr::kMalloc) {
+                    answer = kBlock;
+                } else if (c->function == kMain + addr::kRequestActionVerb) {
+                    answer = Ask(g.Get<std::int32_t>(kBlock + addr::kReqVerb), c->x[2] != 0);
+                }
+                c = t.Step(g, true, answer, kMain);
+            }
+            busy_frames = std::max(0, busy_frames - 1);
+        }
+    }
+};
+}  // namespace
+
+TEST_CASE("native boss: fix-phantom-guest-invisible-0152: the owner's Appear runs past its first step on a copy") {
+    SkyGame s;
+    s.Owner(1, 96);
+    s.Run(5, 4);
+    CHECK_FALSE(s.seen);
+    s.Owner(2, 95);
+    s.Run(10, 4);  // (its own AI rides on: another verb than the owner's, skipped)
+    CHECK(s.seen);
+    CHECK(s.verb == 95);
+    CHECK(s.appears == 1);  // asked on, never started again
+    CHECK(s.t.Totals().shows_owners == 1);
+    CHECK(s.t.Totals().shows_ours == 0);
+}
+
+TEST_CASE("native boss: fix-phantom-guest-invisible-0152: a copy in the ball half is shown once, then flies on") {
+    for (const std::int32_t own : {4, 7}) {  // its own AI asks another move, or the owner's Fly itself (held meanwhile)
+        CAPTURE(own);
+        SkyGame s;
+        SUBCASE("a late joiner: the first state is the ball half's") { s.Owner(1, 7); }
+        SUBCASE("the phase change's hit came one frame after his Appear") {
+            s.Owner(1, 95);
+            s.Run(1, own);
+            s.Owner(2, 134);
+            s.Run(20, own);
+            CHECK_FALSE(s.seen);
+            s.Owner(3, 7);
+        }
+        SUBCASE("the slot is busy for a while") {
+            s.Owner(1, 7);
+            s.Run(3, own);
+            s.busy_frames = 8;
+        }
+        s.Run(30, own);
+        CHECK(s.seen);
+        CHECK(s.verb == 7);
+        CHECK(s.t.Totals().shows_ours == 1);
+        const int appears = s.appears;
+        // His next moves of the ball half start no other show.
+        s.Owner(10, 112);
+        s.Run(10, own);
+        CHECK(s.verb == 112);
+        s.Owner(11, 7);
+        s.Run(30, own);
+        CHECK(s.verb == 7);
+        CHECK(s.appears == appears);
+        CHECK(s.t.Totals().shows_ours == 1);
+    }
+}
+
+TEST_CASE("native boss: fix-phantom-guest-invisible-0152: a show cut by the owner's next move is made later, another owner's copy is shown again") {
+    SkyGame s;
+    s.Owner(1, 112);  // joined in a throw: not shown over it
+    s.Run(10, 4);
+    CHECK(s.verb == 112);
+    CHECK_FALSE(s.seen);
+    s.Owner(2, 7);
+    s.busy_frames = 6;
+    s.Run(4, 4);
+    s.Owner(3, 112);
+    s.Run(20, 4);
+    CHECK(s.verb == 112);
+    s.Owner(4, 7);
+    s.Run(30, 4);
+    CHECK(s.seen);
+    CHECK(s.verb == 7);
+    // Another owner: the copy is shown again.
+    s.t.Publish({Boss{kActor, kBsa, Role::copy, "Enemy_DungeonBoss_PhantomGanon", 3}});
+    s.seen = false;
+    s.Owner(5, 7);
+    s.Run(30, 4);
+    CHECK(s.seen);
+    CHECK(s.verb == 7);
+}
+
+TEST_CASE("native boss: fix-phantom-guest-invisible-0152: a slot that never frees gives the show up, no other boss gets one") {
+    SkyGame s;
+    s.Owner(1, 7);
+    s.Run(3, 4);
+    s.busy_frames = 1000;
+    s.Run(300, 4);
+    CHECK(s.t.Totals().shows_lost <= 3);
+    SkyGame dorf("Enemy_DungeonBoss_Ganondorf");
+    dorf.Owner(1, 7);
+    dorf.Run(30, 4);
+    CHECK(dorf.verb == 7);
+    CHECK(dorf.appears == 0);
+}
+
 TEST_CASE("native boss: row 177, the node for a move its own AI never asked: the slot's, else its last") {
     constexpr std::uint64_t kSlotNode = 0x4000300;
     const std::map<std::pair<std::int32_t, std::int32_t>, OwnAsk> by_move{{{0, 8}, OwnAsk{kSlotNode, 0x77, true}}};

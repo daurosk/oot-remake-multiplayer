@@ -412,6 +412,25 @@ constexpr bool KnockFallPasses(std::int32_t verb, std::uint16_t flags) {
 // asks a default for slots 1-4 only (main+0xce0bc: from slot 1). The game's own reaction does just that: its node
 // (EnemyCommon.interruptseq.root node 12, in the selector's Update) asks the reaction's verb every frame.
 Request KnockFallRepeat(std::uint64_t node);
+// fix-phantom-guest-invisible-0152: a copy of Phantom Ganon stayed unseen and without a hit body in his ball half. What
+// shows him is the SECOND update of his Appear (PhantomGanon.action.appear.module [11]: a step that does nothing, then
+// EnemyCommon.OneShotAppearOrDisappear: the fade-in and his no-hit bodies' end), and the game updates a move only when
+// its verb is asked again (above). A copy gets the owner's verb once; its own AI's asks are skipped unless it happens
+// to ask that same verb. So his copy's Appear could stand at its first step, and nothing in the ball half (Fly, the
+// throws, his fall) shows him: his Disappear and his hurt move hid him, his brain's start does too (a late joiner).
+// So: the owner's Appear is asked on for kShowRepeats frames on the copy (changed 0), and a copy that is in the ball
+// half (the owner's Fly) and was not shown there yet gets his Appear once, then the owner's move again.
+// Without a hit body a guest's sword finds nothing either (g445-pgB: no hit record on the copy, 6 swings).
+inline constexpr std::int32_t kAppearVerb = 95;
+inline constexpr std::int32_t kSkyFlyVerb = 7;  // Phantom Ganon asks it in his ball half only
+inline constexpr int kShowRepeats = 4;          // two updates are needed; the rest is spare
+inline constexpr int kShowBusyAsks = 30;        // frames the slot may answer busy before a show is given up
+inline constexpr int kShowFails = 3;            // shows given up before the copy is left as it is
+constexpr bool ShownByAppear(std::string_view name) { return name == "Enemy_DungeonBoss_PhantomGanon"; }
+// The moves of his painting half: each one may leave him hidden or his bodies without a hit again.
+constexpr bool PaintingHalfMove(std::int32_t verb) {
+    return verb == 4 || verb == 40 || verb == kAppearVerb || verb == 96 || verb == 115 || verb == 134;
+}
 bool StallJudged(std::string_view animation, std::optional<std::int32_t> life,
                  std::optional<bool> own_attack = std::nullopt);
 // design-boss-owner-model-0144 P1c idle watch (Table::StillWatch, out of a take-over's window): it judges a fight move
@@ -748,6 +767,10 @@ struct Counts {
     std::uint64_t owner_restarted = 0; // row 178: a copy made ours mid-move: that move started over as ours
     // fix-phantom-return-stall-0152: KnockDown's ask: its AI's asks answered busy for it, taken by the game, given up.
     std::uint64_t knock_asks_held = 0;
+    // fix-phantom-guest-invisible-0152: a copy's Appear asked on to its show, shown by ours in the ball half, given up.
+    std::uint64_t shows_owners = 0;
+    std::uint64_t shows_ours = 0;
+    std::uint64_t shows_lost = 0;
     std::uint64_t knock_taken = 0;
     std::uint64_t knock_lost = 0;
     // fix-phantom-return-fall-r2-0152: KnockDown's asks the game answered busy that wait for the next frame.
@@ -1660,6 +1683,16 @@ private:
         // since, asks nothing: the copy runs that move already (asking it again started King Dodongo's roll
         // over after every sword hit, on every hitter's screen).
         std::optional<BossAction> put_action;
+        // fix-phantom-guest-invisible-0152 (kAppearVerb, the header above): the show under way on a copy (owners: the
+        // owner's Appear asked on; start, run: ours in the ball half), its asks left, and whether the copy was shown
+        // in this ball half. show_ask: the node (and plug) its start named, which each repeat must name too.
+        enum class Show : std::uint8_t { off, owners, start, run } show = Show::off;
+        bool shown = false;
+        int show_left = 0;
+        int show_busy = 0;
+        int show_fails = 0;
+        std::uint64_t show_step = ~std::uint64_t{0};  // the step of its last ask: one a frame
+        OwnAsk show_ask{};
         std::optional<std::string> put_variant;  // row 222 part 2: the variation it was put in with
         // Row 222 (review-01112-h): that named ask's places (bsa's action has none for it), for its restart (row 178).
         std::array<std::optional<coop::protocol::Vec3>, 3> put_variant_places{};
@@ -1780,6 +1813,11 @@ private:
     // fix-enemy-move-not-taken-0141: the front change is an owner's move for the slot answered busy (row 211): it goes
     // in again this frame, so the copy's own repeat of the put move waits.
     bool OwnerMoveWaits(const Entry& e, std::int32_t slot) const;
+    // fix-phantom-guest-invisible-0152 (kAppearVerb): the copy's show: one ask a frame (true: `call` is made).
+    bool ShowStep(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e, std::uint64_t main_base,
+                  std::optional<CoopPuppet::Call>& call);
+    void ShowAnswer(Entry& e, std::uint64_t result);
+    void EndShow(Entry& e, bool shown);  // (the owner's move goes in again after a show of ours)
     // fix-enemy-move-not-taken-0141: the asked front move is put_action in its variation (no new start, or the state
     // now) and the copy's own AI asked it on this frame or the last (own_moves): the game runs it.
     bool OwnRunsDue(const Entry& e) const;
@@ -1925,7 +1963,7 @@ private:
     std::uint64_t block_ = 0;      // our request in guest memory (kRequestSize)
     std::uint64_t main_base_ = 0;  // the game the block belongs to
     bool allocating_ = false;
-    enum class Pending : std::uint8_t { none, malloc, pool, brain, action, late, rechoose, restart, after_attack } pending_ = Pending::none;
+    enum class Pending : std::uint8_t { none, malloc, pool, brain, action, late, rechoose, restart, after_attack, show } pending_ = Pending::none;
     // Row 190: the game's answer to an action request of ours (counted; the first few said).
     void NoteAnswer(const char* what, std::uint64_t result, bool is_action);
     std::uint64_t pending_bsa_ = 0;  // the copy whose change pending_ is (brain, action, late)

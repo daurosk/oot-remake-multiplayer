@@ -273,8 +273,17 @@ TEST_CASE("attack gate r6: the first of the game's update checks that fails is n
     SUBCASE("the slot's own switch: (b & 5) == 4, and bit 0 apart") {
         m.Put<std::uint8_t>(slot + A::kSlotModes + 1, 0x6);
         CHECK(why().find("switches its update off") != std::string::npos);
+        // Bit 0 by itself stops nothing (the lane's good time had +0x12d 0x3): only with these bits of +0x12c.
         m.Put<std::uint8_t>(slot + A::kSlotModes + 1, 0x5);
-        CHECK(why().find("bit 0") != std::string::npos);
+        CHECK(why().empty());
+        m.Put<std::uint8_t>(slot + A::kSlotModes, 0x8);
+        CHECK(why().find("+0x12c bit 3") != std::string::npos);
+        m.Put<std::uint8_t>(slot + A::kSlotModes + 1, 0x3);
+        CHECK(why().empty());
+        m.Put<std::uint8_t>(slot + A::kSlotModes, 0x18);
+        CHECK(why().find("bits 3 and 4") != std::string::npos);
+        m.Put<std::uint8_t>(slot + A::kSlotModes, 0x4);  // gbc7-pgA after our old refill: no check read explains it
+        CHECK(why().empty());
         m.Put<std::uint8_t>(slot + A::kSlotModes + 1, 0x2);
         CHECK(why().empty());
     }

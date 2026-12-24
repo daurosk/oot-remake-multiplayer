@@ -58,6 +58,31 @@ async function opened(game: FakeGame, fake: Fake): Promise<void> {
   await game.frames(4);
 }
 
+/** The canvas's drawing at `scale` real px a virtual px from (ox, oy), as the game's painter does it (Longshot's gpu/vk
+ *  vk_ui.cpp, vk_paint.cpp; mod test's own renderer blends otherwise): a pixel's fringe round each shape, in which a
+ *  mesh (a rect) fades to transparent black and an image keeps its colour; sRGB values, blended with straight alpha.
+ *  The darkest and lightest grey inside a w x h virtual px picture, a pixel and a half from its edge */
+function painted(cmds: Drawn[], w: number, h: number, scale: number, ox: number, oy: number, ground: number): [number, number] {
+  const W = Math.ceil(w * scale + ox) + 1, H = Math.ceil(h * scale + oy) + 1;
+  const px = new Float64Array(W * H).fill(ground);
+  const srgb = (v: number) => 255 * (v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055);
+  for (const c of cmds) {
+    const mesh = c.op === "rect", grey = srgb((mesh ? c.fill! : c.tint!)[0]);
+    const x0 = c.x * scale + ox, y0 = c.y * scale + oy, x1 = x0 + c.w * scale, y1 = y0 + c.h * scale;
+    for (let y = Math.max(0, Math.floor(y0 - 1)); y < Math.min(H, y1 + 1); y++)
+      for (let x = Math.max(0, Math.floor(x0 - 1)); x < Math.min(W, x1 + 1); x++) {
+        const a = Math.min(1, 0.5 + Math.min(x + 0.5 - x0, x1 - x - 0.5, y + 0.5 - y0, y1 - y - 0.5));
+        if (a > 0) px[y * W + x] = (mesh ? grey * a : grey) * a + px[y * W + x] * (1 - a);
+      }
+  }
+  let lo = 255, hi = 0;
+  for (let y = Math.ceil(oy + 1.5); y + 1 <= oy + h * scale - 1.5; y++)
+    for (let x = Math.ceil(ox + 1.5); x + 1 <= ox + w * scale - 1.5; x++)
+      lo = Math.min(lo, px[y * W + x]), hi = Math.max(hi, px[y * W + x]);
+  return [lo, hi];
+}
+interface Drawn { op: string; x: number; y: number; w: number; h: number; src?: string; fill?: number[]; tint?: number[] }
+
 /** The mod's window (it gives no title: the engine names it by the mod) */
 const squadala = (game: FakeGame) => game.ui.windows()[0];
 
@@ -229,13 +254,32 @@ export default {
     await game.frames(4);
     const box = game.ui.layout(game.ui.find({ kind: "Canvas" }));
     assert.ok(Math.abs(box.width - 288) < 1 && Math.abs(box.height - 162) < 1, `its size: ${JSON.stringify(box)}`);
-    // (fix-bugreport-page-look-0152: rows that only touched showed the window between them, a grid; none outside)
-    const drawn = game.ui.canvas(game.ui.find({ kind: "Canvas" })) as unknown as { y: number; h: number }[];
-    assert.ok(drawn.length >= h && drawn[0].h > 3, `a row reaches under the next: ${JSON.stringify(drawn[0])}`);
-    assert.ok(drawn.every((d) => d.y + d.h <= 162), "inside the canvas");
     fake.send({ t: "preview", tab: 0, w: 0, h: 0, rgb: "" });
     await game.frames(4);
     assert.equal(game.ui.findAll({ kind: "Canvas" }).length, 0, "gone");
+  },
+
+  // fix-report-picture-grid-0152: a grid of dark lines over the picture, at a game window 944 px wide the most
+  "the report's small picture has no grid of lines at any window size": async (game, assert) => {
+    const fake = await connected(game);
+    await opened(game, fake);
+    // (a chequerboard of two greys, 150 and 170: every cell a strip of its own, so a seam round each)
+    const w = 16, h = 9;
+    let rgb = "";
+    for (let i = 0; i < w * h; i++) rgb += (i % w + Math.floor(i / w)) % 2 ? "lpaW" : "qqqq";
+    fake.send({ t: "preview", tab: 0, w, h, rgb });
+    await game.frames(4);
+    const cmds = game.ui.canvas(game.ui.find({ kind: "Canvas" })) as unknown as Drawn[];
+    assert.equal(cmds.length, w * h, "a strip a cell");
+    // (the game's picture: windows, handheld and docked, wide and narrow ones)
+    for (const [sw, sh] of [[640, 360], [944, 531], [1000, 700], [1024, 768], [1280, 720], [1280, 800], [1366, 768], [1777, 999],
+      [1920, 1080], [2560, 1080], [2560, 1440], [3440, 1440], [3840, 2160]]) {
+      const scale = Math.min(sw / 1920, sh / 1080);
+      for (const at of [0, 0.2, 0.5, 0.8]) {   // (where between two pixels the picture starts)
+        const [lo, hi] = painted(cmds, w * 3, h * 3, scale, at, 1 - at, 35);
+        assert.ok(lo > 149 && hi < 171, `${sw}x${sh} from ${at}: greys ${lo.toFixed(1)} to ${hi.toFixed(1)}, sent 150 and 170`);
+      }
+    }
   },
 
   "preview: base64 read, close neighbours one strip, a broken one none": async (_game, assert) => {

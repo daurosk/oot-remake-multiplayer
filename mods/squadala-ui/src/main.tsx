@@ -44,6 +44,7 @@ const NO_MODULE_ROUNDS = 10;
 const NO_MODULE_NOTE = "Co-op is not running in this game. Start it with the Squadala kit.";
 const PICTURE_SIZE = 320;   // (virtual px: the flat picture's square over the help card)
 const CELL = 3;             // (virtual px a cell of the report's small picture: 96 cells, 288 px)
+const UNDER = 2 * CELL;     // (virtual px a strip of it reaches under the next ones: a real pixel or more down to 320 px wide)
 const PREVIEW_ROOM = 480;   // (virtual px: a body shorter than this has no room for it)
 const CHROME = 8;           // (virtual px the window's border adds round its body)
 // fix-owner-rando-menu-cut-off-0152: a page taller than the screen ran off its bottom (the randomizer's settings: the
@@ -441,12 +442,11 @@ function PreviewView({ tab, preview: p }: { tab: number; preview: State["preview
   if (!p || p.tab !== tab || bodyRoom(screen()) < PREVIEW_ROOM) return null;
   return (
     <Canvas style={[s.keep, { size: { width: p.w * CELL, height: p.h * CELL }, alignSelf: "center" }]} onDraw={(d) => {
-      // (each strip a little over the next one's place, which is drawn after it: with edges that only touch, the smoothed
-      // edges let the window through as a grid of lines)
-      for (const c of p.strips) {
-        const x = c.x * CELL, y = c.y * CELL;
-        d.rect({ x, y, w: Math.min(c.n * CELL + 1, p.w * CELL - x), h: Math.min(CELL + 1, p.h * CELL - y), fill: c.color });
-      }
+      // (a strip is a white image in its colour, not a rect: the game fades a rect's smoothed edge to black, a dark line
+      // at every seam whatever lies under it; an image's edge keeps its colour. Each reaches under the next ones, drawn
+      // after it, so no seam shows the window. The canvas cuts what passes its box)
+      for (const c of p.strips)
+        d.image("images/white.png", { x: c.x * CELL, y: c.y * CELL, w: c.n * CELL + UNDER, h: CELL + UNDER, fit: "fill", tint: c.color });
     }} />
   );
 }

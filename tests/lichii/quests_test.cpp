@@ -1158,9 +1158,53 @@ TEST_CASE("quests: row 1949: every step that arms the game's no-escape box is th
         CHECK_FALSE(CoopQuests::OwnStep(Q(quest), RankOf(quest, step)));
         CHECK(CoopQuests::OutOfFight(quest, host::flag_hash(step)) == host::flag_hash(step));
     }
-    // Gohma's fight reads as GoToBossRoom: the step a save made at her door holds.
-    CHECK(CoopQuests::OutOfFight(kForest, host::flag_hash("DefeatBoss")) == host::flag_hash("GoToBossRoom"));
+    // Gohma's fight reads as MeetBoss: the step a save made before her room holds (A256: GoToBossRoom is own too).
+    CHECK(CoopQuests::OutOfFight(kForest, host::flag_hash("DefeatBoss")) == host::flag_hash("MeetBoss"));
     CHECK(CoopQuests::OutOfFight(0x12345678u, 0x9u) == 0x9u);  // not a shared quest: as it is
+}
+
+// A256 (saving refused for good): at a step whose RSDB Challenge row is IsMiniGame the game's GameSafety manager
+// refuses every save. Such a step on the way to a boss, shared into another game's GameData, was saved there and gave
+// that game's manager the step at the next load, with Link far from the room that ends it.
+TEST_CASE("quests: A256: a step on the way to a boss that blocks saving is the game's own") {
+    constexpr std::uint32_t kSageForest = 0xa9632ccau;
+    constexpr std::uint32_t kStorm = 0x7a5b9537u;
+    struct Row {
+        std::uint32_t quest;
+        const char* step;
+        const char* before;  // the step a save holds, from which the game sets `step` itself
+        const char* after;   // a shared step past it
+    };
+    const std::vector<Row> rows{{kForest, "GoToBossRoom", "MeetBoss", "GoToWarpPoint"},
+                                {kSageForest, "Step06_1_1", "Step06_1_0", "Step06_1_2"},
+                                {kSageForest, "Step07", "Step06_2", "Step09"},
+                                {kStorm, "step04", "step03", "step05"}};
+    for (const Row& r : rows) {
+        CAPTURE(r.step);
+        CHECK(CoopQuests::OwnStep(Q(r.quest), RankOf(r.quest, r.step)));
+        CHECK(CoopQuests::OutOfFight(r.quest, host::flag_hash(r.step)) == host::flag_hash(r.before));
+        const auto entry = [&](const char* s) {
+            return proto::FlagEntry{Key(r.quest), proto::FlagKind::int32,
+                                    static_cast<std::uint32_t>(RankOf(r.quest, s))};
+        };
+        Game there;  // the player at the step: shown as the step before it
+        there.step(r.quest, r.step);
+        const auto shown = there.store.read(Key(r.quest));
+        REQUIRE(shown.has_value());
+        CHECK(static_cast<std::int32_t>(shown->value) == RankOf(r.quest, r.before));
+        // Not held there as in a fight: it may have left the place, and takes a shared step past it, never one below.
+        CHECK_FALSE(there.store.busy(Key(r.quest)));
+        CHECK(there.store.write(entry(r.before)));
+        CHECK(there.at(r.quest, r.step));
+        CHECK(there.store.write(entry(r.after)));
+        CHECK(there.at(r.quest, r.after));
+        Game elsewhere;  // another player: never given it, given the shared step past it
+        elsewhere.step(r.quest, r.before);
+        (void)elsewhere.store.write(entry(r.step));
+        CHECK(elsewhere.at(r.quest, r.before));
+        CHECK(elsewhere.store.write(entry(r.after)));
+        CHECK(elsewhere.at(r.quest, r.after));
+    }
 }
 
 TEST_CASE("quests: the store passes on what the ones under it know and refuse (rows 1180, 2207)") {

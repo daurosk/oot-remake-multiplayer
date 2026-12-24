@@ -73,6 +73,8 @@ inline constexpr int kRogueFx = 97;       // design-element-fx-0152 P2 (dev): th
 inline constexpr int kRoguePropFlame = 98;  // design-trial-six-merge-0153: a Trial run's own torches (coop_rogue_prop_game.h)
 inline constexpr int kRogueChestLid = 99;   // design-trial-spoils-chests-0153: the run's chest, its lid (coop_rogue_chest_lid.h)
 
+inline constexpr int kSavedFights = 100;   // A256: a save's quest steps put right with no session (coop_hook.cpp)
+
 inline constexpr std::array kAll{kSpawn,     kShotReflect, kFairy,       kMover,     kDrops,   kGrass,        kTime,
                                  kSwitchStand, kBrainState, kBossTable, kBossOrders, kLiftRide,    kDbnoBody,  kSwitchShare, kBossRooms, kBossShots, kBossShooter, kEventResult, kEyeSwitch,
                                  kLiveEvents, kTeleportEvent, kScrubs, kCounters, kStory,      kHorseCall, kOcarinaEquip, kPvpShield,
@@ -80,7 +82,7 @@ inline constexpr std::array kAll{kSpawn,     kShotReflect, kFairy,       kMover,
                                  kHeldGravity, kLiftHeldStill, kPvpStun, kHookState, kFormScream, kHvProbe, kHvGame, kHvSpirit, kSwordEquip,
                                  kRogueEffects, kFormSwapEffect, kFormSwapCopies, kEnemySound, kBossGuard, kBurnLook, kTorchFlame,
                                  kObstacleEnd, kGsItem,   kBossLook, kRogueFx, kRoguePropFlame,
-                                 kRogueChestLid};
+                                 kRogueChestLid, kSavedFights};
 
 constexpr bool Unique() {
     for (std::size_t i = 0; i < kAll.size(); ++i) {

@@ -50,8 +50,12 @@ struct Quest {
     // Fight and warp steps (RSDB IsMiniGame / IsBossBattle) each game keeps:
     // a game at one reads as the last step below it that is not one, and is
     // not written to (busy, tried again) until its own fight moves it on.
+    // Also the steps before a boss at which the game refuses to save (A256).
     // Never written to another game. Empty: every step is shared.
     std::vector<const char*> own{};
+    // A256: those of `own` that are no fight, only steps at which the game refuses to save. A game at one may have left
+    // the place, so it is not held there: it takes another player's step past it, as at any shared step.
+    std::vector<const char*> no_save{};
 };
 
 // The step `rank` of `quest` reads as: itself, or for one of its own (fight)
@@ -60,6 +64,9 @@ std::int32_t Shown(const Quest& quest, std::int32_t rank);
 
 // `rank` is one of `quest`'s own (fight) steps.
 bool OwnStep(const Quest& quest, std::int32_t rank);
+
+// `rank` is an own step a game is held at until its own play moves it on: every own step but Quest::no_save's.
+bool HeldInFight(const Quest& quest, std::int32_t rank);
 
 // Row 1949: `value` (a step name's hash) of the quest whose Enum is `quest_hash`, out of its fight: for one of its
 // own (fight) steps the step Shown reads it as (the step a save made before the fight holds), else `value` itself

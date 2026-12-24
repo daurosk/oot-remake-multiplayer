@@ -583,10 +583,10 @@ reload brought the fight back with no container to win (#241, row 52).
 
   | Boss | Appearance | Moves the quest to | Before it | Its Bools (before) |
   |---|---|---|---|---|
-  | Queen Gohma | InsideTheDekuTree_BossAppear | Get_StoneOfForest DefeatBoss | GoToBossRoom | Gohma_IsLightingForBattle = 0 |
+  | Queen Gohma | InsideTheDekuTree_BossAppear | Get_StoneOfForest DefeatBoss | MeetBoss (her door trap sets GoToBossRoom, A256) | Gohma_IsLightingForBattle = 0 |
   | King Dodongo | Get_StoneOfFire_AppearBoss | Get_StoneOfFire BossBattle | DungeonStart | Enemy_DungeonBoss_Dodongo_BossAppear = 0 |
   | Barinade | Get_StoneOfWater_BossAppear | Get_StoneOfWater Step13_01 | Step13 | Barrinade_ChageEnvPallet = 0 |
-  | Phantom Ganon | ForestTemple_SageOfForest_PhantomGanonAppearance | SageOfForest Step08 | Step07 | ForestTemple_SageOfForest_BossAppearance = 0, SageOfForest_IsBefore_Step08 = 1 |
+  | Phantom Ganon | ForestTemple_SageOfForest_PhantomGanonAppearance | SageOfForest Step08 | Step06_2 (an area in the room sets Step07, A256) | ForestTemple_SageOfForest_BossAppearance = 0, SageOfForest_IsBefore_Step08 = 1 |
   | Volvagia | SageOfFire_BossAppear | (no step: room 26's logic moves MeetBoss -> DefeatBoss as Link walks in; DefeatBoss arms the NoEscape box, row 1949) | SageOfFire MeetBoss | Enemy_DungeonBoss_Volvagia_BossAppear = 0 |
   | Morpha | Demo_SageOfWater_BossAppears | SageOfWater Step07_2 | Step07_1_Safety | |
   | Bongo Bongo | ShadowTemple_BossAppear | SageOfShadow DefeatBoss | BeforeBossRoom | ShadowTemple_Level_StartBossBattle = 0 |
@@ -1814,8 +1814,8 @@ after the tour's place and was warped in.
   same scene (a warp to the entrance, a continue, a walk out and in).
 - `StillWatch` never judges a pre-battle wait (`anim::IsPreBattle`): a wait her own AI chose; row 303's finder rule
   moves her to the Link who finds her.
-- Presets put the step before the fight (`CoopQuests::OutOfFight`): Gohma GoToBossRoom, King Dodongo DungeonStart,
-  Barinade Step13, Volvagia MeetBoss, Phantom Ganon Step07. Morpha, Bongo Bongo and Twinrova keep theirs (no NoEscape
+- Presets put the step before the fight (`CoopQuests::OutOfFight`): Gohma MeetBoss, King Dodongo DungeonStart,
+  Barinade Step13, Volvagia MeetBoss, Phantom Ganon Step06_2. Morpha, Bongo Bongo and Twinrova keep theirs (no NoEscape
   box named for them); Ganondorf and Ganon's quest has no fight step.
 - Solo: no session, no readiness, no take-over: nothing changes.
 
@@ -1890,3 +1890,34 @@ answer every ask busy, whatever the verb. `CopyAwake` reads that mask beside the
 one asleep, and gets the owner's state now once when our game runs it again. A boss or its part counts so only by the
 calc skip: the gate alone may be a pause of a few frames, and a boss's changes are put in order, never dropped. The
 `asleep in our game` line then says `state 4, requests 0x... (+0x464)`.
+
+## Steps on the way to a boss that block saving (A256)
+
+**Problem.** After some co-op sessions a player could not save any more: Save grey, every autosave refused, also with
+the mod not loaded.
+
+**Why.** At a step whose RSDB Challenge row is IsMiniGame the game's GameSafety manager refuses saves, unless the step's
+safety setting allows them. Four such steps on the way to a boss or a song were shared. The game never saves at one
+itself, but another player's step went into our GameData, a save kept it, and the next load gave our manager that step
+with Link far from the room that ends it.
+
+**Now.** `Get_StoneOfForest` GoToBossRoom, `SageOfForest` Step06_1_1 and Step07 and `SubEvent_GetStormSong` step04 are
+each game's own (`CoopQuests::Quest::own`): others see the step below, and each game sets them itself. They are no fight
+(`no_save`): a game that stands at one still takes a shared step past it.
+
+- A save that holds one is put on the step below at our own load (`CoopBossBeaten::SavedFightStep`), in GameData and in
+  the manager; if the boss's death was played in that save, on the step her death sets, so no beaten boss comes back.
+- The same list (`CoopBossBeaten::SavedFights`) moves out a fight the manager kept over a load (Try Again at a boss, in a
+  session). A step that blocks saving is put right after Try Again too; a fight step in the save is then left alone.
+- Once the manager is seen out of the step its ask ends: some of the four are set by a room with no event, and a step our
+  Link reaches seconds after the load is his own. A session that shares no flags is mended as with no session.
+- `InsideTheDekuTree_BossArea_ShutIn` goes to 0 with Gohma's step (`TrapFlagsToClear`), at the load and when the host
+  loads a save with her alive: her door trap, the only setter of GoToBossRoom, is asked only while it is 0. The room's
+  logic does not read the event's played flag; it goes to 0 too, as in a save made before her room.
+- The steps after a boss (GoToWarpPoint, EscapeDungeon, and the like) stay shared: their setting allows saving, and a
+  beaten boss must never read as alive.
+- With or without a session (`coop_saved_fights.h`): a load made alone is put right alone, so a later Host or Join never
+  takes the step of a player who really stands in the room for the save's.
+
+**Tests.** `quests_test`, `boss_beaten_test` (A256), `test_kit_setup.py` (the presets). The cause was shown in the game;
+**the fix is not yet proven in the game.**

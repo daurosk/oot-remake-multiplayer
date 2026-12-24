@@ -211,7 +211,7 @@ class Presets(unittest.TestCase):
                      "InsideTheDekuTree_BossArea_ShutIn", "InsideTheDekuTree_BossArea_ChangeENVForBoss",
                      "Gohma_IsLightingForBattle", "Gohma_DefeatBoss", "HavePlayedEvent.InsideTheDekuTree_BossDie"):
             self.assertEqual(flags.get(name), 0, name)
-        self.assertEqual(flags.get("0x7d776b61"), "GoToBossRoom")   # fix-boss-gohma-intro-0151: before her fight's step
+        self.assertEqual(flags.get("0x7d776b61"), "MeetBoss")   # fix-boss-gohma-intro-0151, A256: before her room's steps
 
     def test_time_is_the_last_call_and_the_field_night_presets_open_on_the_grass(self):
         # field-night: the time is set after the warp and the place; the field presets name the open-grass start
@@ -279,13 +279,13 @@ class Presets(unittest.TestCase):
         # step ForestTemple_SageOfForest_PhantomGanonAppearance moves it TO; at Step08 the room's asker never asks and
         # Phantom Ganon never came (set to Step07 by hand in both games: his intro at once). Each event-appear boss's
         # appearance (romfs RSDB EventSetting, its flow's EventExecuteProgressChallengeStep) and its quest's steps (RSDB
-        # Challenge) give the step a preset must hold: the one just before. Its Bools the appearance sets: before values.
+        # Challenge) give the step a preset must hold: the last one before it at which the game saves (A256). Its Bools the appearance sets: before values.
         # preset: (quest enum, the appearance's step, the step before it, {Bool: before value})
         want = {
-            "deku-before-gohma": ("0x7d776b61", "DefeatBoss", "GoToBossRoom", {"Gohma_IsLightingForBattle": 0}),
+            "deku-before-gohma": ("0x7d776b61", "DefeatBoss", "MeetBoss", {"Gohma_IsLightingForBattle": 0}),
             "before-dodongo": ("0x1002b466", "BossBattle", "DungeonStart", {"Enemy_DungeonBoss_Dodongo_BossAppear": 0}),
             "before-barinade": ("0x5bca02a6", "Step13_01", "Step13", {"Barrinade_ChageEnvPallet": 0}),
-            "before-phantom-ganon": ("0xa9632cca", "Step08", "Step07", {"ForestTemple_SageOfForest_BossAppearance": 0,
+            "before-phantom-ganon": ("0xa9632cca", "Step08", "Step06_2", {"ForestTemple_SageOfForest_BossAppearance": 0,
                                                                          "SageOfForest_IsBefore_Step08": 1}),
             "before-morpha": ("0x560a64af", "Step07_2", "Step07_1_Safety", {}),
             "before-bongo-bongo": ("0x7a91dbd5", "DefeatBoss", "BeforeBossRoom", {"ShadowTemple_Level_StartBossBattle": 0}),
@@ -342,10 +342,10 @@ class Presets(unittest.TestCase):
         import re
         src = open(os.path.join(REPO, "lichii/hook/coop_quests.cpp"), encoding="utf-8").read()
         own = {}
-        for m in re.finditer(r'\{0x([0-9a-f]{8})u, "(\w+)",\s*\{([^}]*)\}([^{}]*)(?:\{([^}]*)\})?\}', src):
+        for m in re.finditer(r'\{0x([0-9a-f]{8})u, "(\w+)",\s*\{([^}]*)\}([^{}]*)(?:\{([^}]*)\}(?:, \{[^}]*\})?)?\}', src):
             own[int(m.group(1), 16)] = (m.group(2), re.findall(r'"(\w+)"', m.group(5) or ""))
         self.assertIn(0x7d776b61, own)
-        self.assertEqual(own[0x7d776b61], ("Get_StoneOfForest", ["DefeatBoss"]))
+        self.assertEqual(own[0x7d776b61], ("Get_StoneOfForest", ["GoToBossRoom", "DefeatBoss"]))
         # Row 1949's NoEscape steps (its comment in coop_quests.cpp): the five older dungeon quests' fights. The other
         # own steps (SageOfShadow, SageOfWater, SageOfSpirit) are kept from sharing, no box named: not this rule.
         boxed = {"Get_StoneOfFire", "Get_StoneOfForest", "Get_StoneOfWater", "SageOfFire", "SageOfForest"}
@@ -363,7 +363,7 @@ class Presets(unittest.TestCase):
                 self.assertNotIn(c[2], quest[1], (name, quest[0], c[2]))
         self.assertGreaterEqual(seen, 5)
         flags = {c[1]: c[2] for c in ks.plan(ks.load_preset("deku-before-gohma")) if c[0] == "flag"}
-        self.assertEqual(flags.get("0x7d776b61"), "GoToBossRoom")
+        self.assertEqual(flags.get("0x7d776b61"), "MeetBoss")
 
     def test_a_bad_preset_name_is_refused_with_the_list(self):
         for bad in ("nope", "../x", "", None, "A"):

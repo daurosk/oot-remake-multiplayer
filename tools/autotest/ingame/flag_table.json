@@ -699,6 +699,11 @@
    "source": "GameData/GameDataList.Product.110.byml.zs",
    "type": "Bool"
   },
+  "0xe44433dc": {
+   "hash": "0xe44433dc",
+   "source": "GameData/GameDataList.Product.110.byml.zs",
+   "type": "Bool"
+  },
   "0xe4c1b1fc": {
    "hash": "0xe4c1b1fc",
    "hashes": [
@@ -780,6 +785,11 @@
     "Step08",
     "Complete"
    ]
+  },
+  "0xffde6400": {
+   "hash": "0xffde6400",
+   "source": "GameData/GameDataList.Product.110.byml.zs",
+   "type": "Bool"
   },
   "CharacterMenu_SelectedCharacter": {
    "hash": "0xd6b580ea",

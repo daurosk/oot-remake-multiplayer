@@ -434,6 +434,17 @@ section 4's `kBackdropPanes`: the blur belongs to a screen, not to the menu that
 - **Default:** the host's row "World never pauses" stays on by default (`lichii/hook/coop_pause_world_mode.h`, owner
   2026-11-29); nothing new to switch.
 
+### The session ends under an open menu (fix-join-inside-black-0152, 0.15.2)
+
+The game takes the + / - menu's open hold (`0xba597383`) once, when the menu opens; going from the - menu to the + menu
+through the tab strip is the same menu. A session that ended there (Stop hosting, Leave, the host gone, the setting
+turned off) or a fallback used to forget the hold it had let go: the world ran on under solo's menu, and a Title Screen
+answered in that menu, by hand or by the next join's own way back, never came (black for good). Now `SettleMenu` puts
+that hold back at the next screen update, only while the tab strip reads open, and it is the menu's own again: its close
+lets it go. A menu that was closing gets it given back by `TitleHold::After`. A session lost after Title Screen was
+answered keeps the hold until the title is made. A session's System page with no hold in force at all takes the menu's
+own, whoever let it go.
+
 ### System's questions hold the world (fix-title-stuck-session-world-0144, 0.15.0)
 
 **Why.** In a session with "World runs in menus" in force the + menu's hold is let go, so the world ran under System's

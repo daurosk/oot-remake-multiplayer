@@ -1411,3 +1411,28 @@ TEST_CASE("party pause: GamePause taken while wanted (notify 1), let go after (n
     CHECK_FALSE(step(false, true).taken);
     CHECK(count() == 1);
 }
+
+// fix-join-inside-black-0152: what an open menu is owed when the setting goes off.
+TEST_CASE("title hold: the open hold is owed once per release, never after a yes, and the menu's own after a second") {
+    const P::Snapshot free = Held({{kGamePause, 0}}), held = Held({{kGamePause, 1}});
+    P::TitleHold t;
+    t.MenuUp();
+    CHECK(t.OwedToMenu(free) == 0);             // (nothing let go: solo)
+    t.LetGo(P::kMenuHolds[0]);
+    CHECK(t.OwedToMenu(free) == 0);             // (the opening state's hold: over once the menu is open)
+    t.LetGo(kGamePause);
+    CHECK(t.OwedToMenu(held) == 0);
+    CHECK(t.OwedToMenu(free) == kGamePause);
+    t.PutBackToMenu(true, false);
+    CHECK(t.OwedToMenu(free) == 0);             // (put back once: gone again, the game let it go itself)
+    CHECK(t.TakenCount() == 1);
+    t.MenuKeeps(held, 1000);
+    t.MenuKeeps(held, 1000 + P::kHeldFloorUs - 1);
+    CHECK(t.TakenCount() == 1);
+    t.MenuKeeps(held, 1000 + P::kHeldFloorUs);
+    CHECK(t.TakenCount() == 0);
+    t.LetGo(kGamePause);                        // (the next session in the same menu)
+    CHECK(t.OwedToMenu(free) == kGamePause);
+    t.AnsweredYes();
+    CHECK(t.OwedToMenu(free) == 0);
+}

@@ -89,9 +89,11 @@ thread_local int t_depth = 0;
 std::atomic<bool> g_notify_restores{true};
 std::atomic<int> g_drive_phase{0}, g_made{0};
 std::atomic<bool> g_title_up{false};
+std::atomic<int> g_strip{-1};   // fix-join-inside-black-0152: the tab strip's state (2 open, 3 closing; -1 never seen)
 P::Reads ReadsNow() {
     P::Reads r;
     r.drive_phase = g_drive_phase.load(), r.made_lately = g_made.load(), r.title_up = g_title_up.load();
+    if (g_strip.load() >= 0) r.strip_state = g_strip.load(), r.strip_ago_ms = 0;
     return r;
 }
 // The threads that call OnScreen (the game's screen updates); the bridge's reader thread reads game memory with no
@@ -213,7 +215,7 @@ struct Session {
         CoopPauseWorldMode::TestSet(false);
         g_kind = P::MenuKind::kNone;
         P::OnScreen(nullptr, &KindNow);
-        g_notify_restores = true, g_drive_phase = 0, g_made = 0, g_title_up = false;
+        g_notify_restores = true, g_drive_phase = 0, g_made = 0, g_title_up = false, g_strip = -1;
         CoopPauseWorldMode::SetChoice(true);
         CoopPauseWorldMode::OnLeft();
     }
@@ -446,6 +448,7 @@ TEST_CASE("title hold: while our drive to the title is on, no menu hold is let g
 
 // item 3: both askers wait on held-and-quiet; the System page starts the latch (item 2).
 TEST_CASE("title hold: the answer waits while actors are made, passes once held and quiet, the answer line") {
+    Pass(1100);   // (no earlier test's menu inside the tail)
     const Session session = Fresh();
     g_notify_restores = false;
     g_drive_phase = 1;             // (the drive: the menu held from its open)
@@ -683,8 +686,9 @@ TEST_CASE("title hold: No passed: latch off at once, the hold let go, no retake 
     }
 }
 
-// kIdle (the session over) with our take held: given back before the state is forgotten.
-TEST_CASE("title hold: kIdle with a take held gives it back first") {
+// kIdle (the session over) with our take held: the open menu keeps it, as solo's menu holds the world
+// (fix-join-inside-black-0152); still held once the menu is gone: given back before the state is forgotten.
+TEST_CASE("title hold: kIdle with a take held: the open menu keeps it, given back once the menu is gone") {
     Pass(1100);
     const Session session = Fresh();
     AddOtherHold();
@@ -692,9 +696,14 @@ TEST_CASE("title hold: kIdle with a take held gives it back first") {
     REQUIRE(HoldCount() == 1);
     CoopPauseWorldMode::TestSet(false);
     Update();
+    CHECK(HoldCount() == 1);                    // (the menu still open under solo's rules: paused)
+    CHECK_FALSE(P::TitleHoldOn());
+    g_kind = P::MenuKind::kNone;
+    Pass(1100);
+    Update();
+    Update();
     CHECK(HoldCount() == 0);
     CHECK_FALSE(P::TitleHoldTaken());
-    CHECK_FALSE(P::TitleHoldOn());
 }
 
 // the button not read: yes-side until 1 s of state-2 pages after the question's last update, then No.
@@ -791,8 +800,12 @@ TEST_CASE("title hold: kFallback with a take held gives it back") {
     Update();
     for (int i = 0; i < 3; ++i) {
         P::PagesSeen(2, P::kSystemPageCategory);
-        Update();                               // (kFallback: GiveBackAll before its return)
+        Update();                               // (kFallback: the open menu pauses, as in 0.12.0)
     }
+    CHECK(HoldCount() == 1);
+    g_kind = P::MenuKind::kNone;
+    Pass(1100);
+    for (int i = 0; i < 2; ++i) Update();       // (the menu gone: SettleMenu gives ours back before the return)
     CHECK(HoldCount() == 0);
     CHECK_FALSE(P::TitleHoldTaken());
 }
@@ -1540,4 +1553,140 @@ TEST_CASE("title hold: TripOver after a Save's close: the stamp gone, the next +
     P::PagesSeen(2, P::kSystemPageCategory);
     Update();
     CHECK(LinesWith("the + menu back within 20 s") == 0);
+}
+
+// ---- fix-join-inside-black-0152 (reports/fix-join-inside-black-0152.md) ----
+// One open - menu, two sessions: hosting lets the menu's open hold go, Stop hosting ends the session with the menu still
+// open, a join from the same menu goes to the title. The game takes that hold once, at the menu's open: nobody put it
+// back, so Title Screen was answered into a running world and the title never came.
+namespace {
+// The + / - menu open in a session, its own open hold let go (another hold keeps the fake's picture out of it).
+void OpenMenuLetGo() {
+    {
+        const std::lock_guard lock(g_mem_mutex);
+        Put32(kHoldAt + P::kHoldKey, P::kMenuOpenHold);
+    }
+    AddOtherHold();
+    g_notify_restores = false;
+    g_kind = P::MenuKind::kMenu;
+    g_strip = 2;
+    P::PagesSeen(2, 1);
+    Update();
+    REQUIRE(HoldCount() == 0);
+}
+}  // namespace
+
+TEST_CASE("join inside: the session over in the open menu: its hold is back, the next join's title drive is held") {
+    Pass(1100);
+    const Session session = Fresh();
+    OpenMenuLetGo();
+    CoopPauseWorldMode::TestSet(false);         // (Stop hosting, the menu open)
+    Update();
+    CHECK(HoldCount() == 1);                    // (before the fix 0: the world ran under solo's menu)
+    CoopPauseWorldMode::TestSet(true);          // (the join, in the same menu)
+    g_drive_phase = 1;
+    Update();
+    P::PagesSeen(2, P::kSystemPageCategory);
+    Update();
+    CHECK(P::TitleHoldOn());
+    CHECK(HoldCount() == 1);
+    CHECK(P::TitleAnswerLine(2).find("held 0xba597383") != std::string::npos);   // (the log's line 13831: 'held none')
+}
+
+TEST_CASE("join inside: a join that lets the hold go once more before the drive starts: the System page takes it back") {
+    Pass(1100);
+    const Session session = Fresh();
+    OpenMenuLetGo();
+    for (int round = 0; round < 2; ++round) {   // (host, stop, join, leave, join ... all in one menu)
+        CoopPauseWorldMode::TestSet(false);
+        Update();
+        CHECK(HoldCount() == 1);
+        CoopPauseWorldMode::TestSet(true);
+        Update();
+        CHECK(HoldCount() == 0);                // (the world runs under the session's menu again)
+    }
+    g_drive_phase = 1;
+    P::PagesSeen(2, P::kSystemPageCategory);
+    Update();
+    CHECK(P::TitleHoldOn());
+    CHECK(HoldCount() == 1);
+}
+
+TEST_CASE("join inside: the hold put back is the menu's own after a second, given back if the menu was closing") {
+    {
+        Pass(1100);
+        const Session session = Fresh();
+        OpenMenuLetGo();
+        CoopPauseWorldMode::TestSet(false);
+        Update();
+        REQUIRE(HoldCount() == 1);
+        Pass(1050);
+        Update();                               // (still open: the game's close lets it go, as in solo)
+        CHECK_FALSE(P::TitleHoldTaken());
+        g_kind = P::MenuKind::kNone, g_strip = 3;
+        Pass(1100);
+        const long calls = g_calls.load();
+        for (int i = 0; i < 3; ++i) Update();
+        CHECK(HoldCount() == 1);                // (not ours to let go: a Save keeps the game's pause past its close)
+        CHECK(g_calls.load() == calls);
+    }
+    {
+        Pass(1100);
+        const Session session = Fresh();
+        OpenMenuLetGo();
+        CoopPauseWorldMode::TestSet(false);
+        Update();
+        REQUIRE(HoldCount() == 1);
+        g_kind = P::MenuKind::kNone, g_strip = 3;   // (it was going down already: nobody else lets it go)
+        Pass(1100);
+        for (int i = 0; i < 3; ++i) Update();
+        CHECK(HoldCount() == 0);
+    }
+    {
+        Pass(1100);
+        const Session session = Fresh();
+        OpenMenuLetGo();
+        g_strip = 3;                            // (the session ends on a closing menu: nothing taken)
+        CoopPauseWorldMode::TestSet(false);
+        Update();
+        CHECK(HoldCount() == 0);
+    }
+}
+
+TEST_CASE("join inside: the session lost after Title Screen was answered: held until the title is made") {
+    Pass(1100);
+    const Session session = Fresh();
+    AddOtherHold();
+    UpToTheQuestion();
+    P::QuestionSeen();
+    P::AnswerSeen(P::Answer::kYes);
+    Update();
+    CoopPauseWorldMode::TestSet(false);         // (the host is gone while the game leaves for the title)
+    Update();
+    CHECK(HoldCount() == 1);                    // (before the fix 0: the world ran again under the answered question)
+    g_kind = P::MenuKind::kNone;
+    Pass(1100);
+    Update();
+    CHECK(HoldCount() == 1);
+    P::TripOver(nullptr);
+    CHECK(HoldCount() == 0);
+}
+
+TEST_CASE("join inside: System's page with no hold at all and none known let go: the open menu's own is taken") {
+    Pass(1100);
+    const Session session = Fresh();
+    {
+        const std::lock_guard lock(g_mem_mutex);
+        Put32(kHoldAt + P::kHoldKey, P::kMenuOpenHold);
+    }
+    SetHoldCount(0);
+    g_notify_restores = false;
+    g_drive_phase = 1;
+    g_kind = P::MenuKind::kMenu;
+    g_strip = 2;
+    P::PagesSeen(2, P::kSystemPageCategory);
+    Update();
+    CHECK(P::TitleHoldOn());
+    CHECK(HoldCount() == 1);
+    CHECK(P::TitleHoldPending());               // (held just now: the answer waits for the floor)
 }

@@ -1100,6 +1100,92 @@ Boss Baba(Role role) {
 
 } // namespace
 
+// fix-shield-nut-r3-0152 (lane i856): the guest's shield sent the scrub's nut back. Its hit reaction (134) was refused, its
+// AI was in 'Found' (51) before the enemy was the guest's, and 134 made late was replaced by 51 in the same frame.
+TEST_CASE("native boss: a scrub copy answers the nut our Link sent back itself and goes on when it is made ours") {
+    const auto scrub = [](Role role) {
+        Boss b{kActor, kBsa, role, "Enemy_Scrub_Deku", 2};
+        b.plain = true;
+        return b;
+    };
+    FakeGuest g;
+    const std::int32_t at = 4;
+    g.Write(kBsa + addr::kBsaBrainVerb, &at, 4);
+    Table t;
+    t.SetOn(true, true);
+    t.Publish({scrub(Role::copy)});
+    t.Receive(kActor, BossBsa{3, 4, std::nullopt, {}});
+    CHECK_FALSE(t.Step(g, false, 0, kMain));
+    CHECK(t.OnActionVerb(kBsa, GameRequest(104, kNode), true, false));  // a copy's own ask: skipped, as ever
+
+    SUBCASE("the reaction runs at the hit and nothing cuts it at the hand-over") {
+        t.NoteOurReturn(kActor);  // the nut flies back
+        CHECK(t.AnswersOurReturn(kActor));
+        CHECK(t.CopiesRunningOwn() == std::vector<std::uint64_t>{kActor});
+        CHECK_FALSE(t.Step(g, false, 0, kMain));
+        CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(134, kNode), true, false));  // the hit: the game runs it
+        t.NoteOwnHit(kActor);
+        for (int i = 0; i < 7; ++i) {
+            CHECK_FALSE(t.Step(g, false, 0, kMain));
+            CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(134, kNode), false, false));
+        }
+        t.Publish({scrub(Role::owner)});
+        CHECK(t.AnswersOurReturn(kActor));  // (its own state stays: CoopBrainState Member::keeps_own)
+        CHECK(t.RunsOwnMoveWhenOurs(kActor));  // (no older refused play over it)
+        CHECK(t.Totals().made_ours_late == 0);
+        CHECK_FALSE(t.Step(g, false, 0, kMain));  // nothing made late, chosen again or started over
+        CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(11, kNode), true, false));  // 'Escape'
+        const auto sent = t.OwnerState(kActor);
+        REQUIRE(sent);
+        REQUIRE(sent->action);
+        CHECK(sent->action->verb == 11);
+    }
+    SUBCASE("another player takes it back within that time: its new owner's moves at once") {
+        t.NoteOurReturn(kActor);
+        t.NoteOwnHit(kActor);
+        CHECK_FALSE(t.Step(g, false, 0, kMain));
+        t.Publish({scrub(Role::owner)});
+        CHECK_FALSE(t.Step(g, false, 0, kMain));
+        t.Publish({scrub(Role::copy)});
+        CHECK_FALSE(t.AnswersOurReturn(kActor));
+        CHECK(t.CopiesRunningOwn().empty());
+        t.Receive(kActor, BossBsa{9, 4, std::nullopt, {}});
+        CHECK(t.OnActionVerb(kBsa, GameRequest(104, kNode), true, false));
+    }
+    SUBCASE("no hand-over: the owner's state again kHitLateSteps after the hit") {
+        t.NoteOurReturn(kActor);
+        for (std::uint64_t i = 0; i + 1 < Table::kHitLateSteps; ++i) {
+            CHECK_FALSE(t.Step(g, false, 0, kMain));
+        }
+        t.NoteOwnHit(kActor);  // (the hit starts the wait anew)
+        for (std::uint64_t i = 0; i + 1 < Table::kHitLateSteps; ++i) {
+            CHECK_FALSE(t.Step(g, false, 0, kMain));
+        }
+        CHECK(t.CopiesRunningOwn().size() == 1);
+        for (int i = 0; i < 3; ++i) {
+            (void)t.Step(g, false, 0, kMain);
+        }
+        CHECK(t.CopiesRunningOwn().empty());
+        CHECK_FALSE(t.AnswersOurReturn(kActor));
+        CHECK(t.OnActionVerb(kBsa, GameRequest(104, kNode), true, false));
+    }
+    SUBCASE("any other hit of ours, an enemy of ours and a boss: as before") {
+        t.NoteOwnHit(kActor);
+        CHECK(t.CopiesRunningOwn().empty());
+        CHECK(t.OnActionVerb(kBsa, GameRequest(134, kNode), true, false));
+        t.Publish({scrub(Role::owner)});
+        CHECK(t.Totals().made_ours_late == 1);
+        t.NoteOurReturn(kActor);
+        CHECK_FALSE(t.AnswersOurReturn(kActor));
+        Table b;
+        b.SetOn(true, true);
+        b.Publish({Gohma(Role::copy)});
+        b.Receive(kActor, BossBsa{3, 4, std::nullopt, {}});
+        b.NoteOurReturn(kActor);
+        CHECK(b.CopiesRunningOwn().empty());
+    }
+}
+
 TEST_CASE("native boss: a plain enemy copy skips its own brain, takes the owner's and tells what its own wanted") {
     Table t;
     t.SetOn(true, true);

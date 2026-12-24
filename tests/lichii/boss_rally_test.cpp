@@ -338,9 +338,23 @@ TEST_CASE("boss rally: the ball our Link sent back is our hit on him, another pl
     CoopBossRally::OurReturns theirs;
     theirs.Note(kBall, true, 1000);
     CHECK_FALSE(theirs.Hit(kHim, kBall, 1000));
-    theirs.Note(kBall, false, 1100);
-    theirs.Note(kBall, true, 1200);
-    CHECK(theirs.Hit(kHim, kBall, 2150));
+    theirs.Note(kBall, false, 1400);  // (he sent it on, and our Link sent it back)
+    theirs.Note(kBall, true, 1500);
+    CHECK(theirs.Ours(kBall));
+    CHECK(theirs.Hit(kHim, kBall, 2450));
+}
+
+// fix-shield-nut-r3-0152 (lane i856, A 15700-15745): the scrub's old owner said the returner's hit a second time.
+TEST_CASE("boss rally: a ball another player sent back stays theirs when its enemy changes owner in flight") {
+    constexpr std::uint64_t kHim = 0x1000, kBall = 0x2000;
+    CoopBossRally::OurReturns r;
+    r.Note(kBall, true, 1000);
+    for (std::uint64_t ms = 1033; ms < 3000; ms += 33) {
+        r.Note(kBall, false, ms);  // the shooter table forgot who sent it (its role changed)
+        CHECK_FALSE(r.Ours(kBall));
+        CHECK_FALSE(r.Hit(kHim, kHim, ms));
+        CHECK_FALSE(r.Hit(kHim, 0, ms));
+    }
 }
 
 TEST_CASE("boss rally: a far hit while his ball flies is the ball's, a near one or a later one his own") {

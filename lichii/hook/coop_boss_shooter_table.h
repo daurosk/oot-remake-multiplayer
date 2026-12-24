@@ -288,7 +288,11 @@ public:
     void Picked(std::uint64_t actor);
     // fix-phantom-ganon-rally-0152: a copy's ball that flies back because its owner's reflect was made here (not our
     // Link's return). A guard shot of ours another player sent back is such a ball too. False for any other.
+    // fix-shield-nut-r3-0152: also while our caller's reflect of it is asked and its answer is not read yet.
     bool SentBackByOwner(CoopPuppet::Guest& guest, std::uint64_t ball) const;
+    // fix-shield-nut-r3-0152: the copy whose guard shot `ball` is (0: a boss's, an enemy of ours, a
+    // Scrub Brother's, not known).
+    std::uint64_t GuardCopyOf(CoopPuppet::Guest& guest, std::uint64_t ball) const;
     // fix-rally-ball-dies-on-copy-0152: the shot actor in record `index` of `key` of our boss `actor` (0: none).
     static std::uint64_t BallOf(CoopPuppet::Guest& guest, std::uint64_t actor, std::uint32_t key, std::int32_t index);
     // Our Link sent back `ball` (the walk: its Shootable state went to Reflected, or our Link's hit is in its lists).

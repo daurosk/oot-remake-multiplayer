@@ -423,7 +423,7 @@ void Table::Publish(std::span<const Member> members) {
             // owner's come.
             // fix-gohma-retry-freeze-0152: never into a body that still waits for its fight (SetWaiting).
             const bool came = m.role == Role::owner && !e.in.values.empty();
-            e.due = came && !e.waits;
+            e.due = came && !e.waits && !m.keeps_own;
             if (m.role == Role::owner) {
                 ++counts_.made_ours;  // fix-528 phase 1
                 if (e.due) {
@@ -431,6 +431,8 @@ void Table::Publish(std::span<const Member> members) {
                 }
                 Note(m.name + ": blackboard: ours now: " +
                      (e.due  ? "player " + std::to_string(e.member.owner) + "'s move state is put in first"
+                      : came && m.keeps_own
+                          ? std::string("its own AI already answers our hit: our own stays (fix-shield-nut-r3-0152)")
                       : came ? "it waits for its fight here: player " + std::to_string(e.member.owner) +
                                    "'s move state is another fight's, our own stays (fix-gohma-retry-freeze-0152)"
                              : std::string("no move state came from its old owner: our own stays")));

@@ -70,12 +70,20 @@ public:
     static constexpr std::uint64_t kKeepMs = 1000;  // the ball bursts at him: its hit may be read a little later
     // Each walk, each ball that flies back to him. `by_owner`: another player sent it back (the owner's reflect, made
     // here): not ours, unless ours already was (the owner's reflect is then the answer to our own return).
+    // fix-shield-nut-r3-0152: and it stays theirs while it flies back, whatever by_owner says later. The shooter table
+    // forgets who sent it when the enemy changes owner: the old owner then took the returner's nut for its own Link's,
+    // and said the same hit a second time.
     void Note(std::uint64_t ball, bool by_owner, std::uint64_t now_ms);
     // Did a ball of ours hit `boss`? `attacker`: whom the hit names (0: gone or not read).
     bool Hit(std::uint64_t boss, std::uint64_t attacker, std::uint64_t now_ms) const;
+    // Is `ball` one our Link sent back (after its Note of this walk)?
+    bool Ours(std::uint64_t ball) const;
 
 private:
-    std::map<std::uint64_t, std::uint64_t> balls_;  // ball: last seen flying back
+    // Not seen flying back this long: over. (Noted every walk; an address may be a new ball's, or a parried one's.)
+    static constexpr std::uint64_t kTheirsGapMs = 300;
+    std::map<std::uint64_t, std::uint64_t> balls_;   // ball: last seen flying back
+    std::map<std::uint64_t, std::uint64_t> theirs_;  // the same, one another player sent back
 };
 
 // The bosses with a ball rally (the makers of the IsRallyBall balls).

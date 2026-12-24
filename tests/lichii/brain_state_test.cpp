@@ -386,6 +386,23 @@ TEST_CASE("row 149: the owner's game reads its boss's move state for its samples
     CHECK(t.GetCounts().handed == 0);
 }
 
+// fix-shield-nut-r3-0152
+TEST_CASE("brain state: an enemy made ours while its own AI answers our hit keeps its own state") {
+    Table t;
+    FakeGuest g;
+    King(g, 0, false);
+    Publish(t, Theirs());
+    t.Receive(kDodongo, State({C(2), R(1), S(0)}));
+    (void)Frame(t, g);
+    Member ours = Ours();
+    ours.keeps_own = true;
+    Publish(t, ours);
+    (void)Frame(t, g);
+    (void)Frame(t, g);
+    CHECK(g.sets.empty());
+    CHECK(g.S32(kBoard, 2) == 0);
+}
+
 TEST_CASE("row 149: King Dodongo made ours rolls on from his old owner's corner, not our stale one") {
     Table t;
     FakeGuest g;

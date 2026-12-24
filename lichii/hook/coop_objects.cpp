@@ -1198,7 +1198,7 @@ public:
             if (const auto w = wanted_.find(a); w != wanted_.end()) {
                 const bool replay = std::find(no_replay.begin(), no_replay.end(), a) == no_replay.end();
                 if (!replay) {
-                    LOG_INFO(Core, "coop: objects: {:#x} became ours: a boss on the brain path, its own AI goes "
+                    LOG_INFO(Core, "coop: objects: {:#x} became ours: its own AI's move runs already, it goes "
                                    "on (no '{}' replay, row 178)", a, w->second.first);
                 }
                 const auto rest = rests.find(a);
@@ -4807,7 +4807,8 @@ public:
                     members.push_back({b.actor,
                                        b.role == CoopBossNative::Role::owner ? CoopBrainState::Role::owner
                                                                              : CoopBrainState::Role::copy,
-                                       b.owner, b.name, std::find(own.begin(), own.end(), b.actor) != own.end()});
+                                       b.owner, b.name, std::find(own.begin(), own.end(), b.actor) != own.end(),
+                                       b.plain && bosses.AnswersOurReturn(b.actor)});
                     // fix-gohma-retry-freeze-0152: a boss still in its wait before the fight
                     if (!b.plain && IsPreBattleAnimation(b.animation) &&
                         LastBossHurt(std::array<std::string_view, 1>{b.name}) != true) {
@@ -8967,6 +8968,12 @@ private:
                 our_returns_.Note(rally_returned_at[i],
                                   CoopBossShooter::TheTable().SentBackByOwner(guest, rally_returned_at[i]),
                                   SteadyNowMs());
+                // fix-shield-nut-r3-0152: a Deku Scrub's or an Octorok's: our copy of it answers the hit itself.
+                if (our_returns_.Ours(rally_returned_at[i])) {
+                    if (const u64 maker = CoopBossShooter::TheTable().GuardCopyOf(guest, rally_returned_at[i])) {
+                        CoopBossNative::TheTable().NoteOurReturn(maker);
+                    }
+                }
             }
             if (std::find(rally_said_.begin(), rally_said_.end(), rally_returned_at[i]) == rally_said_.end()) {
                 float distance = std::numeric_limits<float>::infinity();

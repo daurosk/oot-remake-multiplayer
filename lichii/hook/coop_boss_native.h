@@ -799,6 +799,7 @@ struct Counts {
     std::uint64_t copy_killed = 0;    // a copy let die by its Life step after its owner's died
     std::uint64_t copy_finished = 0;  // a dying copy's Life step that its own rules left alive, ended (#105)
     std::uint64_t copy_shot_hits = 0; // our own shot's end at a copy (NoteOwnShotEnd): its step kept (NoteOwnHit)
+    std::uint64_t copy_own_returns = 0;  // a copy that ran its own AI for the shot our Link sent back (NoteOurReturn)
     std::uint64_t copy_own_stuns = 0; // a copy's own stun begun in our game (row 169): its step kept, no own time
     std::uint64_t made_ours_late = 0; // made ours soon after our hit: the asks its AI made since, made late (phase 6)
     std::uint64_t copy_hits_to_owner = 0; // our own hit on a copy that took life: the owner reacts (NoteOwnDamage)
@@ -1110,6 +1111,15 @@ public:
     // it to us), the asks its AI made since the first are made late and no row-149 re-choice cuts them (Publish).
     // by_shot: NoteOwnShotEnd's reading (counted in Counts::copy_shot_hits); stun: Counts::copy_own_stuns.
     void NoteOwnHit(std::uint64_t actor, bool by_shot = false, bool stun = false);
+    // fix-shield-nut-r3-0152: the shot this plain copy fired (a Deku Scrub's nut, an Octorok's rock) flies back to it in
+    // our game, sent by our Link's shield (each walk while it flies). The copy runs its own AI from now until
+    // kHitLateSteps after the hit (NoteOwnHit), by when its DAMAGE 0 has handed it to us: its reaction ('SmallHit', then
+    // 'Escape') is asked once and only its own AI can go on with it. Asked of a copy it was refused; the AI, answered
+    // "taken" and finding no such move in its body, was in 'Found' two frames later, before the enemy was ours, and the
+    // ask made late was replaced in the same frame.
+    void NoteOurReturn(std::uint64_t actor);
+    // Is that time running (the copy's, or still the enemy's just made ours: its own state stays, not its old owner's)?
+    bool AnswersOurReturn(std::uint64_t actor) const;
     // Our game's own hit on this copy took life (OwnHitTookLife). Row 138 (2)(7), #238: it ran the copy's own
     // brain for kReactSteps too, every hit again, so with 3 or 4 players hitting a Lizalfos or King Dodongo each
     // hitter's copy ran its own AI against its own Link for much of the fight (one 0.11.4 host log: 11,230 own
@@ -1579,6 +1589,8 @@ private:
         // design-enemy-sync phase 6: until when its own time runs after our event ended or after it came back from
         // life 0 (kAfterEventSteps); its place is its own then too (CopiesLeavingPlace).
         std::uint64_t own_until = 0;
+        // fix-shield-nut-r3-0152: until when its own time is our Link's returned shot's (NoteOurReturn).
+        std::uint64_t return_until = 0;
         // Our own hits and stuns on the copy (NoteOwnHit): the first step of the last run of them (each within
         // kHitLateSteps of the one before) and the last one. Made ours within kHitLateSteps of the last: its asks
         // since the first are made late (phase 4 step 2, for bosses too).

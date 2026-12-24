@@ -606,6 +606,9 @@ struct Member {
     // A copy running its own changes now (CoopBossNative::Table::CopiesRunningOwn: our event, its reaction to our
     // own hit, a new mid-boss's start, its death): its own blackboard writes are its own then, none is put back.
     bool runs_own = false;
+    // fix-shield-nut-r3-0152: made ours while its own AI answers our hit (AnswersOurReturn): its state is newer than its
+    // old owner's last values, which are not put in.
+    bool keeps_own = false;
 };
 
 // design-boss-sync-adult1 r8/r9 (L4): a copy's put-backs of one carried key. back: put back (N); refused: the game's

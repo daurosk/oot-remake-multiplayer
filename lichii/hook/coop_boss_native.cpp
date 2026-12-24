@@ -779,6 +779,14 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                     } else {
                         e.handover = e.wanted;
                     }
+                    if (e.role == Role::owner && steps_ < e.return_until) {
+                        // fix-shield-nut-r3-0152: another player took it back: our answer to our Link's returned shot
+                        // is over. Its new owner's moves show at once, not our own AI's until kHitLateSteps.
+                        if (e.own_until == e.return_until) {
+                            e.own_until = steps_;
+                        }
+                        e.return_until = steps_;
+                    }
                     e.restart_action.reset();
                     EndKnock(e);  // (made ours again later, its move starting over must not read as this knock-down)
                     // (put_action stays: our copy's body still runs that move; a new owner whose state names
@@ -2436,8 +2444,9 @@ bool IdleWaitJudged(std::string_view name) {
 
 bool Table::OwnTime(const Entry& e) const {
     // design-enemy-sync phase 6: our event (and kAfterEventSteps after it), its death (and a part's way back from
-    // life 0). Nothing else: a hit, a shot, its own stun or its start, nor a rally ball sent back (design-boss-rally-0151
-    // P-A: one shared ball, only its owner's boss answers it).
+    // life 0), and a plain enemy's answer to its own shot sent back by our Link (NoteOurReturn). Nothing else: a hit, a
+    // shot, its own stun or its start, nor a rally ball sent back (design-boss-rally-0151 P-A: one shared ball, only its
+    // owner's boss answers it).
     // design-150-darklink-mirror-0141: a mirror copy (Dark Link) always: its own AI mirrors our Link.
     return (e.mirror && e.role == Role::copy) || e.event_held || e.dying || OwnWindow(e);
 }
@@ -2887,6 +2896,13 @@ void Table::NoteOwnHit(std::uint64_t actor, bool by_shot, bool stun) {
     }
     // design-enemy-sync phase 6: no own time (its stun's DAMAGE 0 hands it to us; then its asks since are made late,
     // Publish). Before: kReactSteps of its own AI, then the owner's state snapped back (rows 347, 287, 222/286).
+    // fix-shield-nut-r3-0152: but the hit of the shot our Link sent back finds its own AI running (NoteOurReturn): it goes
+    // on with its reaction until the hand-over.
+    const bool answers = steps_ < e->return_until;
+    if (answers) {
+        e->return_until = steps_ + kHitLateSteps;
+        e->own_until = std::max(e->own_until, e->return_until);
+    }
     const bool first = !e->own_hit_last || steps_ - *e->own_hit_last > kHitLateSteps;
     if (first) {
         e->own_hit_first = steps_;
@@ -2899,9 +2915,31 @@ void Table::NoteOwnHit(std::uint64_t actor, bool by_shot, bool stun) {
         Note(e->name + (stun     ? ": its own stun in our game (the owner's is not stunned)"
                         : by_shot ? ": our own shot ended at it"
                                   : ": our own hit") +
-             ": no own time, the owner's verbs stay; made ours soon, its asks since are made late");
+             (answers ? ": its own AI runs its reaction (the shot our Link sent back); made ours soon"
+                      : ": no own time, the owner's verbs stay; made ours soon, its asks since are made late"));
     }
     e->own_hit_last = steps_;
+}
+
+void Table::NoteOurReturn(std::uint64_t actor) {
+    std::lock_guard lock(mutex_);
+    Entry* e = FindActor(actor);
+    if (e == nullptr || e->role != Role::copy || !e->plain || !e->wanted || e->dying) {
+        return;
+    }
+    if (steps_ >= e->return_until) {
+        ++counts_.copy_own_returns;
+        Note(e->name + ": our Link sent its shot back: the copy runs its own AI until the hit is answered");
+    }
+    e->return_until = steps_ + kHitLateSteps;
+    e->own_until = std::max(e->own_until, e->return_until);
+}
+
+bool Table::AnswersOurReturn(std::uint64_t actor) const {
+    std::lock_guard lock(mutex_);
+    return std::any_of(by_bsa_.begin(), by_bsa_.end(), [&](const auto& kv) {
+        return kv.second.actor == actor && steps_ < kv.second.return_until;
+    });
 }
 
 void Table::NoteOwnDamage(std::uint64_t actor) {
@@ -3032,7 +3070,9 @@ bool Table::RunsOwnMoveWhenOurs(std::uint64_t actor) const {
         return false;
     }
     const Entry* e = FindActor(actor);
-    return e != nullptr && !e->plain;
+    // fix-shield-nut-r3-0152: a plain enemy whose own AI answers our Link's returned shot too: an ask refused before that
+    // would be played over its reaction.
+    return e != nullptr && (!e->plain || steps_ < e->return_until);
 }
 
 bool Table::KeepsLinkAsAttacker(std::uint64_t actor) const {

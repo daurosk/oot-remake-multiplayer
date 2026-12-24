@@ -24,9 +24,20 @@ bool FinalVolleyOn() {
 
 void OurReturns::Note(std::uint64_t ball, bool by_owner, std::uint64_t now_ms) {
     std::erase_if(balls_, [now_ms](const auto& b) { return now_ms - b.second > kKeepMs; });
-    if (ball != 0 && (!by_owner || balls_.contains(ball))) {
-        balls_[ball] = now_ms;
+    std::erase_if(theirs_, [now_ms](const auto& b) { return now_ms - b.second > kTheirsGapMs; });
+    if (ball == 0) {
+        return;
     }
+    const bool ours = balls_.contains(ball);
+    if (!ours && (by_owner || theirs_.contains(ball))) {
+        theirs_[ball] = now_ms;
+        return;
+    }
+    balls_[ball] = now_ms;
+}
+
+bool OurReturns::Ours(std::uint64_t ball) const {
+    return balls_.contains(ball);
 }
 
 bool OurReturns::Hit(std::uint64_t boss, std::uint64_t attacker, std::uint64_t now_ms) const {

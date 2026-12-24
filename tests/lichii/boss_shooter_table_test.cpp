@@ -1782,6 +1782,10 @@ TEST_CASE("guard shot: the ball our own Link sent back flies on into our copy, w
     At(g, kBall, 1.0f);  // at the scrub: its hit on our copy is the one that counts
     CHECK_FALSE(t.Step(g, false, 0, kMain, 1300));
     CHECK_FALSE(t.SentBackByOwner(g, kBall));
+    CHECK(t.GuardCopyOf(g, kBall) == kBoss);  // the copy that answers the hit (fix-shield-nut-r3-0152)
+    CHECK(t.GuardCopyOf(g, kBall + 0x10) == 0);
+    t.Publish(std::vector<Member>{Member{kBoss, Role::copy, 2, "Enemy_Scrub_Deku_Brothers", true}});
+    CHECK(t.GuardCopyOf(g, kBall) == 0);  // (coop_scrubs gives their hit to our manager)
     CHECK(t.GetCounts().reflect_ended == 0);
 }
 
@@ -1801,8 +1805,10 @@ TEST_CASE("guard shot: the owner's ball another player sent back flies back and 
     auto call = t.Step(g, false, 0, kMain, 2010);
     REQUIRE(call);
     CHECK(call->function == kMain + CoopShotReflect::addr::kRequestChangeStateReflected);
+    CHECK(t.SentBackByOwner(g, kBall));  // (asked, its answer not read yet)
     CHECK_FALSE(t.Step(g, true, 1, kMain, 2010));
     CHECK(t.SentBackByOwner(g, kBall));  // its hit is not our own Link's
+    CHECK(t.GuardCopyOf(g, kBall) == 0);  // (our own enemy: its own AI runs anyway)
     g.Put<std::uint8_t>(record + R::kRecordState, 4);
     g.Put<std::uint8_t>(record + R::kRecordAsked, 0);
     g.Put<std::uint8_t>(record + R::kRecordHasAsked, 0);

@@ -1240,15 +1240,33 @@ std::uint64_t Table::BallOf(CoopPuppet::Guest& guest, std::uint64_t actor, std::
 bool Table::SentBackByOwner(CoopPuppet::Guest& guest, std::uint64_t ball) const {
     std::lock_guard lock(mutex_);
     for (const auto& [actor, e] : entries_) {
-        if (!e.leftover && e.member.role != Role::none && !e.reflected.empty()) {
+        const bool asked = std::any_of(e.queue.begin(), e.queue.end(),
+                                       [](const Todo& t) { return t.shot.kind == Kind::reflect; });
+        if (!e.leftover && e.member.role != Role::none && (!e.reflected.empty() || asked)) {
             if (const auto found = CoopShotReflect::FindRecord(guest, actor, ball)) {
                 return std::any_of(e.reflected.begin(), e.reflected.end(), [&found](const auto& x) {
                     return x.first.first == found->key && x.second.local == found->index && !x.second.own;
-                });
+                }) || (e.member.role == Role::owner &&
+                       std::any_of(e.queue.begin(), e.queue.end(), [&found](const Todo& t) {
+                           return t.shot.kind == Kind::reflect && t.shot.key == found->key && t.local == found->index;
+                       }));
             }
         }
     }
     return false;
+}
+
+std::uint64_t Table::GuardCopyOf(CoopPuppet::Guest& guest, std::uint64_t ball) const {
+    std::lock_guard lock(mutex_);
+    for (const auto& [actor, e] : entries_) {
+        // (a Scrub Brother never changes hands, and its hit is given to our manager by coop_scrubs: its own hit move
+        // would tell it a second time)
+        if (!e.leftover && e.member.guard && e.member.role == Role::copy && e.member.name != "Enemy_Scrub_Deku_Brothers" &&
+            CoopShotReflect::FindRecord(guest, actor, ball)) {
+            return actor;
+        }
+    }
+    return 0;
 }
 
 bool Table::AtBoss(const std::array<float, 3>& ball, const std::array<float, 3>& boss, float& nearest) {

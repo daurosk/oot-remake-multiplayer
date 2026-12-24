@@ -44,8 +44,9 @@ struct Row {
 
 inline constexpr std::array kRows{
     // IsFlyingBattleEnv: set once at his start (brain.root [56]) and written again by interruptsmalldamage [56]/[57]
-    // on the PhaseChange animation; off in the ball half.
-    Row{"Enemy_DungeonBoss_PhantomGanon", 2, How::low_life_hit, "IsFlyingBattleEnv", false, ""},
+    // on the PhaseChange animation. In a game (rc-selftest-0152-b 12-24) it is 0 in the painting half at life 42/42:
+    // on = the ball half.
+    Row{"Enemy_DungeonBoss_PhantomGanon", 2, How::low_life_hit, "IsFlyingBattleEnv", true, ""},
 };
 
 constexpr const Row* RowOf(std::string_view boss) {

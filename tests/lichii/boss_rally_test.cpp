@@ -369,20 +369,88 @@ TEST_CASE("boss rally: other players' bodies let a flying ball pass, and take hi
     using CoopBossRally::BallPass;
     using Bodies = std::vector<std::pair<std::uint64_t, bool>>;
     BallPass pass;
-    const std::vector<std::uint64_t> shown{0x10, 0x20, 0x10, 0};
+    const std::array<float, 3> here{1.0f, 0.0f, 0.0f};
+    const std::vector<BallPass::Body> shown{{0x10, here}, {0x20, here}, {0x10, here}, {0, here}};
     std::vector<std::uint64_t> gone;
     const auto known = [&gone](std::uint64_t a) { return std::find(gone.begin(), gone.end(), a) == gone.end(); };
     CHECK(pass.Bodies(shown, known, 1000) == Bodies{{0x10, false}, {0x20, false}});  // no ball
-    pass.Ball(1000);
+    const std::vector<std::array<float, 3>> ball{{0.0f, 0.0f, 0.0f}};
+    pass.Balls(ball, 1000);
     CHECK(pass.Bodies(shown, known, 1010) == Bodies{{0x10, true}, {0x20, true}});
     // One is no longer shown while it is held: let go, not forgotten.
-    const std::vector<std::uint64_t> one{0x10};
+    const std::vector<BallPass::Body> one{{0x10, here}};
     CHECK(pass.Bodies(one, known, 1020) == Bodies{{0x10, true}, {0x20, false}});
     // The ball is over: all let go; one whose actor is gone is never named again.
     gone = {0x20};
     CHECK(pass.Bodies(one, known, 1000 + BallPass::kKeepMs + 1) == Bodies{{0x10, false}});
-    CHECK(pass.Bodies({}, known, 1000 + BallPass::kListMs + 1) == Bodies{{0x10, false}});
-    CHECK(pass.Bodies({}, known, 1000 + BallPass::kListMs + 2).empty());
+    CHECK(pass.Bodies({}, known, 1000 + BallPass::kListMs) == Bodies{{0x10, false}});
+    CHECK(pass.Bodies({}, known, 1000 + BallPass::kListMs + 1).empty());
+}
+
+// fix-phantom-ball-wrong-player-0152: held from the charge on, the game took the ball's player out of the boss's
+// target slot before the shot, so the ball flew at the boss owner's Link (4 of 4 in pg-f424b).
+TEST_CASE("boss rally: a body lets the ball pass only while a shot ball is near it") {
+    using CoopBossRally::BallPass;
+    using Bodies = std::vector<std::pair<std::uint64_t, bool>>;
+    BallPass pass;
+    const auto known = [](std::uint64_t) { return true; };
+    const std::vector<BallPass::Body> shown{{0x10, std::array<float, 3>{20.0f, 0.0f, 0.0f}},
+                                            {0x20, std::array<float, 3>{0.0f, 0.0f, 30.0f}}};
+    const auto shot = [](float x) { return std::vector<std::array<float, 3>>{{x, 0.0f, 0.0f}}; };
+    // He charges it (the walk names no shot ball): nobody is held, so the player it is for stays his target.
+    pass.Balls({}, 1000);
+    CHECK(pass.Bodies(shown, known, 1000) == Bodies{{0x10, false}, {0x20, false}});
+    CHECK_FALSE(CoopBossRally::PassHolds());
+    // Shot, still far from both.
+    pass.Balls(shot(0.0f), 1100);
+    CHECK(pass.Bodies(shown, known, 1100) == Bodies{{0x10, false}, {0x20, false}});
+    CHECK_FALSE(CoopBossRally::PassHolds());
+    // Near the first one only.
+    pass.Balls(shot(20.0f - BallPass::kNearM), 1200);
+    CHECK(pass.Bodies(shown, known, 1200) == Bodies{{0x10, true}, {0x20, false}});
+    CHECK(CoopBossRally::PassHolds());
+    // Sent back (no shot ball named any more): held a moment longer, then let go, and Steer may set them again.
+    pass.Balls({}, 1300);
+    CHECK(pass.Bodies(shown, known, 1200 + BallPass::kKeepMs) == Bodies{{0x10, true}, {0x20, false}});
+    CHECK(pass.Bodies(shown, known, 1201 + BallPass::kKeepMs) == Bodies{{0x10, false}, {0x20, false}});
+    CHECK_FALSE(CoopBossRally::PassHolds());
+    // It flew through and on: let go although a shot ball still flies.
+    pass.Balls(shot(20.0f), 5000);
+    CHECK(pass.Bodies(shown, known, 5000) == Bodies{{0x10, true}, {0x20, false}});
+    pass.Balls(shot(20.0f + BallPass::kNearM + 1.0f), 5100);
+    CHECK(pass.Bodies(shown, known, 5001 + BallPass::kKeepMs) == Bodies{{0x10, false}, {0x20, false}});
+    // A body whose place is not read is held while any shot ball flies, as before.
+    const std::vector<BallPass::Body> unread{{0x30, std::nullopt}};
+    pass.Balls(shot(0.0f), 6000);
+    CHECK(pass.Bodies(unread, known, 6000)[0] == std::pair<std::uint64_t, bool>{0x30, true});
+    pass.Forget();
+    CHECK_FALSE(CoopBossRally::PassHolds());
+}
+
+// fix-phantom-ball-wrong-player-0152: 'never came near him' was said of a ball still on its way (games at 1/20 speed).
+TEST_CASE("boss rally: a returned ball that still comes nearer to him is never counted as lost") {
+    using CoopBossRally::ReturnWatch;
+    constexpr std::uint64_t kHim = 0x1000, kBall = 0x2000;
+    const auto place = [](std::uint64_t) { return std::optional(std::array<float, 3>{0.0f, 0.0f, 0.0f}); };
+    const auto at = [](float metres) { return std::vector<ReturnWatch::Ball>{{kBall, {metres, 0.0f, 0.0f}}}; };
+    ReturnWatch w;
+    w.Applied(kHim, 1, kBall, 1000);
+    std::uint64_t now = 1000;
+    for (float m = 14.5f; m > ReturnWatch::kReachM + 1.0f; m -= 1.0f) {  // a metre every 3 s
+        now += 3000;
+        CHECK(w.See(at(m), place, now).empty());
+    }
+    SUBCASE("it reaches him") {
+        const auto due = w.See(at(ReturnWatch::kReachM), place, now + 3000);
+        REQUIRE(due.size() == 1);
+        CHECK(due[0].reached);
+    }
+    SUBCASE("it stops coming nearer: lost after the wait") {
+        CHECK(w.See(at(8.4f), place, now + ReturnWatch::kGiveUpMs).empty());
+        const auto due = w.See(at(8.4f), place, now + ReturnWatch::kGiveUpMs + 1);
+        REQUIRE(due.size() == 1);
+        CHECK_FALSE(due[0].reached);
+    }
 }
 
 TEST_CASE("boss rally: a returned ball that never reaches him still counts, one that does is the game's own") {

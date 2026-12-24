@@ -159,6 +159,14 @@ except the split shots below.
     his owner as a stun with its hit record. The owner's game plays that hit; if he does not fall in 0.6 s, his own
     knock-down move is asked of him (`CoopBossNative::Table::KnockDown`, verb 139), only when that player's return came in
     the last 6 s: another hit that takes no life (an arrow, the sword) never forces it. Not proven in game yet.
+  - **The ball passes other players' bodies** (`CoopBossRally::BallPass`): whether it hits a player is judged in that
+    player's own game. A body takes no contact only while a ball that was shot is within 6 m of it
+    (fix-phantom-ball-wrong-player-0152). Held from the charge on, the game took that player out of his target slot at
+    once and every ball flew at the boss owner's Link. While the ball flies, slot 0 is put back to the ball's player
+    whenever no body is held, so his parry goes at them too.
+  - **A returned ball that is gone in the owner's game:** his knock-down move is asked in the owner's game alone, never
+    sent to the copies (they played the fall while the owner's boss kept its move). The copies show his fall when the
+    owner's game plays it. A ball still coming nearer to him is never counted as gone.
   - **His target goes down or leaves:** that player's copy is not deleted while he aims at it (0.5 s at most): he goes at
     another player first (`coop_aim_leave.h`, every steered boss). Before, he aimed at nobody and never attacked again.
   - **A ball's hit on another player's copy** is not said to that player: their own game's ball hits them.

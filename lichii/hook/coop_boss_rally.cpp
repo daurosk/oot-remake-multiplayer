@@ -2,6 +2,7 @@
 // design-boss-rally-0151 P-C (header).
 #include "coop_boss_rally.h"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -34,39 +35,56 @@ bool OurReturns::Hit(std::uint64_t boss, std::uint64_t attacker, std::uint64_t n
     });
 }
 
-std::vector<std::pair<std::uint64_t, bool>> BallPass::Bodies(std::span<const std::uint64_t> shown,
+namespace {
+std::atomic<bool> g_pass_holds{false};
+}  // namespace
+
+bool PassHolds() { return g_pass_holds.load(std::memory_order_relaxed); }
+
+void BallPass::Balls(std::span<const std::array<float, 3>> shot, std::uint64_t now_ms) {
+    if (!shot.empty()) {
+        shot_.assign(shot.begin(), shot.end());
+        ball_ms_ = now_ms;
+    }
+}
+
+std::vector<std::pair<std::uint64_t, bool>> BallPass::Bodies(std::span<const Body> shown,
                                                             const std::function<bool(std::uint64_t)>& known,
                                                             std::uint64_t now_ms) {
     const bool flies = ball_ms_ != 0 && now_ms - ball_ms_ <= kKeepMs;
-    std::erase_if(held_, [&known](std::uint64_t a) { return !known(a); });
+    std::erase_if(near_ms_, [&](const auto& e) { return !known(e.first) || now_ms - e.second > kListMs; });
     std::vector<std::pair<std::uint64_t, bool>> out;
-    const auto add = [&out](std::uint64_t a, bool hold) {
+    bool any = false;
+    for (const Body& b : shown) {
+        if (b.actor == 0 || !known(b.actor) ||
+            std::any_of(out.begin(), out.end(), [&b](const auto& o) { return o.first == b.actor; })) {
+            continue;
+        }
+        if (flies && (!b.at || std::any_of(shot_.begin(), shot_.end(), [&b](const std::array<float, 3>& s) {
+                          return std::hypot(s[0] - (*b.at)[0], s[1] - (*b.at)[1], s[2] - (*b.at)[2]) <= kNearM;
+                      }))) {
+            near_ms_[b.actor] = ball_ms_;  // (when the walk saw it there, not now: no longer than kKeepMs after it)
+        }
+        const auto near = near_ms_.find(b.actor);
+        const bool hold = near != near_ms_.end() && now_ms - near->second <= kKeepMs;
+        any = any || hold;
+        out.emplace_back(b.actor, hold);
+    }
+    for (const auto& [actor, at_ms] : near_ms_) {
+        const std::uint64_t a = actor;
         if (std::none_of(out.begin(), out.end(), [a](const auto& o) { return o.first == a; })) {
-            out.emplace_back(a, hold);
-        }
-    };
-    for (const std::uint64_t a : shown) {
-        if (a != 0 && known(a)) {
-            add(a, flies);
+            out.emplace_back(a, false);  // (held once, shown no more: let go)
         }
     }
-    for (const std::uint64_t a : held_) {
-        add(a, false);  // (held once, shown no more: let go)
-    }
-    if (flies) {
-        held_.clear();
-        for (const auto& entry : out) {
-            held_.push_back(entry.first);
-        }
-    } else if (now_ms - ball_ms_ > kListMs) {
-        held_.clear();  // (let go long ago)
-    }
+    g_pass_holds.store(any, std::memory_order_relaxed);
     return out;
 }
 
 void BallPass::Forget() {
     ball_ms_ = 0;
-    held_.clear();
+    shot_.clear();
+    near_ms_.clear();
+    g_pass_holds.store(false, std::memory_order_relaxed);
 }
 
 void ReturnWatch::Applied(std::uint64_t boss, std::uint8_t from, std::uint64_t ball, std::uint64_t now_ms) {
@@ -103,13 +121,19 @@ std::vector<ReturnWatch::Lost> ReturnWatch::See(
                 if (o.first < 0.0f) {
                     o.first = o.last;
                 }
+                if (o.nearest < 0.0f) {
+                    o.nearest = o.last;
+                } else if (o.last < o.nearest - kNearerM) {
+                    o.nearest = o.last;
+                    o.nearer_ms = now_ms;
+                }
                 if (o.last <= kReachM) {
                     say("the ball reached him: his own parry or fall");
                     due.push_back({o.boss, o.from, true});
                     return true;
                 }
-                if (now_ms - o.at_ms > kGiveUpMs) {
-                    say("the ball still flies and never came near him: his fall is asked");
+                if (now_ms - std::max(o.at_ms, o.nearer_ms) > kGiveUpMs) {
+                    say("the ball still flies and came no nearer to him: his fall is asked");
                     due.push_back({o.boss, o.from, false});
                     return true;
                 }

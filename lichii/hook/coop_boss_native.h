@@ -1548,6 +1548,11 @@ private:
         // module where the copy's body was: Phantom Ganon in RushAttack's dive with his rigid body forced no-hit).
         std::optional<BossAction> restart_action;
         OwnAsk restart_ask;
+        // fix-phantom-ball-wrong-player-0152: this restart is KnockDown's: not recorded and not sent. Sent as any ask
+        // of ours, every copy played the fall at once while our own boss's AI kept its move (pg-f424b: the copy's
+        // 'attack starts (action verbs 139' and DownTimeReaction_Start, ours stayed in Wait): the games disagreed.
+        // The copies show his fall when ours plays it, by his animation.
+        bool restart_unsent = false;
         std::optional<std::string> restart_variant;  // row 222 part 2: put_variant's, named in its restart
         std::array<std::optional<coop::protocol::Vec3>, 3> restart_variant_places{};  // row 222: put_variant_places'
         std::optional<std::uint32_t> restart_variant_kind = std::nullopt;  // row 222: put_variant_kind

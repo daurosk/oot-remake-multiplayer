@@ -10123,6 +10123,11 @@ TEST_CASE("native boss: fix-phantom-ganon-rally-0152: a knock-down asks Interrup
     CHECK(g.Get<std::int32_t>(kBlock + addr::kReqVerb) == addr::kInterruptWeakPointHit);
     CHECK(g.Get<std::uint64_t>(kBlock + addr::kReqNode) == kNode);
     CHECK((g.Get<std::uint16_t>(kBlock + addr::kReqFlags) & addr::kReqStartOver) != 0);
+    // fix-phantom-ball-wrong-player-0152: the wrap sees that call of ours: not recorded and not sent, so no copy
+    // plays a fall our own boss may not play (the copy fell, ours stayed in Wait: pg-f424b).
+    const std::uint64_t sent = t.Totals().owner_action;
+    CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(addr::kInterruptWeakPointHit, kNode), true, true));
+    CHECK(t.Totals().owner_action == sent);
 
     Table copy;
     copy.SetOn(true, true);

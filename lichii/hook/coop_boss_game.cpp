@@ -1841,6 +1841,33 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
                 LOG_INFO(Core, "coop: rally: {} ball aimed at {}: slot 0 is not steered while it flies", r.actor,
                          rally.target ? who(*rally.target) : std::string("its own pick"));
             }
+            // fix-phantom-ball-wrong-player-0152: the game took the ball's player out of slot 0 (their body let the
+            // ball pass: CoopBossRally::BallPass): put back once that body takes hits again, so his parry sends the
+            // ball at them and not at our Link. Never another player than the ball's.
+            if (!rally.returner && rally.target && !call && main_base != 0 && !CoopBossRally::PassHolds()) {
+                const std::uint64_t want = *rally.target == 0 ? link : copy_of(*rally.target);
+                const auto l = slot_links.find(r.key);
+                if (want != 0 && r.target != want && l != slot_links.end()) {
+                    SetCount& n = SetCounts()[r.key];
+                    if (now_us - n.window >= 1'000'000) n = SetCount{now_us, 0, 0, n.last_put};
+                    if (n.sets < CoopBossAim::kSetsPerSecond) {
+                        ++n.sets;
+                        n.last_put = want;
+                        TheAimGate().Did(r.key, want, now_us);
+                        CoopPuppet::Call c;
+                        c.function = main_base + CoopBossAim::kActorLinkSet;
+                        c.x[0] = l->second;
+                        c.x[1] = want;
+                        c.x[2] = 0;
+                        call = c;
+                        static std::uint32_t back_said = 0;
+                        if (++back_said <= 64 || back_said % 200 == 0) {
+                            LOG_INFO(Core, "coop: rally: {} ball is {}'s, slot 0 held {:#x}: {} put back ({:#x}; {} so "
+                                     "far)", r.actor, who(*rally.target), r.target, who(*rally.target), want, back_said);
+                        }
+                    }
+                }
+            }
             CoopBossAim::TheBoard().Own(r.key, rally.target);
             if (rally.target) root.player = *rally.target;
             continue;

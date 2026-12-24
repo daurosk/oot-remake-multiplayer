@@ -1529,6 +1529,9 @@ bool Table::OnActionVerb(std::uint64_t bsa, const Request& request, bool changed
         if (e->event_held) {
             return false;  // our event's move, not the fight's
         }
+        if (own && e->restart_unsent && pending_ == Pending::restart && pending_bsa_ == bsa) {
+            return false;  // KnockDown's ask: our game's alone (Entry::restart_unsent)
+        }
         bool plug = false;
         if (auto a = ActionFromRequest(request, &plug)) {
             a->changed = changed;
@@ -2151,6 +2154,7 @@ void Table::SetRestart(Entry& e) {
     e.restart_ask = AskFor(e.own_asks, e.own_slot_asks, e.own_node, again, e.own_variants, e.put_variant)
                         .value_or(OwnAsk{e.own_node});
     e.restart_action = again;
+    e.restart_unsent = false;
     e.restart_variant = e.put_variant;  // (row 222 part 2: the variation it was put in with)
     e.restart_variant_places = e.put_variant_places;  // (row 222: a named ask's places)
     e.restart_variant_kind = e.put_variant_kind;      // (row 222: and the places' kind)
@@ -2791,10 +2795,15 @@ void Table::Fall(Entry& e, const Boss& b) {
 bool Table::TestMove(std::string_view name, std::int32_t verb) {
     std::lock_guard lock(mutex_);
     for (auto& [bsa, e] : by_bsa_) {
-        if (e.name != name || e.role != Role::owner || e.plain || e.dying || e.own_node == 0) {
+        // fix-phantom-ball-wrong-player-0152: a boss that was ours from the start has no own_node (a copy's only): the
+        // node its own AI asks with, as KnockDown ('test verb ... no boss of ours by that name', pg-f424 24466).
+        if (e.name != name || e.role != Role::owner || e.plain || e.dying || (e.own_node == 0 && e.owner_node == 0)) {
             continue;
         }
         AskMove(e, verb);
+        if (e.own_node == 0) {
+            e.restart_ask = OwnAsk{e.owner_node};
+        }
         return true;
     }
     return false;
@@ -2812,6 +2821,7 @@ bool Table::KnockDown(std::uint64_t actor) {
     }
     AskMove(*e, addr::kInterruptWeakPointHit);
     e->restart_ask = OwnAsk{node};
+    e->restart_unsent = true;
     return true;
 }
 
@@ -2821,6 +2831,7 @@ void Table::AskMove(Entry& e, std::int32_t verb) {
     a.flags = static_cast<std::uint16_t>(addr::kReqStartOver);
     e.restart_ask = AskFor(e.own_asks, e.own_slot_asks, e.own_node, a).value_or(OwnAsk{e.own_node});
     e.restart_action = a;
+    e.restart_unsent = false;
     e.restart_variant = {};
     e.restart_variant_places = {};
     e.restart_variant_kind = {};
@@ -3804,6 +3815,7 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                     e->ours_took[e->restart_action->slot] = {e->restart_action->verb, steps_, false};
                 }
                 e->restart_action.reset();
+                e->restart_unsent = false;
                 ++counts_.owner_restarted;
             }
             break;

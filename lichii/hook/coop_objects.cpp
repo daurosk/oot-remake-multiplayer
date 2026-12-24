@@ -314,6 +314,9 @@ constexpr u64 kActorNode = 0x538;
 constexpr u64 kActorName = 0x260;
 constexpr u64 kActorState = 0x2c;
 constexpr u64 kActorPosition = 0x31c;
+// A rally ball's Shootable state while its boss still charges it (prepared, not shot: 'rally: ball ... state 1' from
+// BasicAttack_Start to BasicAttack_Shoot in every run's log; 2 once it flies, CoopShotReflect's 4 sent back).
+constexpr s32 kRallyBallCharged = 1;
 constexpr u64 kActorRotation = 0x328;  // 9 x f32, rows of 3
 constexpr u64 kLifeHurt = 0x228;       // s32 damage this frame (0x49dc90)
 constexpr u32 kStateAlive = 4;
@@ -8683,8 +8686,21 @@ private:
         sync_.SetRallyMakers(rally_makers);  // row 211: for this walk's Tick (AttackWithRally)
         // fix-rally-ball-dies-on-copy-0152: other players' bodies let the ball pass (Place), and a returned ball that
         // never reached our boss still counts.
-        if (!rally_at.empty()) {
-            ball_pass_.Ball(SteadyNowMs());
+        // fix-phantom-ball-wrong-player-0152: only for a ball that was shot: not one he still charges (state 1: the
+        // player it is for must stay his target until the shot) and not one sent back to him.
+        {
+            std::vector<std::array<float, 3>> shot;
+            for (const auto& ball : rally_at) {
+                const u64 parts = r.Get<u64>(ball.actor + CoopShotReflect::addr::kActorComponents).value_or(0);
+                const u64 shootable =
+                    parts ? r.Get<u64>(parts + CoopShotReflect::addr::kComponentShootable).value_or(0) : 0;
+                const s32 state =
+                    shootable ? r.Get<s32>(shootable + CoopShotReflect::addr::kShootableState).value_or(-1) : -1;
+                if (state != kRallyBallCharged && state != CoopShotReflect::addr::kStateReflected) {
+                    shot.push_back(ball.at);  // (not read: as shot)
+                }
+            }
+            ball_pass_.Balls(shot, SteadyNowMs());
         }
         for (const auto& lost : return_watch_.See(
                  rally_at,
@@ -11649,13 +11665,17 @@ private:
                 wants.push_back({w.address, w.closed});
             }
             // fix-rally-ball-dies-on-copy-0152: a rally ball passes through the other players' bodies here.
-            std::vector<u64> others;
+            // fix-phantom-ball-wrong-player-0152: each with its place: held only while a shot ball is near it.
+            std::vector<CoopBossRally::BallPass::Body> others;
             const auto& director = CoopPuppet::TheDirector();
+            Reader body_reader(system.ApplicationMemory());
             for (u8 n = 1; n <= coop::protocol::kMaxPlayers; ++n) {
                 if (n == sync_.Self()) continue;
                 for (const u64 body : {director.NativeDressedActor(n), director.LivePvpActor(n),
                                        director.LivePvpParkedActor(n), director.LiveSeenActor(n)}) {
-                    if (body != 0) others.push_back(body);
+                    if (body != 0 && names_.contains(body)) {
+                        others.push_back({body, body_reader.Get<std::array<float, 3>>(body + kActorPosition)});
+                    }
                 }
             }
             for (const auto& [body, hold] : ball_pass_.Bodies(

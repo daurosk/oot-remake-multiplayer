@@ -2625,3 +2625,104 @@ TEST_CASE("Adult Link taken with another pick owed, or while another player stil
         CHECK(starter.writes() > 0);
     }
 }
+
+// warp-held-softlock: the map change event asked while another player's Lifter holds our Link never ended (black).
+TEST_CASE("map ask: in another player's hands held, the lift let go, asked once our Link stands") {
+    using namespace CoopTeleport;
+    MapAsk a;
+    HandsGate hands;
+    std::uint64_t t = 10 * kS, steps = 1;
+    a.Want("StalfosStage", "StalfosStage", false, t);
+    Local l = At("Kakariko", 1, 2, 3);
+    l.link = true;
+    for (int i = 0; i < 600; ++i) {   // longer than kBusyFrames: the hold uses no ask and no busy frame up
+        t += 16'667;
+        l.in_hands = hands.Tick(true, GameHold{true, ++steps}, t);
+        CHECK(a.Tick(l, true, t) == MapAsk::Act::none);
+        CHECK(LetGoWanted(l, a.phase() == MapAsk::Phase::held, false));
+    }
+    const std::uint64_t out = t;      // let go: it falls and lands first
+    MapAsk::Act act = MapAsk::Act::none;
+    while (act == MapAsk::Act::none && t < out + 5 * kS) {
+        t += 16'667;
+        l.in_hands = hands.Tick(false, GameHold{false, ++steps}, t);
+        act = a.Tick(l, true, t);
+    }
+    CHECK(act == MapAsk::Act::ask);
+    CHECK(t - out >= HandsGate::kStandUs);
+    CHECK(t - out < HandsGate::kStandUs + kS / 10);
+    CHECK_FALSE(LetGoWanted(l, true, false));
+}
+
+TEST_CASE("map ask: hands that never let go: given up with the reason, never asked in them") {
+    using namespace CoopTeleport;
+    MapAsk a;
+    std::uint64_t t = 10 * kS;
+    a.Want("StalfosStage", "StalfosStage", false, t);
+    Local l = At("Kakariko", 1, 2, 3);
+    l.link = true;
+    l.in_hands = true;
+    CHECK(a.Tick(l, true, t + MapAsk::kHoldUs - 1) == MapAsk::Act::none);
+    CHECK(a.Tick(l, true, t + MapAsk::kHoldUs) == MapAsk::Act::failed);
+    CHECK(a.why().find("another player's hands") != std::string::npos);
+}
+
+TEST_CASE("hands gate: our lift is over, but the game has not let go yet (review of warp-held-softlock)") {
+    using namespace CoopTeleport;
+    std::uint64_t t = 10 * kS;
+    {   // The main thread stands still after the lift's end: no step, no drop, however long.
+        HandsGate h;
+        CHECK(h.Tick(true, GameHold{true, 100}, t));
+        for (int i = 0; i < 300; ++i) CHECK(h.Tick(false, GameHold{false, 100}, t += 16'667));
+        for (std::uint64_t s = 101; s < 100 + HandsGate::kStandSteps; ++s) CHECK(h.Tick(false, GameHold{false, s}, ++t));
+        CHECK_FALSE(h.Tick(false, GameHold{false, 100 + HandsGate::kStandSteps}, ++t));
+    }
+    {   // A Lifter that never lets go: in the hands for as long; the copy gone: the stand time from there.
+        HandsGate h;
+        std::uint64_t s = 1;
+        CHECK(h.Tick(true, GameHold{true, s}, t));
+        for (int i = 0; i < 600; ++i) CHECK(h.Tick(false, GameHold{true, ++s}, t += 16'667));
+        const std::uint64_t gone = t;
+        while (h.Tick(false, GameHold{false, ++s}, t += 16'667)) REQUIRE(t < gone + 5 * kS);
+        CHECK(t - gone >= HandsGate::kStandUs);
+    }
+    for (const std::optional<GameHold>& none : {std::optional<GameHold>{}, std::optional<GameHold>{GameHold{}}}) {
+        HandsGate h;   // no session, or nothing reads the game: the stand time alone
+        CHECK_FALSE(h.Tick(false, none, t));
+        CHECK(h.Tick(true, none, t));
+        CHECK(h.Tick(false, none, t + HandsGate::kStandUs - 1));
+        CHECK_FALSE(h.Tick(false, none, t + HandsGate::kStandUs));
+    }
+}
+
+TEST_CASE("let go: only for a map change that could be asked now") {
+    using namespace CoopTeleport;
+    Local l = At("Kakariko", 1, 2, 3);
+    CHECK_FALSE(LetGoWanted(l, true, true));   // no hands
+    l.in_hands = true;
+    CHECK_FALSE(LetGoWanted(l, false, false));
+    CHECK(LetGoWanted(l, true, false));
+    CHECK(LetGoWanted(l, false, true));
+    for (bool Local::* busy : {&Local::event, &Local::menu, &Local::loading_banc, &Local::world_held}) {
+        Local b = l;
+        b.*busy = true;
+        CHECK_FALSE(LetGoWanted(b, true, true));
+    }
+}
+
+TEST_CASE("teleport: in another player's hands the map change event is asked once they are empty") {
+    Trip trip(true);
+    Local held = At("KakarikoVillage_Child", 0, 0, 0);
+    held.in_hands = true;
+    trip.Start(2, "Saria", held, 0);
+    auto a = trip.Accepted(2, Target("Graveyard_Child", -35, 98, 8), held, kS);
+    REQUIRE(a.scene);
+    CHECK_FALSE(a.start_event);
+    for (std::uint64_t t = kS + kS / 2; t < 6 * kS; t += kS / 2) {
+        CHECK_FALSE(trip.Tick(held, t).start_event);
+    }
+    Local free = held;
+    free.in_hands = false;
+    CHECK(trip.Tick(free, 6 * kS).start_event);
+    CHECK_FALSE(trip.Tick(free, 6 * kS + kS / 2).start_event);
+}

@@ -664,7 +664,8 @@ Trip::Actions Trip::Accepted(std::uint8_t number, const coop::protocol::JoinTarg
     event_us_ = now_us;
     // teleport-load-0130: never under a game menu (Local::menu): its load would wait for the menu, and the trip be given
     // up meanwhile. Tick asks it at the first frame with no menu.
-    const bool event_now = map_event_ && !local.menu;
+    // warp-held-softlock: nor in another player's hands (Local::in_hands): Tick asks it once our Link is let go.
+    const bool event_now = map_event_ && !local.menu && !local.in_hands;
     event_asks_ = event_now ? 1 : 0;
     if (map_event_ && !event_now) {
         event_us_ = now_us >= kEventAgainUs ? now_us - kEventAgainUs : 0;
@@ -846,7 +847,8 @@ Trip::Actions Trip::Tick(const Local& local, std::uint64_t now_us) {
             if (local.event) {
                 event_us_ = now_us;
             }
-            if (map_event_ && !local.menu && !local.event && !local.loading_banc && !reserved_ours && !LoadReserved(local) &&
+            if (map_event_ && !local.menu && !local.in_hands && !local.event && !local.loading_banc && !reserved_ours &&
+                !LoadReserved(local) &&
                 now_us - event_us_ >= kEventAgainUs) {
                 if (event_asks_ >= kMaxEventAsks) {
                     phase_ = Phase::idle;
@@ -902,6 +904,11 @@ Trip::Actions Trip::Tick(const Local& local, std::uint64_t now_us) {
 bool LoadReserved(const Local& local) {
     return !local.loading_banc && local.reserved_banc && !local.reserved_banc->empty() &&
            (!local.scene || *local.reserved_banc != *local.scene);
+}
+
+bool LetGoWanted(const Local& local, bool map_held, bool travelling) {
+    return local.in_hands && (map_held || travelling) && !local.event && !local.menu && !local.loading_banc &&
+           !local.world_held;
 }
 
 bool LoadUnderway::Tick(bool ours, const Local& local, std::uint64_t now_us) {
@@ -1004,10 +1011,14 @@ MapAsk::Act MapAsk::Tick(const Local& local, bool game, std::uint64_t now_us) {
     }
     if (phase_ == Phase::held) {
         // No game, no Link or a load: held, nothing used up but the time (a run file's load, a scene's arrival).
-        if (!game || !local.link || local.loading_banc) {
+        // warp-held-softlock: the same in another player's hands, thrown, or holding one (LetGoWanted ends the lift).
+        if (!game || !local.link || local.loading_banc || local.in_hands) {
             if (now_us - since_us_ >= kHoldUs) {
                 Fail(std::string("no free frame in ") + std::to_string(kHoldUs / 1'000'000) + " s (" +
-                     (!game ? "no game" : !local.link ? "our Link's actor is missing" : "a load runs") + ")");
+                     (!game                ? "no game"
+                      : !local.link        ? "our Link's actor is missing"
+                      : local.loading_banc ? "a load runs"
+                                           : "our Link is in another player's hands or holds one") + ")");
                 return Act::failed;
             }
             return Act::none;

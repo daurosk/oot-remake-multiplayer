@@ -87,6 +87,9 @@ bool Underway();
 // fix-trial-age-pick-black-screen-0152: an area load of our game is on its way or arriving (LoadUnderway): the Trial of
 // Courage opens no pick and holds no world meanwhile. Any thread.
 bool MapUnderway();
+// warp-held-softlock: a map change of ours waits to be asked or was asked (MapAsk, a trip on its way): no player takes
+// our Link into their hands meanwhile. Any thread.
+bool Leaving();
 // One of the game's menus (- or + menu) is in front (the menu probe below). Any thread.
 bool MenuInFront();
 

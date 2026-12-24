@@ -587,6 +587,23 @@ inline bool CarrierArmsFirst(bool character) { return character; }
 inline bool ArmsWait(bool want, bool held, bool busy, bool arms_first, bool arms_ready, bool bound) {
     return want && !held && !busy && arms_first && !arms_ready && !bound;
 }
+// warp-while-carried (lane 209, a boss intro): a real Player is parked 500 m above its place (Director::NewFrame) when
+// its player is in a cutscene, we are in one (our warp, door, void-out), it is in a crawlspace, or for an action. What
+// its Lifter holds follows its hand, so a park under a hold took our Link up with it (y 92 -> 587), then the let-go
+// dropped it from there. So the let-go comes BEFORE the park. In our own event no let-go call may be made (row 448,
+// release::WaitsForEvent): the real Player then stays on its place, hidden, until the event ends or the scene goes.
+// `holds`: its Lifter held a player or a thing when last read, or a take is under way (its link cell is bound).
+// `parked`: already up there (it took nothing: CarrierReady); the park goes on.
+enum class ParkStep : std::uint8_t { park, let_go_first, stay };
+inline ParkStep ParkOf(bool parked, bool holds, bool our_event) {
+    if (parked || !holds) return ParkStep::park;
+    return our_event ? ParkStep::stay : ParkStep::let_go_first;
+}
+// Whether the carrier's hold is still wanted, for its own part: not while its park waits for the let-go, and never held
+// while parked (a take answered on the frame of the park).
+inline bool HoldKept(ParkStep step, bool parked, bool held) {
+    return step != ParkStep::let_go_first && !(parked && held);
+}
 }  // namespace third_hold
 
 // throw-c (owner on rc0130-cand 988aa6111: "throw still does not work ... an invisible wall blocking the player from
@@ -1203,7 +1220,7 @@ public:
     // carry-edge-0121: our own Link went down (downed, out, dead, spectating) while asking, holding or flying: the lift
     // ends here (a landed place at the last place we had, so the lifted game ends it at once); the director then sees
     // no hold and lets the game drop the copy by its own let-go (LetGoFirst) if its Lifter still holds it. Nothing:
-    // no lift going on.
+    // no lift going on. warp-held-softlock: the same end for our own map change (the name is the first use's).
     std::optional<proto::LiftPlace> EndOurDown() {
         if (state_ == State::idle) return std::nullopt;
         std::optional<proto::LiftPlace> p;
@@ -1934,6 +1951,8 @@ struct Local {
     // carry-form (owner 12-04: "the carry prompt should go away when you're a form"): our player is an enemy form
     // (CoopEnemyFormsGame::OurFormOn): never lifted (busy). A Heroes vs Villains spirit too (FormedForLift).
     bool formed = false;
+    // warp-held-softlock: a map change of our game waits or runs (CoopTeleport::Leaving): no new lift (event).
+    bool leaving = false;
     // fix-carry-hookshot-pull (design-carry-free-actions N6 b): our Link's hook state as the game's own query gives it
     // (hook_state::kTryGet), read only while carried with HookshotShoot as the main verb; not read: none.
     std::optional<std::int32_t> hook_state;
@@ -2013,6 +2032,7 @@ public:
         std::optional<proto::LiftAnswer> freed;    // the lift ended here: tell the lifter
         bool struggled = false;                    // freed by the player's own struggle
         bool not_held = false;                     // carry-edge-0121: freed, the carrier copy's Lifter did not hold us
+        bool let_go = false;                       // warp-held-softlock: freed for our own map change (LetGo)
         bool hooked = false;                       // fix-carry-hookshot-pull: freed, our hookshot bit (HookPulls)
         // Thrown, `flying` every frame of the flight (the game's own throw flies our Link); `released` the frame the
         // game's own fall ended (our Link's main verb went Fall, then something else: it landed), or kThrownMaxUs.
@@ -2048,7 +2068,7 @@ public:
             a.refusal = proto::LiftRefusal::busy;
         } else if (local.down) {
             a.refusal = proto::LiftRefusal::down;
-        } else if (local.event || !local.our_link) {
+        } else if (local.event || local.leaving || !local.our_link) {
             a.refusal = proto::LiftRefusal::event;
         } else if (!lifter_at || Distance(*lifter_at, *local.our_link) > kFarM) {
             a.refusal = proto::LiftRefusal::too_far;
@@ -2061,6 +2081,7 @@ public:
             ask_us_ = now_us;      // interactions-smooth P3: the ask -> hold time (Step::held_after_us)
             held_said_ = false;
             landed_ = false;
+            let_go_ = false;
             meter_ = 0.0f;
             meter_us_ = now_us;
             // carry-walk-fable (owner rc0130 3d547c248: "Carrying doesnt work if you drop someone and try to pick them
@@ -2117,6 +2138,10 @@ public:
         meter_ = std::max(0.0f, meter_ + static_cast<float>(std::max(presses, 0)));
     }
     float Meter() const { return meter_; }
+
+    // warp-held-softlock: a map change of ours waits: held in the hands, the next Frame frees us (the lifter is told).
+    // Never needed thrown (the landing ends it) or with no lift.
+    void LetGo() { let_go_ = Carried(); }
 
     Step Frame(const Local& local, std::uint64_t now_us) {
         Step s;
@@ -2201,6 +2226,9 @@ public:
             why = proto::LiftRefusal::freed;  // struggled free
             s.struggled = true;
             free_us_ = now_us;
+        } else if (let_go_) {
+            why = proto::LiftRefusal::freed;
+            s.let_go = true;
         } else if (HookPulls(local.main_verb, local.hook_state)) {
             // fix-carry-hookshot-pull: our hookshot bit a target; the game pulls our Link to it (inside HookshotShoot).
             // Freed as a struggle (the carrier is told, the same regrab guard), so the pull is not held in the hands.
@@ -2237,6 +2265,7 @@ private:
     void End() {
         by_ = 0;
         landed_ = false;
+        let_go_ = false;
         meter_ = 0.0f;
         thrown_ = false;
         fell_ = false;
@@ -2265,6 +2294,7 @@ private:
     std::uint64_t ask_us_ = 0;     // interactions-smooth P3: this lift's yes
     bool held_said_ = true;        // interactions-smooth P3: Step::held_after_us given in this lift
     bool landed_ = false;
+    bool let_go_ = false;          // warp-held-softlock: LetGo
     float meter_ = 0.0f;           // the struggle (Struggle)
     std::uint64_t meter_us_ = 0;
     std::uint64_t free_us_ = 0;    // when our Link last struggled free (0 never)

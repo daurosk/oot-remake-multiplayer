@@ -246,6 +246,12 @@ her param, own file in the puppet pack), and on the owner game a "lifted" state 
   knockback field), and owns its place again.
 - Ownership of the lifted Link never moves; only "who drives the place" does, for the lift time. This
   is the same split as a boss carried by its root.
+- **The carrier is parked only with empty hands** (2026-12-23, `third_hold::ParkOf`). A real Player is parked 500 m
+  above its place in its player's cutscene (a boss intro, a song warp, a void-out), in ours and in a crawlspace. What
+  its Lifter holds follows its hand, so our carried Link went up with it (y 92 to 587) and fell from there. Now the
+  Lifter lets go first, on its place, and the park comes after. In our own event no let-go may be called (row 448): the
+  carrier stays on its place, hidden, until the event ends or the scene goes. The same for a carried player on a third
+  game's screen and for a held thing (a pot, a Cucco, a bomb).
 
 ### Phase 3 status (native-puppets-c, branch `native-puppets-lift`)
 
@@ -475,6 +481,9 @@ returns before anything when not connected).
     for 2 s every new ask is refused `busy` so the freed player is not caught again at once. About 1.3 s of
     mashing frees; a held button or a press every 0.6 s never does. Our numbers (the game's grab escape count is
     not read). The lifter's game gets `freed` as for every other free and lets the copy go (`Lifter::Drop`).
+    **Our own map change (warp-held-softlock):** a `/teleport` to another scene, or any other map change the module asks,
+    ends the lift first the same way, for the carried player (`freed`) and for the carrier (its landed place), and is
+    asked 1 s after the game's Lifter is read to hold no more ([scenes.md](scenes.md)). Seen in two games 2026-12-24.
     A downed player (row 317) struggles free the same way (struggle-312: the presses were dropped while downed);
     freed, it falls still downed, and its crawl and anchor come back as when it is set down.
     Host test: `tests/lichii/lift_player_test.cpp` "row 312". Not proven in a game yet.

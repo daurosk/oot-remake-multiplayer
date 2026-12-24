@@ -1579,6 +1579,79 @@ TEST_CASE("lift-model-b step 2 (review-c123-35): a held donor stays left to the 
     CHECK(CarrierHolds(true, 2, 2, true, false));
 }
 
+TEST_CASE("warp-while-carried: a carrier's real Player lets go before it is parked, and never rises with a held Link") {
+    using D = ThirdHold::Do;
+    using third_hold::HoldKept;
+    using third_hold::ParkOf;
+    using third_hold::ParkStep;
+    // One carrier copy as Director::NewFrame (the park) and ThirdHoldCall (the hold) step it, a frame each. The held
+    // Link follows the carrier's hand: `top` is the highest place of the carrier copy while its Lifter holds.
+    struct Game {
+        ThirdHold h;
+        bool parked = false, held = false, last_held = false;
+        ParkStep step = ParkStep::park;
+        float top = 0.0f;
+        int let_go_in_event = 0, takes = 0;
+        void Frame(bool park_wanted, bool our_event, bool carry) {
+            if (park_wanted) {
+                step = ParkOf(parked, last_held || h.Bound(), our_event);
+                if (step == ParkStep::park) parked = true;
+            } else {
+                step = ParkStep::park;
+                parked = false;
+            }
+            if (held) top = std::max(top, parked ? 500.0f : 0.0f);
+            if (our_event) return;  // row 448: no carrier call at all
+            const D d = h.Frame(carry && HoldKept(step, parked, held), held, false, !held && parked);
+            last_held = held;
+            if (d == D::lift) { held = true; ++takes; }
+            if (d == D::let_go) held = false;
+        }
+        void Take() {
+            for (int i = 0; i < 6; ++i) Frame(false, false, true);
+            REQUIRE(held);
+            REQUIRE(last_held);
+        }
+    };
+    {   // lane 209 A 40504: the carrier's boss intro (their cutscene) while the carry goes on.
+        Game g;
+        g.Take();
+        for (int i = 0; i < 60; ++i) g.Frame(true, false, true);
+        CHECK(g.top == 0.0f);  // (before: 500, our Link at y 587)
+        CHECK_FALSE(g.held);
+        CHECK(g.parked);
+        for (int i = 0; i < 6; ++i) g.Frame(false, false, true);  // the intro over, the carry still on: held again
+        CHECK(g.held);
+        CHECK(g.takes == 2);
+    }
+    {   // our own warp, door or void-out while carried: no let-go inside it (row 448), so no park under the hold.
+        Game g;
+        g.Take();
+        for (int i = 0; i < 60; ++i) g.Frame(true, true, false);
+        CHECK(g.top == 0.0f);
+        CHECK(g.held);
+        CHECK_FALSE(g.parked);
+        for (int i = 0; i < 6; ++i) g.Frame(true, false, false);  // the event over in the same scene: let go, then parked
+        CHECK_FALSE(g.held);
+        CHECK(g.parked);
+        CHECK(g.top == 0.0f);
+    }
+    {   // the park asked on every step of a take (bound, lifted but not read yet): never up there with our Link.
+        for (int at = 0; at < 5; ++at) {
+            CAPTURE(at);
+            Game g;
+            for (int i = 0; i < at; ++i) g.Frame(false, false, true);
+            for (int i = 0; i < 20; ++i) g.Frame(true, false, true);
+            CHECK(g.top == 0.0f);
+            CHECK_FALSE(g.held);
+            CHECK(g.parked);
+        }
+    }
+    // Nothing held: parked at once, as before.
+    CHECK(ParkOf(false, false, false) == ParkStep::park);
+    CHECK(ParkOf(false, false, true) == ParkStep::park);
+}
+
 TEST_CASE("lift-model-b (review-c123-35 nit): a carrier that goes idle without a delete starts its next carry clean") {
     using D = ThirdHold::Do;
     // A carrier mid-carry: bound cell, carries P2, its Lifter held P2's donor when last read, the gate line said.
@@ -5022,4 +5095,31 @@ TEST_CASE("lift player: a character carrier's arms first, then the bind (fix-car
     CHECK(src.find("slot.third_hold.Frame(want, held, other, busy || arms_wait)") != std::string::npos);
     CHECK(src.find("(slot.third_carried != 0 && slot.third_arming)") != std::string::npos);
     CHECK(src.find("th::CarrierArmsFirst(OwnSkeleton(slot.actor_name) ||") != std::string::npos);
+}
+
+TEST_CASE("lift player: our own map change waits: held our Link is let go and the carrier told, no new lift") {
+    const proto::LiftAsk ask{1, 2};
+    const Vec3 close_by{10.5f, 0.0f, 10.0f};
+    Victim v;
+    Local l = Here();
+    v.LetGo();  // no lift: nothing kept for the next one
+    REQUIRE(v.Ask(ask, l, close_by, 0).refusal == proto::LiftRefusal::none);
+    CHECK_FALSE(v.Frame(l, kFrame).freed);
+    v.LetGo();
+    const auto s = v.Frame(l, 2 * kFrame);
+    REQUIRE(s.freed);
+    CHECK(s.freed->refusal == proto::LiftRefusal::freed);
+    CHECK(s.let_go);
+    CHECK_FALSE(s.input_off);
+    CHECK_FALSE(v.Carried());
+    l.leaving = true;
+    CHECK(v.Ask(ask, l, close_by, 3 * kFrame).refusal == proto::LiftRefusal::event);
+    l.leaving = false;
+    CHECK(v.Ask(ask, l, close_by, 4 * kFrame).refusal == proto::LiftRefusal::none);
+    // Thrown: the flight goes on to its own landing.
+    v.Place(proto::LiftPlace{1, 2, proto::LiftPhase::flying, {10.5f, 1.0f, 10.0f}, 0, Vec3{1.0f, 0.0f, 0.0f}, {}},
+            5 * kFrame);
+    REQUIRE(v.Thrown());
+    v.LetGo();
+    CHECK(v.Frame(l, 6 * kFrame).flying);
 }

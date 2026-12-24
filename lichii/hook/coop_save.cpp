@@ -50,7 +50,7 @@ namespace proto = coop::protocol;
 std::once_flag g_use_once;
 bool g_use = false;
 
-std::mutex g_mutex;  // everything below; the game's file service and the network thread
+std::mutex g_mutex;  // everything below; the game's file service, its title and the emulator thread (held for file work)
 fs::path g_dir;      // the folder the game opened for its account save
 save::Planner g_planner;
 bool g_save_requests = false;   // SetSaveRequests: Hookshot asks our game for its own autosave (TakeSaveRequest)
@@ -278,10 +278,13 @@ bool SaveComingLocked();          // (below: a transfer of the host's save is on
 void AskAtTitle();
 void OfferEndLocked(bool session = true);   // (below, by OfferFrameLocked: not a host of its own session any more)
 void OfferRowsLocked();                     // (below: the guests' offers, as rows)
-void OfferHeardLocked(const proto::SaveOffer& offer, const coop::net::Client& client);
-void OfferPartLocked(const proto::SavePart& part);
-void OfferAnsweredLocked(const proto::SaveOfferAnswer& answer, const coop::net::Client& client);
+void OfferHeardLocked(const proto::SaveOffer& offer, bool race, const std::string& name, std::int64_t now_ms);
+void OfferPartLocked(const proto::SavePart& part, std::uint64_t now_us);
+void OfferAnsweredLocked(const proto::SaveOfferAnswer& answer, std::uint8_t host_number, const std::string& host_name);
 void GettingFailedLocked();
+void ForgetHeard();          // (below, by OnEvent: the queued messages go)
+void HostEndLocked();        // (below, by OnFrame: not a connected host any more)
+void OfferSentEndLocked();   // (below: no guest of that host any more)
 std::int64_t WallMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
@@ -1078,6 +1081,7 @@ bool SessionLive() {
 
 void SoloFrame() {
     std::lock_guard lock(g_mutex);
+    ForgetHeard();   // (no session: what no frame took of the last one is nobody's)
     OfferEndLocked();
     if (!g_root || !g_remount) return;
     if (g_dir.empty()) {
@@ -1873,28 +1877,125 @@ void NoteSaveDirLocked(const fs::path& real_path) {
 }
 }  // namespace
 
+namespace {
+// fix-slow-handler-event5-0152: what the network thread heard for the save, taken by the next OnFrame. The title's slot
+// fixes, a folder switch and a slot's write hold g_mutex for their file work; the network thread waited for it under
+// the session's lock, for every message of any type. Their own small lock: only a push or a swap under it.
+struct PlayerLeft {
+    std::uint8_t player = 0;
+};
+// The connection dropped, or another player hosts now: what a frame between would have ended, in its place in the queue
+// (the frames are left out while g_mutex is busy: a drop and the way back in can both fall in there).
+struct RoleEnd {
+    bool host = false;    // no host any more, or not now
+    bool guest = false;   // no guest of that host any more
+};
+struct Heard {
+    std::variant<PlayerLeft, RoleEnd, proto::SaveAsk, proto::SavePart, proto::SaveOffer, proto::SaveOfferAnswer> what{};
+    const coop::net::Client* from = nullptr;   // (an earlier session's are dropped)
+    bool is_host = false;                      // the client's, as it was when this came
+    bool race = false;
+    std::uint8_t host_number = 0;
+    std::uint64_t at_us = 0;
+    fs::file_time_type at_file{};              // the save folder's clock then: a save written after the ask is fresh
+    std::int64_t at_wall_ms = 0;               // this PC's clock then: an offer's age counts from it
+    std::string name{};                        // an offer: who offers it; an answer: the host (the number can be another's soon)
+};
+constexpr std::size_t kMaxHeard = save::kMaxOutboxParts;   // (no frame for long: the oldest parts go, they are asked again)
+std::mutex g_heard_mutex;
+std::deque<Heard> g_heard;
+
+void TakeHeardLocked(const Heard& heard);
+
+void ForgetHeard() {
+    std::lock_guard lock(g_heard_mutex);
+    g_heard.clear();
+}
+// A message of a session, not what ends something.
+bool OfSession(const Heard& h) {
+    return !std::holds_alternative<PlayerLeft>(h.what) && !std::holds_alternative<RoleEnd>(h.what);
+}
+std::string NameOf(const coop::net::Client& client, std::uint8_t player) {
+    const auto* who = client.find_player(player);
+    return who != nullptr ? who->nickname : std::string();
+}
+}  // namespace
+
 void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
     using coop::net::EventKind;
-    std::lock_guard lock(g_mutex);
+    Heard heard;
+    if (event.kind == EventKind::welcomed) {
+        // A new session: the last one's messages no frame took go (its client may have had this one's address), and it
+        // ends here if no frame saw its end.
+        std::lock_guard lock(g_heard_mutex);
+        std::erase_if(g_heard, OfSession);
+        heard.what = RoleEnd{.host = true, .guest = true};
+        heard.from = &client;
+        g_heard.push_back(std::move(heard));
+        return;
+    }
     if (event.kind == EventKind::player_left) {
-        g_planner.forget(event.player);
-        if (g_book.left(event.player) == save::OfferBook::Got::failed) GettingFailedLocked();
+        heard.what = PlayerLeft{event.player};
+    } else if (event.kind == EventKind::disconnected) {
+        heard.what = RoleEnd{.host = true, .guest = true};
+    } else if (event.kind == EventKind::host_changed) {
+        heard.what = RoleEnd{.host = !client.is_host(), .guest = client.is_host()};
+    } else if (event.kind != EventKind::message) {
+        return;
+    } else if (const auto* ask = std::get_if<proto::SaveAsk>(&event.message)) {
+        heard.what = *ask;
+    } else if (const auto* part = std::get_if<proto::SavePart>(&event.message)) {
+        heard.what = *part;
+    } else if (const auto* offer = std::get_if<proto::SaveOffer>(&event.message)) {
+        heard.what = *offer;
+        heard.name = NameOf(client, offer->player_number);
+    } else if (const auto* answer = std::get_if<proto::SaveOfferAnswer>(&event.message)) {
+        heard.what = *answer;
+        heard.name = NameOf(client, client.host_number());
+    } else {
+        return;
+    }
+    heard.from = &client;
+    heard.is_host = client.is_host();
+    heard.race = client.race();
+    heard.host_number = client.host_number();
+    heard.at_us = CoopEvery::NowUs();
+    heard.at_file = fs::file_time_type::clock::now();
+    heard.at_wall_ms = WallMs();
+    std::lock_guard lock(g_heard_mutex);
+    if (g_heard.size() >= kMaxHeard) {   // (an offer, an answer or a leave comes once)
+        const auto part = std::find_if(g_heard.begin(), g_heard.end(), [](const Heard& h) {
+            return std::holds_alternative<proto::SavePart>(h.what);
+        });
+        g_heard.erase(part != g_heard.end() ? part : g_heard.begin());
+    }
+    g_heard.push_back(std::move(heard));
+}
+
+namespace {
+// Under g_mutex, from OnFrame.
+void TakeHeardLocked(const Heard& heard) {
+    if (const auto* left = std::get_if<PlayerLeft>(&heard.what)) {
+        g_planner.forget(left->player);
+        if (g_book.left(left->player) == save::OfferBook::Got::failed) GettingFailedLocked();
         OfferRowsLocked();
         return;
     }
-    if (event.kind != EventKind::message) {
+    if (const auto* end = std::get_if<RoleEnd>(&heard.what)) {
+        if (end->host) HostEndLocked();
+        if (end->guest) OfferSentEndLocked();
         return;
     }
-    if (const auto* ask = std::get_if<proto::SaveAsk>(&event.message)) {
-        if (client.is_host()) {
+    if (const auto* ask = std::get_if<proto::SaveAsk>(&heard.what)) {
+        if (heard.is_host) {
             // A file played (not the title, not a new game never saved) where the game can be asked for its own
             // autosave (Hookshot, SetSaveRequests): the ask waits for that save (save::Planner's round, case 1 of
             // the join's state: the file on disk is only as new as our last door).
             // (a run: our game's autosave would be the run file's; the story slot on disk goes at once)
             const bool fresh = g_save_requests && g_in_game && !g_trial && !g_played.new_game(g_in_game, g_title_seen);
             const bool open = g_planner.round_open();
-            if (g_planner.on_ask(ask->player_number, CoopEvery::NowUs(),
-                                 fresh ? std::optional(fs::file_time_type::clock::now()) : std::nullopt)) {
+            if (g_planner.on_ask(ask->player_number, heard.at_us,
+                                 fresh ? std::optional(heard.at_file) : std::nullopt)) {
                 if (fresh && !open) g_save_request_due.store(true, std::memory_order_release);   // (a new round)
                 LOG_INFO(Core, "coop: save: player {} asked for our save{}", ask->player_number,
                          !fresh ? "" : open ? " (it waits for the save already asked of our game)"
@@ -1906,30 +2007,30 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
         }
         return;
     }
-    if (const auto* offer = std::get_if<proto::SaveOffer>(&event.message)) {
-        if (client.is_host()) OfferHeardLocked(*offer, client);
+    if (const auto* offer = std::get_if<proto::SaveOffer>(&heard.what)) {
+        if (heard.is_host) OfferHeardLocked(*offer, heard.race, heard.name, heard.at_wall_ms);
         return;
     }
-    if (const auto* answer = std::get_if<proto::SaveOfferAnswer>(&event.message)) {
-        if (!client.is_host()) OfferAnsweredLocked(*answer, client);
+    if (const auto* answer = std::get_if<proto::SaveOfferAnswer>(&heard.what)) {
+        if (!heard.is_host) OfferAnsweredLocked(*answer, heard.host_number, heard.name);
         return;
     }
-    const auto* part = std::get_if<proto::SavePart>(&event.message);
+    const auto* part = std::get_if<proto::SavePart>(&heard.what);
     if (part == nullptr) {
         return;
     }
     if (part->reason == proto::SaveReason::offered) {   // (a guest's save on its way to us: never our own transfer's)
-        if (client.is_host()) OfferPartLocked(*part);
+        if (heard.is_host) OfferPartLocked(*part, heard.at_us);
         return;
     }
-    if (g_own_race && client.race()) {
+    if (g_own_race && heard.race) {
         return;   // (race mode, our own saves: a host's save that still comes is nothing to announce or keep)
     }
-    save::note_part(g_guest, part->transfer_id, CoopEvery::NowUs());   // (a new transfer: gave_up ends)
-    if (part->player_number == client.host_number() && !client.is_host()) {
+    save::note_part(g_guest, part->transfer_id, heard.at_us);   // (a new transfer: gave_up ends)
+    if (part->player_number == heard.host_number && !heard.is_host) {
         Say(g_lines.on_part(part->transfer_id, part->count));
     }
-    switch (g_guest.assembler.add(*part, client.host_number())) {
+    switch (g_guest.assembler.add(*part, heard.host_number)) {
     case save::Assembler::Result::partial:
         return;
     case save::Assembler::Result::refused:
@@ -1987,7 +2088,6 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
     WriteSlot(*slot);
 }
 
-namespace {
 // Under g_mutex, from OnFrame: the Lobby tab's Resync from host (save::resync_check). The guest's save session starts
 // again as on joining: the next OnFrame asks the host, the parts come, the slot waits for the title's menu
 // (PendingFrame) and is then written into the co-op folder and switched to. Its own saves are never touched.
@@ -2182,11 +2282,10 @@ void OfferRowsLocked() {
 
 // Under g_mutex, the host: a guest has a save of a game of ours. A row (and a line) only if it is newer than the save the
 // group follows, now or after a later load of ours.
-void OfferHeardLocked(const proto::SaveOffer& offer, const coop::net::Client& client) {
-    if (!g_offer_on.load(std::memory_order_relaxed) || client.race()) return;
-    const auto* who = client.find_player(offer.player_number);
-    g_book_names[offer.player_number] = who != nullptr ? who->nickname : std::string();
-    if (!g_book.hear(offer, WallMs())) {
+void OfferHeardLocked(const proto::SaveOffer& offer, bool race, const std::string& name, std::int64_t now_ms) {
+    if (!g_offer_on.load(std::memory_order_relaxed) || race) return;
+    g_book_names[offer.player_number] = name;
+    if (!g_book.hear(offer, now_ms)) {
         OfferRowsLocked();
         return;
     }
@@ -2238,9 +2337,9 @@ void GettingLocked(save::OfferBook::Got got, const proto::SaveOfferAnswer& answe
     TakeLocked(offer);
 }
 
-void OfferPartLocked(const proto::SavePart& part) {
+void OfferPartLocked(const proto::SavePart& part, std::uint64_t now_us) {
     proto::SaveOfferAnswer answer;
-    const auto got = g_book.part(part, CoopEvery::NowUs(), answer);
+    const auto got = g_book.part(part, now_us, answer);
     GettingLocked(got, answer);
 }
 
@@ -2250,6 +2349,16 @@ void OfferSendLocked(coop::net::Client& client) {
     const auto got = g_book.wait(CoopEvery::NowUs(), answer);
     GettingLocked(got, answer);
     while (!g_answers.empty() && client.send(proto::Message{g_answers.front()})) g_answers.pop_front();
+}
+
+// Under g_mutex: this game is no connected host now: what it had for its guests goes (hosting again: NewerSaveLocked looks
+// again, H10's wait starts anew).
+void HostEndLocked() {
+    g_newer_connected = false;
+    g_newer_line.clear();
+    g_slot_unknown_since.reset();
+    g_outbox.clear();
+    OfferEndLocked();
 }
 
 // Under g_mutex: this game is no guest of that host any more.
@@ -2300,19 +2409,18 @@ void OfferGuestFrameLocked(coop::net::Client& client) {
 }
 
 // Under g_mutex, a guest: the host's player answered.
-void OfferAnsweredLocked(const proto::SaveOfferAnswer& answer, const coop::net::Client& client) {
+void OfferAnsweredLocked(const proto::SaveOfferAnswer& answer, std::uint8_t host_number, const std::string& host_name) {
     const auto it = std::find_if(g_offer_sent.begin(), g_offer_sent.end(),
                                  [&](const OfferSent& s) { return s.id == answer.offer_id; });
     if (it == g_offer_sent.end()) return;
     if (answer.answer == proto::SaveAnswer::keep) {
         LOG_INFO(Core, "coop: save: the host keeps the save it loaded: ours stays kept on this PC");
-        const auto* host = client.find_player(client.host_number());
-        Say((host != nullptr ? host->nickname : std::string("The host")) +
+        Say((!host_name.empty() ? host_name : std::string("The host")) +
             " keeps the older save. Yours stays kept on this PC.");
         return;
     }
     const auto parts = save::split(save::packed_kept(it->save), NextTransferId(), proto::SaveReason::offered,
-                                   client.host_number());
+                                   host_number);
     g_offer_outbox.assign(parts.begin(), parts.end());   // (asked once more: from the start)
     if (parts.empty()) {
         LOG_WARNING(Core, "coop: save: the host takes our kept save, but it cannot be read any more");
@@ -2403,7 +2511,29 @@ void NewGameInGroupLocked() {
 }  // namespace
 
 void OnFrame(coop::net::Client& client, bool host_reset, bool host_kept) {
-    std::lock_guard lock(g_mutex);
+    // (this thread only, under the session's lock) g_mutex busy with another thread's file work: the next frame does
+    // it, with what this one was told, so the session's lock is not held for that work.
+    static bool reset_kept = false;
+    static bool kept_kept = false;
+    static const coop::net::Client* kept_for = nullptr;
+    if (kept_for != &client) reset_kept = kept_kept = false;
+    kept_for = &client;
+    host_reset = std::exchange(reset_kept, false) || host_reset;
+    host_kept = std::exchange(kept_kept, false) || host_kept;
+    std::unique_lock lock(g_mutex, std::try_to_lock);
+    if (!lock.owns_lock()) {
+        reset_kept = host_reset;
+        kept_kept = host_kept;
+        return;
+    }
+    std::deque<Heard> heard;
+    {
+        std::lock_guard in(g_heard_mutex);
+        heard.swap(g_heard);
+    }
+    for (const Heard& h : heard) {
+        if (h.from == &client) TakeHeardLocked(h);
+    }
     // rca-trial-bystander-0144 fix 5.1: a game that plays its run file is in the run's world (coop/protocol/
     // scene_world.hpp). It flips on the title (the trial folder mounts there), where no scene is sent.
     if (client.run_world() != g_trial) {
@@ -2425,20 +2555,11 @@ void OnFrame(coop::net::Client& client, bool host_reset, bool host_kept) {
             TitleResync(g_guest_live);
         }
     }
-    if (!connected || !client.is_host()) {   // (hosting again: NewerSaveLocked looks again, H10's wait starts anew)
-        g_newer_connected = false;
-        g_newer_line.clear();
-        g_slot_unknown_since.reset();
-        OfferEndLocked();
-    }
+    if (!connected || !client.is_host()) HostEndLocked();
     if (!connected || client.is_host()) OfferSentEndLocked();
     if (connected) NewGameInGroupLocked();
-    if (!connected) {
-        g_outbox.clear();
-        return;
-    }
+    if (!connected) return;
     if (!client.is_host()) {
-        g_outbox.clear();
         OwnWalkLocked();
         HeldTagLocked();
         OfferGuestFrameLocked(client);

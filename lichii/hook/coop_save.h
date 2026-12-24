@@ -272,8 +272,9 @@ std::string SaveDirectory(const std::string& path, bool account_save);
 // redirected one on a guest). Any thread.
 void NoteSaveDir(const std::string& real_path);
 
-// Network thread, under the session's lock: SAVE_ASK (host) and SAVE_PART
-// (guest), PLAYER_LEFT (a waiting ask goes), and a new connection (a guest asks).
+// Network thread, under the session's lock: SAVE_ASK (host), SAVE_PART, SAVE_OFFER (host) and its answer (guest),
+// PLAYER_LEFT (a waiting ask or offer goes), and the session's or the host's end. Only kept here, for the next OnFrame:
+// never g_mutex, whose holders do file work (fix-slow-handler-event5-0152).
 void OnEvent(const coop::net::Event& event, coop::net::Client& client);
 
 // Emulator thread, each frame, with the client under the session's lock:

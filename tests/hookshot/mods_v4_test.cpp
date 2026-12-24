@@ -179,7 +179,7 @@ TEST_CASE("mods v4: a guest's mod the host does not run is matched off, rows no 
     f.now_ms = 1000;
     const CoopMatchHost::Out out = m.Tick(f, plan());
     REQUIRE_FALSE(out.lines.empty());
-    CHECK(out.lines.back() == "Matching the host's mods (1 mod off): Squadala restarts in 5 s and joins again.");
+    CHECK(out.lines.back() == "Matching the host's mods (1 mod off): Squadala restarts in 10 s and joins again.");
     CHECK(out.holds_load);
     // After the restart it is off: nothing more to switch, so no second restart.
     std::string problem;

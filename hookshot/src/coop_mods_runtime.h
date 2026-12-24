@@ -68,6 +68,13 @@ void Frame();                                   // the calc thread, every frame 
 // A guest's mods are being matched to the host's (the notice, then the restart): the host's save does not load by itself
 // meanwhile, or the player would be in play with the mods still on. Any thread, no lock.
 bool MatchHoldsLoad();
+// What the match says on the title's own hint line, where no chat shows (CoopMatchHost::TitleNote): `now`: in place of
+// what the line says else; not `now`: only where it says nothing else. Any thread; not under the title's lock.
+struct MatchTitle {
+    std::string line;
+    bool now = false;
+};
+MatchTitle MatchTitleLine();
 bool Key(std::uint32_t vk, bool repeat);        // the window's thread: true when a mod took it (down only on Hookshot)
 bool OverlayWanted();
 void Overlay(const HosCoopDraw& d);             // the render thread, after co-op's own drawing

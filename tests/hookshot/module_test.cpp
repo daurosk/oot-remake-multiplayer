@@ -2736,6 +2736,20 @@ TEST_CASE("hookshot: a player with no code mod has their mods matched too") {
     CHECK(title.find("return CoopSave::HostSaveReady() && !CoopModsRuntime::MatchHoldsLoad();") != std::string::npos);
 }
 
+TEST_CASE("hookshot: the title's own line says that the mods are being matched, not 'load any save'") {
+    // The title shows no chat: the match's notices were only in the log there (rc3 lane, 2026-12-24).
+    const std::string runtime = ReadFile(kRepo / "hookshot" / "src" / "coop_mods_runtime.cpp");
+    CHECK(runtime.find("g_match_note.Count({f.off_names, on_names, f.refused, f.builds}, out.restart_at_ms);") !=
+          std::string::npos);
+    CHECK(runtime.find("MatchOutcome(CoopMatchHost::kRestartByHand);") != std::string::npos);
+    CHECK(runtime.find("MatchOutcome(CoopMatchHost::kNotTaken);") != std::string::npos);
+    CHECK(runtime.find("|| g_match_restart_ms != 0 || note.holds;") != std::string::npos);
+    const std::string title = ReadFile(kRepo / "hookshot" / "src" / "coop_title.cpp");
+    CHECK(title.find("wait_line = match.now ? match.line : g_wait.Line();") != std::string::npos);   // the title's menu
+    CHECK(title.find("if (match_line) look.hint = match.line;") != std::string::npos);   // co-op's page on it
+    CHECK(title.find("const std::string line = match.now ? match.line : g_wait.Line()") != std::string::npos);   // no hint line
+}
+
 TEST_CASE("hookshot: F1 in free play opens co-op's - menu, elsewhere Longshot's F1 menu with co-op's tabs") {
     // (menu-polish-01113, A #100: co-op's home is the game's - menu; the F1 tabs are Longshot's ImGui menu, not the game's)
     const std::string module = ReadFile(kRepo / "hookshot" / "src" / "coop_hookshot.cpp");

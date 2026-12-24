@@ -27,7 +27,10 @@ namespace CoopMatchHost {
 
 inline constexpr const char* kFile = "coop-match-host.txt";      // in CoopStartMerge::SavedHome(profile)
 inline constexpr const char* kOptionKey = "match_host_mods";     // coop-options.ini; on unless off
-inline constexpr std::uint64_t kNoticeMs = 5000;                 // the notice before the restart
+inline constexpr std::uint64_t kNoticeMs = 8500;                 // the notice before the switches are asked ...
+inline constexpr std::uint64_t kRestartMs = 1500;                // ... and then the restart (coop.ini written meanwhile)
+// (10 s in all: some 20 words on a line the player has to notice first; 5 s were too short to find and read it)
+inline constexpr std::uint64_t kNoticeSeconds = (kNoticeMs + kRestartMs) / 1000;
 
 // The player's own values of the mods a match switched, and whose game it matched.
 struct Record {
@@ -76,6 +79,52 @@ std::vector<std::string> PlanLines(const coop::protocol::MatchPlan& plan, std::s
 // them; at most 4 are named). Empty with none.
 std::string OffLine(const std::vector<std::string>& names, std::string_view host);
 
+// The title shows no chat: what its own hint line says of a match (coop_title.cpp StepMenu). One line, never wrapped:
+// each of these keeps within kTitleLetters (CoopTitleNative::kHintLetters), long names cut and many mods counted.
+inline constexpr std::size_t kTitleLetters = 100;
+struct Restarting {
+    std::vector<std::string> off, on;   // the mods switched, as the Mods tab names them
+    bool refused = false;               // (Facts::refused: the player joins again by hand)
+    bool builds = false;                // (Facts::builds)
+};
+// "To match the host: Hard Mode off. Squadala restarts in 9 s and joins again."; left_ms 0: "restarts now".
+std::string TitleRestart(const Restarting& r, std::uint64_t left_ms);
+// PlanLines in one line; empty with none.
+std::string TitlePlan(const coop::protocol::MatchPlan& plan);
+inline constexpr const char* kNotTaken = "Your mods could not be matched to the host's: switch them in Squadala's Mods tab.";
+inline constexpr const char* kNotSaved = "Your own mod choices could not be saved: nothing was switched.";
+inline constexpr const char* kRestartByHand = "Restart Squadala to finish matching the host's mods.";
+inline constexpr const char* kTitleLeft =
+    "Mods switched off in your last co-op game are still off: they come back at the next start.";
+
+// What the title's line says now. The countdown has the line alone; an outcome has it alone until it could be read
+// (kReadMs, the host's save waits for that), then takes turns with what the line says else (the host's save).
+class TitleNote {
+public:
+    static constexpr std::uint64_t kReadMs = 6000, kElseMs = 4000;
+    static constexpr std::uint64_t kRefusedMs = 30000;   // an outcome with no session to end it
+    enum class For { guest, refused, host };             // whose: gone with that session (refused: with the next one)
+    struct Look {
+        std::string line;
+        bool now = false;     // it has the line (else only where nothing else is said)
+        bool holds = false;   // the host's save must not load by itself yet
+    };
+    void Count(Restarting r, std::uint64_t restart_at_ms);
+    void StopCount() { counting_ = false; }
+    // Empty: nothing to say any more. `read_first`: said at the title, where no chat shows it.
+    void Outcome(std::string line, For who, std::uint64_t now_ms, bool read_first);
+    Look Tick(std::uint64_t now_ms, bool guest, bool hosting);
+
+private:
+    bool counting_ = false;
+    Restarting restarting_;
+    std::uint64_t restart_at_ = 0;
+    std::string outcome_;
+    For who_ = For::guest;
+    std::uint64_t from_ = 0;
+    bool read_first_ = false;
+};
+
 // When to act (the module's frame): a connected guest whose host's list and own hashes are known, with the switching
 // on. At the title the notice runs kNoticeMs, then act once; in a played file one line says it waits for the title.
 // A plan is told once (the same plan again says nothing); a new plan (the host changed its mods) is told again.
@@ -97,6 +146,8 @@ struct Facts {
 struct Out {
     std::vector<std::string> lines;   // for the chat, each once
     bool act = false;                 // record, AskOn each switch, rejoin_once, restart: now
+    std::uint64_t restart_at_ms = 0;  // the countdown at the title runs: when it ends (TitleNote::Count); 0: none
+    std::optional<std::string> outcome;   // the title's line for a plan just told (TitleNote::Outcome); empty: none
     bool holds_load = false;          // a match is on its way: the host's save must not load by itself before it
     std::string why_not;              // for the log: why a guest's mods are not matched now, once per change
 };

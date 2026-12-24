@@ -26,6 +26,7 @@
 #include "coop_event_refused.h"  // design-pause-run-v2 phase 3: BossEventHolds
 #include "coop_boss_scenes.h"
 #include "coop_boss_watch.h"
+#include "coop_boss_attack_gate.h"  // fix-phantom-no-attack-r5-0152 (log only)
 #include "coop_aim_leave.h"  // fix-phantom-ganon-rally-0152
 #include "coop_boss_aim.h"  // design-boss-target-steer-0142 phase 1
 #include "coop_weak_point.h"  // fix-king-dodongo-bomb-eaten-0152: his bomb slot
@@ -2362,6 +2363,25 @@ std::optional<CoopPuppet::Call> AimFrame(CoopPuppet::Guest& guest, std::uint64_t
         std::lock_guard lock(aim_mutex);
         if (reads.empty() && contacts.empty() && TheAimWatch().Watched() == 0) return call;
         lines = TheAimWatch().Step(CoopEvery::NowUs(), reads, contacts);
+        // fix-phantom-no-attack-r5-0152 (LOG BUILD): what keeps a rally boss of ours from attacking, read only. Never
+        // alone (reads is empty then), never for a copy.
+        static CoopBossAttackGate::Watch gate_watch;
+        static constexpr std::uint32_t kGateKeys[] = {CoopBossAttackGate::kKeyLightBall,
+                                                      CoopBossAttackGate::kKeyChargeLightBall};
+        std::vector<std::uint64_t> gated;
+        for (const auto& r : reads) {
+            if (!CoopBossNative::Table::FightsPlayerOnly(r.actor)) continue;
+            gated.push_back(r.key);
+            const auto gate = CoopBossAttackGate::ReadGate(
+                [&guest](std::uint64_t at, void* out, std::size_t size) { return guest.Read(at, out, size); }, r.key,
+                r.target, kGateKeys);
+            std::string who = CoopBossWatch::AimWhoName(r.who);
+            if (r.player != 0) who += " P" + std::to_string(r.player);
+            if (auto line = gate_watch.Step(CoopEvery::NowUs(), r.key, r.actor, gate, who)) {
+                lines.push_back(std::move(*line));
+            }
+        }
+        gate_watch.Forget(gated);
     }
     for (const auto& line : lines) {
         LOG_INFO(Core, "coop: {}", line);

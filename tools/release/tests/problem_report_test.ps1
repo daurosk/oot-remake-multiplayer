@@ -1109,6 +1109,14 @@ foreach ($l in @('verb 112 plain (seq 1391)', 'verb 22 ''Quick'' (seq 3873)', 'v
 Check ((Get-ProblemKind ($put + 'verb 22 plain (seq 705): failed')) -eq 'problem') 'rows 2376-2378: a longer line counts'
 Check ((Get-ProblemKind '[hos host] coop: bosses: Enemy_IronKnuckle_Black: its own move made late was not taken') -eq 'problem') 'rows 2376-2378: other not-taken lines count'
 
+# fix-problem-filter-boss-cct-0152 (row 2386): the two designed one-writer notes of a boss copy are routine.
+$cct = '[hos host] coop: bosses: boss copy CCT: Enemy_DungeonBoss_Ganondorf: '
+foreach ($l in @('its own ask for move state 1 refused (its owner''s 2): one writer, the body stays in its owner''s state (design-boss-rally-0151 P-B)',
+    'own asks refused 1 while a copy (design-boss-rally-0151 P-B)')) {
+    Check ((Get-ProblemKind ($cct + $l)) -eq '') "row 2386 routine: $l"
+}
+Check ((Get-ProblemKind ($cct + 'own asks refused 36')) -eq 'problem') 'row 2386: other refused asks count'
+
 # tooling-problem-filter-run-teleport-0152 (row 2316): the designed refusal is routine; other teleport refusals count.
 Check ((Get-ProblemKind '[hos host] coop: rogue: /teleport refused: a run is on') -eq '') 'row 2316 routine'
 foreach ($l in @(

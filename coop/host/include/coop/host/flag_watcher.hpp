@@ -1005,9 +1005,13 @@ class FlagWatcher {
   // written into the save would stay open with its key dropped. Held from the save's coming in to the window's end: a
   // load that decides drops them and states the save's values; else they wait on as before.
   std::map<FlagKey, std::pair<protocol::FlagEntry, bool>> before_save_;  // with whether the write is exact
+  // In a load window: what waited for our game (a held flag) as the load showed another value. The host's Try Again
+  // and kept load put this back, not last_ (the load's own value on the way); a guest's load puts group_ back, also
+  // for a flag in here whose save has what our game had before the load. Until the window ends.
+  Table held_back_;
   std::set<FlagKey> dropped_writes_;
-  void hold_before_save();
-  void drop_before_save();
+  void hold_before_save(FlagStore& store);
+  void drop_before_save(FlagStore& store);
   void give_before_save();
   Table dropped_counts_;  // end_window: the deltas a deciding load dropped, their counts still to be stated
   bool counts_wait() const {

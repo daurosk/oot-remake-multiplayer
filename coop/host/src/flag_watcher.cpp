@@ -576,6 +576,7 @@ void FlagWatcher::set_loading(bool loading) {
 void FlagWatcher::note_group(const FlagEntry& value, const FlagEntry* before) {
   const FlagKey key = key_of(value);
   group_[key] = value;
+  if (const auto held = held_back_.find(key); held != held_back_.end()) held->second = value;  // a newer one came
   if (before != nullptr && *before != value) {
     group_before_[key] = *before;
   } else {
@@ -655,16 +656,17 @@ void FlagWatcher::reset() {
   }
 }
 
-void FlagWatcher::hold_before_save() {
+void FlagWatcher::hold_before_save(FlagStore& store) {
   for (const auto& [key, entry] : std::exchange(unwritten_, {})) {
+    if (!store.is_count(key)) held_back_.insert_or_assign(key, entry);
     before_save_.insert_or_assign(key, std::pair{entry, unwritten_exact_.contains(key)});
   }
   unwritten_exact_.clear();
 }
 
-void FlagWatcher::drop_before_save() {
+void FlagWatcher::drop_before_save(FlagStore& store) {
   // The old signs (the emulator) do not say when the save was in: all that waits, as the counts (H2).
-  if (!native_loads_) hold_before_save();
+  if (!native_loads_) hold_before_save(store);
   std::erase_if(before_save_, [this](const auto& held) {
     const FlagKey& key = held.first;
     if (one_way_.contains(key) || !shared_.contains(key)) return false;  // a room's own state: no save decides it
@@ -736,6 +738,7 @@ void FlagWatcher::set_run(bool on) {
   unadded_.clear();
   baselined_ = false;
   window_ = false;
+  held_back_.clear();
   moved_ = false;
   back_keys_.clear();
   seen_ = false;
@@ -917,7 +920,7 @@ std::vector<Outgoing> FlagWatcher::frame(FlagStore& game) {
   // game's change is newer, and the diff below sends it.
   std::erase_if(unwritten_exact_, [this](const FlagKey& key) { return !unwritten_.contains(key); });
   // What waited for our game as a save came in was the game's it replaces: not written until the load is judged.
-  if (native_loaded_ && role_ == FlagRole::host) hold_before_save();
+  if (native_loaded_ && role_ == FlagRole::host) hold_before_save(store);
   const Table retry = unwritten_;
   for (const auto& [key, entry] : retry) {
     // A count total is written on top of the game's own change (write()),
@@ -926,6 +929,12 @@ std::vector<Outgoing> FlagWatcher::frame(FlagStore& game) {
       std::optional<FlagEntry> now = store.read(key);
       if (now) {
         now->key = key;
+        // In a load the change may be the save's, not play: the put-back still needs the group's value (also when it is
+        // the higher and waits on: the diff would take last_, the load's 0, over it). The load nodes' own signs too:
+        // the table is cleared before the window opens, further down in this frame.
+        if (*now != known->second && (window_ || settling() || native_loading_ || native_loaded_)) {
+          held_back_.insert_or_assign(key, entry);
+        }
         if (*now != known->second && !held_is_higher(store, entry, *now)) {
           unwritten_.erase(key);
           continue;
@@ -1079,10 +1088,11 @@ std::vector<Outgoing> FlagWatcher::frame(FlagStore& game) {
       // game, before its values go out.
       sum_into(dropped_counts_, unadded_);
       add_waited(store, std::exchange(after_save_, {}));
-      drop_before_save();
+      drop_before_save(store);
     }
     give_before_save();
     end_window(store, resets);
+    held_back_.clear();
     // What add_waited() put in above is in last_ and in the FLAG_RESET now: no part of a guarded count's next change.
     if (moved_) added_.clear();
     note_window(Window::no);
@@ -1668,10 +1678,32 @@ void FlagWatcher::end_window(FlagStore& store, std::vector<Outgoing>& out) {
     if (!now) continue;
     now->key = key;
     const auto it = last_.find(key);
-    if (it == last_.end() || it->second == *now) continue;
+    if (it == last_.end()) continue;
+    // Not moved by the load, unless a value waited: the cleared table dropped that write, and a save with what our game
+    // had before it looks unmoved.
+    const auto held = own_save ? held_back_.end() : held_back_.find(key);
+    if (it->second == *now && (held == held_back_.end() || held->second == *now)) continue;
     // A room's own switch state the game resets itself (one way) is the
     // room's: never reset for the group, never put back.
     if (one_way_.contains(key)) continue;
+    // last_ may be what the load showed on the way, not the group's: a held flag read 0 in the cleared table while the
+    // group's 1 waited, then our save came in with the 1 itself and the waiting write was dropped. That 0 put 'back'
+    // left our game without a flag the group has, again on every later load. The group's value is group_.
+    if (const auto group = group_.find(key); group != group_.end() && !store.is_count(key)) {
+      if (role_ == FlagRole::player && !own_save) {
+        it->second = group->second;
+        if (it->second == *now) continue;
+      }
+    }
+    // The host's Try Again and kept load the same, by the value that waited (held_back_; group_ is no measure here: it
+    // still has a pickup the game reset by itself).
+    if (held != held_back_.end() && role_ == FlagRole::host && (window_retry_ || window_keep_)) {
+      it->second = held->second;
+      if (it->second == *now) {
+        if (!pickups_.contains(key)) raised[key] = *now;  // it may have waited here unsaid: no diff sees it now
+        continue;
+      }
+    }
     if (role_ == FlagRole::host && window_retry_) {
       // Game Over's Try Again: not a save the host chose. The group's values (last_: the host's game had them
       // before the load) go back into our game, as a guest's load does; nothing goes out.
@@ -2548,21 +2580,25 @@ void FlagWatcher::diff(FlagStore& store, Table& changes) {
           }
         }
       }
+      // What the group had: last_, or for a held flag the value that waited (last_ is then what the load showed).
+      const auto held = held_back_.find(key);
+      const FlagEntry had = held != held_back_.end() ? held->second : it->second;
       if (role_ == FlagRole::host && (window_retry_ || window_keep_) && !store.is_count(key) &&
-          !one_way_.contains(key) && it->second != *now &&
-          !(window_keep_ && progress_raise(store, key, it->second, *now)) && !keeps_own(store, it->second)) {
+          !one_way_.contains(key) && had != *now &&
+          !(window_keep_ && progress_raise(store, key, had, *now)) && !keeps_own(store, had)) {
         // The host's Game Over Try Again: the group's value (last_, not moved in this window) back at once, as a
         // guest's load does above, so the room the host respawns in has it. Counts: end_window. Row 360: the
         // same for the host's own load of a save behind the group (window_keep_), but what the save is ahead in
         // stays (end_window sends it).
         const ProgressCause because(DropCause::load_back, "back to what the group had before our own load");
         if (store.holds(key)) {
-          unwritten_[key] = it->second;
+          unwritten_[key] = had;
           progress_.waits(key);
           it->second = *now;  // (the game's value seen: else the retry takes our game's own as newer and drops it)
           continue;
         }
-        if (window_keep_ ? store.write_load_back(it->second) : store.write_exact(it->second)) {
+        if (window_keep_ ? store.write_load_back(had) : store.write_exact(had)) {
+          it->second = had;
           ++stats_.load_reverts;
           ++stats_.applied;
           continue;

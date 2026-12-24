@@ -2966,6 +2966,15 @@ class VariationPutInLine(unittest.TestCase):  # fix-problem-filter-variation-put
         self.assertEqual(pr.line_kind(other), "problem")
 
 
+class BossCopyCctLine(unittest.TestCase):  # fix-problem-filter-boss-cct-0152 (row 2386)
+    def test_one_writer_notes_are_routine_other_refused_counts(self):
+        cct = "[hos host] coop: bosses: boss copy CCT: Enemy_DungeonBoss_Ganondorf: "
+        for tail in ("its own ask for move state 1 refused (its owner's 2): one writer, the body stays in its owner's state (design-boss-rally-0151 P-B)",
+                     "own asks refused 1 while a copy (design-boss-rally-0151 P-B)"):
+            self.assertEqual(pr.line_kind(cct + tail), "", tail)
+        self.assertEqual(pr.line_kind(cct + "own asks refused 36"), "problem")
+
+
 class SteamLobbyRefusedLine(unittest.TestCase):
     def test_refused_lobby_is_context_other_steam_failures_count(self):
         why = "Steam did not let this game into that lobby (a wrong code, the host left, or not friends)"

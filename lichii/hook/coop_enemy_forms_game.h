@@ -251,6 +251,11 @@ std::string_view ChosenKind() noexcept;
 void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, bool event, bool menu,
            std::optional<bool> adult, std::uint64_t now_ms, std::optional<std::string> armor = std::nullopt);
 
+// The session is over (the present thread): Frame ends our form or possession and disarms the pad, whatever the switch
+// says. EndingForSolo: that is still under way, Frame and the copy director must be stepped (coop_hook.cpp).
+void SessionOver() noexcept;
+bool EndingForSolo() noexcept;
+
 bool IsForm(std::uint64_t bsa) noexcept;
 // design-forms-pvp-hit P1 (any thread): our own enemy form is live (the caller's form_live: made, found, on Link's
 // place). A PvP strike on us then goes to the form's own Life (CoopPvpNative::ApplyPathB, design-form-damage D1).

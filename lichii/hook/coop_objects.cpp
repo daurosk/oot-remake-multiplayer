@@ -10805,6 +10805,31 @@ private:
         TheLinkLifeAt().store(now == 0 ? 1 : now);
         GiveDbno(r, link, value->first + 8, life, adult);
     }
+    // Solo after a session (coop_hook.cpp): our Link's actor and life only, until co-op's last state is off him.
+    u64 solo_link_ms_ = 0;
+
+public:
+    void SoloLink(Core::System& system) {
+        const u64 now = SteadyNowMs();
+        if (now - solo_link_ms_ < kRogueWalkMs || !Ready(system)) {
+            return;
+        }
+        solo_link_ms_ = now;
+        Reader r(system.ApplicationMemory());
+        std::vector<u64> actors;
+        if (!List(r, actors)) {
+            return;
+        }
+        for (const u64 a : actors) {
+            const std::string name = r.Name(a);
+            if (name == "Player_Child" || name == "Player_Adult") {
+                RogueOurLink(system, r, a, name == "Player_Adult");
+                return;
+            }
+        }
+    }
+
+private:
     // Solo (no session: Share's early return): our own walk every kRogueWalkMs, the director's enemy list ours alone.
     static constexpr u64 kRogueWalkMs = 100;
     static constexpr unsigned kRogueLostMost = 2;  // build-trial-spots-0144 fix 4: a sealed room's lost entry, asked again
@@ -13064,6 +13089,13 @@ void GsItemsSolo(Core::System& system, bool event_running) {
 
 std::uint64_t SoloLinkBsa() { return SoloLinkBsaAtomic().load(std::memory_order_acquire); }
 int SoloLinkRiding() { return SoloLinkRidingAtomic().load(std::memory_order_acquire); }
+
+void SoloLink(Core::System& system) {
+    Objects& objects = Instance();
+    if (objects.share_) {
+        objects.SoloLink(system);
+    }
+}
 
 bool RogueBusy() {
     return CoopRogueEffectsGame::DevOn() || TheRogueBusy().load(std::memory_order_acquire);

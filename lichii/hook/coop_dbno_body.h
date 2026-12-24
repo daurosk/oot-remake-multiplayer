@@ -277,6 +277,13 @@ struct AsSlot {
     float frame = 0.0f;
     float rate = 1.0f;
 };
+// A278 (kicked while down: hearts back, verb 85 taken, and he lay there for good): whether slot 0 still runs at our held
+// pose's rate 0. Only the game's play request (kPlayAs, main+0x2022a0: [slot+0xd4] = [request+0x14]) sets a slot's
+// rate. The slot play under it (main+0x2028f0), which the Player's own state steps call straight, takes no rate and
+// leaves the slot's. So a 'DamageS' of the ground verb between the frame that lets the pose go and our stand-up's play
+// (two threads) takes the name off the slot and keeps rate 0, and the DamageLStand that LDamageStandUp then plays
+// stands still at frame 0. Every up can meet it, not only a kick.
+inline bool HeldRateLeft(const AsSlot& slot) { return slot.rate == kHeldRate; }
 // The actor's AS controller ([[[actor+0x270]+0x40]+0x18]+0x18, CoopPuppet::addr::kControllerPath), or 0: the x0 of
 // the game's slot play main+0x2028f0 (patch 0059) for that actor.
 std::uint64_t ReadAsController(CoopPuppet::Guest& guest, std::uint64_t actor);
@@ -884,7 +891,8 @@ private:
     bool pose_tried_ = false;          // this frame's pose step done
     float pending_rate_ = 0.0f;        // the play call in flight
     std::uint64_t posed_actor_ = 0;    // the actor the pose was last held on (0: none)
-    int releases_left_ = 0;            // plays at kPlayRate still allowed (getting up)
+    std::string pending_as_;           // ... and its command
+    int releases_left_ = 0;            // plays at kPlayRate still allowed since the pose was last held (getting up)
     bool standing_ = false;            // an adult up from the pose: LDamageStandUp asked, the game's own skipped
     int up_asks_ = 0;
     std::string pose_seen_;            // what slot 0 played when the pose was played again (the log)

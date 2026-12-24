@@ -465,6 +465,8 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
     Glue& g = TheGlue();
     const bool pack_pvp = g.pack_pvp.load(std::memory_order_relaxed);
     if (session == nullptr) {
+        // No PvP without a session: a stun of our Link ends now (Frame below is not reached).
+        CoopPvpStunGame::Frame(false, scene, false, false, false, std::nullopt);
         CoopPuppet::SetPvpCopies(0);
         g.blades_open.store(0, std::memory_order_relaxed);
         CoopPvpNative::TheCopyGuardFlags().Set(0);

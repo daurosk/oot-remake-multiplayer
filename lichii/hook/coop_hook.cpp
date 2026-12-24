@@ -3349,8 +3349,19 @@ public:
         CoopFrameTop::Here("pvp-native");  // fix-283: the part that just ran (coop_frame_top.h)
         // Down but not out (docs/play-online.md), after the walk read our
         // Link's life and after PvP's hurts.
+        // Over for good (left, kicked, refused, the host gone), not a drop the client mends: nobody can help us up, and
+        // the objects' walk no longer reads our Link, so his life is read here until nothing of ours is on him.
+        bool over = false;
+        if (!report.connected) {
+            session_->with_client([&](coop::net::Client& client) {
+                over = client.state() == coop::net::State::refused || client.state() == coop::net::State::stopped;
+            });
+        }
+        if (over && !CoopRogue::RunOn() && !CoopDbno::SettledNow()) {
+            CoopObjects::SoloLink(system);
+        }
         CoopDbno::Frame(view.scene, reading, report.connected ? session_.get() : nullptr,
-                        report.server_now_us);
+                        report.server_now_us, over);
         for (auto& line : CoopDbno::TakeLines()) {
             chat_.Add(std::move(line), true);
         }
@@ -6561,7 +6572,7 @@ namespace {
 // Trial of Courage with no session (rca-trial-no-enemies-0144): the parts of a run that Coop::Frame calls, in its order,
 // for a run played alone. Only while a run is on, and until its end has settled (LocalFrameOff's gate).
 void RogueSoloFrame(Core::System& system, u64 base, EmulatorMemory& memory,
-                    const std::optional<coop::host::PlayerReading>& reading) {
+                    const std::optional<coop::host::PlayerReading>& reading, bool session_over) {
     const std::optional<std::string> scene = reading ? reading->scene : std::nullopt;
     const u64 main = reading ? base : 0;
     const bool event = reading && reading->event_running.value_or(false);
@@ -6576,9 +6587,37 @@ void RogueSoloFrame(Core::System& system, u64 base, EmulatorMemory& memory,
     CoopObjects::Share(system, nullptr, scene, 0);
     CoopSpawn::Frame(system, nullptr, scene, 0);
     CoopTime::Frame(system, main, nullptr, 0, event, false);
-    CoopDbno::Frame(scene, reading, nullptr, 0);
+    CoopDbno::Frame(scene, reading, nullptr, 0, session_over);
     for (const auto& line : CoopDbno::TakeLines()) {
         LOG_INFO(Core, "coop: {}", line);  // (no chat box here)
+    }
+}
+
+// A session ended (OnFrameBody, after its last frame): solo steps what co-op may still hold on our Link until it is
+// off (CoopSessionEnd::CleanUp). The frame's thread. Solo from the start never runs it.
+CoopSessionEnd::CleanUp g_after_session;
+
+// Before the run's parts or AfterSessionRest: our form ends, our Link's life is read (a run's own walk reads it).
+void AfterSessionFirst(Core::System& system, u64 base, const std::optional<coop::host::PlayerReading>& reading) {
+    CoopEnemyFormsGame::Frame(base, reading ? reading->scene : std::nullopt,
+                              reading && reading->event_running.value_or(false),
+                              reading && reading->in_menu.value_or(false),
+                              reading && reading->age
+                                  ? std::optional<bool>(*reading->age == coop::protocol::Age::adult)
+                                  : std::nullopt,
+                              SteadyMs(), reading && reading->equipment ? reading->equipment->armor : std::nullopt);
+    if (!CoopRogue::RunOn()) {
+        CoopObjects::SoloLink(system);
+    }
+}
+
+// No run: the copy director (it deletes the form's body) and the down rules, as RogueSoloFrame steps them.
+void AfterSessionRest(Core::System& system, const std::optional<coop::host::PlayerReading>& reading) {
+    const std::optional<std::string> scene = reading ? reading->scene : std::nullopt;
+    CoopSpawn::Frame(system, nullptr, scene, 0);
+    CoopDbno::Frame(scene, reading, nullptr, 0, true);
+    for (const auto& line : CoopDbno::TakeLines()) {
+        LOG_INFO(Core, "coop: {}", line);
     }
 }
 
@@ -6709,6 +6748,13 @@ void LocalFrameOff(Core::System& system, bool writes) {
     }
     // rca-trial-no-enemies-0144: a Trial of Courage run played alone. No run: these loads only.
     static u64 rogue_until = 0;  // 0: no run lately
+    const bool after_session = g_after_session.On();
+    std::optional<coop::host::PlayerReading> after;
+    if (after_session) {
+        after = full ? full : reader.read();
+        if (after) after->event_whose = solo_whose;
+        AfterSessionFirst(system, base, after);
+    }
     if (const bool rogue = CoopRogue::RunOn() || CoopObjects::RogueBusy(); rogue || rogue_until != 0) {
         // On for a while after the end: the one-life rule lets our Link go (its longest wait: CoopDbno::kGoneUs).
         constexpr u64 kAfterMs = CoopDbno::kGoneUs / 1000 + 5000;
@@ -6717,9 +6763,15 @@ void LocalFrameOff(Core::System& system, bool writes) {
         else if (now >= rogue_until) rogue_until = 0;
         auto reading = full ? full : reader.read();
         if (reading) reading->event_whose = solo_whose;
-        RogueSoloFrame(system, base, memory, reading);
+        RogueSoloFrame(system, base, memory, reading, after_session);
+    } else if (after_session) {
+        AfterSessionRest(system, after);
     } else {
         RogueSoloIdle();
+    }
+    if (after_session) {
+        g_after_session.Step(CoopDbno::SettledNow() && !CoopEnemyFormsGame::EndingForSolo(), SteadyMs());
+        if (!g_after_session.On()) LOG_INFO(Core, "coop: the session's end: nothing of co-op is left on our Link");
     }
     if (!step.Publish(CoopLocalGame::HasSeats())) return;
     if (!full) full = reader.read();   // seats came in this frame's step
@@ -7310,6 +7362,7 @@ void OnFrameBody(Core::System& system) {
             coop::host::map_drop_log().note(change.started ? "co-op session started" : "co-op session ended");
             g_keeper_reset.store(true);
             g_solo_view.Clear();  // row 112: the session's frame from now, and a fresh reading after it
+            if (change.started) g_after_session.Stop();
         }
         // Left from the menu (End): every part forgets the session on a frame that is not connected (the objects'
         // owners and copies, bosses held for their owner, spawns, drops, the time, the HUD, ...), as on a drop,
@@ -7317,6 +7370,8 @@ void OnFrameBody(Core::System& system) {
         if (Coop* ended = last.Take(LastEnded(), g_mod_refused)) {
             ended->Frame(system);
             TheLentKeys().forget();  // (given back in that frame; solo from here, and its save loads tell nothing)
+            CoopEnemyFormsGame::SessionOver();
+            g_after_session.Start();
         }
     }
     // The game's main may be patched (or refused for a code mod) after co-op

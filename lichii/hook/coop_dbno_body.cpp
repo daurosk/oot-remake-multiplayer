@@ -1050,6 +1050,9 @@ std::optional<CoopPuppet::Call> Crawl::PlayOn(CoopPuppet::Guest& guest, std::uin
     // the standing pose would never finish, CoopPuppet::addr::FadeInFrames), else -1, +0x20 skip-if-same 0 (kStandUpPose is played on at
     // rate 1 to get up).
     std::array<char, addr::kTextSize> name{};
+    if (command.size() >= name.size()) {
+        return std::nullopt;  // (a command of the game's played on: a longer name does not fit our block)
+    }
     static_assert(kLyingPose.size() < addr::kTextSize && kStandUpPose.size() < addr::kTextSize &&
                   kChildLyingPose.size() < addr::kTextSize);
     std::memcpy(name.data(), command.data(), command.size());
@@ -1076,6 +1079,7 @@ std::optional<CoopPuppet::Call> Crawl::PlayOn(CoopPuppet::Guest& guest, std::uin
     pending_ = Pending::pose;
     pending_rate_ = rate;
     pending_child_ = command == kChildLyingPose;
+    pending_as_ = command;
     return c;
 }
 
@@ -1352,14 +1356,25 @@ std::optional<CoopPuppet::Call> Crawl::StepPose(CoopPuppet::Guest& guest, std::u
         pose_seen_ = slot ? slot->name : std::string("?");
         return Play(guest, kLyingPose, kHeldRate, main_base);
     }
-    if (!want_.lying && releases_left_ > 0) {
+    if (releases_left_ > 0 && want_.actor != posed_actor_) {
+        releases_left_ = 0;  // (another Link: never held)
+    }
+    if (releases_left_ > 0 && slot && !want_.event) {
         // fix-dbno-adult-pose-0144: up from the held kLyingPose by the game's own stand-up, kStandUpPose, played on;
         // again while slot 0 still shows either held (our play not landed, or the game's skip-if-same kept it).
-        if (want_.actor != posed_actor_ || !slot || !AdultLyingCommand(slot->name)) {
-            releases_left_ = 0;  // the game plays its own now (or another Link)
-        } else if (slot->rate == kHeldRate) {
+        // A278: our rate 0 outlives our pose (HeldRateLeft): it is what says the slot is still held, not the name.
+        const bool lying = AdultLyingCommand(slot->name);
+        if (!HeldRateLeft(*slot)) {
+            if (!lying) {
+                releases_left_ = 0;  // the game plays its own now
+            }
+        } else if (!want_.lying && (standing_ || lying)) {
             --releases_left_;
             return Play(guest, kStandUpPose, kPlayRate, main_base);
+        } else if (!lying) {
+            // The game's own command (a fall or a swim while down, or what an event left) stands still at our rate.
+            --releases_left_;
+            return Play(guest, slot->name, kPlayRate, main_base);
         }
     }
     return std::nullopt;
@@ -1615,6 +1630,7 @@ std::optional<CoopPuppet::Call> Crawl::Next(CoopPuppet::Guest& guest, bool after
                 ++counts_.poses;
                 const bool first = posed_actor_ != want_.actor;
                 posed_actor_ = want_.actor;
+                releases_left_ = kMaxReleases;  // (our rate 0 is on his slot until a play sets another)
                 if (first) {
                     Note("our downed adult Link: the game's AS '" + std::string(kLyingPose) +
                          "' held at frame 0, no fade-in (lying; the crawl's own clips are the child's)");
@@ -1624,6 +1640,11 @@ std::optional<CoopPuppet::Call> Crawl::Next(CoopPuppet::Guest& guest, bool after
                 }
             } else {
                 ++counts_.releases;
+                if (pending_as_ != kStandUpPose) {
+                    Note("our Link: the game's own AS '" + pending_as_ + "' stood still at the held pose's rate 0: "
+                         "played on at rate 1");
+                    break;
+                }
                 Note("our Link up: the game's AS '" + std::string(kStandUpPose) + "' played on from the held '" +
                      std::string(kLyingPose) + "' (the game's stand-up from lying)");
             }
@@ -2016,8 +2037,11 @@ std::optional<CoopPuppet::Call> Crawl::StepSeats(CoopPuppet::Guest& guest, std::
         }
         // Up: an adult held in kLyingPose gets up by the game's own stand-up, played on (again while slot 0 still
         // shows the held one); anything else on slot 0: the game's own plays, the down is over for the body.
-        if (s.want.adult && s.releases_left > 0 && slot && AdultLyingCommand(slot->name)) {
-            if (slot->rate == kHeldRate) {
+        // A278: also a command of the game's own that stands at our rate 0 (HeldRateLeft); a slot not read this frame
+        // is looked at again in the next one.
+        if (s.want.adult && s.releases_left > 0 && actor != 0 &&
+            (!slot || AdultLyingCommand(slot->name) || HeldRateLeft(*slot))) {
+            if (slot && HeldRateLeft(*slot)) {
                 --s.releases_left;
                 if (auto c = call(PlayOn(guest, actor, kStandUpPose, kPlayRate, main_base), Pending::pose)) {
                     pending_rate_ = kPlayRate;

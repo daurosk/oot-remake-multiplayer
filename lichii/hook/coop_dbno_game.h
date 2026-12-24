@@ -32,9 +32,11 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client);
 // "/dbno ..." typed in the chat: answered here (true), else false.
 bool OnChat(std::string_view text, coop::host::Session& session);
 
-// Once a frame, after the objects walk (our Link's life) and the puppets.
+// Once a frame, after the objects walk (our Link's life) and the puppets. `session_over`: Input::session_over.
 void Frame(const std::optional<std::string>& scene, const std::optional<coop::host::PlayerReading>& reading,
-           coop::host::Session* session, std::uint64_t server_now_us);
+           coop::host::Session* session, std::uint64_t server_now_us, bool session_over = false);
+// Nothing of the rules is left on our Link (CoopDbno::Settled above, no event shield either). The frame's thread.
+bool SettledNow();
 
 // Chat notices since the last call.
 std::vector<std::string> TakeLines();

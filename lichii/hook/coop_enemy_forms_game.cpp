@@ -222,6 +222,7 @@ struct Shared {
     // pause menu or an event never opens the strip, in a form too (StickArmed answers the same since
     // fix-form-leave-under-menu-0144; kept as its own flag for the strip).
     std::atomic<bool> strip_armed{false};
+    std::atomic<bool> session_over{false};  // SessionOver, until the frame has nothing on any more
     ui::Strip strip;                    // (pad_mutex)
     std::vector<ui::Entry> entries{ui::Entry{}};  // (pad_mutex) the frame's strip, Link first
     bool in_form = false;               // (pad_mutex) the frame's Session is on ...
@@ -3461,6 +3462,15 @@ void EndForm() noexcept {
     }
 }
 
+void SessionOver() noexcept {
+    TheShared().session_over.store(true, std::memory_order_release);
+}
+
+bool EndingForSolo() noexcept {
+    const Shared& s = TheShared();
+    return s.session_over.load(std::memory_order_acquire) || s.form_live.load(std::memory_order_acquire);
+}
+
 void HoldPress() noexcept {
     TheShared().press_hit.store(true, std::memory_order_release);
 }
@@ -3804,7 +3814,24 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
         }
     }
     // fix-hv-forms: a Heroes vs Villains possession (StartFor) runs with the switch off (ef::FormRuns).
-    const bool runs = ef::FormRuns(wanted, s.skip_gate.load(std::memory_order_acquire));
+    const bool over = s.session_over.load(std::memory_order_acquire);
+    if (over) {
+        // Nothing asked before the end starts now; a form that is on ends below (Leave::switch_off).
+        s.toggle.store(false, std::memory_order_release);
+        s.end_asked.store(false, std::memory_order_release);
+        {
+            std::lock_guard lock(s.pad_mutex);
+            s.pick.reset();
+        }
+        f.restart = false;
+        f.switching = false;
+        f.toggle_until_ms = 0;
+        s.switching.store(false, std::memory_order_release);
+        if (!f.session.On()) {
+            EndPossession(s);  // (an ask that never became a form)
+        }
+    }
+    const bool runs = ef::FormRuns(wanted, s.skip_gate.load(std::memory_order_acquire), ef::kBuilt, over);
     // Off: nothing runs, unless our form is still on or being cleared (turned off mid-form: the Session below leaves
     // with Leave::switch_off, the next frames delete it and give the pad back).
     if (!runs && !f.session.On() && !f.switching && !f.drawing && !s.on.load(std::memory_order_acquire)) {
@@ -3814,6 +3841,12 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
         f.keep.Clear();
         f.after_act_frames = 0;
         s.keeping.store(false, std::memory_order_release);
+        if (over) {
+            // Solo has no forms frame: the pad and the strip are the game's from here.
+            s.armed.store(false, std::memory_order_release);
+            s.strip_armed.store(false, std::memory_order_release);
+            s.session_over.store(false, std::memory_order_release);
+        }
         return;
     }
     s.main_base.store(main_base, std::memory_order_release);

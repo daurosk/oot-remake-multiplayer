@@ -374,6 +374,17 @@ std::uint8_t Machine::PickReviver(const Input& in) const {
     return best;
 }
 
+namespace {
+// The session is over: up, once there is a Link to give the hearts to (a load is waited out).
+bool SessionLetsGo(const Input& in) {
+    return in.session_over && !in.on_title && !in.run.on && in.life.has_value();
+}
+// Over, and on the title: up with no hearts, the next save's life stands.
+bool SessionLeftBehind(const Input& in) {
+    return in.session_over && in.on_title && !in.run.on;
+}
+}  // namespace
+
 Output Machine::Frame(const Input& in) {
     Output out;
     // A frame with no Link (a load) takes no time off anything, nor does one with the party's world held (a Trial of
@@ -476,7 +487,11 @@ Output Machine::Frame(const Input& in) {
             out.events.push_back(Event::died);
             break;
         }
-        if (in.connected && !in.rules.on) {
+        if (SessionLeftBehind(in)) {
+            Enter(State::up, in.now_us);
+            break;
+        }
+        if ((in.connected && !in.rules.on) || SessionLetsGo(in)) {
             Enter(State::up, in.now_us);
             out.write_life = revive_life;
             out.events.push_back(Event::got_up);
@@ -584,7 +599,11 @@ Output Machine::Frame(const Input& in) {
             out.events.push_back(Event::died);
             break;
         }
-        if (in.connected && !in.rules.on) {
+        if (SessionLeftBehind(in)) {
+            Enter(State::up, in.now_us);
+            break;
+        }
+        if ((in.connected && !in.rules.on) || SessionLetsGo(in)) {
             Enter(State::up, in.now_us);
             out.write_life = revive_life;
             out.events.push_back(Event::got_up);

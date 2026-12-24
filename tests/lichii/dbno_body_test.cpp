@@ -587,6 +587,57 @@ TEST_CASE("dbno body: getting up, a stand-up the game keeps held is played on ag
     CHECK_FALSE(c.Skip(kBsa, Req(verb::kWait, 2), false));  // the round is over: the game's own runs
 }
 
+TEST_CASE("dbno body (A278): the ground's DamageS in the gap of the up keeps our rate 0: the stand-up is played at rate 1 all the same") {
+    // Kicked while down: hearts back, verb 85 taken, and he lay there for good. The up lets the pose go on one thread,
+    // the stand-up is played on another; between them the ground verb's own slot play (no rate of its own) lands.
+    Guest g;
+    MakeAs(g, "Wait", 1.0f);
+    Crawl c;
+    c.Want(Want(false, false, true, kActor));
+    c.Skip(kBsa, Req(verb::kWait, 2), false);
+    c.Want(Want(true, false, true, kActor));
+    RunFrame(c, g, 984);
+    c.Skip(kBsa, Req(verb::kWait, 2), false);
+    REQUIRE(Verbs(RunFrame(c, g, 1000)) == std::vector<std::int32_t>{verb::kCrawl});
+    REQUIRE(Plays(RunFrame(c, g, 1100)).size() == 1);
+    c.Want(Want(false, false, true, kActor));
+    SetAs(g, "DamageS", 0.0f);  // the game's slot play main+0x2028f0: the name changes, the slot's rate stays
+    auto f = RunFrame(c, g, 2000);
+    REQUIRE(Plays(f).size() == 1);
+    CHECK(Plays(f)[0].as == "DamageLStand");
+    CHECK(Plays(f)[0].rate == 1.0f);
+    CHECK(Verbs(f) == std::vector<std::int32_t>{verb::kLDamageStandUp});
+    CHECK(ReadSlot0(g, kActor)->rate == 1.0f);
+    SetAs(g, "Wait", 1.0f);
+    CHECK(RunFrame(c, g, 2100).empty());  // over: the game's own
+    SetAs(g, "Wait", 0.0f);
+    CHECK(RunFrame(c, g, 2200).empty());  // (a rate 0 that is not ours is never touched)
+}
+
+TEST_CASE("dbno body (A278): a down that ends in an event leaves no rate 0 on our Link's slot") {
+    Guest g;
+    Crawl c;
+    MakeAs(g, "Wait", 1.0f);
+    c.Want(Want(false, false, true, kActor));
+    c.Skip(kBsa, Req(verb::kWait, 2), false);
+    c.Want(Want(true, false, true, kActor));
+    RunFrame(c, g, 984);
+    c.Skip(kBsa, Req(verb::kWait, 2), false);
+    REQUIRE(Verbs(RunFrame(c, g, 1000)) == std::vector<std::int32_t>{verb::kCrawl});
+    REQUIRE(Plays(RunFrame(c, g, 1100)).size() == 1);
+    c.Want(Want(true, true, true, kActor));
+    SetAs(g, "Wait", 0.0f);
+    CHECK(Plays(RunFrame(c, g, 1200)).empty());  // the event's own body
+    c.Want(Want(false, false, true, kActor));    // up, the event over
+    const auto f = Plays(RunFrame(c, g, 2000));
+    REQUIRE(f.size() == 1);
+    CHECK(f[0].as == "Wait");  // the game's own command, not our stand-up
+    CHECK(f[0].rate == 1.0f);
+    CHECK(ReadSlot0(g, kActor)->rate == 1.0f);
+    SetAs(g, "Wait", 1.0f);
+    CHECK(Plays(RunFrame(c, g, 2100)).empty());
+}
+
 TEST_CASE("dbno body: a refused stand-up leaves the game's own Wait to stand the adult up") {
     Guest g;
     MakeAs(g, "Wait", 1.0f);
@@ -3637,6 +3688,24 @@ TEST_CASE("dbno body (trial seats S2): a downed adult seat lies in the held pose
     SetAs(g, "Wait", 1.0f, kSeatActor);   // (the game's next play once it stood)
     CHECK(RunFrame(c, g, 2200).empty());
     CHECK_FALSE(c.SeatsHeld());   // (all let go: the seats' frame may end the list after a run)
+}
+
+TEST_CASE("dbno body (A278): an adult seat's up with the game's own play at our rate 0 on its slot: the stand-up at rate 1") {
+    Guest g;
+    Crawl c;
+    g_lists = {};
+    MakeAs(g, "Wait", 1.0f, kSeatActor);
+    c.WantSeats({SeatBodyOf(true, true)});
+    REQUIRE(Plays(RunFrame(c, g, 1000)).size() == 1);
+    c.WantSeats({SeatBodyOf(false, true)});
+    SetAs(g, "DamageS", 0.0f, kSeatActor);
+    const auto ups = Plays(RunFrame(c, g, 2000));
+    REQUIRE(ups.size() == 1);
+    CHECK(ups[0].as == std::string(kStandUpPose));
+    CHECK(ups[0].rate == kPlayRate);
+    SetAs(g, "Wait", 1.0f, kSeatActor);
+    CHECK(RunFrame(c, g, 2100).empty());
+    CHECK_FALSE(c.SeatsHeld());
 }
 
 TEST_CASE("dbno body (trial seats S2): a downed child seat lies in the game's Crouch, again when the game plays another, gone: nothing") {

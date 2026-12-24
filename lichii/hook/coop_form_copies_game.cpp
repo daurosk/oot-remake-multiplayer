@@ -1801,10 +1801,19 @@ void OnEvent(const coop::net::Event& event) {
             return;
         }
     }
+    Shared& s = TheShared();
+    if (event.kind == coop::net::EventKind::welcomed || event.kind == coop::net::EventKind::reconnected) {
+        // A new connection: a PLAYER_LEFT or a form's off sent while we were gone never came, and a player who started
+        // again counts epoch and seq from 1. Nothing of theirs is kept; they hear ours again.
+        std::lock_guard lock(s.mutex);
+        s.copies.Clear();
+        s.grab_pairs.Clear();
+        s.resend = true;
+        return;
+    }
     if (!SwitchOnNow()) {
         return;
     }
-    Shared& s = TheShared();
     if (event.kind == coop::net::EventKind::player_left) {
         std::lock_guard lock(s.mutex);
         s.copies.Forget(event.player);

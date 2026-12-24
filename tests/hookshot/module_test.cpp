@@ -2947,7 +2947,7 @@ TEST_CASE("hookshot: rca-trial-no-enemies-0144: a Trial run played alone runs it
     const auto gate = solo.find(
         "if (const bool rogue = CoopRogue::RunOn() || CoopObjects::RogueBusy(); rogue || rogue_until != 0) {");
     REQUIRE(gate != std::string::npos);
-    const auto call = solo.find("RogueSoloFrame(system, base, memory, reading);", gate);
+    const auto call = solo.find("RogueSoloFrame(system, base, memory, reading, after_session);", gate);
     REQUIRE(call != std::string::npos);
     CHECK(solo.find("}", gate) > call);              // (inside the gate)
     CHECK(gate > solo.find("if (!writes) {"));      // (a code mod's read-only frame: never)
@@ -2957,12 +2957,19 @@ TEST_CASE("hookshot: rca-trial-no-enemies-0144: a Trial run played alone runs it
         CAPTURE(part);
         CHECK(solo.find(part) == std::string::npos);
     }
+    // The clean-up after a session: only while it is on, and only a session's end turns it on.
+    CHECK(solo.find("const bool after_session = g_after_session.On();") != std::string::npos);
+    CHECK(solo.find("} else if (after_session) {\n        AfterSessionRest(system, after);") != std::string::npos);
+    const auto start = hook.find("g_after_session.Start();");
+    REQUIRE(start != std::string::npos);
+    CHECK(hook.find("g_after_session.Start();", start + 1) == std::string::npos);
+    CHECK(hook.rfind("if (Coop* ended = last.Take(LastEnded(), g_mod_refused)) {", start) != std::string::npos);
     // The five parts, in the session frame's order.
     const std::string parts = body("void RogueSoloFrame(Core::System& system, u64 base, EmulatorMemory& memory,");
     std::size_t last = 0;
     for (const char* part : {"CoopRogueEffectsGame::Frame(", "CoopObjects::Share(system, nullptr, scene, 0);",
                              "CoopSpawn::Frame(system, nullptr, scene, 0);", "CoopTime::Frame(system, main, nullptr, 0,",
-                             "CoopDbno::Frame(scene, reading, nullptr, 0);"}) {
+                             "CoopDbno::Frame(scene, reading, nullptr, 0, session_over);"}) {
         CAPTURE(part);
         const auto at = parts.find(part, last);
         REQUIRE(at != std::string::npos);

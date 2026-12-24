@@ -1363,6 +1363,15 @@ class VerbTest(unittest.TestCase):
             with self.assertRaises(hs.ScriptError):
                 hs.parse(bad)
 
+    def test_bossphase_parses_and_goes_to_the_module(self):
+        steps = hs.parse("bossphase Enemy_DungeonBoss_PhantomGanon 2\n")
+        self.assertEqual((steps[0].kind, steps[0].name, steps[0].start),
+                         ("bossphase", "Enemy_DungeonBoss_PhantomGanon", "2"))
+        self.assertIn("bossphase", hs.MODULE_ONLY)
+        for bad in ("bossphase\n", "bossphase X\n", "bossphase X 0\n", "bossphase X 10\n", "bossphase X 1.5\n"):
+            with self.assertRaises(hs.ScriptError):
+                hs.parse(bad)
+
 
 class AwaitTest(unittest.TestCase):
     """Row 325: `await TICKS REGEX`, until a new line of the game's own log matches (the runner reads it, no module)."""

@@ -311,6 +311,11 @@ void QueueTestStun(std::string name);
 // down at the next placing (the set-matrix call the copies are placed with), so the fall guard and the copies' fall
 // line run in a game. A copy (or none here) is not moved. Logs "coop: test drop ...". Any thread.
 void QueueTestDrop(std::string name, float metres);
+// Test only ("bossphase NAME N", coop_boss_phase.h): the nearest boss of that name is brought into phase N of its
+// fight the game's own way, in the game that owns it (another game's: refused, it says whose). Carried over the walks
+// until done or refused; each answer is logged ("coop: test bossphase ...") and kept as a strike result. Returns its
+// CoopStrike::Book number (0: the queue is full). Any thread.
+std::uint64_t QueueTestPhase(std::string name, std::int32_t phase);
 // The `verb` step (row 287, test only): the boss of that name that our game owns runs this action verb (slot 0), asked
 // through the game's own request as a move started over is (CoopBossNative::Table::TestMove). Logged.
 void QueueTestVerb(const std::string& name, std::int32_t verb);

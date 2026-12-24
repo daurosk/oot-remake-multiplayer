@@ -171,6 +171,8 @@ enum class Kind {
     settime,   // test only (field-night): our clock set to a time of day (CoopTime::RequestSet); start: the seconds
     trialkill, // test only (build-trial-counts-0144): the nearest bound Trial run enemy of ours killed as the run counts
                // one (CoopRogueSpawn::QueueTestKill); the play-test bridge only: a commands file's is refused
+    bossphase, // test only (coop_boss_phase.h): the boss of that name brought into phase N the game's own way, in the
+               // game that owns it; start: the phase
 };
 
 struct Step {
@@ -222,7 +224,7 @@ bool ParseTimeOfDay(std::string_view text, std::uint32_t& seconds);
 
 // The kinds the play-test bridge's `act` command may run (hookshot/src/coop_playtest.cpp): kill, hit, hurt, place, face,
 // aim, wear, dress, assign, chat, menu, setflag, setenum, verb (row 287: a boss move the harness cannot bring about,
-// queued like kill). The rest of what a script can do has its own bridge command or makes no sense while the game is
+// queued like kill), bossphase (a boss's later phase, queued like kill). The rest of what a script can do has its own bridge command or makes no sense while the game is
 // held (wait, hold, press, goto, toward, sync, mark, dump, warp, give, stun, drop).
 const std::vector<Kind>& ActKinds();
 // The word a script line starts with for this kind ("kill", "goto", ...; a timed step: "timed").

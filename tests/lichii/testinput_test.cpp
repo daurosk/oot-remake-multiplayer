@@ -793,6 +793,23 @@ TEST_CASE("testinput: verb hands the hook a boss name and its action verb (row 2
     CHECK(requests[0].start == "139");
 }
 
+TEST_CASE("testinput: bossphase hands the hook a boss name and the phase asked (test only)") {
+    std::string error;
+    for (const char* bad : {"bossphase\n", "bossphase X\n", "bossphase X 0\n", "bossphase X 10\n", "bossphase X 1x\n"}) {
+        CHECK_FALSE(Parse(bad, error));
+    }
+    Runner r(Must("bossphase Enemy_DungeonBoss_PhantomGanon 2\n"));
+    std::vector<std::string> log;
+    r.Advance(0.0, std::nullopt, log);
+    const auto requests = r.TakeRequests();
+    REQUIRE(requests.size() == 1);
+    CHECK(requests[0].kind == Kind::bossphase);
+    CHECK(requests[0].name == "Enemy_DungeonBoss_PhantomGanon");
+    CHECK(requests[0].start == "2");
+    CHECK(std::string(KindWord(Kind::bossphase)) == "bossphase");
+    CHECK(NotAllowed(Must("bossphase Enemy_DungeonBoss_PhantomGanon 2"), ActKinds()).empty());  // the bridge's act
+}
+
 TEST_CASE("testinput: drop hands the hook a boss name and its metres (row 178, test only)") {
     std::string error;
     CHECK_FALSE(Parse("drop\n", error));

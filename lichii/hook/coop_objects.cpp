@@ -59,6 +59,7 @@
 #include "coop_dungeon.h"
 #include "coop_life_gauge.h"
 #include "coop_strike.h"
+#include "coop_boss_phase.h"
 #include "coop_gold_mode.h"
 #include "coop_gs_item.h"
 #include "coop_caller_orders.h"
@@ -677,6 +678,10 @@ std::vector<std::pair<std::string, float>>& TestDropQueue() {  // the test scrip
 }
 std::vector<TestStrike>& TestKillQueue() {  // the test script's kill, hit and stun steps (QueueTestKill)
     static std::vector<TestStrike> q;
+    return q;
+}
+std::vector<CoopBossPhase::Order>& TestPhaseQueue() {  // the test script's bossphase steps (QueueTestPhase)
+    static std::vector<CoopBossPhase::Order> q;
     return q;
 }
 
@@ -5176,6 +5181,7 @@ public:
             }
             writes.insert(writes.end(), world.lives.begin(), world.lives.end());
             TestKills(r, seen, writes, self);
+            TestPhases(r, seen, writes, self);
             if (!world.key_lends.empty() || !world.lend_returns.empty()) {
                 std::lock_guard lock(KeyRefundMutex());
                 auto& lends = KeyLendQueue();
@@ -10861,6 +10867,16 @@ private:
         if (!strikes.empty()) {
             LOG_INFO(Core, "coop: test hit/kill: no co-op session");
         }
+        std::vector<CoopBossPhase::Order> phases;
+        {
+            std::lock_guard lock(KeyRefundMutex());
+            phases.swap(TestPhaseQueue());
+        }
+        for (const CoopBossPhase::Order& o : phases) {
+            const std::string say = CoopBossPhase::Head(o) + "refused: no co-op session";
+            CoopStrike::TheBook().Record({o.seq, say, o.name, 0});
+            LOG_INFO(Core, "coop: test {}", say);
+        }
     }
 
     void TestKills(Reader& r, const std::vector<Seen>& seen, std::vector<LifeWrite>& writes, std::uint8_t self) {
@@ -10985,6 +11001,130 @@ private:
                      best_m, best->life->life);
         }
     }
+
+    // The test script's bossphase steps (coop_boss_phase.h, test only): each order is carried over the walks until
+    // its boss is in the phase or it is refused; what to do each walk is CoopBossPhase::Next's. Its life writes go
+    // through the Life step as a test hit's, its one hit is a hit record through the game's damage step as "hit ...
+    // real". Every answer is logged and kept for the bridge's state.strike. With a listed boss in the walk, its phase
+    // change is logged in the owner's game and in a copy's (CoopBossPhase::Watch).
+    void TestPhases(Reader& r, const std::vector<Seen>& seen, std::vector<LifeWrite>& writes, std::uint8_t self) {
+        {
+            std::lock_guard lock(KeyRefundMutex());
+            for (CoopBossPhase::Order& o : TestPhaseQueue()) {
+                phase_orders_.push_back(std::move(o));
+            }
+            TestPhaseQueue().clear();
+        }
+        // The phase key of a listed boss: ours as our game last read it, a copy's as its owner's samples carry it.
+        std::optional<std::vector<std::pair<std::uint64_t, coop::protocol::KeyedValues>>> in;
+        const auto key_of = [&](const Seen& s, const CoopBossPhase::Row& row,
+                                std::uint8_t owner) -> std::optional<std::int32_t> {
+            std::optional<CoopBrainState::BrainState> board;
+            if (owner == self) {
+                board = CoopBrainState::TheTable().OwnerBoard(s.address);
+            } else {
+                if (!in) {
+                    in = sync_.BrainStateIn();
+                }
+                for (const auto& [address, state] : *in) {
+                    if (address == s.address) {
+                        board = CoopBrainState::FromKeyed(state);
+                    }
+                }
+            }
+            if (!board) {
+                return std::nullopt;
+            }
+            const std::uint32_t id = CoopBrainState::KeyId(row.key);
+            for (const CoopBrainState::BrainValue& v : board->values) {
+                if (v.key == id) {
+                    return v.value;
+                }
+            }
+            return std::nullopt;
+        };
+        for (const Seen& s : seen) {
+            const CoopBossPhase::Row* row = CoopBossPhase::RowOf(s.name);
+            if (row == nullptr || row->key.empty()) {
+                continue;
+            }
+            const std::uint8_t owner = sync_.OwnerAt(s.address);
+            if (const auto line = phase_watch_.Seen(s.address, s.name, key_of(s, *row, owner), owner)) {
+                LOG_INFO(Core, "coop: {}", *line);
+            }
+        }
+        for (auto it = phase_orders_.begin(); it != phase_orders_.end();) {
+            CoopBossPhase::Order& o = *it;
+            // The nearest of that name with a life, as a test hit picks it.
+            const Seen* best = nullptr;
+            float best_m = 0.0f;
+            for (const Seen& s : seen) {
+                if (s.name != o.name || !s.life || s.life->life <= 0) {
+                    continue;
+                }
+                float m = 0.0f;
+                if (player_) {
+                    const float dx = s.position[0] - (*player_)[0];
+                    const float dy = s.position[1] - (*player_)[1];
+                    const float dz = s.position[2] - (*player_)[2];
+                    m = std::sqrt(dx * dx + dy * dy + dz * dz);
+                }
+                if (best == nullptr || m < best_m) {
+                    best = &s;
+                    best_m = m;
+                }
+            }
+            CoopBossPhase::View v;
+            v.self = self;
+            const CoopBossPhase::Row* row = CoopBossPhase::RowOf(o.name);
+            if (best != nullptr) {
+                v.here = true;
+                v.owner = sync_.OwnerAt(best->address);
+                v.life = best->life->life;
+                v.max = best->life->max;
+                if (row != nullptr && !row->key.empty()) {
+                    v.key = key_of(*best, *row, v.owner);
+                }
+                if (v.owner == self) {
+                    const std::string_view move =
+                        best->animation ? CoopObjects::AnimationBase(best->animation->name) : std::string_view();
+                    v.out_of_reach =
+                        CoopStrike::OutOfReachWhy(best->name, move, ReadHitGuard(r, best->address).TakesNoHit());
+                }
+            }
+            const CoopBossPhase::Step step = CoopBossPhase::Next(o, v, share_now_us_);
+            if (!step.say.empty()) {
+                CoopStrike::TheBook().Record({o.seq, step.say, o.name, 0});
+                LOG_INFO(Core, "coop: test {}", step.say);
+            }
+            if (best != nullptr && (step.what == CoopBossPhase::Do::lower || step.what == CoopBossPhase::Do::raise)) {
+                LifeWrite w;
+                w.address = best->address;
+                w.life = step.life;
+                if (step.what == CoopBossPhase::Do::lower) {
+                    w.hurt = best->life->life - step.life;
+                    w.from = player_;
+                    w.direct = true;
+                } else {
+                    w.heal = true;
+                }
+                writes.push_back(w);
+                sync_.TestOwnHit(best->address, share_now_us_);
+            } else if (best != nullptr && step.what == CoopBossPhase::Do::hit) {
+                Mover::Hit h;
+                h.actor = best->address;
+                h.attacker = 0;
+                h.amount = 1;
+                h.at = best->position;
+                h.from = player_.value_or(best->position);
+                TheMover().AddHit(h);
+                sync_.TestOwnHit(best->address, share_now_us_);
+            }
+            it = step.what == CoopBossPhase::Do::end ? phase_orders_.erase(it) : it + 1;
+        }
+    }
+    std::vector<CoopBossPhase::Order> phase_orders_;  // bossphase orders still running (TestPhases)
+    CoopBossPhase::Watch phase_watch_;
 
     // A test kill the shared list could not land, on this game's own mobs (a Not shared Gold Skulltula): written
     // straight to its Life, in this game only; its death and token are this game's own (nothing is sent).
@@ -13524,6 +13664,19 @@ void QueueTestStun(std::string name) {
     if (TestKillQueue().size() < 16) {
         TestKillQueue().push_back({std::move(name), -1, 0, 0});
     }
+}
+
+std::uint64_t QueueTestPhase(std::string name, std::int32_t phase) {
+    std::lock_guard lock(KeyRefundMutex());
+    if (TestPhaseQueue().size() >= 16) {
+        return 0;
+    }
+    CoopBossPhase::Order o;
+    o.name = std::move(name);
+    o.phase = phase;
+    o.seq = CoopStrike::TheBook().Asked();
+    TestPhaseQueue().push_back(std::move(o));
+    return TestPhaseQueue().back().seq;
 }
 
 void ForgetKeptBreaks() {

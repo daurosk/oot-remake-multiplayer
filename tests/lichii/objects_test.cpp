@@ -13753,6 +13753,38 @@ TEST_CASE("objects: phase 4 (N4): our hit with no fall on a copy is a stun: DAMA
     CHECK(All<proto::Damage>(Tick(copy, 2450 * kMs, {c})).size() == 1);
 }
 
+// fix-shield-nut-r2-0152: the nut or rock our Link sent back takes no life of the copy: said to its owner once CoopObjects
+// names the hit ours; with "not read as ours" (round 1's fault) nothing went out and the scrub stayed.
+TEST_CASE("objects: our returned nut on a copy of a Deku Scrub or an Octorok is said to its owner, only as our hit") {
+    for (const char* name : {"Enemy_Scrub_Deku", "Enemy_Octorok"}) {
+        for (const bool ours : {true, false}) {
+            CAPTURE(name);
+            CAPTURE(ours);
+            Sync copy;
+            copy.SetHurt(true);
+            Seen c = Enemy(0x200, 0x11, 100, 0.0f, name);
+            Tick(copy, 0, {c}, 1);
+            const proto::ObjectId id = *copy.IdOf(0x200);
+            Own(copy, id, 2, 4);
+            Tick(copy, 50 * kMs, {c}, 1);
+            Seen hit = c;
+            hit.own_hit = true;
+            hit.hit_ours = ours;
+            hit.hit_record = StunRecord();
+            Tick(copy, 100 * kMs, {hit});
+            CHECK(copy.OwnHitWithin(0x200, 150 * kMs, 1000 * kMs));
+            CHECK(copy.OursHitWithin(0x200, 150 * kMs, 1000 * kMs) == ours);
+            CHECK_FALSE(copy.OursHitWithin(0x200, 1200 * kMs, 1000 * kMs));
+            const auto damage = All<proto::Damage>(Tick(copy, 210 * kMs, {c}));
+            REQUIRE(damage.size() == (ours ? 1u : 0u));
+            if (ours) {
+                CHECK(damage[0].amount == 0);
+                CHECK(damage[0].hit_record.has_value());
+            }
+        }
+    }
+}
+
 TEST_CASE("objects: phase 4 (N4): a fall read after the hit id, another's hit, our own enemy: no stun") {
     const proto::HitRecord rec = StunRecord();
     // The fall a walk late: a hit that took life (summed as usual), no DAMAGE 0.

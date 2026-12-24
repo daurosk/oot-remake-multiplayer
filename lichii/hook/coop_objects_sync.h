@@ -1849,6 +1849,8 @@ public:
     // design-deku-scrubs-231-0144: our game's own new hit (Seen::own_hit) on the object at `address` within
     // `window_us` before `now_us`. Read only.
     bool OwnHitWithin(std::uint64_t address, std::uint64_t now_us, std::uint64_t window_us) const;
+    // fix-shield-nut-r2-0152: the same for a hit our Link, his shot or a ball he sent back made (Seen::hit_ours).
+    bool OursHitWithin(std::uint64_t address, std::uint64_t now_us, std::uint64_t window_us) const;
     // Boss turns: our game reads its bosses' attacks and takes turns (LICHII_COOP_BOSS_TURNS on): every boss
     // or part is listed with object_presence::takes_turns.
     void SetTakesTurns(bool on) { takes_turns_ = on; }

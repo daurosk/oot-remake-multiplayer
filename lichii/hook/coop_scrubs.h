@@ -92,6 +92,9 @@ struct Seen {
     // its own reaction here is ours, and sent).
     bool copy = false;
     bool own_hit = false;
+    // fix-shield-nut-r2-0152: that hit was made by our Link, his shot or a nut he sent back. A copy shows its owner's
+    // animations only (enemy-sync phase 6), so its own hit animation never comes: this says the hit instead.
+    bool our_hit = false;
     std::uint8_t owner = 0;
 };
 

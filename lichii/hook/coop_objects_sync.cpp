@@ -2570,6 +2570,12 @@ bool Sync::OwnHitWithin(std::uint64_t address, std::uint64_t now_us, std::uint64
            now_us - it->second.own_hit_at <= window_us;
 }
 
+bool Sync::OursHitWithin(std::uint64_t address, std::uint64_t now_us, std::uint64_t window_us) const {
+    const auto it = objects_.find(address);
+    return it != objects_.end() && it->second.ours_hit_at != 0 && now_us >= it->second.ours_hit_at &&
+           now_us - it->second.ours_hit_at <= window_us;
+}
+
 std::optional<std::uint8_t> Sync::OwnerOf(std::uint64_t address) const {
     const auto it = objects_.find(address);
     if (it == objects_.end()) {

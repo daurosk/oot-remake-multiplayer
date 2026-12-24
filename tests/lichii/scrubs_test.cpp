@@ -450,6 +450,49 @@ TEST_CASE("scrubs: a copy's stun is its owner's (not sent), our own hit on a cop
     CHECK(out.send.size() == 1);
 }
 
+// fix-shield-nut-r2-0152: a copy never shows its own hit animation (it shows its owner's): our hit on it goes out at the
+// hit, once, and its owner's stun shown after it is neither sent nor given again.
+TEST_CASE("scrubs: our hit on a copy goes out at the hit, with no animation of its own, once per try") {
+    Puzzle p;
+    Mem m = Game();
+    Puzzle::Out out;
+    p.Look(kScene, Copies(Room()), std::nullopt, 1'000, out);
+    auto hit = Copies(Room());
+    hit[1].own_hit = true;  // some hit of our game's (another player's body): not our Link's
+    out = {};
+    p.Look(kScene, hit, std::nullopt, kSettled, out);
+    CHECK(out.send.empty());
+    hit[1].our_hit = true;  // the nut our Link sent back
+    out = {};
+    p.Look(kScene, hit, std::nullopt, kSettled + 100'000, out);
+    REQUIRE(out.send.size() == 1);
+    CHECK(out.send[0].hash == kThree);
+    // Our own manager is told too, once: the copy's own hit move, which would tell it, is refused.
+    const auto told = Frame(p, m, kSettled + 110'000);
+    REQUIRE(told.size() == 1);
+    CHECK(told[0].x[0] == kThreeAt + addr::kTransceiver);
+    CHECK(m.Get32(kBlock + addr::kPayload) == 2);  // Three's DefeatedOrder
+    out = {};
+    p.Look(kScene, hit, std::nullopt, kSettled + 200'000, out);  // (the flag stays on for a second)
+    CHECK(out.send.empty());
+    CHECK(Frame(p, m, kSettled + 200'000).empty());
+    auto stunned = Copies(Room("Wait", "Paralysis_Start"));
+    stunned[1].own_hit = stunned[1].our_hit = true;
+    out = {};
+    p.Look(kScene, stunned, std::nullopt, kSettled + 500'000, out);
+    CHECK(out.send.empty());
+    CHECK(Frame(p, m, kSettled + 500'000).empty());
+    // Our own brother (not a copy): its own animation says it, as before.
+    Puzzle own;
+    auto room = Room();
+    room[1].own_hit = room[1].our_hit = true;
+    out = {};
+    own.Look(kScene, Room(), std::nullopt, 1'000, out);
+    own.Look(kScene, room, std::nullopt, kSettled, out);
+    CHECK(out.send.empty());
+    CHECK(own.Pending() == 0);
+}
+
 // design-deku-scrubs-231-0144 phase 2: a late joiner's manager is given the hits its owner's game shows stunned.
 TEST_CASE("scrubs: catch-up after 0, 1 and 2 hits, lowest order first, once per try") {
     for (int hits = 0; hits <= 2; ++hits) {

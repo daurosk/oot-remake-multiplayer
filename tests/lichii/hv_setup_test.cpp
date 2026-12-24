@@ -40,6 +40,32 @@ TEST_CASE("heroes villains setup: /hv start, /hv start alone, /hv stop") {
     CHECK(ParseCommand("/hv start alone now") == Command::bad);
 }
 
+TEST_CASE("heroes villains setup: a guest's /hv start or stop says who can") {
+    using CoopHvSetup::Command;
+    CHECK(CoopHvSetup::NotHostLine(Command::start) == "Only the host can start Heroes vs Villains.");
+    CHECK(CoopHvSetup::NotHostLine(Command::start_alone) == "Only the host can start Heroes vs Villains.");
+    CHECK(CoopHvSetup::NotHostLine(Command::stop) == "Only the host can stop Heroes vs Villains.");
+    CHECK(CoopHvSetup::NotHostLine(Command::bad).empty());
+}
+
+TEST_CASE("heroes villains setup: a refused start has a reason, one that may go has none") {
+    const auto name = [](std::uint8_t n) { return n == 2 ? std::string("Zelda") : std::string("Link"); };
+    const auto why = [&](const proto::HvPreflight& p, std::uint8_t flags) {
+        const std::string line = CoopHvSetup::FirstFail(p, flags, 1, name);
+        CHECK(line.empty() == proto::hv_start_ok(p, flags));
+        return line;
+    };
+    CHECK(why({0, {{1, 0}, {2, 0}}}, 0).empty());
+    CHECK(why({proto::kHvSessionSides, {{1, 0}, {2, 0}}}, 0) == "Needs at least one Hero and one Villain");
+    CHECK(why({proto::kHvSessionAlone, {{1, 0}}}, 0) == "Nobody to play against");
+    CHECK(why({proto::kHvSessionAlone, {{1, 0}}}, proto::kHvSetupTestAlone).empty());
+    CHECK(why({0, {{1, 0}, {2, proto::kHvCheckNoReady}}}, 0) == "Zelda: checking...");
+    // Ours first, then the session's, then another player's.
+    CHECK(why({proto::kHvSessionRace, {{2, proto::kHvCheckSeed}, {1, proto::kHvCheckModsPending}}}, 0) ==
+          "Your game is still reading its mods");
+    CHECK(why({proto::kHvSessionRace, {{1, 0}, {2, proto::kHvCheckSeed}}}, 0) == "Race mode is on: turn it off first");
+}
+
 TEST_CASE("heroes villains setup: the hv setup line and the preflight lines") {
     CoopHvSetup::SetupFacts f;
     f.number = 3;

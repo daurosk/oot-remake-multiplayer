@@ -16,6 +16,7 @@
 
 #include "coop/protocol/join_password.hpp"
 #include "coop/protocol/difficulty.hpp"
+#include "coop_hv_setup.h"
 #include "coop_i18n.h"
 #include "coop_list_pages.h"
 #include "coop_menu_tint.h"
@@ -1010,19 +1011,8 @@ std::string Menu::HvPlaceHeld(const std::string& scene) const {
 std::string Menu::HvFirstFail(bool test_alone) const {
     namespace proto = coop::protocol;
     if (!session_.hv_preflight) return "Checking every player...";
-    const proto::HvPreflight& p = *session_.hv_preflight;
-    for (const auto& c : p.players) {
-        if (c.player == session_.self_number && c.bits != 0) {
-            return proto::hv_check_line(proto::hv_first_bit(c.bits), "", true);
-        }
-    }
-    std::uint8_t session = p.session;
-    if (test_alone) session &= static_cast<std::uint8_t>(~proto::kHvSessionAlone);
-    if (session != 0) return proto::hv_session_line(static_cast<std::uint8_t>(proto::hv_first_bit(session)));
-    for (const auto& c : p.players) {
-        if (c.bits != 0) return proto::hv_check_line(proto::hv_first_bit(c.bits), HvNameOf(c.player), false);
-    }
-    return {};
+    return CoopHvSetup::FirstFail(*session_.hv_preflight, test_alone ? proto::kHvSetupTestAlone : 0,
+                                  session_.self_number, [this](std::uint8_t n) { return HvNameOf(n); });
 }
 
 // design-hv-setup-menu-0144: the Heroes vs Villains setup page, from the title's Host a game and from Game modes. The

@@ -1336,6 +1336,26 @@ std::size_t Menu::HostRulesRow() const {
     return 0;
 }
 
+void Menu::CustomizeLine(std::vector<Line>& out) const {
+    if (snail_home_) {   // (one home: Character Select's Customize screen; the page keeps Your name)
+        out.push_back({PageRow("Customize Link", "Characters tab"), Act::kOpenCustomize, kSnailHomeNote});
+    } else {
+        out.push_back({PageRow("Customize Link", "Colours"), Act::kOpenCustomize, kCustomizeHelp});
+    }
+}
+
+void Menu::ModelLines(std::vector<Line>& out) const {
+    if (models_.empty()) return;   // design-custom-models-0145 phase 2: your custom model (the kit's coop-models)
+    out.push_back({Choice("Model", model_.empty() ? std::string("Link") : model_), Act::kModel,
+                   "Your Link as a custom model from your coop-models folder, from the next start. Players with "
+                   "the same model installed see it; the others see Link."});
+    if (!SameModel(model_, model_worn_)) {
+        out.push_back({Action("Restart to wear it", model_restart_armed_ ? std::string("Press again") : std::string()),
+                       Act::kModelRestart,
+                       "The model applies at the next start. Press twice to restart the game now (save first)."});
+    }
+}
+
 std::vector<Menu::Line> Menu::Lines() const {
     // (fix-host-migration-page-0141: the role, RoleOf. A migrated host is a host here, with the rights the server gives it;
     // `own`: this game's own server, whose rows (code, password, port, Stop hosting) a migrated host does not have)
@@ -1375,7 +1395,7 @@ std::vector<Menu::Line> Menu::Lines() const {
                            "Starts a game on this PC and makes a code. Friends paste it in Join a game."});
             out.push_back({PageRow("Join a game", "Off"), Act::kOpenJoin,
                            "Joins a friend's game with their code. You play on their save; yours are not touched."});
-            if (session_.title_row && !title_) out.push_back({Action("Title screen", ""), Act::kToTitle, kTitleRowHelp});
+            if (TitleRowShown()) out.push_back({Action("Title screen", ""), Act::kToTitle, kTitleRowHelp});
         }
         if (InSession() && local_.asked == 0 && local_.player < kLocalFewest) {   // (a friend's game or an online one:
                                                                                   // local co-op hosts its own)
@@ -1383,22 +1403,9 @@ std::vector<Menu::Line> Menu::Lines() const {
         } else {
             out.push_back({PageRow("Local co-op", "2 players"), Act::kOpenLocal, kLocalHelp});
         }
-        if (snail_home_) {   // (one home: Character Select's Customize screen; the page keeps Your name)
-            out.push_back({PageRow("Customize Link", "Characters tab"), Act::kOpenCustomize, kSnailHomeNote});
-        } else {
-            out.push_back({PageRow("Customize Link", "Colours"), Act::kOpenCustomize, kCustomizeHelp});
-        }
-        if (!models_.empty()) {   // design-custom-models-0145 phase 2: your custom model (the kit's coop-models)
-            out.push_back({Choice("Model", model_.empty() ? std::string("Link") : model_), Act::kModel,
-                           "Your Link as a custom model from your coop-models folder, from the next start. Players with "
-                           "the same model installed see it; the others see Link."});
-            // (not beside the Title screen row: the page is <= 7 rows)
-            if (!SameModel(model_, model_worn_) && !(session_.title_row && !title_ && !InSession())) {
-                out.push_back({Action("Restart to wear it", model_restart_armed_ ? std::string("Press again") : std::string()),
-                               Act::kModelRestart,
-                               "The model applies at the next start. Press twice to restart the game now (save first)."});
-            }
-        }
+        // (A293: the - menu's tab has five buttons for these rows and shows no sixth: beside Title screen Customize Link
+        // is on Settings > You. A custom model's rows are always there: the title's own rows open Settings, not this page.)
+        if (!TitleRowShown()) CustomizeLine(out);
         out.push_back({PageRow("Settings", ""), Act::kOpenSettings, kSettingsHelp});   // (M17: a button, no value)
         // design-rogue-core P1b: on the title (no file played, no Game rules page there) Trial of Courage starts from
         // here too, with no Host or Join; the pause tab reaches it by Game rules > Game modes.
@@ -1690,6 +1697,8 @@ std::vector<Menu::Line> Menu::Lines() const {
         out.push_back({Toggle("Enemy hearts", options_.enemy_hearts), Act::kEnemyHearts,
                        "While you Z-target an enemy, its life as hearts at the top of the screen, counted in hits at "
                        "this difficulty. Only on your screen."});
+        if (TitleRowShown()) CustomizeLine(out);   // (A293: its first page has no button left for it)
+        ModelLines(out);
         if (!models_.empty()) {   // (design-custom-models-0145 phase 2)
             out.push_back({Toggle("Show others' custom models", options_.others_models), Act::kOthersModels,
                            "Other players in a custom model you have installed too show as that model. Off: they "
@@ -3059,7 +3068,7 @@ bool Menu::Press(Input input) {
         }
         if (snail_home_) {   // (Your name only, above)
             if (input == Input::kDecide) Decide(Act::kName);
-            if (input == Input::kBack) Go(Page::kMain, Act::kOpenCustomize);
+            if (input == Input::kBack) Go(TitleRowShown() ? Page::kSetYou : Page::kMain, Act::kOpenCustomize);
             return true;
         }
         if (name_row && customize_name_) {
@@ -3071,7 +3080,7 @@ bool Menu::Press(Input input) {
                 customize_.Press(L::kUp);
                 break;
             case Input::kDecide: Decide(Act::kName); break;
-            case Input::kBack: Go(Page::kMain, Act::kOpenCustomize); break;
+            case Input::kBack: Go(TitleRowShown() ? Page::kSetYou : Page::kMain, Act::kOpenCustomize); break;
             case Input::kLeft:
             case Input::kRight:
             case Input::kPaste:
@@ -3095,7 +3104,7 @@ bool Menu::Press(Input input) {
         case Input::kErase: break;
         }
         if (in && !customize_.Press(*in)) {
-            Go(Page::kMain, Act::kOpenCustomize);
+            Go(TitleRowShown() ? Page::kSetYou : Page::kMain, Act::kOpenCustomize);
         }
         TakeCustomize();
         return true;
@@ -5426,7 +5435,7 @@ Page Menu::SettingsGroup(Act act) {
     case Act::kMapPlayers: case Act::kMapNames: case Act::kNameTags: case Act::kPartyHealth:
     case Act::kEnemyHearts:
         return Page::kSetMap;
-    case Act::kOthersModels:
+    case Act::kOthersModels: case Act::kModel: case Act::kModelRestart: case Act::kOpenCustomize:
         return Page::kSetYou;
     case Act::kPlayers: case Act::kRoom: case Act::kListRoom: case Act::kSameNetwork: case Act::kHostPort: case Act::kRelay:
     case Act::kAskNewPlayers:

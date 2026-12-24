@@ -71,7 +71,7 @@ A `mod.json` with `"coop"` decides instead of the files: `"own"` (a HUD with cod
 
 You can play as a model of your own and see the others in theirs (0.15.0). A model is a folder in `<profile>\coop-models` (never in `mods`: there it would replace every Link on your PC). Your game builds every model you installed into its own pack at the next start; nothing is ever sent or downloaded.
 
-- **Wearing one:** the Multiplayer page's **Model** row (Link, then each installed model). It is worn from the next start (the Restart row restarts now).
+- **Wearing one:** Multiplayer > Settings > You's **Model** row (Link, then each installed model). It is worn from the next start (the Restart row restarts now).
 - **Seeing others in theirs:** only when you installed the same model, the same files (another version shows them as Link). Settings > You > **Show others' custom models** turns them off; yours is still shown to others.
 - **A model's tunics, swords, sheaths and shields** go into the same folder as its body. Your Link and your character on the other players' screens wear them; the other players' own stay theirs. Hits, reach, sounds and the item icons stay the game's, and your gear colours do not paint a model's piece. When more than 4 players wear one model with a sword of its own, the rest hold the game's sword.
 - **A refused folder** (code or scripts in it, a texture that would change everyone's look, a texture it names but does not bring, more than 400 MB) is left out with one line in the log; your other models and the game are not touched.

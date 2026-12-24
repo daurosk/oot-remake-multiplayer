@@ -585,7 +585,7 @@ public:
     // page keeps Your name and says where the colours are; the main page's Customize Link row says it too.
     void SetSnailHome(bool on) { snail_home_ = on; }
     // design-custom-models-0145 phase 2: the custom models the puppet pack has (the kit's LICHII_COOP_MODELS) and the one
-    // worn since this start (LICHII_COOP_SKIN; "" Link). With one or more: the main page's Model row (Left and Right:
+    // worn since this start (LICHII_COOP_SKIN; "" Link). With one or more: Settings > You's Model row (Left and Right:
     // Link, then each; saved at once, worn from the next start) with a Restart row while the choice is not the one
     // worn, and Settings > You's "Show others' custom models". None: neither (the game as without them).
     void SetModels(std::vector<std::string> ids, std::string worn);
@@ -776,6 +776,10 @@ private:
     void LocalStartNow();   // Local co-op's Start / Place as asked: the request
     // The page the join form is on: the title's Join page, else Join a game > Type an address (P2).
     Page JoinForm() const { return title_ ? Page::kJoin : Page::kAddress; }
+    // The first page has its Title screen row: out of a game, still in the friend's save, in the - menu.
+    bool TitleRowShown() const { return session_.title_row && !title_ && !InSession(); }
+    void CustomizeLine(std::vector<Line>& out) const;   // the Customize Link row
+    void ModelLines(std::vector<Line>& out) const;      // Model and Restart to wear it (none without a model)
     static Page SettingsGroup(Act act);   // the Settings group page a Settings row is on
     static std::optional<Page> Opens(Act act);   // the page a row opens
     bool PasteText(std::string_view text);

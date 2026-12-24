@@ -772,8 +772,7 @@ TEST_CASE("pause tab: a guest in the friend's save: Leave says it goes to the ti
     over.title_row = true;
     m.Open(Page::kMain);
     m.SetSession(over);
-    CHECK(Names(m) == std::vector<std::string>{"Host a game", "Join a game", "Title screen", "Local co-op", "Customize Link",
-                                               "Settings"});
+    CHECK(Names(m) == std::vector<std::string>{"Host a game", "Join a game", "Title screen", "Local co-op", "Settings"});
     CHECK(Selected(m) != "Title screen");
     SelectRow(m, "Title screen");
     CHECK(m.view().help == CoopPauseMenu::kTitleRowHelp);

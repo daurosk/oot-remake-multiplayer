@@ -716,6 +716,20 @@ std::optional<CoopProfileMods::Switch> Loader::SwitchOf(std::string_view name) c
     return CoopProfileMods::Switch{id, "mods/" + ToUtf8(m->folder.filename()), on};
 }
 
+std::vector<MatchRow> Loader::MatchRows(const std::function<bool(const std::string& id)>& host_lists) const {
+    const std::lock_guard lock(mutex_);
+    std::vector<MatchRow> out;
+    for (const Mod* m : InOrder(mods_, state_)) {
+        if (m->internal || m->folder_off || !m->listable) continue;
+        const bool listed = host_lists(m->manifest.id);
+        if (!Matched(*m, listed)) continue;
+        const bool has_any = m->has_romfs || m->has_exefs || !m->code.empty();
+        if (!listed && (!has_any || ModuleOnlyLocked(*m))) continue;
+        out.push_back({m->manifest.id, m->name, m->manifest.version, Wanted(*m, state_)});
+    }
+    return out;
+}
+
 bool Loader::AskOn(std::string_view name, bool on, std::string* problem) {
     if (!v4_) {
         return SetOn(name, on, problem);

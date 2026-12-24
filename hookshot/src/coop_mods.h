@@ -37,6 +37,14 @@ inline constexpr const char* kSavingLine = "Saving...";
 // v4: SetOn(off) of a module-only row (Loader::ModuleOnlyLocked)
 inline constexpr const char* kModuleOnlyLine = "Longshot does not list this mod: its own On setting is its switch.";
 
+// A mod as a guest's match sees it (Loader::MatchRows): its MOD_LIST id and version, its name, on as wanted now.
+struct MatchRow {
+    std::string id;
+    std::string name;
+    std::string version;
+    bool on = false;
+};
+
 // One row of the tab. The first row wins a game file two mods have.
 struct Row {
     std::string name;         // the mod's name in the folder: what the calls below take
@@ -134,6 +142,10 @@ public:
     // it is on as saved now (not as asked). Match host records the player's own value with it before AskOn
     // (coop_match_host.h). nullopt on v3, for no such mod, a module-only row or one switched by its folder's name.
     std::optional<CoopProfileMods::Switch> SwitchOf(std::string_view name) const;
+    // The rows a guest's match compares with the host's list (CoopMods::Matched), in the tab's order. One the host does
+    // not list counts only when a host could list it and this game can switch it: a module-only row (Enemy forms) or a
+    // folder with no game files and no code is in nobody's list, so it is no difference.
+    std::vector<MatchRow> MatchRows(const std::function<bool(const std::string& id)>& host_lists) const;
     // Match host's record: `ids` (SwitchOf's) are the player's own on, switched off for `host`'s game. While one is off its
     // row's note says so. Empty ids: none.
     void SetMatchedOff(std::string host, std::vector<std::string> ids);

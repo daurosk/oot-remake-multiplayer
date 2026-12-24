@@ -2714,6 +2714,28 @@ TEST_CASE("hookshot: the mods start before co-op at the game's start (start-orde
     CHECK(runtime.find("CoopShopSale::SetPlaysSeed(") < share);
 }
 
+TEST_CASE("hookshot: a player with no code mod has their mods matched too") {
+    // Start returns early with no code mod to load; the match ran only behind g_running, which that never set.
+    const std::string runtime = ReadFile(kRepo / "hookshot" / "src" / "coop_mods_runtime.cpp");
+    const auto share = runtime.find("    StartSharing();\n");
+    const auto ticks = runtime.find("    g_ticks = true;");
+    const auto no_code = runtime.find("    if (g_loader->CodeToLoad().empty()) {");
+    REQUIRE(share != std::string::npos);
+    REQUIRE(ticks != std::string::npos);
+    REQUIRE(no_code != std::string::npos);
+    CHECK(share < ticks);
+    CHECK(ticks < no_code);
+    CHECK(ticks < runtime.find("Env(\"HOS_COOP_MODS_CODE\")", share));
+    const auto step = runtime.find("    if (g_ticks) {");
+    REQUIRE(step != std::string::npos);
+    const auto match = runtime.find("        MatchTick();", step);
+    REQUIRE(match != std::string::npos);
+    CHECK(match < runtime.find("\n    }\n", step));
+    // The host's save does not load by itself while the mods are being matched.
+    const std::string title = ReadFile(kRepo / "hookshot" / "src" / "coop_title.cpp");
+    CHECK(title.find("return CoopSave::HostSaveReady() && !CoopModsRuntime::MatchHoldsLoad();") != std::string::npos);
+}
+
 TEST_CASE("hookshot: F1 in free play opens co-op's - menu, elsewhere Longshot's F1 menu with co-op's tabs") {
     // (menu-polish-01113, A #100: co-op's home is the game's - menu; the F1 tabs are Longshot's ImGui menu, not the game's)
     const std::string module = ReadFile(kRepo / "hookshot" / "src" / "coop_hookshot.cpp");

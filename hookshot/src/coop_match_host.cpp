@@ -72,9 +72,7 @@ bool ReadAll(const fs::path& file, std::string& out) {
 }
 
 std::string Key(const coop::protocol::MatchPlan& p) {
-    std::string k;
-    for (const auto& id : p.off) k += "-" + id + ";";
-    for (const auto& id : p.on) k += "+" + id + ";";
+    std::string k = SwitchKey(p);
     for (const auto& e : p.missing) k += "?" + e.id + " " + e.version + ";";
     for (const auto& e : p.other_version) k += "v" + e.id + " " + e.version + ";";
     for (const auto& e : p.other_files) k += "f" + e.id + ";";
@@ -91,11 +89,19 @@ std::string Count(std::size_t n, const char* one, const char* many) {
 
 }  // namespace
 
+std::string SwitchKey(const coop::protocol::MatchPlan& p) {
+    std::string k;
+    for (const auto& id : p.off) k += "-" + id + ";";
+    for (const auto& id : p.on) k += "+" + id + ";";
+    return k;
+}
+
 std::string Text(const Record& r) {
     std::string t(kHead);
     t += "\nhost " + r.host + "\n";
     if (r.keep_next_start) t += "keep 1\n";
     if (r.joined) t += "joined 1\n";
+    if (!r.asked.empty()) t += "asked " + r.asked + "\n";
     for (const auto& s : r.own) t += std::string("own\t") + (s.on ? "on" : "off") + "\t" + s.id + "\t" + s.path + "\n";
     return t;
 }
@@ -116,6 +122,10 @@ std::optional<Record> Parse(std::string_view text) {
         }
         if (Trim(line) == "joined 1") {
             r.joined = true;
+            continue;
+        }
+        if (line.rfind("asked ", 0) == 0) {
+            r.asked = std::string(line.substr(6));
             continue;
         }
         if (line.rfind("own\t", 0) != 0) continue;   // (a line a later version adds)
@@ -190,8 +200,9 @@ std::vector<std::string> BootRestore(const fs::path& profile, const fs::path& ho
         return log;
     }
     if (r->keep_next_start || JoinPending(coop_ini, options_ini, r->joined)) {
-        if (r->keep_next_start || r->joined) {
+        if (r->keep_next_start || r->joined || !r->asked.empty()) {
             Record kept = *r;
+            if (!r->keep_next_start) kept.asked.clear();   // (only the start right after the match tells whether they took)
             kept.keep_next_start = false;
             kept.joined = false;   // (this run's own join says it again)
             if (!WriteRecord(file, kept)) {
@@ -269,6 +280,16 @@ std::string Leftover::Tick(const LeftFacts& f) {
 }
 
 Out Matcher::Tick(const Facts& f, const coop::protocol::MatchPlan& plan) {
+    Out out = Decide(f, plan);
+    if (out.why_not == why_not_) {
+        out.why_not.clear();   // (said)
+    } else {
+        why_not_ = out.why_not;
+    }
+    return out;
+}
+
+Out Matcher::Decide(const Facts& f, const coop::protocol::MatchPlan& plan) {
     Out out;
     if (!f.guest || !f.lists_known) {
         notice_from_ = 0;
@@ -277,6 +298,8 @@ Out Matcher::Tick(const Facts& f, const coop::protocol::MatchPlan& plan) {
             told_off_.clear();
             told_waiting_ = false;
             acted_.clear();
+        } else {
+            out.why_not = "the host's mod list, or this game's own, is not known yet";
         }
         return out;
     }
@@ -288,13 +311,23 @@ Out Matcher::Tick(const Facts& f, const coop::protocol::MatchPlan& plan) {
         if (!plan.empty()) {
             for (std::string& l : PlanLines(plan, f.host)) out.lines.push_back(std::move(l));
         }
+        if (plan.switches() && f.option_on && f.asked_before && key != acted_) {
+            out.lines.push_back("Your mods could not be matched to the host's: switch them in Squadala's Mods tab.");
+        }
     }
-    if (!plan.switches() || !f.option_on || key == acted_) {
+    if (!plan.switches() || !f.option_on || key == acted_ || f.asked_before) {
         notice_from_ = 0;
+        out.why_not = !plan.switches() ? "nothing to switch (the Mods tab lists " +
+                                             Count(f.differences, "difference", "differences") + ")"
+                      : !f.option_on   ? std::string(kOptionKey) + " is off"
+                      : key == acted_  ? std::string("these switches were asked for already in this session")
+                                       : std::string("the last match asked for these switches and they did not take");
         return out;
     }
+    out.holds_load = true;
     if (!f.at_title) {
         notice_from_ = 0;
+        out.why_not = "not at the title";
         if (!told_waiting_) {
             told_waiting_ = true;
             out.lines.push_back("Your mods differ from the host's: they are matched at the title.");

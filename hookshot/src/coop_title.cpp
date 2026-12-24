@@ -2073,7 +2073,8 @@ void WatchHostSave(bool title) {
 // of Courage, CoopSave::TrialFolderReady); a test presses at once.
 static bool AutoLoadReady(bool test) {
     if (test) return true;
-    return g_auto_load_trial.load() ? CoopSave::TrialFolderReady() : CoopSave::HostSaveReady();
+    if (g_auto_load_trial.load()) return CoopSave::TrialFolderReady();
+    return CoopSave::HostSaveReady() && !CoopModsRuntime::MatchHoldsLoad();   // (the mods first, then the restart)
 }
 
 // OnPad's work; *nav: the host's save loads by itself (its presses run, or come for certain): the player's input held

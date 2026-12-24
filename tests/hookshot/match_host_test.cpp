@@ -317,6 +317,84 @@ TEST_CASE("match host: leaving the title stops the count, the option off and a p
     CHECK_FALSE(told.Tick(f, missing).act);
 }
 
+TEST_CASE("match host: the host's save waits for the match, and every reason for none is said once") {
+    CoopMatchHost::Matcher m;
+    CoopMatchHost::Facts f;
+    const proto::MatchPlan plan = Plan({"world-test"}, {});
+    f.now_ms = 100;
+    auto out = m.Tick(f, plan);   // (solo or hosting: nothing at all)
+    CHECK(out.why_not.empty());
+    CHECK_FALSE(out.holds_load);
+    f.guest = f.at_title = true;
+    CHECK(m.Tick(f, plan).why_not == "the host's mod list, or this game's own, is not known yet");
+    CHECK(m.Tick(f, plan).why_not.empty());   // (once)
+    f.lists_known = true;
+    CHECK(m.Tick(f, Plan({}, {})).why_not == "nothing to switch (the Mods tab lists 0 differences)");
+    // The save comes about when the 5 s end: it must not load before the restart.
+    out = m.Tick(f, plan);
+    CHECK(out.holds_load);
+    CHECK(out.why_not.empty());
+    f.now_ms += CoopMatchHost::kNoticeMs - 1;
+    CHECK(m.Tick(f, plan).holds_load);
+    f.now_ms += 1;
+    out = m.Tick(f, plan);
+    CHECK(out.act);
+    CHECK(out.holds_load);
+    // Acted on: the module holds it until the restart; one that could not be made lets the save load.
+    f.now_ms += 250;
+    out = m.Tick(f, plan);
+    CHECK_FALSE(out.holds_load);
+    CHECK(out.why_not == "these switches were asked for already in this session");
+    CHECK(m.Tick(f, plan).why_not.empty());
+    CoopMatchHost::Matcher off;
+    f.option_on = false;
+    out = off.Tick(f, plan);
+    CHECK_FALSE(out.holds_load);
+    CHECK(out.why_not == "match_host_mods is off");
+    CoopMatchHost::Matcher playing;
+    f.option_on = true;
+    f.at_title = false;
+    CHECK(playing.Tick(f, plan).why_not == "not at the title");
+}
+
+TEST_CASE("match host: switches that did not take are not asked for again by a restart without end") {
+    const fs::path profile = ModTestDir("coop-match-host-again");
+    const fs::path home = profile / "squadala";
+    const proto::MatchPlan plan = Plan({"world-test"}, {"chests"});
+    CoopMatchHost::Record r;
+    CoopMatchHost::Remember(r, "Mika", {{"local/world-test", "mods/world-test", true}});
+    r.keep_next_start = true;
+    r.asked = CoopMatchHost::SwitchKey(plan);
+    REQUIRE(CoopMatchHost::WriteRecord(home / CoopMatchHost::kFile, r));
+    const auto start = [&] {
+        CoopMatchHost::BootRestore(profile, home, "rejoin_once = 1\n", "");
+        return CoopMatchHost::Parse(ReadFile(home / CoopMatchHost::kFile));
+    };
+    // The start right after the match still knows them: the same plan again is told, holds nothing and never acts.
+    auto now = start();
+    REQUIRE(now);
+    CHECK(now->asked == "-world-test;+chests;");
+    CoopMatchHost::Matcher m;
+    CoopMatchHost::Facts f;
+    f.guest = f.lists_known = f.at_title = true;
+    f.now_ms = 100;
+    f.asked_before = now->asked == CoopMatchHost::SwitchKey(plan);
+    auto out = m.Tick(f, plan);
+    REQUIRE(out.lines.size() == 1);
+    CHECK(out.lines[0] == "Your mods could not be matched to the host's: switch them in Squadala's Mods tab.");
+    CHECK(out.why_not == "the last match asked for these switches and they did not take");
+    CHECK_FALSE(out.holds_load);
+    f.now_ms += 2 * CoopMatchHost::kNoticeMs;
+    out = m.Tick(f, plan);
+    CHECK_FALSE(out.act);
+    CHECK(out.lines.empty());
+    // A later start may try once more.
+    now = start();
+    REQUIRE(now);
+    CHECK(now->asked.empty());
+    CHECK(SameOwn(now->own, r.own));
+}
+
 TEST_CASE("match host: the record is written whole over the old one, with no temp file left") {
     const fs::path home = ModTestDir("coop-match-host-write") / "squadala";
     const fs::path file = home / CoopMatchHost::kFile;

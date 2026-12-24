@@ -65,6 +65,9 @@ Adoption Adopting(const std::string& folder);
 
 // The module's exports' parts. Each is cheap when no code mod registered for it.
 void Frame();                                   // the calc thread, every frame (HOS_COOP_SITE_FRAME)
+// A guest's mods are being matched to the host's (the notice, then the restart): the host's save does not load by itself
+// meanwhile, or the player would be in play with the mods still on. Any thread, no lock.
+bool MatchHoldsLoad();
 bool Key(std::uint32_t vk, bool repeat);        // the window's thread: true when a mod took it (down only on Hookshot)
 bool OverlayWanted();
 void Overlay(const HosCoopDraw& d);             // the render thread, after co-op's own drawing

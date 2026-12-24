@@ -427,9 +427,11 @@ inline constexpr int kShowRepeats = 4;          // two updates are needed; the r
 inline constexpr int kShowBusyAsks = 30;        // frames the slot may answer busy before a show is given up
 inline constexpr int kShowFails = 3;            // shows given up before the copy is left as it is
 constexpr bool ShownByAppear(std::string_view name) { return name == "Enemy_DungeonBoss_PhantomGanon"; }
-// The moves of his painting half: each one may leave him hidden or his bodies without a hit again.
+// The moves of his painting half: each one may leave him hidden or his bodies without a hit again. Not verb 40: he asks
+// it for a frame or two between two flights of his ball half too (g445-pgB, 7 -> 40 -> 112), where it hides nothing: he
+// would fade in again in the middle of the fight.
 constexpr bool PaintingHalfMove(std::int32_t verb) {
-    return verb == 4 || verb == 40 || verb == kAppearVerb || verb == 96 || verb == 115 || verb == 134;
+    return verb == 4 || verb == kAppearVerb || verb == 96 || verb == 115 || verb == 134;
 }
 bool StallJudged(std::string_view animation, std::optional<std::int32_t> life,
                  std::optional<bool> own_attack = std::nullopt);

@@ -2356,6 +2356,16 @@ TEST_CASE("native boss: fix-phantom-guest-invisible-0152: a copy in the ball hal
         CHECK(s.verb == 7);
         CHECK(s.appears == appears);
         CHECK(s.t.Totals().shows_ours == 1);
+        // Nor does verb 40, which he asks for a frame or two between two flights (g445-pgB, the owner's log).
+        s.Owner(12, 40);
+        s.Run(2, own);
+        s.Owner(13, 112);
+        s.Run(10, own);
+        s.Owner(14, 7);
+        s.Run(30, own);
+        CHECK(s.verb == 7);
+        CHECK(s.appears == appears);
+        CHECK(s.t.Totals().shows_ours == 1);
     }
 }
 

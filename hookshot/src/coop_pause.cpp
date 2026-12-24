@@ -3601,6 +3601,7 @@ static void ReportPressed(const std::optional<std::string>& picture) {
         if (g_shown && g_menu.page() == Page::kReport) {   // (pressed again: closed, the draft kept)
             if (shot) ReportDesk().Discard(*shot);
             g_wanted = HOS_COOP_MENU_WANT_CLOSE;
+            LOG_INFO(Core, "coop: player report: the key closes the page (it was open)");
             return;
         }
         g_report_ms = NowMs();

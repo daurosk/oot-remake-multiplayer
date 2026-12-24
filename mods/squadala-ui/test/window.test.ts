@@ -173,6 +173,22 @@ export default {
     assert.equal(inputs(fake, "back").length, 2, "F2 closes it");
   },
 
+  "the report key opens the page again after the module closed it": async (game, assert) => {
+    const fake = await connected(game);
+    const reports = () => fake.got.filter((m) => m.t === "report").length;
+    game.input.tapKey("F7");
+    await game.frames(6);
+    await opened(game, fake);
+    fake.send({ t: "want", what: "close" });   // (the key again with the window out of the focus, or the page's Cancel)
+    await game.frames(4);
+    assert.equal(fake.got.filter((m) => m.t === "hide").length, 1, "the module hears that the page is gone");
+    game.input.tapKey("F7");
+    await game.frames(6);
+    assert.equal(reports(), 2, "the next press is a new report");
+    await opened(game, fake);
+    assert.ok(game.ui.text().includes("Host a game"), "the page shows again");
+  },
+
   "the report key with no module: no picture, nothing sent": async (game, assert) => {
     game.ipc.platform = "windows";
     game.input.tapKey("F7");
@@ -340,6 +356,22 @@ export default {
     await game.frames(3);
     assert.ok(!game.ui.window("Squadala")?.open);
     assert.equal(inputs(fake, "back").length, 0);
+    assert.deepEqual(fake.got.filter((m) => m.t === "hide").map((m) => m.tab), [0], "the module hears that its page is gone");
+    await opened(game, fake);
+    assert.ok(game.ui.text().includes("Host a game"), "it opens again");
+    assert.equal(fake.got.filter((m) => m.t === "show").length, 2, "and says so");
+  },
+
+  "want close with no window open says nothing: F1's - menu page keeps its note and its typing": async (game, assert) => {
+    const fake = await connected(game);
+    fake.send({ t: "want", what: "close" });
+    await game.frames(3);
+    assert.equal(fake.got.filter((m) => m.t === "hide").length, 0, "never opened");
+    await opened(game, fake);
+    fake.send({ t: "want", what: "close" });
+    fake.send({ t: "want", what: "close" });
+    await game.frames(3);
+    assert.equal(fake.got.filter((m) => m.t === "hide").length, 1, "closed once, said once");
   },
 
   // ---- the Mods page's edits through mods-host (src/mods.ts, design-longshot4-p4 2.9 P-A) ----

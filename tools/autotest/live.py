@@ -507,6 +507,10 @@ def snapshot(b):
     for k in ("pos", "facing", "camera", "life", "max_life", "rupees", "age", "event", "loading", "prompt"):
         if k in g:
             out[k] = g[k]
+    # what is up over the game: a shot never shows a mod's window (co-op's pages on Longshot v4), these say it is there
+    over = r.get("overlays") or {}
+    if over.get("ui_focus") or over.get("menu_open"):
+        out["overlays"] = {k: over.get(k) for k in ("menu_open", "ui_focus", "focus")}
     return out
 
 

@@ -890,6 +890,19 @@ class LiveMenu(unittest.TestCase):
         self.assertIn("refused", live.menu_of(5001, f)["menu_error"])
         self.assertTrue(f.closed)
 
+    def test_the_look_says_when_a_window_is_up(self):
+        class B:
+            def __init__(self, over):
+                self.over = over
+
+            def request(self, cmd, **kw):
+                return {"frame": 1, "state": "play", "map": "m", "overlays": self.over}
+
+        up = {"menu_open": False, "hosted": None, "focus": "About", "ui_focus": True}
+        self.assertEqual(live.snapshot(B(up))["overlays"], {"menu_open": False, "ui_focus": True, "focus": "About"})
+        for none in (None, {"menu_open": False, "hosted": None, "focus": None, "ui_focus": False}):
+            self.assertNotIn("overlays", live.snapshot(B(none)))
+
     def test_a_game_without_the_bridge_is_not_asked(self):
         with tempfile.TemporaryDirectory() as d:
             s = {"games": {"A": {}}}

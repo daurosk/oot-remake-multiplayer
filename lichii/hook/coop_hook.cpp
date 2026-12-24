@@ -6387,6 +6387,15 @@ void Stop(bool quiet) {
     if (coop) {
         coop->End(quiet);
     }
+#ifdef COOP_HOOKSHOT
+    // The game ends with its other threads still running, maybe in a frame of this session (Get and LastEnded hand out
+    // plain pointers): the sessions are ended, never freed (report 2416).
+    static auto* const kept = new std::vector<std::unique_ptr<Coop>>;
+    ended.push_back(std::move(coop));
+    for (auto& c : ended) {
+        kept->push_back(std::move(c));
+    }
+#endif
 }
 
 void StopWorkers();   // (below)

@@ -100,6 +100,8 @@ else()
   # Only the entry points are exported (exports.map says why: the standard headers' inline and template functions
   # are not hidden by the visibility preset above, nor by --exclude-libs below).
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # No static destructors at an exit() some library calls under the running game (the file says why).
+    target_sources(hookshot_coop PRIVATE src/coop_no_exit_destructors.cpp)
     target_link_options(hookshot_coop PRIVATE "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/exports.map")
     set_property(TARGET hookshot_coop APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/exports.map")
   endif()

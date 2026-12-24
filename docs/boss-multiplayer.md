@@ -163,7 +163,7 @@ except the split shots below.
     player's own game. A body takes no contact only while a ball that was shot is within 6 m of it
     (fix-phantom-ball-wrong-player-0152). Held from the charge on, the game took that player out of his target slot at
     once and every ball flew at the boss owner's Link. While the ball flies, slot 0 is put back to the ball's player
-    whenever no body is held, so his parry goes at them too.
+    whenever no body is held and that player still fits (up, here, their copy not leaving), so his parry goes at them too.
   - **A returned ball that is gone in the owner's game:** his knock-down move is asked in the owner's game alone, never
     sent to the copies (they played the fall while the owner's boss kept its move). The copies show his fall when the
     owner's game plays it. A ball still coming nearer to him is never counted as gone.

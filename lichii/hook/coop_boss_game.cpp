@@ -1843,8 +1843,9 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
             }
             // fix-phantom-ball-wrong-player-0152: the game took the ball's player out of slot 0 (their body let the
             // ball pass: CoopBossRally::BallPass): put back once that body takes hits again, so his parry sends the
-            // ball at them and not at our Link. Never another player than the ball's.
-            if (!rally.returner && rally.target && !call && main_base != 0 && !CoopBossRally::PassHolds()) {
+            // ball at them and not at our Link. Never another player than the ball's, and never one who is down, gone or
+            // whose copy is about to be deleted (coop_aim_leave.h moved slot 0 off it: put back, he would aim at nobody).
+            if (CoopBossRally::PutsBack(rally, up_and_here(), CoopBossRally::PassHolds()) && !call && main_base != 0) {
                 const std::uint64_t want = *rally.target == 0 ? link : copy_of(*rally.target);
                 const auto l = slot_links.find(r.key);
                 if (want != 0 && r.target != want && l != slot_links.end()) {

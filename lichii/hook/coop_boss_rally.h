@@ -254,6 +254,11 @@ private:
 
 Rally& TheRally();
 
+// Steer, while a ball flies: slot 0 may be put back to the ball's player (the game took them out while their body let the
+// ball pass). Not while a body is held (`holds`: PassHolds), and only a player who still fits (`fit`: up, here, their copy
+// not about to be deleted).
+bool PutsBack(const Rally::Frame& rally, std::span<const std::uint8_t> fit, bool holds);
+
 }  // namespace CoopBossRally
 
 #endif

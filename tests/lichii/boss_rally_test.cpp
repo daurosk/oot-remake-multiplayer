@@ -427,6 +427,26 @@ TEST_CASE("boss rally: a body lets the ball pass only while a shot ball is near 
     CHECK_FALSE(CoopBossRally::PassHolds());
 }
 
+// review-fix-phantom-ball-wrong-player-0152: slot 0 put back at a copy about to be deleted names nobody a moment later,
+// and he never attacks again (coop_aim_leave.h).
+TEST_CASE("boss rally: slot 0 is put back only to a ball's player who still fits") {
+    using CoopBossRally::PutsBack;
+    const std::vector<std::uint8_t> both{0, 2};
+    const std::vector<std::uint8_t> only_us{0};
+    Rally::Frame f;
+    f.target = std::uint8_t{2};
+    CHECK_FALSE(PutsBack(f, both, false));  // no ball flies
+    f.locked = true;
+    CHECK(PutsBack(f, both, false));
+    CHECK_FALSE(PutsBack(f, both, true));      // a body is held: the game would take them out again
+    CHECK_FALSE(PutsBack(f, only_us, false));  // down, gone, or their copy leaves
+    f.returner = std::uint8_t{2};
+    CHECK_FALSE(PutsBack(f, both, false));  // the next pick is set by the return
+    f.returner.reset();
+    f.target.reset();
+    CHECK_FALSE(PutsBack(f, both, false));
+}
+
 // fix-phantom-ball-wrong-player-0152: 'never came near him' was said of a ball still on its way (games at 1/20 speed).
 TEST_CASE("boss rally: a returned ball that still comes nearer to him is never counted as lost") {
     using CoopBossRally::ReturnWatch;

@@ -234,6 +234,11 @@ void Rally::NotHeld(std::string_view boss, std::uint8_t player) {
     }
 }
 
+bool PutsBack(const Rally::Frame& rally, std::span<const std::uint8_t> fit, bool holds) {
+    return rally.locked && !rally.returner && rally.target && !holds &&
+           std::find(fit.begin(), fit.end(), *rally.target) != fit.end();
+}
+
 Rally::Frame Rally::See(std::string_view boss, std::uint64_t now_ms) {
     std::lock_guard lock(mutex_);
     auto it = bosses_.find(boss);

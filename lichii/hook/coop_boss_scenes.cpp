@@ -857,8 +857,43 @@ bool Director::AnyIn(std::uint8_t b, const Local& local) const {
     return in != 0;
 }
 
-void Director::Settle(std::uint8_t b, const Local& local, Actions& out) {
+bool Director::IntroToCome(std::uint8_t b, std::uint64_t now_us) const {
+    const Fight& f = fights_[b];
+    return !(playing_ && playing_->boss == b) &&
+           ((f.join_at != 0 && f.join_kind == Kind::intro) || f.setting_at != 0 ||
+            (!f.held.empty() && !f.held_done && f.held_kind == Kind::intro) ||  // two started it: our own held ask
+            (f.asked_at != 0 && now_us - f.asked_at <= kJoinUs));
+}
+
+void Director::LeaverStep(std::uint8_t b, std::uint64_t now_us, Actions& out) {
     Fight& f = fights_[b];
+    if (!f.starter_left || IntroToCome(b, now_us)) return;
+    f.starter_left = false;
+    if (f.phase != Phase::intro) return;
+    f.phase = Phase::fight;
+    f.at = now_us;
+    out.log.push_back(std::string(kBosses[b].intro) + ": its starter is gone: the fight is on, " +
+                      (playing_ && playing_->boss == b ? "ours plays to its end" : "ours did not play"));
+}
+
+void Director::Settle(std::uint8_t b, const Local& local, Actions& out) {
+    if (b >= kBossCount) return;  // (gcc: StageParent takes a row past the table)
+    Fight& f = fights_[b];
+    if (f.phase == Phase::outro && f.outro_left && StageParent(b) < 0 && !kBosses[b].own_intro) {
+        // Whose death it was left during it, so their end never comes. Done (the death was real) once nobody is in the
+        // fight and our game has none of it to play: the next start is a new fight's.
+        const bool ours = f.death_due || f.join_at != 0 || f.wait_copy_since != 0 || f.own_wait_since != 0 ||
+                          (!f.held.empty() && !f.held_done) ||
+                          (f.asked_at != 0 && last_now_ - f.asked_at <= kJoinUs) ||
+                          (playing_ && (playing_->boss == b || StageParent(playing_->boss) == b));
+        if (!ours && !AnyIn(b, local)) {
+            f.phase = Phase::done;
+            f.outro_left = false;
+            out.log.push_back(std::string(kBosses[b].outro) + ": player " + std::to_string(f.outro_by) +
+                              " left during it and nobody else is in the fight: it is over");
+        }
+        return;
+    }
     if (StageParent(b) >= 0 || kBosses[b].own_intro || (f.phase != Phase::intro && f.phase != Phase::fight)) {
         return;  // (Ganon's intro is each game's own: every run of it starts his fight again)
     }
@@ -893,8 +928,15 @@ void Director::Take(const proto::Message& m, const Local& local, std::uint64_t n
         }
         for (std::size_t b = 0; b < fights_.size(); ++b) {
             Fight& f = fights_[b];
+            const auto row = static_cast<std::uint8_t>(b);
             std::erase(f.death_done_by, left->player_number);  // (that number may be another player's next)
-            if (f.phase == Phase::intro && f.starter == left->player_number) {
+            if (f.phase == Phase::outro && f.outro_by == left->player_number) f.outro_left = true;
+            if (f.phase == Phase::intro && f.starter == left->player_number && IntroToCome(row, now_us)) {
+                f.starter_left = true;
+                out.log.push_back(std::string(kBosses[b].intro) + ": its starter (player " +
+                                  std::to_string(left->player_number) +
+                                  ") left before ours began: ours still plays, nobody waits for theirs");
+            } else if (f.phase == Phase::intro && f.starter == left->player_number) {
                 f.phase = Phase::fight;
                 f.at = now_us;
                 out.log.push_back(std::string(kBosses[b].intro) + ": its starter (player " +
@@ -902,7 +944,6 @@ void Director::Take(const proto::Message& m, const Local& local, std::uint64_t n
                                   ") left during it: nobody waits, ours plays to its end");
             }
             if (left->player_number < 32) {
-                const auto row = static_cast<std::uint8_t>(b);
                 Settle(row, local, out);
                 const std::uint32_t bit = 1u << left->player_number;
                 if (dropped) {
@@ -1001,6 +1042,7 @@ void Director::Take(const proto::Message& m, const Local& local, std::uint64_t n
                               std::to_string(s->player_number) + " started it too: theirs leads (lower number)");
             f.starter = s->player_number;
             f.starter_at = at;
+            f.starter_left = false;
         } else if ((f.phase == Phase::fight || f.phase == Phase::outro) && local.scene == s->scene) {
             // A game that did not hear the start (it joined the session late)
             // took the intro while the fight is on here: tell it so.
@@ -1064,6 +1106,7 @@ void Director::Take(const proto::Message& m, const Local& local, std::uint64_t n
         if (f.phase < Phase::outro) {
             f.phase = Phase::outro;
             f.outro_by = s->player_number;
+            f.outro_left = false;
             if (f.scene.empty()) {
                 f.scene = s->scene;
                 f.starter_at = at;
@@ -1160,6 +1203,7 @@ void Director::DueDeath(const proto::BossScene& s, const Local& local, std::uint
     Fight& f = fights_[s.boss];
     f.phase = Phase::outro;
     f.outro_by = s.player_number;
+    f.outro_left = false;
     f.scene = s.scene;
     f.starter_at = Vec{s.position[0], s.position[1], s.position[2]};
     f.at = now_us;
@@ -1498,6 +1542,7 @@ void Director::Ours(const Request& r, const Local& local, std::uint64_t now_us, 
     if (f.phase < Phase::outro) {
         f.phase = Phase::outro;
         f.outro_by = local.self;
+        f.outro_left = false;
         if (f.scene.empty()) {
             f.scene = local.scene.value_or(std::string());
             f.starter_at = local.position;
@@ -1581,6 +1626,7 @@ void Director::StartHeld(std::uint8_t b, Kind kind, const Request& r, const Loca
         if (f.phase == Phase::none) f.late = true;  // (its start was never heard here)
         f.phase = Phase::outro;
         f.outro_by = local.self;
+        f.outro_left = false;
         if (f.scene.empty()) {
             f.scene = local.scene.value_or(std::string());
             f.starter_at = local.position;
@@ -1836,6 +1882,7 @@ Actions Director::Tick(const Local& local, const std::vector<Request>& ours, std
         // stands in the area outside the room.
         const CoopBoss::Room* room = RoomOf(kBosses[b]);
         ScheduleStep(b, local, now_us, out);  // build-boss-rally-pd
+        LeaverStep(b, now_us, out);
         DoorStep(b, local, ours, now_us, out);
         // A1: in the room, then out of its circle but not out of its door (a corner of Morpha's square): still in.
         const bool in_room = room != nullptr && local.scene == room->scene && local.position &&

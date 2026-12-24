@@ -5548,14 +5548,17 @@ private:
                 room = guess->room;
             }
             shared_joiner_.Heard(r.player_number, r.name, r.scene, r.place, now_us, room);
+            story_sayer_.Heard(r.name, r.scene, now_us);
         }
         for (const auto& e : ends) {  // after both: an end follows its start and its words
             shared_joiner_.Ended(e.player_number, e.name);
         }
         const bool running = reading && reading->event_running.value_or(false);
         std::uint8_t status = 0;
+        std::uint8_t self = 0;
         session_->with_client([&](coop::net::Client& c) {
-            if (const auto* me = c.find_player(c.player_number())) {
+            self = c.player_number();
+            if (const auto* me = c.find_player(self)) {
                 status = me->status.value_or(0);
             }
             return 0;
@@ -5582,6 +5585,7 @@ private:
         }
         SceneHolds(here, reading, memory, now_us);
         story_sayer_.Visit(here.scene);
+        story_sayer_.Self(self);
         // In a dungeon only a starter in our own room is joined (the other
         // rooms are not loaded here: a black picture until the cutscene ends).
         if (shared_joiner_.Waiting() != 0 && here.link && CoopDungeon::IsDungeonScene(here.scene)) {
@@ -5650,6 +5654,10 @@ private:
                     story_sayer_.Sent(*found, here.link, now_us);  // and said again to who comes in later (STORY_RUNS)
                 } else if (keep) {  // fix-event-start-lost-0143 (race mode: send() is true, nothing kept)
                     story_kept_.Keep(here.scene, *found, CoopEvery::NowUs(), running);
+                }
+            } else if (found) {
+                if (const auto from = shared_joiner_.JoinedFrom(*found)) {
+                    story_sayer_.Joined(*found, *from, here.link, now_us);  // said on by us once its starter is gone
                 }
             }
         }

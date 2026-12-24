@@ -4053,3 +4053,110 @@ TEST_CASE("fix-gohma-retry-freeze-0152: the boss's death in its owner's game end
     const Actions out = d.Tick(l, {}, 5'000'000);
     CHECK(out.skip);
 }
+
+TEST_CASE("boss-story-leavers: the starter leaves before our intro began: ours still plays, then the fight") {
+    // In the wait before the shared start, or between our ask and our game taking it.
+    for (const bool in_wait : {true, false}) {
+        CAPTURE(in_wait);
+        proto::BossScene start = Scene(1, kVolv, proto::BossSceneKind::intro_start, VolvRoom(), kFire);
+        start.start_in_ms = 250;
+        Director b;
+        Local in = FireAt(VolvRoom(), 2);
+        in.boss_made = true;
+        b.Tick(in, {}, 900'000);
+        b.Receive(start);
+        CHECK_FALSE(b.Tick(in, {}, 1'000'000).play);
+        const proto::PlayerLeft left{1, proto::LeaveReason::left};
+        std::optional<std::string> play;
+        if (in_wait) b.Receive(left);
+        for (std::uint64_t t = 1'050'000; t <= 1'300'000 && !play; t += 50'000) play = b.Tick(in, {}, t).play;
+        CHECK(play == std::optional<std::string>("Dm_FireTemple_BossIn"));
+        if (!in_wait) b.Receive(left);
+        b.Tick(in, {}, 1'350'000);
+        CHECK(b.phase(kVolv) == Phase::intro);
+        in.event = true;
+        CHECK_FALSE(b.Tick(in, Took("Dm_FireTemple_BossIn"), 1'400'000).skip);
+        CHECK(b.phase(kVolv) == Phase::fight);
+        CHECK_FALSE(b.Tick(in, {}, 2'000'000).skip);
+        in.event = false;
+        CHECK(b.Tick(in, {}, 9'000'000).send.empty());
+        CHECK(b.phase(kVolv) == Phase::fight);
+    }
+}
+
+TEST_CASE("boss-story-leavers: the starter left and our game never takes the intro: the fight, no long wait") {
+    proto::BossScene start = Scene(1, kVolv, proto::BossSceneKind::intro_start, VolvRoom(), kFire);
+    start.start_in_ms = 250;
+    Director b;
+    Local in = FireAt(VolvRoom(), 2);
+    in.boss_made = true;
+    b.Tick(in, {}, 900'000);
+    b.Receive(start);
+    b.Tick(in, {}, 1'000'000);
+    b.Receive(proto::PlayerLeft{1, proto::LeaveReason::left});
+    b.Tick(in, {}, 1'300'000);
+    b.Tick(in, {}, 1'400'000 + Director::kJoinUs);
+    CHECK(b.phase(kVolv) == Phase::fight);
+}
+
+TEST_CASE("boss-story-leavers: the only fighter leaves during the death: the next fight's intro plays here") {
+    Director b;
+    b.Receive(Scene(1, kGohma, proto::BossSceneKind::intro_start, kInRoom));
+    b.Receive(Scene(1, kGohma, proto::BossSceneKind::outro_start, kInRoom));
+    const Local away = At(kInRoom, 2, false, "KokiriForest");
+    b.Tick(away, {}, 1'000'000);
+    CHECK(b.phase(kGohma) == Phase::outro);
+
+    SUBCASE("alone: over, and our own start is a new fight's") {
+        b.Receive(proto::PlayerLeft{1, proto::LeaveReason::left});
+        b.Tick(away, {}, 5'000'000);
+        CHECK(b.phase(kGohma) == Phase::done);
+        b.Tick(At(kInRoom, 2), {}, 60'000'000);
+        const Actions out = b.Tick(At(kInRoom, 2, true), Took("Dm_Deku_BossIn"), 61'000'000);
+        CHECK_FALSE(out.skip);
+        REQUIRE(out.send.size() == 1);
+        CHECK(out.send[0].kind == proto::BossSceneKind::intro_start);
+    }
+    SUBCASE("another player still in it: his end tells") {
+        b.Receive(Scene(3, kGohma, proto::BossSceneKind::intro_start, kInRoom));
+        b.Receive(proto::PlayerLeft{1, proto::LeaveReason::left});
+        b.Tick(away, {}, 5'000'000);
+        CHECK(b.phase(kGohma) == Phase::outro);
+        b.Receive(Scene(3, kGohma, proto::BossSceneKind::outro_end, kInRoom));
+        b.Tick(away, {}, 6'000'000);
+        CHECK(b.phase(kGohma) == Phase::done);
+    }
+    SUBCASE("we are in it, our death still to be taken: kept") {
+        Director c;
+        c.Tick(At(kInRoom, 2), {}, 900'000);
+        c.Receive(Scene(1, kGohma, proto::BossSceneKind::outro_start, kInRoom));
+        CHECK(c.Tick(At(kInRoom, 2), {}, 1'000'000).play);
+        c.Receive(proto::PlayerLeft{1, proto::LeaveReason::left});
+        c.Tick(At(kInRoom, 2), {}, 1'100'000);
+        CHECK(c.phase(kGohma) == Phase::outro);
+    }
+}
+
+TEST_CASE("boss-story-leavers: two start the intro together and the leading one leaves: our held ask still plays") {
+    Director b;
+    Local in = FireAt(VolvRoom(), 2);
+    in.boss_made = true;
+    b.Tick(in, {}, 900'000);
+    Actions out = b.Tick(in, {Request{"Dm_FireTemple_BossIn", false}}, 1'000'000);
+    REQUIRE(out.send.size() == 1);
+    REQUIRE(out.send[0].kind == proto::BossSceneKind::intro_start);
+    REQUIRE(out.send[0].start_in_ms > 100);
+    const std::uint64_t at = 1'000'000 + std::uint64_t{out.send[0].start_in_ms} * 1000;
+    proto::BossScene theirs = Scene(1, kVolv, proto::BossSceneKind::intro_start, VolvRoom(), kFire);
+    theirs.start_in_ms = 250;
+    b.Receive(theirs);
+    b.Tick(in, {}, 1'050'000);
+    b.Receive(proto::PlayerLeft{1, proto::LeaveReason::left});
+    b.Tick(in, {}, 1'090'000);
+    CHECK(b.phase(kVolv) == Phase::intro);
+    b.Tick(in, {}, at + 50'000);
+    in.event = true;
+    CHECK_FALSE(b.Tick(in, Took("Dm_FireTemple_BossIn"), at + 100'000).skip);
+    CHECK_FALSE(b.Tick(in, {}, at + 1'000'000).skip);
+    CHECK(b.phase(kVolv) == Phase::fight);
+}

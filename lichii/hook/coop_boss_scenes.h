@@ -56,7 +56,10 @@
 // - A boss beaten in this session: another game's new intro of it is not
 //   joined (a refight on another save in the same session plays alone).
 // - The starter leaving during the intro, or no end heard for kIntroMaxUs:
-//   nobody waits for it (each intro plays to its own end).
+//   nobody waits for it (each intro plays to its own end). Left before ours
+//   began (the shared start's wait): ours still begins at its time.
+// - The player whose boss's death it was leaving during it: the fight is over
+//   here once nobody is in it and our game has none of the death to play.
 #pragma once
 
 #include <array>
@@ -432,7 +435,9 @@ private:
         Phase phase = Phase::none;
         std::uint8_t starter = 0;  // the intro's starter (player number)
         bool had_in = false;       // boss-fight-reset: somebody was seen in this fight (Settle)
+        bool starter_left = false;  // boss-story-leavers: they left before our game took the intro (LeaverStep)
         std::uint8_t outro_by = 0;
+        bool outro_left = false;    // ... whose death it was left during it (Settle)
         std::string scene;
         std::optional<Vec> starter_at;
         std::uint64_t at = 0;      // when the phase began
@@ -592,6 +597,11 @@ private:
     void HeardRoom(const coop::protocol::BossRoom& m, const Local& local, Actions& out);
     bool AnyIn(std::uint8_t b, const Local& local) const;
     void Settle(std::uint8_t b, const Local& local, Actions& out);
+    // boss-story-leavers: our own intro of row b is still to come (the shared start's wait, our own held
+    // ask, our ask not taken yet).
+    bool IntroToCome(std::uint8_t b, std::uint64_t now_us) const;
+    // ... and once it runs or can not come any more, with its starter gone: the fight.
+    void LeaverStep(std::uint8_t b, std::uint64_t now_us, Actions& out);
     std::array<std::uint32_t, kBossCount> in_{};    // bit: player number (0: our own Link)
     std::array<std::optional<bool>, kBossCount> wait_{};  // NoteWait's last reading in this visit
     std::array<bool, kBossCount> waited_{};  // ... and whether one said "in her wait" in this visit

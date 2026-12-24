@@ -272,7 +272,7 @@ Merged into `integrate-p11`, with unit tests and review. None of it is proven in
 | Guards and town soldiers | #191 | guard-sync |
 | Boss targets, boss walk-in, Gohma and its larvae | #124 #150 #157, #148, #178 | boss-targets, boss-movein-2, gohma-sync |
 | Dungeon events started in one game play live in the others (lifts, ladder) | #176 #196 | deku-dungeon-2 |
-| Story cutscenes play in every game near the player who started one | | shared-cutscenes |
+| Story cutscenes play in every game near the player who started one; a fight's start is said on by a game that joined it once its starter left (unit tests, not seen in a game) | | shared-cutscenes |
 | Chests opened elsewhere show open | #195 | chest-sync-2 |
 | Gold Skulltula tokens, the Deku Shield, the ocarina | #89 #130, #190 | items-sync, ocarina-use |
 | Story scenes, quest steps, time of day, cutscene positions | #173 #192, #193, #194 | time-story, threads-of-time, cutscene-snap |

@@ -215,6 +215,9 @@ void Joiner::Heard(std::uint8_t player, const std::string& name, const std::stri
     for (Pending& p : pending_) {
         if (p.player == player && p.name == name && p.scene == scene) {
             p.said_us = now_us;
+        } else if (p.name == name && p.scene == scene && FightOf(name) != nullptr) {
+            p.player = player;  // a fight goes on without its starter: who says it now keeps it held (StarterStays)
+            p.said_us = now_us;
         }
     }
     if (!IsStory(name) || !Askable(name) || Waits(name, scene)) {
@@ -276,7 +279,7 @@ bool Joiner::Ours(const std::string& name, const std::string& scene) {
         // Row 176: player N's start of it was held for us (we were not near); our game started it as we came
         // in. It is theirs, late here: not sent (it would come back to them as a second start).
         done_.insert(name);
-        joined_.insert(name);
+        joined_.insert_or_assign(name, *held_by);
         notes_.push_back("our game started the story cutscene " + name + ", which player " +
                          std::to_string(*held_by) + " started here earlier (held for us): theirs, not sent");
         return false;
@@ -407,19 +410,50 @@ void Sayer::Visit(const std::string& scene) {
 void Sayer::Sent(const std::string& name, std::optional<Vec3> place, std::uint64_t now_us) {
     // Our game runs one event at a time: the others are over, and only a fight goes on after its event.
     std::erase_if(starts_, [&](const Start& s) { return s.name == name || FightOf(s.name) == nullptr; });
+    Start s;
+    s.name = name;
+    s.place = place;
+    s.at_us = now_us;
+    s.say_at = now_us + kRepeatUs;  // (the DUNGEON_EVENT was the first word)
+    Add(std::move(s));
+}
+
+void Sayer::Joined(const std::string& name, std::uint8_t from, std::optional<Vec3> place, std::uint64_t now_us) {
+    if (FightOf(name) == nullptr ||
+        std::any_of(starts_.begin(), starts_.end(), [&](const Start& s) { return s.name == name; })) {
+        return;  // over with its event; or kept already
+    }
+    Start s;
+    s.name = name;
+    s.place = place;
+    s.at_us = now_us;
+    s.from = from;
+    s.silent = true;
+    s.heard_us = now_us;
+    Add(std::move(s));
+}
+
+void Sayer::Heard(const std::string& name, const std::string& scene, std::uint64_t now_us) {
+    if (scene != scene_) {
+        return;
+    }
     for (Start& s : starts_) {
-        s.running = false;
+        if (s.name == name && s.from != 0) {
+            s.silent = true;
+            s.heard_us = now_us;
+        }
+    }
+}
+
+void Sayer::Add(Start s) {
+    for (Start& other : starts_) {
+        other.running = false;
     }
     if (starts_.size() >= kSaidMax) {
         notes_.push_back("our " + starts_.front().name + " is not said again any more (" + std::to_string(kSaidMax) +
                          " newer starts in this scene)");
         starts_.erase(starts_.begin());
     }
-    Start s;
-    s.name = name;
-    s.place = place;
-    s.at_us = now_us;
-    s.say_at = now_us + kRepeatUs;  // (the DUNGEON_EVENT was the first word)
     starts_.push_back(std::move(s));
 }
 
@@ -451,6 +485,15 @@ std::optional<Sayer::Say> Sayer::Tick(std::optional<bool> running, std::optional
     for (Start& s : starts_) {
         if (!s.place) {
             s.place = link;
+        }
+        if (s.silent) {
+            if (now_us < s.heard_us + kTakeOverUs + self_ * kTakeOverRankUs) {
+                continue;
+            }
+            s.silent = false;
+            s.say_at = now_us;
+            notes_.push_back("nobody says player " + std::to_string(s.from) + "'s " + s.name +
+                             " any more: our game says it on");
         }
         if (s.place && (s.running || s.known) && now_us >= s.say_at && (due == nullptr || s.say_at < due->say_at)) {
             due = &s;

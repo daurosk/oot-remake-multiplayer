@@ -212,7 +212,8 @@ std::array<std::uint8_t, kScratchSize> ScratchImage(std::uint32_t actor_id) {
     put32(0x00, actor_id);
     put32(0x18, 0xffffffffu);  // the link's generation: unbound (ActorLink::Set binds it)
     for (const std::size_t at : {0xa4u, 0xb4u, 0xc4u}) put32(at, one_bits);
-    for (const std::size_t at : {0xd0u, 0xd4u, 0xd8u}) put32(at, 0xffffffffu);
+    for (const std::size_t at : {0xd0u, 0xd4u}) put32(at, 0xffffffffu);
+    put32(0xd8, actor_id);  // the id the game compares an actor with (main+0x30612e0), copied as is from here
     s[0xdd] = 2;
     s[0xde] = 1;
     s[0xdf] = 3;   // affiliation: Player

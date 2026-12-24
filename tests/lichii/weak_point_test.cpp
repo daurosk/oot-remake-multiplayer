@@ -103,6 +103,9 @@ TEST_CASE("weak point: a taken bomb goes in his bomb slot only while that names 
     REQUIRE(asked);
     CHECK(asked->actor == 0x9000);                  // still asked for: his slot is ready when it is ours
     CHECK_FALSE(PickForSlot(0, {{0, 0x41, true}})); // no actor here yet
+    CHECK(SlotIsHis(0x7000, 0x9100));               // his brain picked while ours was on its way: ours is dropped
+    CHECK_FALSE(SlotIsHis(0, 0x9100));
+    CHECK_FALSE(SlotIsHis(0x9100, 0x9100));
 }
 
 TEST_CASE("weak point: the taken bombs are known only while the spawn walk noted them lately") {
@@ -166,7 +169,9 @@ TEST_CASE("weak point: the taken bomb is put in his bomb slot by the game's own 
     CHECK(step->x[1] == bomb);
     std::uint32_t named = 0;
     read(block, &named, 4);
-    CHECK(named == id);            // the id his inhale compares with the bomb's +0x458
+    CHECK(named == id);            // the id SetTargetInfo checks against the bomb's +0x458
+    read(block + 0xd8, &named, 4);
+    CHECK(named == id);            // the id his inhale compares with the bomb's +0x458 (main+0x3061338)
     CHECK(memory[block + 0x12a] == 2);  // an actor target: the kind his inhale asks for
     write(block + 0x18, &generation, 4);  // (ActorLink::Set bound it)
     refill.Done(0);

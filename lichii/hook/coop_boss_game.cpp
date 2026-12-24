@@ -2148,7 +2148,7 @@ void MouthSlotFrame(CoopPuppet::Guest& guest, std::uint64_t main_base,
     static std::size_t lines = 0;
     g_mouth_call = false;
     const std::uint64_t now_us = CoopEvery::NowUs();
-    std::uint64_t boss = 0, slot_at = 0;
+    std::uint64_t boss = 0, slot_at = 0, holds = 0;
     for (const auto& [key, name] : bosses) {
         std::uint64_t table = 0, target = 0;
         if (!CoopWeakPoint::EatsBombs(name) || !CoopActorLive::LiveIn(guest, key) ||
@@ -2169,7 +2169,7 @@ void MouthSlotFrame(CoopPuppet::Guest& guest, std::uint64_t main_base,
         std::memcpy(&record, &slot[A::kSlotLinkRecord], 8);
         std::memcpy(&generation, &slot[A::kSlotLinkGeneration], 4);
         const std::uint8_t kind = slot[A::kSlotKind];
-        const std::uint64_t holds = CoopBossWatch::SlotLinkActor(kind, record, generation, read).value_or(0);
+        holds = CoopBossWatch::SlotLinkActor(kind, record, generation, read).value_or(0);
         auto bombs = CoopWeakPoint::TheMouthBombs().Now(now_us);
         std::erase_if(bombs, [&guest](const CoopWeakPoint::MouthBomb& b) { return !CoopActorLive::LiveIn(guest, b.actor); });
         if (const auto line = slot_log.Step(kind, holds, bombs)) LOG_INFO(Core, "coop: weak point: {}", *line);
@@ -2187,6 +2187,11 @@ void MouthSlotFrame(CoopPuppet::Guest& guest, std::uint64_t main_base,
         }
     }
     if (call) return;  // this frame's call is another's: ours goes next frame
+    // His brain picked a bomb itself since we asked: its pick stays.
+    if (TheMouthRefiller().Pending() == CoopBossAim::Refiller::Step::none &&
+        CoopWeakPoint::SlotIsHis(holds, TheMouthRefiller().AskedActor())) {
+        TheMouthRefiller().Forget();
+    }
     std::string said;
     const auto write = [&guest](std::uint64_t a, const void* i, std::size_t n) { return guest.Write(a, i, n); };
     // The ask's addresses against this frame's: our boss's slot, and the bomb while its actor lives.

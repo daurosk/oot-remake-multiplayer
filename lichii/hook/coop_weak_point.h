@@ -112,8 +112,8 @@ inline MouthBoard& TheMouth() {
 // Read from the game's code (main dump, capstone). His inhale's node ExecuteDodongoVacuumBomb (run main+0x268efa0)
 // pulls a body in his 'GeneralSensor' only when its actor has the tag Bomb, is not bound (bit 6 of its +0x276) AND is
 // the actor of his own Target slot 5: [[boss+0x270]+0x418]+0x618, kind +0x742 == 2, compared by main+0x30612e0 (the
-// slot's id against the actor's +0x458). Only then is DodongoCommon_IsVacuumBomb set. Slot 5 is filled by his brain's
-// DungeonBossDodongo.PerceptionSetTargetBomb alone, whose filter wants "player interacted"
+// slot's id at its +0xd8 against the actor's +0x458). Only then is
+// DodongoCommon_IsVacuumBomb set. Slot 5 is filled by his brain's DungeonBossDodongo.PerceptionSetTargetBomb alone, whose filter wants "player interacted"
 // (QueryPerceptionFilterConditionIsPlayerInteracted, main+0x2a98b30: bit 14 of the perceived actor's flags), which a
 // bomb our Link pulled out has. A bomb taken from another player was made by our game and never in our Link's hands:
 // his brain does not pick it, his inhale does not pull it and it falls against him (rc run 5e18df442: 0 of 6 eaten,
@@ -175,6 +175,11 @@ inline std::optional<MouthBomb> PickForSlot(std::uint64_t slot_actor, const std:
         }
     }
     return pick;
+}
+
+// An ask runs for a few frames: whether his brain put another live actor in the slot meanwhile. The ask is then dropped.
+inline constexpr bool SlotIsHis(std::uint64_t slot_actor, std::uint64_t asked_actor) {
+    return slot_actor != 0 && slot_actor != asked_actor;
 }
 
 // What his bomb slot holds, said when it changes (capped): one more game run shows whose pick it is.

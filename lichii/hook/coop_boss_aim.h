@@ -283,9 +283,10 @@ std::optional<std::uint8_t> RefillWho(bool our_link_up, const std::optional<Pick
 // main+0x9df6c0, which copies src's ActorLink (+0x08, bound only while its generation holds), its id (+0x00, checked
 // against the actor's +0x458) and its +0x20..+0xdf (affiliation +0xdf). Read from the main dump with capstone. Our src
 // is a block of our own (the game's malloc, once): the image of a slot the game's own clear leaves (+0xa4/+0xb4/
-// +0xc4 1.0f, +0xd0..+0xdb -1, +0xdd 2, +0xde 1), affiliation 3 (Player: the clear's own value, the perception
-// path's), kind 2, the actor's id, an unbound link (generation -1), which ActorLink::Set (link, actor, 0: no hold)
-// then binds. Two calls, two frames: Set, then SetTargetInfo. One ask at a time; each step waits for its call.
+// +0xc4 1.0f, +0xd0..+0xd7 -1, +0xdd 2, +0xde 1), affiliation 3 (Player: the clear's own value, the perception
+// path's), kind 2, the actor's id at +0x00 and again at +0xd8 (the perception path writes both, main+0x88f2c8 and
+// main+0x88f190; the game's "is this actor the slot's target", main+0x30612e0, compares +0xd8), an unbound link
+// (generation -1), which ActorLink::Set (link, actor, 0: no hold) then binds. Two calls, two frames: Set, then SetTargetInfo. One ask at a time; each step waits for its call.
 inline constexpr std::uint64_t kMalloc = 0x14c6c90;          // main+, as coop_boss_native.h
 inline constexpr std::uint64_t kSetFromTargetInfo = 0x9dfe50;  // main+, CoopBossWatch::aim_addr
 inline constexpr std::uint64_t kActorId = 0x458;              // u32: the id a slot's +0x00 names (main+0x9df8d4)

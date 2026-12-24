@@ -1225,6 +1225,10 @@ TEST_CASE("mods tab: page fit: a plain mod with no settings is its On row") {
         return -1;
     }();
     REQUIRE(row >= 0);
+    for (int k = 0; k < 20 && tab.view().selected != row; ++k) tab.Press(Input::kDown);
+    REQUIRE(tab.view().selected == row);
+    // (A293: a mod with no description, as OoT Character Select, left the help box empty)
+    CHECK(tab.view().help == "This mod came without a description.");
     const std::string name = tab.view().rows[static_cast<std::size_t>(row)].name;
     OpenPage(tab, name);
     const auto v = tab.view();

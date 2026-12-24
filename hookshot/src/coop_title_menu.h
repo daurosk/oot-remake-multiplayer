@@ -351,6 +351,7 @@ struct HostView {
     int players = 0;
     bool invite_done = false;
     std::string invite;     // the code (host)
+    bool code_shown = false;   // the Host page's Code row shows a code (the relay's room or code counts, HostShareText)
     std::string answer;     // the ANSWER CODE (guest, when the host could not be reached)
     bool copied = false;    // the code is on the clipboard
     // HOS_COOP_CONNECTED only says this game was told to connect: in_session is whether the session took it in

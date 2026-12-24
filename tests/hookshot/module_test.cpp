@@ -2801,6 +2801,19 @@ TEST_CASE("hookshot: the party list waits while any tab of the Squadala window s
     CHECK(wait < body.find("hud.Step("));
 }
 
+TEST_CASE("hookshot: only the title's rows open co-op's menu with the title's pages (A293)") {
+    // The - menu opens the same menu through OpenNative, which took every caller for the title: Your game had the
+    // title's 8 host rows right after Start hosting and no Unstuck, Title screen or Randomizer settings row.
+    const std::string pause = ReadFile(kRepo / "hookshot" / "src" / "coop_pause.cpp");
+    CHECK(pause.find("g_menu.SetTitle(g_native && g_native_title);") != std::string::npos);
+    CHECK(pause.find("g_menu.SetTitle(g_native);") == std::string::npos);
+    const std::string title = ReadFile(kRepo / "hookshot" / "src" / "coop_title.cpp");
+    CHECK(title.find("CoopPause::OpenNative(*open, true);") != std::string::npos);
+    const std::string tab = ReadFile(kRepo / "hookshot" / "src" / "coop_pause_tab_module.cpp");
+    CHECK(tab.find("CoopPause::OpenNative(MenuTabPage(want), false);") != std::string::npos);
+    CHECK(tab.find("CoopPause::OpenNative(page, false);") != std::string::npos);
+}
+
 TEST_CASE("hookshot: the bridge's menu pages open where a player has them: F1's rule (C #145, f9f3b9c26 gate)") {
     // host170's `menu main` and test_menu_pages' `menu open PAGE` in free play wanted Longshot's co-op tab, which
     // Longshot's menu does not carry then (LongshotTabs 0) and whose want it drops (vk_menu.cpp coop_want < coop_tabs):

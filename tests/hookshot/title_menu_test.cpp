@@ -271,6 +271,9 @@ TEST_CASE("title menu: Host and Join in plain words, nothing about ports or pass
     CHECK(PlainStatus(h).empty());
     h.invite_done = true;   // (none could be made: said, the row says "None")
     CHECK(PlainStatus(h)[0] == "No code could be made: your internet connection blocks it.");
+    h.code_shown = true;   // (A293: the Code row shows the relay's room or code: friends join with that one)
+    CHECK(PlainStatus(h).empty());
+    h.code_shown = false;
     h.invite_done = false;
     h.problem = HOS_COOP_PROBLEM_UPNP_REFUSED;   // (what no row says stays)
     CHECK(PlainStatus(h) == std::vector<std::string>{

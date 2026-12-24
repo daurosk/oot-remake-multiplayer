@@ -2315,6 +2315,30 @@ TEST_CASE("pause tab: co-op's menu's list says its count when it scrolls (row 36
     CHECK(foot.value.ends_with(" >"));
 }
 
+// A293: the Multiplayer tab's tree and the Lobby tab hand no page name (tab -1). Their heading was the count alone, all of
+// it was taken for the count's tail, the foot's name came out empty and MapLines showed no foot: 8 rows, 6 in view, and
+// nothing said there were more.
+TEST_CASE("pause tab: a list with no page name says its count at the foot too (A293)") {
+    using CoopPauseMenu::Row;
+    using CoopPauseMenu::RowKind;
+    CoopPauseMenu::View m;
+    for (int i = 0; i < 7; ++i) m.rows.push_back(Row{"Part " + std::to_string(i), "", RowKind::kAction});
+    MenuList ml = FrameMenuLines(m, -1, 0, true, 7);
+    CHECK(BottomHeading(ml.lines[0], false).name.empty());   // (all 7 in view: no foot)
+    m.rows.push_back(Row{"Part 7", "", RowKind::kAction});   // (a row added while the page is open)
+    for (const char* language : {"en", "zh-Hans", "zh-Hant"}) {
+        CAPTURE(language);
+        CoopI18n::ForceLanguage(language);
+        ml = FrameMenuLines(m, -1, 0, true, 7);
+        ml.lines[0] = BottomHeading(ml.lines[0], false);
+        CHECK(ml.lines[0].name == CoopI18n::Tr("Page"));
+        CHECK(ml.lines[0].value == (std::string(language) == "en" ? "< 1 of 2 >" : "< 1/2 >"));
+        const FrameMap map = MapLines(ml.lines, false, true, false);
+        CHECK(map.line_pane[0] == CoopTabLayout::kSlots - 1);   // (shown, on the foot's pane)
+    }
+    CoopI18n::ForceLanguage(nullptr);
+}
+
 // fix-local-coop-not-offered-ingame-0143: a note of co-op's menu draws as a note (no strip, no right arrow), not as a
 // button no pad or mouse can pick.
 TEST_CASE("pause tab: co-op's menu's notes draw as notes, without the button's arrow") {

@@ -11381,6 +11381,17 @@ void OnEvent(const coop::net::Event& event) {
         return;
     }
     using coop::net::EventKind;
+    // fix-twinrova-reenter-charge-0152 (coop_boss_shield.h): who can finish a Mirror Shield cycle.
+    if (event.kind == EventKind::disconnected) {
+        CoopBossShield::TheTable().Clear();
+    } else if (event.kind == EventKind::player_left) {
+        CoopBossShield::TheTable().Forget(event.player);
+    } else if (event.kind == EventKind::player_status) {
+        CoopBossShield::TheTable().SetStatus(event.player, event.status_flags);
+    } else if (const auto* dbno = std::get_if<coop::protocol::DbnoStatus>(&event.message);
+               event.kind == EventKind::message && dbno != nullptr) {
+        CoopBossShield::TheTable().SetDown(dbno->player_number, dbno->state != coop::protocol::DbnoState::up);
+    }
     if (g_director && (event.kind == EventKind::disconnected || event.kind == EventKind::welcomed ||
                        event.kind == EventKind::reconnected)) {
         g_director->ResetNativeTimeouts(~0u);   // a new session: every player's count from 0

@@ -1340,6 +1340,10 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<st
         boss_event, [](std::uint64_t actor) { return CoopEventRefused::TheSet().Has(actor); });
     TheGlue().Frame(system, main_base, scene, position, event_running, shut_in, session, server_now_us, in_menu,
                     boss_beaten);
+    // fix-twinrova-reenter-charge-0152: a shield cycle our down or our death cut does not answer for the fight (a death
+    // with no down: "down but not out" off, or a bottled fairy). As the others judge us: status dead. Solo: never.
+    const auto our_life = session != nullptr ? CoopObjects::OurLinkLife() : std::nullopt;
+    CoopBossShield::TheOwn().SetDown(CoopDbno::OurLinkState() != CoopDbno::State::up || (our_life && *our_life <= 0));
     Watch(event_running, scene);
     Asks(session != nullptr, event_running);
     RushEndStep(session != nullptr, scene);

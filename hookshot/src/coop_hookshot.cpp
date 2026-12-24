@@ -6013,15 +6013,18 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
         CoopRuntime::Read(target + CoopNativeGuard::kActorTable, &table, sizeof table);
         const bool ours = link && *link == target;
         const std::uint8_t copy = ours || table == 0 || table == local_table ? 0 : CoopNativeGuard::CopyOf(table);
-        const auto game = static_cast<std::uint32_t>(x[0]);
+        // fix-twinrova-reenter-charge-0152 (TheOwn): our own Link's state is 0 while down and for a cycle the down cut.
+        const auto read_state = static_cast<std::uint32_t>(x[0]);
+        const std::uint32_t game = ours ? CoopBossShield::TheOwn().Of(read_state) : read_state;
         // fix-twinrova-phase1-stuck-0141 (coop_boss_shield.h Fight): the fight's shield, not only the target's. The
-        // candidates: our Link (live), each remote player with a copy here and a carried state, each local seat's Link
+        // candidates: our Link (live), each remote player with a copy here and a carried state who is up, each local seat's Link
         // (live). The target's who: ours, its copy's player, its seat, else 0 (not a player: the game's answer).
         std::array<CoopBossShield::Candidate, CoopBossShield::kMaxCandidates> cands{};
         std::size_t n = 0;
         std::uint8_t who = ours ? CoopBossShield::kOurs : copy;
         if (link) {
-            cands[n++] = {CoopBossShield::kOurs, coop::host::mirror_shield::state_of(read, *link).value_or(0)};
+            cands[n++] = {CoopBossShield::kOurs, CoopBossShield::TheOwn().Of(
+                                                     coop::host::mirror_shield::state_of(read, *link).value_or(0))};
         }
         for (std::size_t i = 0; i < CoopNativeGuard::kSlots && n < cands.size(); ++i) {
             const auto number = static_cast<std::uint8_t>(i + 1);
@@ -6051,7 +6054,7 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
                 LOG_INFO(Core,
                          "coop: bosses: Mirror Shield query: target our Link, state {} (our own read {}), answered {} "
                          "({})",
-                         game, chain ? std::to_string(*chain) : std::string("failed"), answer, whose);
+                         read_state, chain ? std::to_string(*chain) : std::string("failed"), answer, whose);
             } else if (who != 0) {
                 LOG_INFO(Core, "coop: bosses: Mirror Shield query: target P{}'s {}, answered {} ({}; the actor's own {})",
                          who, copy != 0 ? "copy" : "seat Link", answer, whose, game);

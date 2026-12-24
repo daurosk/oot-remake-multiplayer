@@ -3645,6 +3645,95 @@ TEST_CASE("Twinrova's Mirror Shield query follows one player's whole shield cycl
     CHECK(CoopBossShield::kMaxCandidates >= 1 + CoopNativeGuard::kSlots + CoopNativeGuard::kSeatSlots);
 }
 
+TEST_CASE("fix-twinrova-reenter-charge-0152: a shield cycle cut by a down, a death or a load does not hold the fight") {
+    using CoopBossShield::Candidate;
+    using CoopBossShield::kOurs;
+    namespace st = coop::protocol::status;
+    // The wrap's candidates (coop_hookshot.cpp): our Link, then every player the table gives a state for.
+    const auto ask = [](CoopBossShield::Fight& f, const CoopBossShield::Table& t, std::uint32_t ours = 0) {
+        Candidate c[CoopBossShield::kMaxCandidates]{};
+        std::size_t n = 0;
+        c[n++] = {kOurs, ours};
+        for (std::uint8_t p = 1; p <= 16; ++p) {
+            if (const auto s = t.Get(p)) c[n++] = {p, *s};
+        }
+        return f.Answer(c, n, kOurs, ours);
+    };
+    for (const int how : {0, 1, 2}) {  // downed, dead (Game Over), loading (Try Again, a walk out and in)
+        CAPTURE(how);
+        CoopBossShield::Table t;
+        CoopBossShield::Fight f;
+        const auto cut = [&](bool on) {
+            if (how == 0) t.SetDown(2, on);
+            else t.SetStatus(2, on ? (how == 1 ? st::dead : st::loading) : std::uint8_t{0});
+        };
+        t.Set(2, 1u);
+        CHECK(ask(f, t) == 1u);
+        CHECK(f.Held() == 2);
+        cut(true);
+        CHECK(ask(f, t) == 0u);  // the sisters go on, and their net (blocked while Held) may judge
+        CHECK(f.Held() == 0);
+        t.Set(2, 1u);  // the keep-alive sample repeats the stuck state
+        CHECK(ask(f, t) == 0u);
+        CHECK(ask(f, t, 1) == 1u);  // the player still up has a cycle of their own
+        CHECK(f.Held() == kOurs);
+        CHECK(ask(f, t) == 0u);
+        cut(false);  // back in, the old state still there: not followed
+        t.Set(2, 1u);
+        CHECK(ask(f, t) == 0u);
+        CHECK(f.Held() == 0);
+        t.Set(2, 0u);  // over: their next cycle counts again
+        t.Set(2, 1u);
+        CHECK(ask(f, t) == 1u);
+        CHECK(f.Held() == 2);
+    }
+    // A menu or a cutscene only pauses the cycle; typing does not.
+    CoopBossShield::Table t;
+    CoopBossShield::Fight f;
+    t.Set(3, 2u);
+    t.SetStatus(3, st::paused | st::in_menu);
+    CHECK(ask(f, t) == 0u);
+    t.SetStatus(3, st::typing);
+    CHECK(ask(f, t) == 2u);
+    // Several down at once, one up: the one up is followed.
+    t.Set(4, 1u);
+    t.Set(5, 3u);
+    t.SetDown(3, true);
+    t.SetDown(4, true);
+    CHECK(ask(f, t) == 3u);
+    CHECK(f.Held() == 5);
+    // A player who left: the number is new again.
+    t.Forget(3);
+    CHECK_FALSE(t.Get(3).has_value());
+    t.Set(3, 1u);
+    CHECK(t.Get(3) == 1u);
+    t.SetDown(0, true);   // no such player
+    t.SetStatus(17, st::dead);
+
+    // Our own Link: as read when never down (solo), else the same rule.
+    CoopBossShield::Own own;
+    CHECK(own.Of(0) == 0u);
+    CHECK(own.Of(3) == 3u);
+    own.SetDown(true);
+    CHECK(own.Of(3) == 0u);
+    own.SetDown(false);
+    CHECK(own.Of(3) == 0u);
+    CHECK(own.Of(0) == 0u);
+    CHECK(own.Of(1) == 1u);
+
+    const std::string puppets = ReadFile(kRepo / "lichii" / "hook" / "coop_puppet.cpp");
+    CHECK(puppets.find("CoopBossShield::TheTable().SetStatus(event.player, event.status_flags);") != std::string::npos);
+    CHECK(puppets.find("CoopBossShield::TheTable().SetDown(dbno->player_number,") != std::string::npos);
+    CHECK(puppets.find("CoopBossShield::TheTable().Forget(event.player);") != std::string::npos);
+    const std::string boss = ReadFile(kRepo / "lichii" / "hook" / "coop_boss_game.cpp");
+    CHECK(boss.find("CoopBossShield::TheOwn().SetDown(CoopDbno::OurLinkState() != CoopDbno::State::up || "
+                    "(our_life && *our_life <= 0));") != std::string::npos);
+    CHECK(boss.find("const auto our_life = session != nullptr ? CoopObjects::OurLinkLife() : std::nullopt;") !=
+          std::string::npos);
+    const std::string module = ReadFile(kRepo / "hookshot" / "src" / "coop_hookshot.cpp");
+    CHECK(module.find("ours ? CoopBossShield::TheOwn().Of(read_state) : read_state") != std::string::npos);
+}
+
 TEST_CASE("hookshot: native-puppets phase 4: the U5/U6 probe lines and the attacker's log-only recoil are gone, the "
           "guard's real lines stay") {
     const std::string game = ReadFile(kRepo / "lichii" / "hook" / "coop_pvp_native_game.cpp");

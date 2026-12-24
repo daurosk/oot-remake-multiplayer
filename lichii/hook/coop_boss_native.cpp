@@ -100,6 +100,14 @@ Request RequestFromAction(const BossAction& a, std::uint64_t node) {
     return r;
 }
 
+Request KnockFallRepeat(std::uint64_t node) {
+    BossAction a;
+    a.slot = 0;
+    a.verb = addr::kInterruptWeakPointHit;
+    a.flags = 0;
+    return RequestFromAction(a, node);
+}
+
 Request RequestFromAction(const BossAction& a, const OwnAsk& ask, std::uint32_t kind) {
     using namespace addr;
     Request r = RequestFromAction(a, ask.node);
@@ -1499,7 +1507,8 @@ void Table::KeepEarly(std::uint64_t bsa, const Request& request, const std::opti
 
 bool Table::OnActionVerb(std::uint64_t bsa, const Request& request, bool changed, bool own,
                          std::optional<std::string> plug_name, std::optional<Request>* renamed,
-                         std::uint64_t* answer, std::optional<std::int32_t> brain) {
+                         std::uint64_t* answer, std::optional<std::int32_t> brain,
+                         std::optional<Request>* replaced) {
     if (answer != nullptr) {
         *answer = addr::kActionTaken;
     }
@@ -1575,15 +1584,27 @@ bool Table::OnActionVerb(std::uint64_t bsa, const Request& request, bool changed
                 const std::uint64_t played = steps_ - e->knock_taken;
                 // fix-phantom-return-fall-r3-0152 (Entry::knock_fall_held): over also at the fall's last animation, from
                 // where its AI's next ask is the move he gets up into.
-                const bool over = (e->knock_fell && (!stun || KnockDownLastAnimation(e->seen_animation))) ||
-                                  (!e->knock_fell && played > kKnockNoFallSteps) || played > kKnockPlaySteps;
+                const bool last = e->knock_fell && (!stun || KnockDownLastAnimation(e->seen_animation));
+                const bool over = last || (!e->knock_fell && played > kKnockNoFallSteps) || played > kKnockPlaySteps;
                 if (!over && !KnockFallPasses(verb, Get<std::uint16_t>(request, addr::kReqFlags))) {
                     // Every ask of its AI for another move, a repeat (changed 0) too: the game puts any other verb in
                     // the slot whatever that argument says (main+0xc0f44 -> 0xc120c), which cut his fall after a frame.
+                    // fix-phantom-only-flies-r4-0152 (Entry::knock_node): and with no ask at all his fall's module
+                    // does not run, so that ask goes to the game as the fall's own repeat.
+                    const bool runs = replaced != nullptr && e->knock_node != 0;
                     if (e->knock_fall_held++ == 0) {
                         Note(e->name + ": knock-down: his fall plays (now '" + e->seen_animation + "'): its AI's ask verb " +
-                             std::to_string(verb) + " (changed " + (changed ? "1" : "0") +
-                             ") is kept from the game, and every ask of another move until his fall is over");
+                             std::to_string(verb) + " (changed " + (changed ? "1" : "0") + ") " +
+                             (runs ? "is given to the game as his fall's own repeat (verb " +
+                                         std::to_string(addr::kInterruptWeakPointHit) +
+                                         ", changed 0), and every ask of another move until his fall is over: each "
+                                         "runs his fall's module one frame"
+                                   : "is kept from the game with NO repeat of his fall (no wrap or no asking node): "
+                                     "his fall's module will not run"));
+                    }
+                    if (runs) {
+                        *replaced = KnockFallRepeat(e->knock_node);
+                        return false;  // our game's alone: not recorded, not sent (the copies show his animation)
                     }
                     if (answer != nullptr) {
                         *answer = addr::kActionSlotBusy;
@@ -1593,9 +1614,13 @@ bool Table::OnActionVerb(std::uint64_t bsa, const Request& request, bool changed
                 if (over) {
                     Note(e->name + ": knock-down: " +
                          (e->knock_fell ? "his fall ('" : "no fall was seen (now '") + e->seen_animation + "') " +
-                         (e->knock_fell ? "is over after " : "after ") + std::to_string(played) + " frames: its AI's verb " +
-                         std::to_string(verb) + (changed ? " starts" : " starts over as ours") + " (" +
-                         std::to_string(e->knock_fall_held) + " of its AI's asks kept from the game while it played)");
+                         (e->knock_fell ? "is over after " : "after ") + std::to_string(played) + " frames" +
+                         (e->knock_fell && !last ? " (ENDED BY THE " + std::to_string(kKnockPlaySteps) +
+                                                       " FRAME LIMIT, not by his last animation)"
+                                                 : "") +
+                         ": its AI's verb " + std::to_string(verb) + (changed ? " starts" : " starts over as ours") +
+                         " (" + std::to_string(e->knock_fall_held) +
+                         " of its AI's asks ran his fall on as its own repeat while it played)");
                     e->knock_fall_held = 0;
                     e->knock_taken = 0;
                     e->knock_fell = false;
@@ -2938,6 +2963,7 @@ std::string Table::KnockHolder(CoopPuppet::Guest& guest, std::uint64_t bsa, cons
 }
 
 void Table::ArmKnock(Entry& e) {
+    e.knock_node = e.restart_ask.node;  // fix-phantom-only-flies-r4-0152: his fall's repeats name the same node
     e.restart_unsent = true;
     e.knock_waits = true;
     e.knock_since = steps_;

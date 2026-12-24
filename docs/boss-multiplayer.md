@@ -170,13 +170,24 @@ except the split shots below.
   - **The asked knock-down lands** (fix-phantom-return-stall-0152): his AI asks its slot's move again every frame, before
     our caller's turn, so the game answered our ask busy every time and he never fell. While the ask waits (30 frames at
     most) his AI's own asks of that slot are answered busy and kept from the game, and a busy answer of ours is asked
-    again. While his fall plays **every** ask of his AI for another move waits, a repeat too (fix-phantom-return-fall-r3-0152:
+    again. While his fall plays **every** ask of his AI for another move is taken from it, a repeat too (fix-phantom-return-fall-r3-0152:
     the game's request function puts any other verb in the slot whatever its "changed" argument, so his AI's repeat of
     Fly replaced the taken knock-down after one frame, gpg-B 36073-36076; in the game's own hit reaction the ask carries
     the interrupt flag, `addr::kReqInterrupt`, and his action sequence is not run at all). His death, the game's own
     reaction and the knock-down's verb pass. At the fall's last animation (`KnockDownLastAnimation`) the move his AI asks
     starts over as ours.
+    **His fall runs on** (fix-phantom-only-flies-r4-0152): the game runs a move's module only inside its request function,
+    when the slot's own verb is asked again (main+0xc0f44 -> 0xc100c -> main+0xc2090); its own reaction node asks the
+    reaction's verb every frame for that. Round 3 kept every ask away and asked nothing, so the fall stood at its first
+    step: `DownTimeReaction_Start` only, 4.1 m above the floor, until the 900 frame limit (581b5f208, both owner roles).
+    Now each ask of his AI for another move goes to the game as the knock-down's own repeat (`KnockFallRepeat`: verb
+    139, changed 0, the taken ask's node), written over the request by the wrap. Asked with the game's interrupt flag
+    from outside, the reaction would last one update only (main+0xcd570: no request for slot 0 inside the update ends it).
     The test verb 139 goes the same way. Not proven in game yet.
+  - **A return after its ball ended asks no reflect** (fix-phantom-only-flies-r4-0152, `CoopBossShooterTable::Table::NotFlying`):
+    the game's reflect request writes its asked state into any record, also one whose ball is asleep, and Phantom Ganon
+    picks his attack only while his one ball is at rest (`PickConditionShootableRest`), else he only flies. A record
+    read as asleep or only prepared is left alone in the owner's game and in a copy's; the return is still listed.
   - **A ball that hit the player is no return** (`CoopBossRally::ReturnCounts`): the hit list of a ball that is asleep
     may still hold that player's swing; said as a return, the owner asked a fall for a ball nobody sent back.
   - **A flight with no attack ends** (fix-phantom-return-stall-0152): his 'Fly' waits on the game's attack permission

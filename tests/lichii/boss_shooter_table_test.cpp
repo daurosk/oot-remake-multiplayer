@@ -1773,6 +1773,61 @@ constexpr std::uint64_t kNone = ~std::uint64_t{0};  // prepare's -1
 
 }  // namespace
 
+// fix-phantom-only-flies-r4-0152 (581b5f208, B owner: '- ...LightBall' at 21038, the return 'made' at 21072, then no
+// attack in 5.5 min): the game's reflect request writes its asked state into any record (main+0x3036470), also one
+// whose ball has gone to sleep, and his attack is picked only while his one ball is at rest. A return that comes
+// after its ball ended asks nothing of the record; it is still listed, so a copy whose ball flies sends it back.
+TEST_CASE("fix-phantom-only-flies-r4-0152: a return whose ball is not in flight asks no reflect of its record") {
+    struct Case {
+        std::uint8_t state = 0;
+        int asked = -1;
+        bool flies = false;
+    };
+    for (const Case& k : {Case{0, -1, false}, Case{1, -1, false}, Case{2, 0, false}, Case{2, -1, true},
+                          Case{4, -1, true}}) {
+        CAPTURE(static_cast<int>(k.state));
+        CAPTURE(k.asked);
+        Table t;
+        t.SetOn(true);
+        FakeGuest g;
+        OwnerShot(t, g);
+        RecordIs(g, 2, k.state, k.asked);
+        CHECK(t.ApplyReturn(kBoss, {kLightBall, 2, 2, 1.0f}, 3, 2, 2000) == Table::Verdict::applied);
+        t.Picked(kBoss);
+        const auto call = t.Step(g, false, 0, kMain, 2010);
+        if (k.flies) {
+            REQUIRE(call);
+            CHECK(call->function == kMain + CoopShotReflect::addr::kRequestChangeStateReflected);
+            CHECK(t.GetCounts().reflect_not_flying == 0);
+            continue;
+        }
+        CHECK_FALSE(call);
+        CHECK(t.GetCounts().reflect_not_flying == 1);
+        CHECK(t.GetCounts().reflect_made == 0);
+        CHECK_FALSE(t.Step(g, false, 0, kMain, 2020));  // not asked later either
+        const auto shots = t.OwnerShots(kBoss, 2030);
+        REQUIRE(shots);
+        REQUIRE_FALSE(shots->recent.empty());
+        CHECK(shots->recent.back().kind == Kind::reflect);  // the copies still get the return
+        CHECK(t.ApplyReturn(kBoss, {kLightBall, 2, 2, 1.0f}, 2, 2, 2040) == Table::Verdict::repeat);
+    }
+}
+
+// A copy: the owner's reflect of a record with no ball in flight here is not asked of the game either.
+TEST_CASE("fix-phantom-only-flies-r4-0152: a copy asks no reflect of a record whose ball does not fly here") {
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    CopyShot(t, g);  // the owner's record 2 is our 7
+    RecordIs(g, 7, 0);
+    Shot reflect = ShootShot(7, kLightBall, 2);
+    reflect.kind = Kind::reflect;
+    t.Receive(kBoss, List(7, {reflect}));
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 1100));
+    CHECK(t.GetCounts().reflect_not_flying == 1);
+    CHECK(t.GetCounts().reflect_made == 0);
+}
+
 TEST_CASE("row 2207: a refused prepare is asked again once a frame, its shoot waits, another record's call does not") {
     Table t;
     t.SetOn(true);

@@ -6620,7 +6620,20 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
         }
         std::optional<CoopBossNative::Request> renamed;
         std::uint64_t answer = CoopBossNative::addr::kActionTaken;
-        if (!t.OnActionVerb(x[0], r, (x[2] & 1) != 0, t_own_call, std::move(plug_name), &renamed, &answer, brain)) {
+        std::optional<CoopBossNative::Request> replaced;
+        if (!t.OnActionVerb(x[0], r, (x[2] & 1) != 0, t_own_call, std::move(plug_name), &renamed, &answer, brain,
+                            &replaced)) {
+            if (replaced) {
+                // fix-phantom-only-flies-r4-0152: its AI's ask of another move while his asked knock-down plays goes
+                // to the game as that knock-down's own repeat (changed 0), which runs its module this frame. Not
+                // written: answered busy, as round 3 did (his fall does not run that frame, but is not cut).
+                if (CoopRuntime::Write(x[1], replaced->data(), replaced->size())) {
+                    x[2] &= ~std::uint64_t{1};
+                    return 0;
+                }
+                x[0] = CoopBossNative::addr::kActionSlotBusy;
+                return 1;
+            }
             if (renamed) {
                 // Row 222: a copy's own ask of the owner's move, run with the owner's variation: its plug and
                 // has-plug set before the game reads the request (0x38..0x40).

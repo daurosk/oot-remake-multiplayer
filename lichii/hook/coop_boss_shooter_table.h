@@ -159,6 +159,8 @@ struct Counts {
     // design-boss-rally-0151 P-A (rally balls: one ball, the owner's).
     std::uint64_t reflect_made = 0;      // a copy: the owner's reflect made here (RequestChangeStateReflected took)
     std::uint64_t reflect_refused = 0;   // made, and the game refused (the ball is gone or not in flight here)
+    // fix-phantom-only-flies-r4-0152: not asked at all, its record's ball was asleep or only prepared (NotFlying).
+    std::uint64_t reflect_not_flying = 0;
     std::uint64_t reflect_ended = 0;     // a copy: a reflected ball ended at its boss (within kEndM, our sleep)
     std::uint64_t own_reflected_refused = 0;  // a copy's own sleep or shoot of a reflected record, not run (PA-3)
     std::uint64_t returns_sent = 0;      // a copy: our Link sent the ball back, said to the owner
@@ -388,6 +390,14 @@ private:
         std::map<RecordKey, Returned> returned;        // the owner: returns made; a copy: returns said
         bool leftover = false;  // boss-3p G2: the session ended: only its put-backs are left to make (EndSession)
     };
+    // fix-phantom-only-flies-r4-0152: the record's state when no ball of it flies (asleep 0 or prepared 1, read from
+    // the game), else nothing. The game's Shooter::RequestChangeStateReflected (main+0x2eb3bd0 -> main+0x3036470)
+    // writes the asked state 4 into ANY record, whatever its own state: asked of a ball that had gone to sleep
+    // already (581b5f208 B owner: '- ...LightBall' at 21038, 'a return ... made' at 21072) it leaves his one LightBall
+    // record (MaxActors 1) asked "reflected" with no flight to end it, and his attack is picked only while that ball
+    // is at rest (ActionVerbContainerSelector FlyingBattle: PickConditionShootableRest LightBall 1), else Fly.
+    static std::optional<std::uint8_t> NotFlying(CoopPuppet::Guest& guest, std::uint64_t shooter, std::uint32_t key,
+                                                 std::int32_t index);
     void Note(std::string text);   // (mutex_ held)
     // `next`: the part's role from now on (a gap in the owner's list: still a copy). Made ours: the kept records'
     // prepares, for our first list (Publish adds them after the list is emptied).

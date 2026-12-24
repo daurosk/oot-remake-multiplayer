@@ -1121,6 +1121,12 @@ Table::Verdict Table::ApplyReturn(std::uint64_t actor, const coop::protocol::Ral
     return v;
 }
 
+std::optional<std::uint8_t> Table::NotFlying(CoopPuppet::Guest& guest, std::uint64_t shooter, std::uint32_t key,
+                                             std::int32_t index) {
+    const auto state = CoopShotReflect::RecordState(guest, shooter, key, index);
+    return state && *state < CoopShotReflect::addr::kRecordStateShot ? state : std::nullopt;
+}
+
 void Table::Picked(std::uint64_t actor) {
     std::lock_guard lock(mutex_);
     const auto it = entries_.find(actor);
@@ -1563,6 +1569,24 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
             if (t.wait_until != 0 && now_ms < t.wait_until) {
                 continue;  // P-C R2: the next pick is not in its slot 0 yet
             }
+            if (const auto rest = NotFlying(guest, shooter, t.shot.key, t.local)) {
+                // fix-phantom-only-flies-r4-0152: our ball is not in flight any more: no reflect is asked of its
+                // record. The return stands (his fall is asked by the rally) and is listed for the copies as before:
+                // a copy whose ball still flies sends it back, one whose ball is gone leaves it too.
+                Add(e.mine, Kind::reflect, t.shot.key, t.shot.asked, t.shot.asked, nullptr, 0);
+                e.mine_at.push_back(now_ms);
+                while (e.mine_at.size() > e.mine.recent.size()) {
+                    e.mine_at.pop_front();
+                }
+                ++counts_.reflect_not_flying;
+                Note(e.member.name + ": shots: a return of key " + Hex(t.shot.key) + " (owner record " +
+                     std::to_string(t.shot.asked) + ", ours " + std::to_string(t.local) +
+                     ") is NOT asked of the game: its ball is " + (*rest == 0 ? "asleep" : "only prepared") +
+                     " already (record state " + std::to_string(*rest) +
+                     "), so the record stays at rest for his next shot");
+                e.queue.pop_front();
+                continue;
+            }
             c.function = main_base + CoopShotReflect::addr::kRequestChangeStateReflected;
             c.x[1] = t.shot.key;
             c.x[2] = static_cast<std::uint64_t>(static_cast<std::uint32_t>(t.local));
@@ -1636,6 +1660,17 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
             } else if (kind == Kind::reflect) {
                 // design-boss-rally-0151 P-A: the owner's ball sent back flies back here too (one shared ball).
                 t.local = *local;
+                if (const auto rest = NotFlying(guest, shooter, t.shot.key, *local)) {
+                    // fix-phantom-only-flies-r4-0152: no ball of that record flies here: nothing to send back, and
+                    // the record must stay at rest (this game may own him next).
+                    ++counts_.reflect_not_flying;
+                    Note(e.member.name + ": shots: the owner's reflect of key " + Hex(t.shot.key) + " (owner record " +
+                         std::to_string(t.shot.asked) + ", ours " + std::to_string(*local) +
+                         ") is NOT asked of the game: no ball of it flies here (record state " +
+                         std::to_string(*rest) + ")");
+                    e.queue.pop_front();
+                    continue;
+                }
                 c.function = main_base + CoopShotReflect::addr::kRequestChangeStateReflected;
                 c.x[1] = t.shot.key;
                 c.x[2] = static_cast<std::uint64_t>(static_cast<std::uint32_t>(*local));

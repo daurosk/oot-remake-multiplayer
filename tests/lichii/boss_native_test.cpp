@@ -10137,6 +10137,16 @@ TEST_CASE("native boss: fix-phantom-return-stall-0152: Phantom Ganon flying with
 }
 
 // fix-phantom-return-stall-0152: KnockDown's ask reaches a free slot (Entry::knock_waits).
+namespace {
+// A field of a request as the game reads it (fix-phantom-only-flies-r4-0152: what the wrap writes for the game).
+template <typename V>
+V ReqGet(const Request& r, std::size_t at) {
+    V v{};
+    std::memcpy(&v, r.data() + at, sizeof v);
+    return v;
+}
+}  // namespace
+
 TEST_CASE("native boss: fix-phantom-return-stall-0152: a knock-down holds its AI's asks, asks again after busy, gives the move back") {
     FakeGuest g;
     const std::int32_t brain = 14;
@@ -10173,11 +10183,16 @@ TEST_CASE("native boss: fix-phantom-return-stall-0152: a knock-down holds its AI
     Boss down = Phantom(Role::owner);
     down.animation = "DownTimeReaction_Start";
     t.Publish({down});
-    CHECK(t.OnActionVerb(kBsa, GameRequest(7, kNode), false, false, std::nullopt, nullptr, &answer));
-    CHECK(answer == addr::kActionSlotBusy);
-    answer = addr::kActionTaken;
-    CHECK(t.OnActionVerb(kBsa, GameRequest(112, kNode), true, false, std::nullopt, nullptr, &answer));
-    CHECK(answer == addr::kActionSlotBusy);
+    // (fix-phantom-only-flies-r4-0152: not kept from the game any more, but given to it as his fall's own repeat)
+    for (const auto& [verb, changed] : {std::pair{7, false}, std::pair{112, true}}) {
+        std::optional<Request> replaced;
+        answer = addr::kActionTaken;
+        CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(verb, kNode), changed, false, std::nullopt, nullptr, &answer,
+                                   std::nullopt, &replaced));
+        REQUIRE(replaced);
+        CHECK(ReqGet<std::int32_t>(*replaced, addr::kReqVerb) == addr::kInterruptWeakPointHit);
+        CHECK(answer == addr::kActionTaken);
+    }
     // His fall is over: the move its AI still asks (a repeat) starts over as ours.
     Boss up = Phantom(Role::owner);
     up.animation = "Fly";
@@ -10291,11 +10306,19 @@ TEST_CASE("native boss: fix-phantom-return-fall-r3-0152: its AI's repeat of anot
     REQUIRE(c->function == kMain + addr::kRequestActionVerb);
     (void)t.Step(g, true, addr::kActionTaken, kMain);
     REQUIRE(t.Totals().knock_taken == 1);
+    // True: the game does not get that ask of another move (round 3: kept from it; fix-phantom-only-flies-r4-0152:
+    // it gets his fall's own repeat in its place, which no other verb can be).
     const auto ai_asks = [&](std::int32_t verb, bool changed) {
         answer = addr::kActionTaken;
-        const bool kept = t.OnActionVerb(kBsa, GameRequest(verb, kNode), changed, false, std::nullopt, nullptr, &answer);
+        std::optional<Request> replaced;
+        const bool kept = t.OnActionVerb(kBsa, GameRequest(verb, kNode), changed, false, std::nullopt, nullptr, &answer,
+                                         std::nullopt, &replaced);
         CHECK(kept == (answer == addr::kActionSlotBusy));
-        return kept;
+        CHECK_FALSE((kept && replaced));
+        if (replaced) {
+            CHECK(ReqGet<std::int32_t>(*replaced, addr::kReqVerb) == addr::kInterruptWeakPointHit);
+        }
+        return kept || replaced.has_value();
     };
     // The frame after the take: his animation is still the old one, and its AI repeats Fly (changed 0). Given to the
     // game, this is the ask that replaced verb 139.
@@ -10328,6 +10351,105 @@ TEST_CASE("native boss: fix-phantom-return-fall-r3-0152: its AI's repeat of anot
     CHECK_FALSE(ai_asks(7, false));
     CHECK_FALSE(ai_asks(112, true));
     CHECK_FALSE(ai_asks(112, false));
+}
+
+// fix-phantom-only-flies-r4-0152: what the game was seen to do on 581b5f208 (B owner; the same with A as owner): the
+// knock-down was taken, 'DownTimeReaction_Start' played, and then NOTHING for 901 frames: no _Fall, _Landing, _Loop or
+// _End, his move state 2 and his place 4.1 m above the floor throughout, ended by the 900 frame limit. The game runs a
+// move's module only inside its request function, when the slot's own verb is asked again (main+0xc0f44 -> 0xc100c ->
+// bl main+0xc2090); round 3 kept every ask from it. The fake below is that rule: the fall goes on one step for each
+// ask of verb 139 that reaches the game, any other verb that reaches it replaces the fall, an ask kept runs nothing.
+TEST_CASE("native boss: fix-phantom-only-flies-r4-0152: his asked fall runs on, one frame for each ask of its AI") {
+    FakeGuest g;
+    const std::int32_t brain = 14;
+    g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    Table t;
+    t.SetOn(true, true);
+    t.Publish({Phantom(Role::owner)});
+    CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(7, kNode), true, false));
+    REQUIRE(t.KnockDown(kActor));
+    std::uint64_t answer = addr::kActionTaken;
+    CHECK(t.OnActionVerb(kBsa, GameRequest(7, kNode), false, false, std::nullopt, nullptr, &answer));
+    auto c = t.Step(g, false, 0, kMain);
+    REQUIRE(c);
+    if (c->function == kMain + addr::kMalloc) {
+        c = t.Step(g, true, kBlock, kMain);
+        REQUIRE(c);
+    }
+    REQUIRE(c->function == kMain + addr::kRequestActionVerb);
+    const std::uint64_t taken_node = g.Get<std::uint64_t>(kBlock + addr::kReqNode);
+    (void)t.Step(g, true, addr::kActionTaken, kMain);
+    REQUIRE(t.Totals().knock_taken == 1);
+    // The fall's module as the game runs it: the animation it is at after that many of its own frames.
+    struct Stage {
+        int from = 0;
+        const char* animation = "";
+    };
+    const Stage stages[] = {{0, "DownTimeReaction_Start"},     {40, "DownTimeReaction_Fall"},
+                            {70, "DownTimeReaction_Landing"},  {100, "DownTimeReaction_Loop"},
+                            {400, "DownTimeReaction_End_Start"}, {430, "DownTimeReaction_End_Rise"},
+                            {480, "DownTimeReaction_End"}};
+    int ran = 0;       // frames his fall's module ran
+    bool cut = false;  // another verb reached the game while his fall played
+    bool over = false;
+    int frames = 0;
+    std::int32_t ai_verb = 7;
+    for (; frames < 1200 && !over && !cut; ++frames) {
+        CAPTURE(frames);
+        const char* animation = stages[0].animation;
+        for (const Stage& s : stages) {
+            if (ran >= s.from) {
+                animation = s.animation;
+            }
+        }
+        Boss now = Phantom(Role::owner);
+        now.animation = animation;
+        t.Publish({now});
+        if (frames == 200) {
+            ai_verb = 112;  // its action sequence moves on meanwhile: a new start of another move
+        }
+        const bool changed = frames == 200;
+        std::optional<Request> replaced;
+        answer = addr::kActionTaken;
+        const Request asked = GameRequest(ai_verb, kNode);
+        const bool kept = t.OnActionVerb(kBsa, asked, changed, false, std::nullopt, nullptr, &answer, std::nullopt,
+                                         &replaced);
+        if (kept) {
+            continue;  // nothing reaches the game: nothing runs
+        }
+        const Request& game = replaced ? *replaced : asked;
+        if (ReqGet<std::int32_t>(game, addr::kReqVerb) != addr::kInterruptWeakPointHit) {
+            // Another verb in the slot: before his last animation it cuts the fall, at it his AI goes on.
+            (std::string_view(animation) == "DownTimeReaction_End" ? over : cut) = true;
+            continue;
+        }
+        // His fall's own repeat: the same slot and node as the taken ask, nothing that starts it over.
+        CHECK(ReqGet<std::int32_t>(game, addr::kReqSlot) == 0);
+        CHECK(ReqGet<std::uint16_t>(game, addr::kReqFlags) == 0);
+        CHECK(ReqGet<std::uint64_t>(game, addr::kReqNode) == taken_node);
+        CHECK(game[addr::kReqHasPlug] == 0);
+        ++ran;
+    }
+    CHECK_FALSE(cut);
+    CHECK(over);
+    CHECK(ran >= 480);     // every stage ran: he fell, lay there and got up
+    CHECK(frames < 600);   // by his last animation, far from the 900 frame limit
+    // He goes on: its AI's asks are the game's again, unchanged.
+    std::optional<Request> replaced;
+    CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(112, kNode), false, false, std::nullopt, nullptr, &answer, std::nullopt,
+                               &replaced));
+    CHECK_FALSE(replaced);
+}
+
+// The repeat itself: his knock-down's verb for slot 0 by the given node; nothing that starts the move over (the game
+// would play the fall from its start every frame) and not the game's interrupt flag (from outside it lasts one update).
+TEST_CASE("native boss: fix-phantom-only-flies-r4-0152: his fall's repeat is its own verb, with no start over") {
+    const Request r = KnockFallRepeat(0x1234);
+    CHECK(ReqGet<std::int32_t>(r, addr::kReqVerb) == addr::kInterruptWeakPointHit);
+    CHECK(ReqGet<std::int32_t>(r, addr::kReqSlot) == 0);
+    CHECK((ReqGet<std::uint16_t>(r, addr::kReqFlags) & (addr::kReqStartOver | addr::kReqInterrupt)) == 0);
+    CHECK(ReqGet<std::uint64_t>(r, addr::kReqNode) == 0x1234);
+    CHECK(ActionFromRequest(r).has_value());
 }
 
 // The game's own reaction (an ask with the interrupt flag, as EnemyCommon.interruptseq.root makes it), the knock-down's

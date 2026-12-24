@@ -405,6 +405,13 @@ inline bool KnockDownLastAnimation(std::string_view animation) {
 constexpr bool KnockFallPasses(std::int32_t verb, std::uint16_t flags) {
     return verb == addr::kInterruptWeakPointHit || verb == addr::kInterruptDie || (flags & addr::kReqInterrupt) != 0;
 }
+// fix-phantom-only-flies-r4-0152: the ask that runs his asked knock-down on for one frame: its own verb again for slot
+// 0, asked by `node` (the node the taken ask named), with no kReqStartOver and no place. The game runs a move's
+// module ONLY inside its request function, when the slot's own verb is asked again (main+0xc0f44 same verb ->
+// 0xc0f60 -> 0xc100c: bl main+0xc2090, the module's update with the frame's times BSA +0x38/+0x3c); the BSA's update
+// asks a default for slots 1-4 only (main+0xce0bc: from slot 1). The game's own reaction does just that: its node
+// (EnemyCommon.interruptseq.root node 12, in the selector's Update) asks the reaction's verb every frame.
+Request KnockFallRepeat(std::uint64_t node);
 bool StallJudged(std::string_view animation, std::optional<std::int32_t> life,
                  std::optional<bool> own_attack = std::nullopt);
 // design-boss-owner-model-0144 P1c idle watch (Table::StillWatch, out of a take-over's window): it judges a fight move
@@ -989,7 +996,11 @@ public:
     // `brain`: the brain verb the BSA is in now (kBsaBrainVerb, read by the wrap): the own ask is learnt in it.
     bool OnActionVerb(std::uint64_t bsa, const Request& request, bool changed, bool own,
                       std::optional<std::string> plug_name = std::nullopt, std::optional<Request>* renamed = nullptr,
-                      std::uint64_t* answer = nullptr, std::optional<std::int32_t> brain = std::nullopt);
+                      std::uint64_t* answer = nullptr, std::optional<std::int32_t> brain = std::nullopt,
+                      std::optional<Request>* replaced = nullptr);
+    // (`replaced`, fix-phantom-only-flies-r4-0152: when it gets a request and false is returned, the wrap writes it
+    // whole over the game's request and clears the "changed" argument before the game reads either: its AI's ask of
+    // another move while his asked knock-down plays becomes that knock-down's repeat, KnockFallRepeat.)
 
     // Our game runs an event now (the boss glue, every frame; the player
     // reader's event flag). Copies then run their own changes; the owner keeps
@@ -1614,6 +1625,14 @@ private:
         // game while his fall plays, but KnockFallPasses; its AI's next ask goes through when his knock-down
         // animation is over or at its last one (KnockDownLastAnimation). The count of asks kept, for the log.
         int knock_fall_held = 0;
+        // fix-phantom-only-flies-r4-0152: round 3 kept EVERY ask of slot 0 from the game while his fall played, so
+        // nothing asked verb 139 again and its module stood at its first step: 581b5f208 B owner, 901 asks kept, only
+        // 'DownTimeReaction_Start' (no _Fall, _Landing, _Loop, _End), Coop_PhysicsCctMoveState 2 throughout, his
+        // place 4.1 m above the floor in 26 of 26 looks, ended by kKnockPlaySteps. Now each ask of its AI for
+        // another move is given to the game AS the fall's own repeat (KnockFallRepeat, `replaced`, changed 0): one
+        // request a frame, inside the BSA's update, as the game's reaction node asks it. knock_fall_held counts
+        // them. The node the taken ask named (ArmKnock).
+        std::uint64_t knock_node = 0;
         // fix-phantom-return-fall-r2-0152: the game takes ONE request per slot between two updates of the BSA
         // (kActionSlotBusy), and KnockDown is armed after its AI's ask of that frame went to the game: ours of the
         // arming frame is always answered busy. The first round asked again at once (our caller's next call of the

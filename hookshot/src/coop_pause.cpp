@@ -217,8 +217,13 @@ struct SaveFirst {
 std::optional<SaveFirst> g_save_first;
 // The join whose save was refused: the Join page's "Join without saving".
 struct Unsaved {
-    std::string text;
-    std::string asker;
+    std::string text = {};
+    std::string asker = {};
+    // (fix-rejoin-from-boss-room-0152: what the player's next Join does, CoopSaveFirst::AfterRefusal)
+    CoopSaveFirst::Refused why = CoopSaveFirst::Refused::passing;
+    std::string folder = {};
+    CoopSaveFirst::SlotTimes before = {};   // (the folder's slots when that save was asked)
+    std::uint64_t at_ms = 0;                // (when it was refused)
 };
 std::optional<Unsaved> g_unsaved;
 bool g_save_done = false;   // (the Join called now: the game was saved for it, or the player goes without)
@@ -1347,7 +1352,9 @@ bool LookUpThenJoin(const std::string& name, const std::string& text, bool keeps
 void NotSaved(SaveFirst p, CoopSaveFirst::Wait::What what) {
     using What = CoopSaveFirst::Wait::What;
     const bool formed = CoopEnemyFormsGame::OurFormStarted() || CoopEnemyFormsGame::OurFormOn();
-    const char* says = "Your game could not save just now. Stand still on the ground as Link, then Join again.";
+    // (a boss room refuses as long as its fight lasts, a talk only for its own time, and the gate does not tell them
+    // apart: never "stand still", nor that no save can come here; the next Join asks, JoinAfterRefusal)
+    const char* says = "Your game could not save, so you have not joined. Choose Join again: it asks to join without saving.";
     const char* why = what == What::refused_held ? "the gate took the ask and no save came" : "no save in time";
     if (what == What::refused_off) {
         says = "The game's autosave is off, so your game was not saved. Save in System, then Join again.";
@@ -1359,12 +1366,43 @@ void NotSaved(SaveFirst p, CoopSaveFirst::Wait::What what) {
         says = "Your game could not save. Leave your enemy form, then Join again.";
     }
     LOG_INFO(Core, "coop: multiplayer tab: join: not saved first ({}{}): not joined", why, formed ? ", in an enemy form" : "");
-    g_unsaved = Unsaved{std::move(p.text), std::move(p.asker)};
+    g_unsaved = Unsaved{std::move(p.text), std::move(p.asker), CoopSaveFirst::RefusedBy(what, formed),
+                        std::move(p.folder), std::move(p.before), NowMs()};
     RefreshSession(true);
     g_menu.SetNote({says});
     if (p.auto_join && std::exchange(g_tries_said_unsaved, true)) return;
     SayOnPage(says);
     CoopHook::LocalNotice(says);
+}
+
+// The player's own Join that would save first, after one whose save was refused (`last`): asked on the question page
+// where the game does not save, instead of the same refusal at every Join. NextJoin::ask: the page is up.
+CoopSaveFirst::NextJoin JoinAfterRefusal(Unsaved last, const std::string& text, const std::string& asker) {
+    using CoopSaveFirst::NextJoin;
+    using CoopSaveFirst::Refused;
+    if (last.folder != CoopSave::FolderNow()) return NextJoin::save;   // (another file's)
+    const auto clock = std::filesystem::file_time_type::clock::now();
+    std::optional<std::uint64_t> new_save;
+    if (const auto slot = CoopSaveFirst::NewSlot(last.folder, last.before)) {
+        // (dated ahead of the clock: there is one, but not known to be a fresh one)
+        new_save = CoopSaveFirst::AgeMs(slot->second, clock).value_or(CoopSaveFirst::kHandSaveMs + 1);
+    }
+    const NextJoin next = CoopSaveFirst::AfterRefusal(last.why, g_auto_join, new_save, NowMs() - last.at_ms);
+    if (next == NextJoin::saved) {
+        LOG_INFO(Core, "coop: multiplayer tab: join: the player saved by hand a moment ago: joined with that save");
+    }
+    if (next != NextJoin::ask) return next;
+    const std::string age = CoopSaveFirst::LastSaveWords(CoopSaveFirst::LastSaveOf(CoopSaveFirst::SlotsOf(last.folder), clock));
+    const char* why = last.why == Refused::off ? "The game's autosave is off." : "Your game could not save a moment ago.";
+    LOG_INFO(Core, "coop: multiplayer tab: join: its save was refused before: the player is asked (Join without saving?) {} {}",
+             why, age);
+    last.text = text;
+    last.asker = asker;
+    g_unsaved = std::move(last);
+    RefreshSession(true);
+    g_menu.SetNote({});
+    g_menu.AskUnsaved(why, age);
+    return next;
 }
 
 // Parks the join and asks our game's autosave. SaveFirstStep goes on.
@@ -1434,7 +1472,7 @@ void SaveFirstStep(std::uint64_t now) {
 bool Join(const std::string& text_in, bool keeps_game, const std::string& asker) {
     Fresh();
     g_save_first.reset();   // (a new Join replaces one that waits for its save)
-    g_unsaved.reset();
+    std::optional<Unsaved> refused = std::exchange(g_unsaved, std::nullopt);
     if (!g_resuming) DropJoinWait();   // (a new Join: an earlier one's lookup never joins)
     const std::uint32_t refusals = Lobby().refusals;
     if (!g_auto_join) {
@@ -1467,8 +1505,17 @@ bool Join(const std::string& text_in, bool keeps_game, const std::string& asker)
     const bool walking = g_title_ask_ours && CoopPauseTab::GoingToTitle();
     if (CoopAutoRejoin::BeforeJoined(KeepsGameNow(keeps_game, text_in), CoopSave::OnTitle(), OwnSaveFolder(),
                                      g_save_done || walking) == CoopAutoRejoin::BeforeJoin::save_first) {
-        ParkJoin(text_in, keeps_game, asker);
-        return true;   // (taken: SaveFirstStep joins, or says why not)
+        using CoopSaveFirst::NextJoin;
+        const NextJoin next = refused ? JoinAfterRefusal(std::move(*refused), text_in, asker) : NextJoin::save;
+        if (next == NextJoin::ask) return true;   // (taken: the question page's Yes joins)
+        if (next == NextJoin::save) {
+            ParkJoin(text_in, keeps_game, asker);
+            return true;   // (taken: SaveFirstStep joins, or says why not)
+        }
+        g_save_done = true;   // (NextJoin::saved)
+        const bool started = Join(text_in, keeps_game, asker);
+        g_save_done = false;
+        return started;
     }
     namespace nat = coop::server::nat;
     // A bare name ("mypc", "forest-gang"): a PC on the home network first, then a room on the relay.
@@ -2317,6 +2364,11 @@ void Act(const Request& r) {
             Join(u.text, false, u.asker);
             g_save_done = false;
         }
+        break;
+    case Request::Kind::kStaySaving:   // (No to Join without saving?)
+        LOG_INFO(Core, "coop: multiplayer tab: join: the player stays: nothing joined, the next Join asks the save again");
+        g_unsaved.reset();
+        RefreshSession(true);
         break;
     case Request::Kind::kLeave: Leave(LeaveWalks()); break;
     case Request::Kind::kToTitle:

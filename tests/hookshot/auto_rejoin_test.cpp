@@ -717,6 +717,16 @@ TEST_CASE("before a drop's try: the player's own file is saved first, the host's
     }
 }
 
+// fix-rejoin-from-boss-room-0152: Join() looks at the refusal before it, and no words send the player round again.
+TEST_CASE("before a join: a refused save's next Join goes through AfterRefusal, and a boss room is not told to stand still") {
+    std::ifstream file(std::filesystem::path(COOP_TEST_SOURCE_DIR) / ".." / "hookshot" / "src" / "coop_pause.cpp", std::ios::binary);
+    const std::string pause((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    CHECK(pause.find("refused ? JoinAfterRefusal(std::move(*refused), text_in, asker) : NextJoin::save") != std::string::npos);
+    CHECK(pause.find("CoopSaveFirst::AfterRefusal(last.why, g_auto_join, new_save, NowMs() - last.at_ms)") != std::string::npos);
+    CHECK(pause.find("Stand still on the ground") == std::string::npos);
+    CHECK(pause.find("cannot save here") == std::string::npos);   // (a talk refuses the same way: not known to be the place)
+}
+
 TEST_CASE("auto-rejoin: a try that waits for the save is one try, and a refused save is asked again at the next") {
     Planner p;
     Facts f = IdleOn();

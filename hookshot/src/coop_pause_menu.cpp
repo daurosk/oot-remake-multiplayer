@@ -1961,6 +1961,14 @@ std::vector<Menu::Line> Menu::Lines() const {
             out.push_back({Action("Yes"), Act::kYes, "Uses your Steam account when Steam is open."});
             break;
         }
+        if (question_act_ == Act::kJoinUnsaved) {   // (fix-rejoin-from-boss-room-0152)
+            for (const std::string& line : {unsaved_why_, unsaved_last_}) {
+                if (!line.empty()) out.push_back({Note(line), Act::kNone, {}});
+            }
+            out.push_back({Action("No, stay"), Act::kNo, "Nothing is joined. Your next Join tries to save again."});
+            out.push_back({Action("Yes"), Act::kYes, "Joins now. What you did since your last save is lost."});
+            break;
+        }
         if (question_act_ == Act::kLocalStart) {   // (P2: Local co-op's Start / Place asks here; no note row)
             const char* help = LocalAllRun() ? kLocalPlaceHelp : kLocalRestartHelp;
             out.push_back({Action("No, stay"), Act::kNo, help});
@@ -2527,11 +2535,14 @@ void Menu::SetSession(Session session) {
     KeepGame(game);
     const bool in_game_page = page_ == Page::kYourGame || page_ == Page::kInvite || page_ == Page::kConnection ||
                               (page_ == Page::kQuestion && question_act_ != Act::kLocalStart &&
-                               question_act_ != Act::kSteam) ||
+                               question_act_ != Act::kSteam && question_act_ != Act::kJoinUnsaved) ||
                               (page_ == Page::kWhoCanJoin && !session_.hosting);
     if (in_game_page && !InSession()) {   // (the game ended under it: back to the top page, button 1; design 4.4)
         question_act_ = Act::kNone;
         Go(Page::kMain);
+    } else if (page_ == Page::kQuestion && question_act_ == Act::kJoinUnsaved && !session_.unsaved) {
+        question_act_ = Act::kNone;   // (that join is gone: the title came, or another took its place)
+        Go(Page::kJoin, Act::kPasteJoin);
     } else if (page_ == Page::kAddress && InSession()) {   // (P2: joined from Type an address: the Join page shows it)
         Go(Page::kJoin);
     }
@@ -3388,6 +3399,11 @@ void Menu::Decide(Act act) {
             LocalStartNow();
             break;
         }
+        if (asked == Act::kJoinUnsaved) {
+            Go(Page::kJoin, Act::kPasteJoin);
+            request_ = Request{Request::Kind::kJoinUnsaved, {}};
+            break;
+        }
         Go(Page::kMain);
         if (asked == Act::kLeave) request_ = Request{Request::Kind::kLeave, {}};
         break;
@@ -3396,6 +3412,11 @@ void Menu::Decide(Act act) {
         const Act asked = std::exchange(question_act_, Act::kNone);
         if (asked == Act::kSteam) {
             SteamAnswer(false);
+            break;
+        }
+        if (asked == Act::kJoinUnsaved) {
+            Go(question_from_, Act::kPasteJoin);   // (never on Join without saving)
+            request_ = Request{Request::Kind::kStaySaving, {}};
             break;
         }
         if (asked == Act::kLocalStart) local_reshape_ = false;   // (row R2: No forgets the ask; the kit asks again)
@@ -5329,6 +5350,7 @@ void Menu::YourGameLines(std::vector<Line>& out, bool host) const {
 const char* Menu::QuestionTitle() const {
     if (question_act_ == Act::kLocalStart) return "Start the games?";
     if (question_act_ == Act::kSteam) return "Use Steam?";
+    if (question_act_ == Act::kJoinUnsaved) return "Join without saving?";
     return session_.hosting ? "Stop hosting?" : "Leave the game?";
 }
 
@@ -5350,6 +5372,12 @@ bool Menu::AskSteam(std::string code) {
     Ask(Act::kSteam);
     steam_join_ = std::move(code);
     return true;
+}
+
+void Menu::AskUnsaved(std::string why, std::string last_save) {
+    unsaved_why_ = std::move(why);
+    unsaved_last_ = std::move(last_save);
+    Ask(Act::kJoinUnsaved);
 }
 
 void Menu::SteamAnswer(bool yes) {

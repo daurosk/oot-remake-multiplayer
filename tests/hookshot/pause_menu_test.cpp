@@ -451,6 +451,45 @@ TEST_CASE("pause tab: Join: Cancel join while the game is saved first, Join with
     CHECK_FALSE(Has(m, "Join without saving"));
 }
 
+TEST_CASE("pause tab: Join without saving? asks with No first, Yes joins, No stays, and it goes with its join") {
+    for (const char* const answer : {"Yes", "No, stay", "back", "gone"}) {
+        CAPTURE(answer);
+        Menu m;
+        m.Show(CoopTitleMenu::Options{});
+        Session s;
+        s.save_first = s.unsaved = true;
+        m.SetSession(s);
+        m.Open(Page::kJoin);
+        m.AskUnsaved("Your game could not save a moment ago.", "Your last save is 3 minutes old.");
+        REQUIRE(m.page() == Page::kQuestion);
+        CHECK(Names(m) == std::vector<std::string>{"Join without saving?", "Your game could not save a moment ago.",
+                                                   "Your last save is 3 minutes old.", "No, stay", "Yes"});
+        CHECK(Selected(m) == "No, stay");   // (a second A never joins)
+        s.players = 3;
+        m.SetSession(s);   // (a session's news does not close it: this game is in none)
+        REQUIRE(m.page() == Page::kQuestion);
+        const std::string a = answer;
+        if (a == "gone") {
+            s.unsaved = false;
+            m.SetSession(s);
+            CHECK(m.page() == Page::kJoin);
+            CHECK_FALSE(m.TakeRequest().has_value());
+            continue;
+        }
+        if (a == "back") {
+            m.Press(Input::kBack);
+        } else {
+            SelectRow(m, a);
+            m.Press(Input::kDecide);
+        }
+        CHECK(m.page() == Page::kJoin);
+        CHECK(Selected(m) == "Paste code and join");
+        const auto r = m.TakeRequest();
+        REQUIRE(r.has_value());
+        CHECK(r->kind == (a == "Yes" ? Request::Kind::kJoinUnsaved : Request::Kind::kStaySaving));
+    }
+}
+
 TEST_CASE("pause tab: Join: the rows that join say the game is saved first, only while it would be") {
     Menu m;
     CoopTitleMenu::Options o;

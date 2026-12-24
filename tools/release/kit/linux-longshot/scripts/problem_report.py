@@ -33,6 +33,7 @@ import collections
 import hashlib
 import io
 import ipaddress
+import itertools
 import json
 import os
 import re
@@ -209,6 +210,16 @@ CRASH_EXEFS = re.compile(r"mods: .+: its ExeFS patches are (?:on|off) at this st
 # CRASH_MEM_LINES of them go with a crash's lines too)
 CRASH_MEM_LINES = 10
 CRASH_MEM = re.compile(r"\bmem: commit of .* failed \(error \d+\)|\bmem: Windows is out of memory|\bstill refused after \d+ s at the commit limit")
+# fix-linux-report-abort-line-0152: glibc's own last words before abort() ("free(): invalid pointer"), the only thing that
+# tells an overrun from a double free. Plain stderr lines, no prefix: in the run's longshot_log.txt, and in the start
+# scripts' game-output*.log (start.sh and local-coop.sh: stdout and stderr), where a run is found by its run_id.
+ABORT_LINE = re.compile(r"^(?:(?:free|malloc|realloc|calloc|memalign|malloc_consolidate|munmap_chunk|mremap_chunk|"
+                        r"tcache_thread_shutdown|int_free|unlink_chunk)\(\): |double free or corruption|corrupted (?:size vs|double-linked)|"
+                        r"invalid fastbin entry|break adjusted to free malloc space|Fatal glibc error: |(?:[^\s:]+: )?malloc\.c:\d+: |"
+                        r"\*\*\* (?:stack smashing|buffer overflow) detected)")
+ABORT_BEFORE = 5
+ABORT_LINES = 3
+ABORT_HEADING = "The C library stopped the game; its line(s), with the lines just before:"
 CRASH_TAIL_HEADING = (f"Before the crash (the last {CRASH_TAIL_LINES} coop: lines of each crashed run, with every boss brain "
                       f"line before them (the newest {CRASH_BRAIN_LINES}) and the start's switched ExeFS patch lines, not "
                       f"counted):")
@@ -377,6 +388,8 @@ def has_address(masked):
     # builds), 'vid:pid=vvvv:dddd' and '(vvvv:dddd) is the Steam Input pad' (controller lines). Anywhere else
     # 'abcd:2751' stays a host.
     ports = re.sub(r"(?i)(\bid |\bvid:pid=|\bvk: policy: facts (?=\S+ \(arch |\S+, driver id )|\((?=\S+\) is the Steam Input pad))(?:10005|[0-9a-f]{4}):[0-9a-f]{4}(?![\w:]|\.\w)", r"\1<pci>", masked)
+    # (glibc's assert lines name their source: "malloc.c:2617" is no host with a port)
+    ports = re.sub(r"(?<![\w.-])malloc\.c:(?=\d)", "<src>:", ports)
     if re.search(r"(?<![\w.<>-])[A-Za-z0-9][\w-]*(?:\.[\w-]+)*:\d{2,5}(?!\d)", ports):
         return True
     for m in re.finditer(r"(?<![\w.\\/-])(?:[A-Za-z0-9-]+\.)+(?P<tld>[A-Za-z]{2,63})(?![\w-]|\.\w)", masked):
@@ -453,6 +466,8 @@ def crash_key(group):
 def line_kind(line):
     """"" (not a problem), "problem", "context", "pair" (see PROBLEM_CONTEXT), "census" (PROBLEM_CENSUS) or "way"
     (PROBLEM_WAY)."""
+    if ABORT_LINE.match(line):
+        return "problem"
     if CRASH_LINE.match(line):
         return "" if CRASH_DUMP.search(line) else "problem"
     if PROBLEM_CENSUS in line:
@@ -576,7 +591,48 @@ def log_names(logs, names):
             pass
 
 
-def read_run(path, mask, user, pc, known, names=None, crash_tail=None):
+def abort_block(lines):
+    """The first C library abort of one run's lines, with the ABORT_BEFORE lines before it; [] when there is none."""
+    before, block = collections.deque(maxlen=ABORT_BEFORE), []
+    for line in lines:
+        line = line.rstrip("\r\n")
+        if ABORT_LINE.match(line):
+            block = block or list(before)
+            block.append(line)
+            if sum(1 for t in block if ABORT_LINE.match(t)) >= ABORT_LINES:
+                break
+        elif block:
+            break
+        else:
+            before.append(line)
+    return block
+
+
+def output_aborts(logs_dir):
+    """{run_id: abort_block} of the start scripts' game-output*.log files, which hold many runs: a run goes from its
+    run_id line to the next one, so an older run's abort is never given to a newer one. No such file: {}."""
+    out = {}
+    for path in sorted(Path(logs_dir).glob("game-output*.log")):
+        run = [None]
+
+        def run_of(line):
+            m = _RUN_ID_LINE.match(line.rstrip("\r\n")) if "run_id:" in line else None
+            if m:
+                run[0] = m.group(1)
+            return run[0]
+
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for run_id, lines in itertools.groupby(f, run_of):
+                    block = abort_block(lines) if run_id else []
+                    if block:
+                        out[run_id] = block
+        except OSError:
+            continue
+    return out
+
+
+def read_run(path, mask, user, pc, known, names=None, crash_tail=None, aborts=None):
     """One session: (key, events, module), events None for a known session; module is 'v0.14.1 (protocol 25)' from the
     module's start line, '' when the log has none (an older module). Players' names are masked once the whole session
     is read, with every name it gave (a problem line before the player's join line too) and those already in names
@@ -598,10 +654,14 @@ def read_run(path, mask, user, pc, known, names=None, crash_tail=None):
     exefs_lines = []   # (fix-crash-record-fatal-text-0144: the start's switched ExeFS patch lines)
     mem_tail = collections.deque(maxlen=CRASH_MEM_LINES)   # (tooling-problem-mem-lines-0144)
     before_crash = None   # set at the first CRASH line
+    run_id = None
     with open(path, encoding="utf-8", errors="replace") as f:
         for n, line in enumerate(f):
             line = line.rstrip("\r\n")
             add_names(line, names)
+            if run_id is None and "run_id:" in line:
+                rm = _RUN_ID_LINE.match(line)
+                run_id = rm.group(1) if rm else None
             if before_crash is None:
                 if "CRASH:" in line:
                     # (the last coop: lines and the boss brain lines, each once, in the log's order)
@@ -660,6 +720,13 @@ def read_run(path, mask, user, pc, known, names=None, crash_tail=None):
                 lines[t] = 1
     if lock_line and lock_line not in lines:
         lines[lock_line] = 1
+    with open(path, encoding="utf-8", errors="replace") as f:
+        abort_lines = abort_block(f)   # (fix-linux-report-abort-line-0152)
+    if not abort_lines and aborts and run_id in aborts:
+        abort_lines = aborts[run_id]
+        for t in abort_lines:
+            if ABORT_LINE.match(t):
+                lines[t.strip()] = lines.get(t.strip(), 0) + 1
     events = {}
     crash = {}   # a crash's masked line -> its count
     for t, count in lines.items():
@@ -686,8 +753,9 @@ def read_run(path, mask, user, pc, known, names=None, crash_tail=None):
             else:
                 events[fp] = {"line": masked[:2000], "count": crash[masked], "kind": "problem", "crash": key_of}
     if crash_tail is not None:
-        for t in before_crash or []:
-            masked = protect_names(protect(t.strip(), mask, user, pc), names)
+        stop = [ABORT_HEADING] + abort_lines if abort_lines else []
+        for t in (before_crash or []) + stop:
+            masked = protect_names(protect(CRASH_PATH.sub(r"\1", t.strip()), mask, user, pc), names) if t != ABORT_HEADING else t
             crash_tail.append("(a line with an address was left out)" if has_address(masked) else masked[:line_cut(masked)])
     return key, events, module
 
@@ -771,6 +839,7 @@ def new_report(logs, state, out_dir, version="", user="", pc="", names=None, ins
     mods = []   # the module of each session read, in step with read
     crashed = []   # (session number, lines) of the crashed runs, oldest first
     older = []   # filter-10: sessions last written before the kit was installed: an earlier kit's games, not read
+    aborts = output_aborts(out_dir)
     for log in logs:
         if not os.path.isfile(log):
             continue
@@ -785,7 +854,7 @@ def new_report(logs, state, out_dir, version="", user="", pc="", names=None, ins
                 pass
         tail = []
         try:
-            key, events, module = read_run(log, mask, user, pc, set(state["runs"]) | set(read), names, tail)
+            key, events, module = read_run(log, mask, user, pc, set(state["runs"]) | set(read), names, tail, aborts)
         except OSError:
             continue
         if events is None:

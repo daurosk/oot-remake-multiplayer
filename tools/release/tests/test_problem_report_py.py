@@ -409,6 +409,58 @@ class Masking(unittest.TestCase):
                                   tag + "CRASH: guest backtrace: lr 0x80547f7c 0x805904b8 0"]) + "\n", encoding="utf-8")
         return str(log)
 
+    def test_abort_line_fix_linux_report_abort_line_0152(self):
+        crash = "[hos guest] CRASH: abort on thread main at libc.so.6+0x9eb2c"
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            run, old = "a" * 32, "b" * 32
+            before = ["line %d" % n for n in range(8)] + ["/home/testuser/x.so loaded"]
+            # the run's own log holds it
+            log = d / "longshot_log.txt"
+            log.write_text("\n".join(["[hos host] run_id: " + run, *before, "free(): invalid pointer", crash]) + "\n", encoding="utf-8")
+            text = pr.new_report([str(log)], {"choice": "on", "runs": [], "sent": {}}, d, "", USER, PC)[2]
+            self.assertIn("1x free(): invalid pointer", text)
+            self.assertIn(pr.ABORT_HEADING, text)
+            self.assertIn("  line 4", text)
+            self.assertNotIn("  line 3", text)
+            self.assertNotIn("testuser", text)
+            # only game-output.log holds it: the crashed run's by run_id, not an older run's
+            log.write_text("\n".join(["[hos host] run_id: " + run, crash]) + "\n", encoding="utf-8")
+            (d / "game-output.log").write_text("\n".join(
+                ["[hos host] run_id: " + old, "double free or corruption (out)", "[hos host] run_id: " + run,
+                 "before it", "malloc(): corrupted top size", crash]) + "\n", encoding="utf-8")
+            text = pr.new_report([str(log)], {"choice": "on", "runs": [], "sent": {}}, d, "", USER, PC)[2]
+            self.assertIn("malloc(): corrupted top size", text)
+            self.assertIn("  before it", text)
+            self.assertNotIn("double free", text)
+            # the crash itself is grouped as without the line
+            self.assertEqual(pr.crash_key([crash]), pr.crash_key(pr.crash_groups([crash])[0]))
+            # a known abort line and a known crash: the lines still go with the record
+            tails = []
+            state = {"choice": "on", "runs": [], "sent": {}}
+            pr.new_report([str(log)], state, d, "", USER, PC)
+            state["runs"] = []
+            self.assertIsNone(pr.new_report([str(log)], state, d, "", USER, PC, crash_tails=tails))
+            self.assertIn("  malloc(): corrupted top size", tails)
+            # no game-output.log: no error, no abort block
+            (d / "game-output.log").unlink()
+            text = pr.new_report([str(log)], {"choice": "on", "runs": [], "sent": {}}, d, "", USER, PC)[2]
+            self.assertNotIn(pr.ABORT_HEADING, text)
+
+    def test_abort_line_malloc_assert_fix_linux_report_abort_line_0152(self):
+        for line in ("longshot-game: malloc.c:2617: sysmalloc: Assertion 'x' failed.",
+                     "Fatal glibc error: malloc.c:4330 (_int_malloc): assertion failed: x"):
+            with tempfile.TemporaryDirectory() as d:
+                d = Path(d)
+                log = d / "longshot_log.txt"
+                log.write_text("[hos host] run_id: " + "a" * 32 + "\n" + line + "\n", encoding="utf-8")
+                tails = []
+                text = pr.new_report([str(log)], {"choice": "on", "runs": [], "sent": {}}, d, "", USER, PC,
+                                     crash_tails=tails)[2]
+                self.assertIn(line, text)
+                self.assertIn("  " + line, tails)
+        self.assertTrue(pr.has_address("join example.c:2751"))
+
     def test_crash_lines_never_deduped_by_their_numbers_0152(self):
         path = "[hos host] CRASH: exception 0xc0000005 (read 0) at /home/x/.local/share/squadala/s/longshot-game+0x12"
         self.assertEqual(pr.line_kind(path), "problem")   # (no routine rule is asked: "/s.*/s" took it)

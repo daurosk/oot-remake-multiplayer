@@ -197,6 +197,7 @@ struct Request {
                       // for the answer goes on
                       kSteam,
                       kJoinUnsaved,   // design-join-in-game-save-first-0153: the join whose save was refused, without it
+                      kStaySaving,    // ... No to that: the next Join tries the save again
                       kToTitle,       // guest-leave-to-title-0153: the Title screen row
                       // design-ingame-bug-report-0153: the Report a problem page opened; its Send (report_draft()); its
                       // Cancel (the draft is empty by then; `text` "close": the key had opened it, the window closes)
@@ -495,6 +496,9 @@ public:
     // steam-opt-in-0151: a Steam code join while Use Steam is not on: the question page asks first (Yes joins it,
     // No stays). False when the kit has no Steam link (nothing to ask).
     bool AskSteam(std::string code);
+    // fix-rejoin-from-boss-room-0152: a join while the game does not save where Link is (or its autosave is off): the
+    // question page asks first. `why`, `last_save`: its lines ("" none). Yes: kJoinUnsaved; No: kStaySaving.
+    void AskUnsaved(std::string why, std::string last_save);
     const std::vector<std::string>& NoteLines() const { return note_; }
     // The last code this game joined with, offered first on the Join page as
     // "Join <host> again" (one press). An empty code: no such row.
@@ -808,6 +812,7 @@ private:
     Page steam_to_ = Page::kMain;
     Act steam_select_ = Act::kNone;
     std::string steam_join_;
+    std::string unsaved_why_, unsaved_last_;   // AskUnsaved's lines
     bool SteamAsks() const { return session_.steam_here && options_.steam == 0; }
     void SteamAnswer(bool yes);
     Page rules_from_ = Page::kHost;   // Game rules was opened from here (Host a game or Your game)

@@ -1353,6 +1353,10 @@ jobs:
           echo "CODE_TREE=$(python3 -B tools/dev/code_tree.py hash)" >> "$GITHUB_ENV"
           gcc -O2 -o "$RUNNER_TEMP/load_module" tests/hookshot/load_module.c
           "$RUNNER_TEMP/load_module" "$module"
+          # (hookshot/exports.map: only the entry points are exported, so none of the module's C++ library calls can be
+          # bound to another library's copy on a player's PC)
+          leaked=$(nm -D --defined-only "$module" | awk '{ print $NF }' | grep -v -E '^hos_coop_' | head -n 5 || true)
+          if [ -n "$leaked" ]; then echo "::error::the module exports more than its entry points: $(echo $leaked)"; exit 1; fi
           # (no C++ runtime needed from the system, and nothing newer than glibc 2.35)
           for f in "$module" "$server" "$steam_link"; do
             if objdump -p "$f" | grep -E 'NEEDED.*(libstdc\+\+|libgcc_s)'; then echo "::error::$f needs the system's C++ runtime"; exit 1; fi

@@ -1244,6 +1244,12 @@ std::vector<std::string> MenuHelps() {
         m.Open(Page::kJoin);
         m.Select(0);
         out.push_back(m.view().help);   // (Cancel join, Join without saving)
+        if (saving) continue;
+        m.AskUnsaved("Your game could not save a moment ago.", "Your last save is 119 minutes old.");
+        for (const std::size_t row : {std::size_t{3}, std::size_t{4}}) {   // (No, stay; Yes)
+            m.Select(row);
+            out.push_back(m.view().help);
+        }
     }
     for (const auto& c : CoopPauseMenu::Commands()) out.emplace_back(c.help);
     // (Open the chat's help names the chat key: every key it can be, fix-menu-help-fit-0141)

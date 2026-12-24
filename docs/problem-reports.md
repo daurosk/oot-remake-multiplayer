@@ -52,6 +52,8 @@ is the update's own (`update.ps1` Copy-KitFile stamps it now; before 0.14.2 it k
 before the install, so games of the old kit played in between were read as the new kit's). The report also takes the time of
 the newest `previous\<version>\` folder when that is later: every updater stamps it at the update.
 
+On Linux, when the C library stopped the game (`free(): invalid pointer`, `double free or corruption (...)`, `malloc(): ...`, `corrupted ...`), that line is a problem line, and the crashed run's part also has it with the 5 lines before it (at most 3 such lines), masked as every other line. It is read from the run's `longshot_log.txt`, or else from the same run (by its `run_id`) in the start scripts' `game-output*.log`.
+
 A crash at boot (the crash record's `uptime_s` under 60, or a `sead::MainThread` `hos_fatal` in the boot's model scene)
 also puts in `problem-report.txt` what a mod that failed its load needs: the Mods tab's folders (name, on or off, which
 serve `romfs/System/GameGraphics` or `Model/Player_*`) and the crashed run's `Size tables:` lines, masked as every line.

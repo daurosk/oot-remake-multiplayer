@@ -97,6 +97,12 @@ else()
   # dlopen("hookshot_coop.so", RTLD_NOLOAD), and glibc matches a bare name to a loaded library only
   # by its SONAME. Without one they got nothing: no Multiplayer tab, chat or name tags on Linux.
   target_link_options(hookshot_coop PRIVATE -Wl,-soname,hookshot_coop.so)
+  # Only the entry points are exported (exports.map says why: the standard headers' inline and template functions
+  # are not hidden by the visibility preset above, nor by --exclude-libs below).
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_link_options(hookshot_coop PRIVATE "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/exports.map")
+    set_property(TARGET hookshot_coop APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/exports.map")
+  endif()
   # The C++ runtime inside the module (none of its symbols exported), so it loads into the game on any
   # distribution from the one it was built on (CI: Ubuntu 22.04, glibc 2.35, as Longshot's own) up,
   # whatever libstdc++ that system has.

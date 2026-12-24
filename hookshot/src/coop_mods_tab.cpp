@@ -493,6 +493,7 @@ std::vector<Tab::Line> Tab::Lines() const {
             if (!kit && m.note.empty() && !m.coop_note.empty()) {   // (the list only: the mod's page needs no row for it)
                 l.help = m.coop_note + (l.help.empty() ? "" : "\n") + l.help;
             }
+            if (l.help.empty()) l.help = CoopI18n::Tr("This mod came without a description.");
             l.own_help = true;   // (already in the player's language where it is the table's)
             if (rando_locked) l.help = CoopI18n::Tr(kHostSetsThis);   // (A still opens its page, with its About)
             out.push_back(std::move(l));

@@ -155,6 +155,7 @@ CoopPauseMenu::Menu g_menu;
 bool g_coop_on = false;      // co-op came with the game's start (coop.ini named a server): Leave ends it for this run
 bool g_shown = false;        // the tab shows in Hookshot's menu
 std::atomic<bool> g_shown_any{false};   // g_shown, for the present's and window's threads (TabShown: no co-op lock)
+bool g_native_title = false;   // OpenNative was the title's (false: the - menu's tab, the pause pages; A293)
 bool g_native = false;       // the title's own rows show its pages instead (OpenNative): no overlay
 std::string g_doing;         // what the tab started: "hosting", "joined", "" none
 bool g_hosted_public = false;  // the game hosting now was started as a public game (the Host page's Game row)
@@ -442,6 +443,8 @@ std::vector<std::string> ChooseLookParts(const CoopLook::Look& look) {
 }
 
 
+std::string ShareCode(const HosCoopStatus& st, bool copied, bool steam);   // (below)
+
 // What the module's host is doing, in plain words (CoopTitleMenu::PlainStatus). Only reads: what follows from
 // the state (codes on the clipboard, the host's save loaded) is Tick's.
 std::vector<std::string> StatusLines(const HosCoopStatus& st, const CoopLobby::Seen& seen) {
@@ -456,6 +459,7 @@ std::vector<std::string> StatusLines(const HosCoopStatus& st, const CoopLobby::S
     v.players = st.players;
     v.invite_done = st.invite_done != 0;
     v.invite = st.invite;
+    v.code_shown = !ShareCode(st, false, false).empty();   // (as the Code row, RefreshSession)
     v.answer = st.answer;
     v.copied = g_copied;
     v.local_seat = !v.host && ThisLocalSeat();
@@ -4096,14 +4100,16 @@ bool KeysTaken() {
     return (g_shown || g_native) && g_menu.typing();
 }
 
-void OpenNative(CoopPauseMenu::Page page) {
+void OpenNative(CoopPauseMenu::Page page, bool title) {
     {
         MenuLock lock(__func__);
         g_native = true;
+        g_native_title = title;
     }
     Open(page);
     g_wanted = HOS_COOP_MENU_WANT_NOTHING;   // (no overlay: the title's own rows show the page)
-    LOG_INFO(Core, "coop: multiplayer tab: its page on the title's own rows (no overlay)");
+    LOG_INFO(Core, "coop: multiplayer tab: its page on the title's own rows (no overlay){}",
+             title ? "" : ", for the - menu: the pause pages");
 }
 
 // (the game's main thread: carried out at once, not through Hookshot's queue)
@@ -4203,7 +4209,7 @@ void Open(CoopPauseMenu::Page page) {
     MenuLock lock(__func__);
     // (as the overlay's tab, ShowTab: the pause page's Settings and look opens Customize and Co-op settings here)
     OpenRows(o);
-    g_menu.SetTitle(g_native);   // (the title's own buttons: its pages, docs/hookshot.md "The title menu")
+    g_menu.SetTitle(g_native && g_native_title);   // (the title's own buttons: its pages, docs/hookshot.md "The title menu")
     g_menu.Open(page);
     if (page == CoopPauseMenu::Page::kJoin) {
         const auto last = CoopTitleMenu::IniGet(o.coop, "last_invite");

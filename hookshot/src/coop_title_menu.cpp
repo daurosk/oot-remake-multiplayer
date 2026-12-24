@@ -1272,7 +1272,7 @@ std::vector<std::string> PlainStatus(const HostView& v) {
         case HOS_COOP_STARTING:
             return {};
         case HOS_COOP_HOSTING:
-            if (!v.invite.empty() || !v.invite_done) {
+            if (!v.invite.empty() || v.code_shown || !v.invite_done) {
                 // (nothing: see above)
             } else {
                 out = {"No code could be made: your internet connection blocks it.",

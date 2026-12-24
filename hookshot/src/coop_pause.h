@@ -104,7 +104,8 @@ void Open(CoopPauseMenu::Page page);
 // page without the overlay; the title shows NativeView's rows on its buttons and sends its presses through
 // NativeInput (HOS_COOP_MENU_* events: they act as the overlay's, Settle included); Key and Char type into a field as
 // the overlay's. CloseNative when the title leaves the page (its Back).
-void OpenNative(CoopPauseMenu::Page page);
+// `title`: the title's own pages (Menu::SetTitle). false: the - menu's Multiplayer tab, which shows the pause pages.
+void OpenNative(CoopPauseMenu::Page page, bool title);
 bool NativeInput(int event, int arg = 0, int arg2 = 0);
 CoopPauseMenu::View NativeView();
 bool NativeOpen();

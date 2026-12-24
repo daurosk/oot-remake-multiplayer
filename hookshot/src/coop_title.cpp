@@ -2324,7 +2324,7 @@ static std::uint64_t OnPadRun(std::uint64_t buttons, std::int32_t stick[4], bool
     }
     if (open) {
         if (open_native) {
-            CoopPause::OpenNative(*open);
+            CoopPause::OpenNative(*open, true);
         } else {
             CoopPause::Open(*open);
         }

@@ -1641,6 +1641,9 @@ MenuList MenuLines(const CoopPauseMenu::View& menu, int tab, int top, bool list,
     }
     out.top = top;
     std::string head = tab >= 0 && tab < kMenuTabs ? kMenuTabNames[static_cast<std::size_t>(tab)] : "";
+    // (A293: the Multiplayer tab's tree and the Lobby tab hand no page name: the count's row is then "Page" | "< 1 of 2 >".
+    // With no name the foot was not shown at all, so nothing said the page has more rows)
+    if (head.empty() && n > cells) head = "Page";
     const std::string word = head;
     bool count = false;   // (row 370: the count, the value of the foot's row, BottomHeading)
     if (n > cells) {

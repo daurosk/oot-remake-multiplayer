@@ -3350,7 +3350,7 @@ void FollowMenu(bool tree = false) {
         }
         LOG_INFO(Core, "coop: pause tab: settings and look: closed (Link wears the look chosen)");
     } else {
-        if (open < 0) CoopPause::OpenNative(MenuTabPage(want));   // (the files' settings read once, as the view opens)
+        if (open < 0) CoopPause::OpenNative(MenuTabPage(want), false);   // (the files' settings read once, as the view opens)
         else CoopPause::NativeGo(MenuTabPage(want));              // (another of its pages: no files or devices read)
         g_menu_top = 0;
         if (g_menu_host_rules.exchange(false)) CoopPause::NativeSelectHostRules();   // (the list keeps it shown)
@@ -4405,7 +4405,7 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4]) noexcept {
             const CoopPauseMenu::Page page = MenuTabPage(g_menu_open.load());
             CoopPause::NativeInput(HOS_COOP_MENU_BACK);
             if (CoopPause::NativePage() != page) {   // (out of the page: open again, the rows have the pad)
-                CoopPause::OpenNative(page);
+                CoopPause::OpenNative(page, false);
                 g_menu_list = false, g_menu_top = 0, g_menu_focus_reset = true;
             }
             g_live_poke = true;

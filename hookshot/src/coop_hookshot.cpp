@@ -6693,6 +6693,7 @@ void Stop() {
         g_on = false;
         CoopLook::StopModule();
         CoopHook::Shutdown();
+        CoopRogueModule::StopStoryLooks();   // (the menu's look at the story folder: its worker joined)
     }
 }
 

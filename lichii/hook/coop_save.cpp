@@ -1158,9 +1158,17 @@ std::string FolderNow() {
 }
 
 std::string PlayedSlotDir() {
-    std::lock_guard lock(g_mutex);
-    if (g_dir.empty()) return {};
-    const auto slot = save::slot_to_send(g_dir, g_played.slot());
+    // (fix-menu-step-stall-0152: the folder is read without g_mutex: the game's threads take it each frame, and a slow
+    // disk held them all)
+    fs::path dir;
+    std::optional<fs::path> played;
+    {
+        std::lock_guard lock(g_mutex);
+        dir = g_dir;
+        played = g_played.slot();
+    }
+    if (dir.empty()) return {};
+    const auto slot = save::slot_to_send(dir, played);
     return slot ? slot->string() : std::string();
 }
 

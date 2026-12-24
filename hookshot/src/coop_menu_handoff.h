@@ -20,12 +20,14 @@
 #ifndef COOP_MENU_HANDOFF_H
 #define COOP_MENU_HANDOFF_H
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -170,6 +172,41 @@ inline bool SlowToLog(std::uint64_t& most, std::uint64_t ms, std::uint64_t limit
     most = ms;
     return true;
 }
+
+// Where a slow hold's time went (fix-menu-step-stall-0152: "held 5873 ms in MenuStep" named no step): each step under
+// the lock adds its time, and the hold's line ends with the slow ones, the longest first. A step inside another counts
+// in both. Kept with the lock held.
+class Parts {
+public:
+    void Clear() { parts_.clear(); }
+    // `name`: a literal.
+    void Add(const char* name, std::uint64_t ms) {
+        if (ms == 0) return;
+        for (auto& [n, sum] : parts_) {
+            if (std::string_view(n) == name) {
+                sum += ms;
+                return;
+            }
+        }
+        parts_.emplace_back(name, ms);
+    }
+    // " (press 5860 ms, host 5850 ms)": those over `limit`, at most kMost; "" none.
+    std::string Text(std::uint64_t limit) const {
+        auto slow = parts_;
+        std::erase_if(slow, [limit](const auto& p) { return p.second <= limit; });
+        std::stable_sort(slow.begin(), slow.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+        if (slow.size() > kMost) slow.resize(kMost);
+        std::string text;
+        for (const auto& [name, ms] : slow) {
+            text += (text.empty() ? " (" : ", ") + std::string(name) + " " + std::to_string(ms) + " ms";
+        }
+        return text.empty() ? text : text + ")";
+    }
+
+private:
+    static constexpr std::size_t kMost = 5;
+    std::vector<std::pair<const char*, std::uint64_t>> parts_;
+};
 
 }  // namespace CoopMenuHandoff
 

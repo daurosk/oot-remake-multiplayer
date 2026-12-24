@@ -70,6 +70,12 @@ public:
         return latest_;
     }
 
+    // No scan runs and none is asked for (tests).
+    bool Idle() const {
+        std::lock_guard lock(mutex_);
+        return !asked_ && !running_;
+    }
+
     // Scans finished, thrown ones too (tests).
     std::uint64_t Finished() const {
         std::lock_guard lock(mutex_);

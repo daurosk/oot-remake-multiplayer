@@ -218,3 +218,17 @@ TEST_CASE("menu lock timer: logged over the limit, then only when twice the long
     CHECK(most == 60);
     CHECK(CoopMenuHandoff::SlowToLog(most, 5000, 20));       // a stall: always said
 }
+
+TEST_CASE("menu lock timer: a slow hold names its slow steps, the longest first (fix-menu-step-stall-0152)") {
+    CoopMenuHandoff::Parts parts;
+    CHECK(parts.Text(20).empty());
+    parts.Add("seed gate", 3);
+    parts.Add("page", 20);
+    CHECK(parts.Text(20).empty());   // (nothing over the limit)
+    parts.Add("trial", 30);
+    parts.Add("host", 5000);
+    parts.Add("trial", 31);          // (a step done twice: its time in all)
+    CHECK(parts.Text(20) == " (host 5000 ms, trial 61 ms)");
+    parts.Clear();
+    CHECK(parts.Text(20).empty());
+}

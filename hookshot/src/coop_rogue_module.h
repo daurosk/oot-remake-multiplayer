@@ -89,6 +89,8 @@ MenuTrial MenuState();
 // coop-options.ini's trial_arena (the menu's Options, read each time the tab shows): the arena the next Start uses.
 // "" or a scene the run does not know: BarinadeStage (design-rogue-core 2's first).
 void SetArena(const std::string& scene);
+// Ends the worker that reads the story folder for MenuState and waits for it (co-op's stop, before any static goes).
+void StopStoryLooks();
 // Start run: refused with its line, else the trip (in game: autosave, title, run file, arena; on the title: Continue
 // first, then the same trip). End run: the run ends (the trip home).
 void MenuStart();

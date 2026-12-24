@@ -25,6 +25,7 @@
 #include "common/logging.h"
 #include "coop/host/save_transfer.hpp"
 #include "coop/protocol/os_random.hpp"
+#include "coop_background_scan.h"   // fix-menu-step-stall-0152: the story folder read for the menu's page
 #include "coop_boss.h"
 #include "coop_hook.h"
 #include "coop_hv_mode.h"
@@ -157,7 +158,7 @@ Base g_base;
 std::uint64_t g_game_overs = 0;   // CoopSave::GameOverSaves when the waves began (Not proven 3's fallback)
 std::string g_result;             // the last run's result line (the menu's page while the result shows)
 bool g_record = false;            // and whether it was a new record
-// MenuState's StartProblem, asked at most every kProblemEveryMs (it reads the save folder).
+// MenuState's StartProblem, asked at most every kProblemEveryMs (StoryLooks' worker reads the save folder for it).
 constexpr std::uint64_t kProblemEveryMs = 500;
 std::uint64_t g_problem_at = 0;
 std::string g_problem;
@@ -927,6 +928,8 @@ std::uint64_t NewSeed() {
 // flags, CoopRogueArena::FieldReached), read again only when the file was written since. A slot not read: reached
 // (the trip's own checks still hold; the field's clock may then stay pinned, logged once).
 bool FieldReachedOf(const std::string& slot_dir) {
+    static std::mutex mutex;   // (the game's thread at a Start, StoryLooks' worker for the menu's page)
+    std::lock_guard lock(mutex);
     static std::string dir;
     static std::optional<fs::file_time_type> when;
     static bool reached = true;
@@ -960,8 +963,29 @@ bool FieldReachedOf(const std::string& slot_dir) {
     return reached;
 }
 
-// design 4.4's refusals, as the game is now (P1b: the menu's Start row says the first one).
-CoopRogue::StartAsk Ask(const State& s) {
+// fix-menu-step-stall-0152: what the menu's Start row needs from the disk, read on a worker. The page asks every
+// kProblemEveryMs on the game's main thread, and the folder's walk (with a field arena also the whole progress.sav) ran
+// there under the menu's lock. The defaults stand until the first look is in: no refusal shown (Start reads it anew).
+struct StoryLook {
+    bool file = true;
+    bool field_reached = true;
+};
+std::atomic<bool> g_look_field{false};   // the next run's arena is a field one: field_reached is asked too
+CoopBackgroundScan::Scan<StoryLook>& StoryLooks() {
+    // (never destroyed, as CoopPuppetConfig's scan: StopStoryLooks ends and joins the worker before any static goes)
+    static auto* looks = new CoopBackgroundScan::Scan<StoryLook>([] {
+        StoryLook look;
+        const std::string slot = CoopSave::PlayedSlotDir();
+        look.file = !slot.empty();
+        if (look.file && g_look_field.load()) look.field_reached = FieldReachedOf(slot);
+        return look;
+    });
+    return *looks;
+}
+
+// design 4.4's refusals, as the game is now (P1b: the menu's Start row says the first one). `look`: the disk's part as
+// the worker last read it (the menu's page); null: read now (a Start).
+CoopRogue::StartAsk Ask(const State& s, const StoryLook* look = nullptr) {
     CoopRogue::StartAsk a;
     a.run = g_run.State();
     if (s.step != Step::idle) a.run = CoopRogue::RunState::gather;   // (a trip or a dev command under way: busy)
@@ -974,12 +998,14 @@ CoopRogue::StartAsk Ask(const State& s) {
     // (one game mode at a time, design 4.6: also the next Host's choice, so the row says it before a session starts)
     a.race = CoopRaceMode::InForce() || CoopRaceMode::Choice();
     a.hv = CoopHvMode::InForce().on || CoopHvMode::Choice().on;
-    a.file = !CoopSave::PlayedSlotDir().empty();
+    a.file = look != nullptr ? look->file : !CoopSave::PlayedSlotDir().empty();
     CoopHook::MapView v;
     a.event_fight = InGame(v) && (v.event || CoopBoss::Fighting());
     // design-rogue-field-arena F1: the field arena needs a story file that reached Hyrule Field (its clock gate)
     a.field_arena = CoopRogueArena::RowOf(g_arena).Circle();
-    if (a.field_arena && a.file) a.field_reached = FieldReachedOf(CoopSave::PlayedSlotDir());
+    if (a.field_arena && a.file) {
+        a.field_reached = look != nullptr ? look->field_reached : FieldReachedOf(CoopSave::PlayedSlotDir());
+    }
     // P1d: a player whose game sent no trial_me, or an older one (it cannot take part: CoopRogue::kStartMeVersion)
     if (a.session) {
         const std::uint8_t me = CoopModData::MyNumber();
@@ -2050,6 +2076,8 @@ void SetArena(const std::string& scene) {
     g_arena = id;
 }
 
+void StopStoryLooks() { StoryLooks().Stop(); }
+
 MenuTrial MenuState() {
     MenuTrial t;
     std::lock_guard lock(g_mutex);
@@ -2066,7 +2094,11 @@ MenuTrial MenuState() {
     t.offered = t.shown && !CoopSave::FolderNow().empty();
     if (g_run.Idle() && (g_problem_at == 0 || now - g_problem_at >= kProblemEveryMs)) {
         g_problem_at = now;
-        CoopRogue::StartAsk a = Ask(g_state);
+        g_look_field = CoopRogueArena::RowOf(g_arena).Circle();
+        StoryLooks().Request();
+        const auto look = StoryLooks().Latest();
+        const StoryLook none;
+        CoopRogue::StartAsk a = Ask(g_state, look ? look.get() : &none);
         // (on the title with no file loaded: a file to continue counts, design 4.4 "none to continue")
         g_problem = CoopRogue::StartProblem(a);
     }

@@ -49,6 +49,7 @@
 #include "coop/host/save_transfer.hpp"
 #include "coop/net/client.hpp"
 #include "coop/protocol/messages.hpp"
+#include "coop_background_scan.h"   // (its <condition_variable> before the clock below takes steady_clock's name)
 #include "coop_boss.h"
 #include "coop_boundary.h"
 #include "coop_core_switches.h"
@@ -517,6 +518,7 @@ struct World {
         }
         {
             using namespace CoopRogueModule;
+            while (!StoryLooks().Idle()) std::this_thread::yield();   // (the menu's look at this world's folder)
             g_state = State{}, g_run = CoopRogue::Run{}, g_in_arena = false, g_said_state = RS::idle;
             g_busy = false, g_base = Base{}, g_run_kit = 0, g_run_kit_run = 0, g_problem_at = 0, g_done_run_id = 0, g_me_set = false, g_poll_at = 0;
             g_view_on = false, g_view.reset(), g_local_frames = 0, g_local_since = 0;
@@ -3717,6 +3719,25 @@ TEST_CASE("design-trial-six-merge-0153: the host's feature value is in the sessi
     CHECK(CoopRogueModule::MenuState().problem.empty());
     CHECK_FALSE(g.title);
     g_feature_body.clear();
+}
+
+TEST_CASE("fix-menu-step-stall-0152: the menu's Start row learns of a folder with no save from the worker's look") {
+    World w("coop_trial_trips_menu_look");
+    const auto problem = [] {   // (the page's refreshes: one asks, a later one has the answer)
+        for (int i = 0; i < 2; ++i) {
+            CoopRogueModule::g_problem_at = 0;
+            CoopRogueModule::MenuState();
+            while (!CoopRogueModule::StoryLooks().Idle()) std::this_thread::yield();
+        }
+        CoopRogueModule::g_problem_at = 0;
+        return CoopRogueModule::MenuState().problem;
+    };
+    const std::string with_file = problem();
+    fs::remove_all(w.game.own / "slot_00");
+    fs::remove_all(w.game.own / "slot_06");
+    const std::string none = problem();
+    CHECK(none != with_file);
+    CHECK_FALSE(none.empty());
 }
 
 TEST_CASE("design-trial-feats-0153: solo: the run's own kills by kind, its elites and its boss wave count") {

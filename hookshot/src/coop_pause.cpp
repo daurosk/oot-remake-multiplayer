@@ -253,6 +253,11 @@ struct Outside {
     std::optional<std::string> ini;                  // coop.ini (every 5 s: Follow's launcher port and last game)
     std::optional<CoopTitleMenu::Options> options;   // the files' settings, with ini
     CoopVoice::MicStatus mic = CoopVoice::MicStatus::unknown;   // (row 229) the voice's microphone, its own lock
+    // While a page shows (GatherPage): the save's and the Trial's answers, behind their own locks (a save being copied
+    // or read holds the save's; fix-menu-step-stall-0152).
+    std::optional<CoopRogueModule::MenuTrial> trial;
+    std::optional<CoopSave::NewerSave> newer;
+    std::optional<std::string> resync_held;
 };
 Outside Gather(bool files) {
     Outside o;
@@ -270,6 +275,19 @@ Outside Gather(bool files) {
         o.options = ReadOptions();
     }
     return o;
+}
+// Read once from the disk and kept: the Steam link's program beside the module.
+bool SteamHere() {
+    static const bool here = !CoopSteamLink::HelperProgram().empty();
+    return here;
+}
+// What only a page that shows needs (SessionNow).
+void GatherPage(Outside& o) {
+    SteamHere();
+    ExefsList();   // (its first read is files too: RefreshSession)
+    o.trial = CoopRogueModule::MenuState();
+    o.newer = CoopSave::NewerSaveOffer();
+    o.resync_held = CoopSave::ResyncHeld();
 }
 const Outside* g_outside = nullptr;   // (under g_mutex, set by Tick only: its Gather; null: read live)
 void Fresh() { g_outside = nullptr; }   // a Host, Join or Leave: what was gathered is old
@@ -323,7 +341,8 @@ struct Opening {
     bool skip_title = false;   // Longshot's Skip title screen is on (design-longshot4-ui 0028; off g_mutex: the game's list)
     std::shared_ptr<const CoopPuppetConfig::CharacterScan> characters;   // (the worker's last: FeedCharacterAges)
 };
-Opening GatherOpening() {
+// `wait`: for the first character scan, when none has finished yet (a page that is not fed again later).
+Opening GatherOpening(bool wait = true) {
     Opening o;
     o.options = ReadOptions();
     o.saves = CoopSave::MultiplayerSaves();
@@ -333,7 +352,7 @@ Opening GatherOpening() {
     if (o.options.voice) o.microphones = CoopVoice::Microphones();
     const auto skip = CoopLongshotSettings::Find(CoopLongshotSettings::kSkipTitleKey);
     o.skip_title = skip.has_value() && skip->value != 0;
-    o.characters = CoopPuppetConfig::CharactersWait();
+    o.characters = wait ? CoopPuppetConfig::CharactersWait() : CoopPuppetConfig::Characters();
     // (a mod pack added since that scan: on the page as soon as the worker has it, MenuStep)
     CoopPuppetConfig::RescanCharacters();
     return o;
@@ -346,31 +365,46 @@ std::optional<CoopLan::Game> g_announce;
 // g_mutex, timed (row 236's proof): a wait or a hold over kSlowMs is logged with the function's name, again only when
 // it is twice the longest logged for that name (a few lines per run, never one per frame).
 constexpr std::uint64_t kSlowMs = 20;
+CoopMenuHandoff::Parts g_parts;   // (g_mutex) the steps of the hold going on (fix-menu-step-stall-0152)
 class MenuLock {
 public:
     explicit MenuLock(const char* what) : what_(what) {
         const auto t0 = std::chrono::steady_clock::now();
         lock_ = std::unique_lock<std::mutex>(g_mutex);
         from_ = std::chrono::steady_clock::now();
+        g_parts.Clear();
         Slow("waited", Ms(from_ - t0));
     }
     ~MenuLock() { Slow("held", Ms(std::chrono::steady_clock::now() - from_)); }
     MenuLock(const MenuLock&) = delete;
     MenuLock& operator=(const MenuLock&) = delete;
-
-private:
     static std::uint64_t Ms(std::chrono::steady_clock::duration d) {
         return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(d).count());
     }
+
+private:
     void Slow(const char* how, std::uint64_t ms) {   // (g_mutex held)
         if (ms <= kSlowMs) return;
         static std::map<std::string, std::uint64_t> logged;
         if (!CoopMenuHandoff::SlowToLog(logged[std::string(how) + " " + what_], ms, kSlowMs)) return;
-        LOG_WARNING(Core, "coop: multiplayer tab: the menu's lock {} {} ms in {}", how, ms, what_);
+        LOG_WARNING(Core, "coop: multiplayer tab: the menu's lock {} {} ms in {}{}", how, ms, what_, g_parts.Text(kSlowMs));
     }
     const char* what_;
     std::unique_lock<std::mutex> lock_;
     std::chrono::steady_clock::time_point from_;
+};
+
+// One step of the work under g_mutex, timed for the slow hold's line. `name`: a literal.
+class Part {
+public:
+    explicit Part(const char* name) : name_(name) {}
+    ~Part() { g_parts.Add(name_, MenuLock::Ms(std::chrono::steady_clock::now() - from_)); }
+    Part(const Part&) = delete;
+    Part& operator=(const Part&) = delete;
+
+private:
+    const char* name_;
+    std::chrono::steady_clock::time_point from_ = std::chrono::steady_clock::now();
 };
 
 HosCoopStatus Status() {
@@ -568,13 +602,17 @@ CoopPauseMenu::Session SessionNow() {
     // (design-steam-relay-0144 phase 2: Join a game's Steam friends row; the program and the switch do not change
     // while the game runs)
     // steam-opt-in-0151: the program is looked for once; whether it may run is the player's Use Steam answer, now
-    static const bool steam_here = !CoopSteamLink::HelperProgram().empty();
+    const bool steam_here = SteamHere();
     s.steam_here = steam_here;
     s.steam_link = steam_here && CoopSteamLink::SteamAllowed();
-    if (s.state == State::kJoined) s.resync_held = CoopSave::ResyncHeld();   // (row 620: the save's own answer)
+    if (s.state == State::kJoined) {   // (row 620: the save's own answer)
+        s.resync_held = g_outside != nullptr && g_outside->resync_held ? *g_outside->resync_held : CoopSave::ResyncHeld();
+    }
     {   // design-rogue-core P1b: Game modes > Trial of Courage (also with no session: solo)
+        const Part part("trial");
         CoopRogueModule::SetArena(g_menu.options().trial_arena);
-        const CoopRogueModule::MenuTrial t = CoopRogueModule::MenuState();
+        const CoopRogueModule::MenuTrial t =
+            g_outside != nullptr && g_outside->trial ? *g_outside->trial : CoopRogueModule::MenuState();
         s.trial = {t.offered,  t.state,  t.wave,  t.elapsed_ms, t.arena,      t.problem,   t.result,
                    t.record,   t.shown,  t.own,   t.host_state, t.host_wave,  t.trip_busy, t.never_in,
                    t.orphan};
@@ -615,7 +653,7 @@ CoopPauseMenu::Session SessionNow() {
     }
     // design-rehost-newer-save-0153: also the first player on a server that runs elsewhere, whose save is the game's
     if (s.host_now || (s.hosting && st.state == HOS_COOP_HOSTING)) {
-        CoopSave::NewerSave newer = CoopSave::NewerSaveOffer();
+        CoopSave::NewerSave newer = g_outside != nullptr && g_outside->newer ? *g_outside->newer : CoopSave::NewerSaveOffer();
         s.newer_save = std::move(newer.id);
         s.newer_save_help = std::move(newer.help);
         s.newer_save_from = std::move(newer.from);
@@ -694,6 +732,7 @@ namespace {
 
 void RefreshSession(bool now) {
     if (now || NowMs() >= g_next_session_ms) {
+        const Part part("session");
         g_next_session_ms = NowMs() + 250;
         g_menu.SetSession(SessionNow());
         const CoopDifficulty::State d = Difficulty();
@@ -1148,6 +1187,7 @@ std::string g_password_room;
 // `password` kept with that room name in coop-options.ini, so the next Host on it uses it again. Never logged.
 void KeepJoinPassword(std::string_view password) {
     if (g_password_room.empty()) return;
+    const Part part("password file");
     const std::string before = CoopTitle::ReadKitOptions();
     const std::string after = CoopTitleMenu::KeepPassword(before, g_password_room, password);
     if (after == before) return;
@@ -1180,7 +1220,10 @@ bool Host(const CoopTitleMenu::Options& o, bool test) {
     g_way_back.Forget();
     CoopOwnFile::TheHold().Hosting();
     g_refusals_at_own_join = Lobby().refusals;
-    if (!LauncherLive()) EndLauncher("the player hosts while it is not in a game");
+    if (!LauncherLive()) {
+        const Part part("launcher's session");
+        EndLauncher("the player hosts while it is not in a game");
+    }
     if (g_doing == "hosting" && !g_coop_on) {
         Save();
         CoopHookshot::HostMenu().LeaveSoon();
@@ -1254,7 +1297,11 @@ bool Host(const CoopTitleMenu::Options& o, bool test) {
     g_copy_tried = false;
     g_lan_lines.clear();
     g_answer_note.clear();
-    if (!CoopHookshot::HostMenu().HostStart(&h)) {
+    const int started = [&h] {
+        const Part part("host start");
+        return CoopHookshot::HostMenu().HostStart(&h);
+    }();
+    if (!started) {
         RefreshSession(true);
         return false;
     }
@@ -1622,10 +1669,13 @@ bool Join(const std::string& text_in, bool keeps_game, const std::string& asker)
     ++g_session;
     g_answer_copied = false;
     g_answer_copy_tried = false;
-    const int started = not_found ? CoopHookshot::HostMenu().Refuse(
-                                        "'" + typed_where + "' is neither an invite code nor an address this PC can find",
-                                        HOS_COOP_PROBLEM_NO_TARGET)
-                                  : CoopHookshot::HostMenu().Join(&j, asker);
+    const int started = [&] {
+        const Part part("join start");
+        return not_found ? CoopHookshot::HostMenu().Refuse(
+                               "'" + typed_where + "' is neither an invite code nor an address this PC can find",
+                               HOS_COOP_PROBLEM_NO_TARGET)
+                         : CoopHookshot::HostMenu().Join(&j, asker);
+    }();
     if (!started) {
         RefreshSession(true);
         return false;
@@ -1738,6 +1788,7 @@ void MicRows() {
 bool g_original_was_on = false;
 
 void Save() {
+    const Part part("settings files");
     // (the coop-options.ini the game reads at its start: the kit's, or the one beside longshot.exe in a game with no kit
     // of its own, Nucleus Co-op's instances: before, those saved nothing but coop.ini, a tester's "not saving")
     // (with this game's coop-player.ini, local co-op and Nucleus: its controller and look there, the rest in the kit's)
@@ -2012,7 +2063,8 @@ void FeedCharacterAges(std::shared_ptr<const CoopPuppetConfig::CharacterScan> sc
                             std::move(rows));
 }
 
-void FeedCharacterAges() { FeedCharacterAges(CoopPuppetConfig::CharactersWait()); }   // (no file is read here)
+// (no file is read here and no scan waited for: before the first one ends the page has no rows, and MenuStep feeds them)
+void FeedCharacterAges() { FeedCharacterAges(CoopPuppetConfig::Characters()); }
 
 // A page opens: the menu takes what was read (Opening) for its rows.
 void OpenRows(const Opening& o) {
@@ -2347,7 +2399,27 @@ void ReportDrop() {   // (g_mutex) the draft and what the key kept for it
     g_report_menu_open = false;
 }
 
+// A request's name in a slow hold's line.
+const char* ActName(Request::Kind kind) {
+    switch (kind) {
+    case Request::Kind::kHost: return "host";
+    case Request::Kind::kJoin:
+    case Request::Kind::kJoinUnsaved: return "join";
+    case Request::Kind::kLeave:
+    case Request::Kind::kToTitle: return "leave";
+    case Request::Kind::kSaveSet: return "save set";
+    case Request::Kind::kTrialStart:
+    case Request::Kind::kTrialAgain:
+    case Request::Kind::kTrialEnd:
+    case Request::Kind::kTrialLeave:
+    case Request::Kind::kTrialRejoin: return "trial press";
+    case Request::Kind::kSeedYes: return "seed yes";
+    default: return "other request";
+    }
+}
+
 void Act(const Request& r) {
+    const Part part(ActName(r.kind));
     switch (r.kind) {
     case Request::Kind::kReportOpen:   // design-ingame-bug-report-0153
         g_report_used = true;
@@ -3298,19 +3370,37 @@ static void FollowStep() {
     std::uint64_t now = 0;
     {
         MenuLock lock(__func__);
-        Delivered();   // (each frame: a finished copy or paste shows at once)
-        JoinLooked();  // (a Join's name lookup answered: the Join goes on)
+        {
+            const Part part("clipboard");
+            Delivered();   // (each frame: a finished copy or paste shows at once)
+        }
+        {
+            const Part part("looked-up join");
+            JoinLooked();  // (a Join's name lookup answered: the Join goes on)
+        }
         if (!outside) {
             return;
         }
         g_outside = &*outside;
         now = NowMs();
         VoiceStatusRows();   // (row 229: a microphone found silent while the page shows says so there)
-        Follow(Status());
-        RefreshFound(now);
-        LocalHostStep();
-        LocalStep(now, local);
-        LanJoinStep(now);
+        {
+            const Part part("follow");
+            Follow(Status());
+        }
+        {
+            const Part part("found games");
+            RefreshFound(now);
+        }
+        {
+            const Part part("local co-op");
+            LocalHostStep();
+            LocalStep(now, local);
+        }
+        {
+            const Part part("network join");
+            LanJoinStep(now);
+        }
         g_outside = nullptr;
         announce = std::exchange(g_announce, std::nullopt);
         order = std::exchange(g_local_order, LocalOrder{});
@@ -3657,16 +3747,20 @@ static void MenuStep() {
         if (NowMs() >= next_ms && (Showing() || !events.empty())) {
             next_ms = NowMs() + 250;
             outside = Gather(false);
+            GatherPage(*outside);
         }
         std::optional<Opening> opening;   // (a SHOW: the page opens, ShowTab)
         for (const CoopMenuHandoff::Event& e : events) {
-            if (e.event == HOS_COOP_MENU_SHOW && !opening) opening = GatherOpening();
+            if (e.event == HOS_COOP_MENU_SHOW && !opening) opening = GatherOpening(false);   // (fed again below)
         }
         // (seed gate: the refusal and the hand-put OOTRR folders taken before the lock: the loader's rows have their own)
         std::optional<coop::protocol::JoinWorld> refusal = CoopModShare::TakeRefusal();
         const std::vector<std::string> by_hand = refusal ? CoopModsRuntime::HandSeedsOn() : std::vector<std::string>{};
         MenuLock lock(__func__);
-        const bool seed_changed = SeedGateStep(std::move(refusal), by_hand) || std::exchange(g_seed_repaint, false);
+        const bool seed_changed = [&] {
+            const Part part("seed gate");
+            return SeedGateStep(std::move(refusal), by_hand) || std::exchange(g_seed_repaint, false);
+        }();
         // (seed gate: a join refused from another tab, the Lobby's Public games: Longshot's menu goes to the Multiplayer
         // tab, whose Join page shows the offer, as a private game picked there goes to it (OpenJoinRoom). Only while
         // Longshot's menu shows one of co-op's tabs. On the title (fix-seed-builds-old-one-0144): its own Join page
@@ -3683,7 +3777,10 @@ static void MenuStep() {
         }
         g_outside = outside ? &*outside : nullptr;
         g_opening = opening ? &*opening : nullptr;
+        // (a press can change the save's or the Trial's answers: read live after it)
+        if (outside && !events.empty()) outside->trial.reset(), outside->newer.reset(), outside->resync_held.reset();
         for (const CoopMenuHandoff::Event& e : events) {
+            const Part part("press");
             MultiplayerPress(e);   // (a Host, Join or Leave reads live from there on: Fresh)
         }
         g_opening = nullptr;
@@ -3694,6 +3791,7 @@ static void MenuStep() {
         }
         g_outside = nullptr;
         if (g_shown || !events.empty() || seed_changed) {
+            const Part part("page");
             CoopMenuHandoff::Page page = InLanguage(g_menu.view(), g_menu.BackTaken(), true);
             page.picture = g_menu.Picture();
             g_handoff[kMultiplayerTab].Publish(std::move(page));

@@ -1152,6 +1152,46 @@ TEST_CASE("host menu: LeaveSoon returns at once, and Host right after starts onl
     CHECK(status_of(menu).state == HOS_COOP_IDLE);
 }
 
+// fix-menu-step-stall-0152: a session by a plain address has no thread of its own; its goodbye (CoopHook::End joins the
+// network's thread) ran on the game's thread, under the menu's lock.
+TEST_CASE("host menu: LeaveSoon from a plain address returns at once too, and the next start waits for its goodbye") {
+    EnetLife enet;
+    Game game;
+    std::atomic<bool> may_end{false}, gave_up{false};
+    CoopHostMenu::Hooks h = game.hooks();
+    h.disconnect = [&] {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (!may_end && !gave_up) {
+            if (std::chrono::steady_clock::now() >= until) gave_up = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        ++game.disconnects;
+    };
+    CoopHostMenu::Menu menu(std::move(h));
+    HosCoopJoinOptions j{};
+    j.size = sizeof j;
+    j.target = "127.0.0.1:27600";
+    j.password = "pw-direct";
+    REQUIRE(menu.Join(&j) == 1);
+    menu.LeaveSoon();
+    CHECK_FALSE(gave_up);
+    CHECK(game.disconnects == 0);   // (still saying goodbye)
+    CHECK(status_of(menu).state == HOS_COOP_IDLE);
+    HosCoopHostOptions o = host_options();
+    REQUIRE(menu.HostStart(&o) == 1);
+    CHECK_FALSE(gave_up);
+    {
+        std::lock_guard lock(game.mutex);
+        CHECK(game.connects == 1);   // (the join's: the host's own waits)
+    }
+    may_end = true;
+    REQUIRE(wait_for([&] { return status_of(menu).state == HOS_COOP_HOSTING; }, 3000));
+    CHECK(game.disconnects == 1);
+    menu.Leave();
+    CHECK(game.disconnects == 2);
+    CHECK(status_of(menu).state == HOS_COOP_IDLE);
+}
+
 TEST_CASE("host menu: a Host stopped before the old session ended never starts") {
     EnetLife enet;
     Game game;

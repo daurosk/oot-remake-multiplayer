@@ -1404,11 +1404,11 @@ TEST_CASE("mods: a pinned mod's row is always on (the randomizer's control mod, 
     REQUIRE(rows.size() == 1);
     CHECK(rows[0].on);
     CHECK_FALSE(rows[0].can_switch);
-    CHECK(rows[0].note == "Always on: use its own On setting.");
+    CHECK(rows[0].note == "Its own On setting is its switch.");
     CHECK(loader.SharedValues() == std::vector<SharedValue>{{"ctl", "on", "0"}});
     std::string problem;
     CHECK_FALSE(loader.SetOn("ctl", false, &problem));
-    CHECK(problem == "Always on: use its own On setting.");
+    CHECK(problem == "Its own On setting is its switch.");
     CHECK(loader.SetOn("ctl", true));
     CHECK_FALSE(loader.Current().IsOff("ctl"));
     REQUIRE(loader.Settings("ctl").size() == 1);  // its own On setting still set as before

@@ -308,7 +308,7 @@ Open in 0.11.10: **a puppet that shows no animation** (row 242), fixed in 0.11.1
 
 In 0.11.9 (game rebuild: changed game patches 0015 and 0016, OOTRR 0.8.1). Watched working (*seen*): the − menu tabs, join and puppets both ways, the title in real text with Character Select on. The rest is in the code and not yet checked in a game: tell us if it still happens.
 
-- **The − menu is co-op's one home**: tabs Characters | Key Items | Threads of Time | Map | Multiplayer | Lobby | Mods in one compact row (*seen*); Co-op settings and Host settings each have their own page; Local co-op has one home.
+- **The − menu is co-op's one home**: tabs Characters | Key Items | Threads of Time | Map | Multiplayer | Lobby | Mods in one row (*seen*); Co-op settings and Host settings each have their own page; Local co-op has one home.
 - **Characters tab with Character Select**: Snail's Characters page and Customize Link screen with co-op's colour rows (shield frame and face, mirror rim, sword blade and hilt, boots, gauntlets); your pick is your co-op look, saved and shown on your puppet. Without Character Select, co-op's own Customize page stays the home.
 - **Difficulty** in Co-op settings and `/difficulty` in the chat; a complete Commands page (row 226).
 - **Enemies** (with DrHammer79, PR #308): never handed to another player mid-attack (a Like Like or Redead holding you keeps you); Lizalfos/Dinolfos, Stalfos and Wolfos packs fight under one player and take turns; Moblins, Lizalfos, Dinolfos, Stalfos, Like Likes and Iron Knuckles pass to the next player near at the end of an attack, at most once per 15 s (other plain enemies keep the player they fight); not proven in a game yet.

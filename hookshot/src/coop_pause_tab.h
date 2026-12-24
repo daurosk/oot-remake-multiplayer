@@ -1028,8 +1028,8 @@ std::string HelpText(const std::string& utf8, std::size_t width_max = kHelpWidth
 // A help longer than the caption, shown whole a page at a time instead of cut with "...": the pages the Mods tab's
 // About text uses (CoopModsTab::HelpPages: each fits kHelpWidth x kHelpLines, ending at a stop or a space), the next
 // one every kHelpPageMs, round again after the last; a new help starts at its first page. Any language: the words
-// stay as they are. Co-op's own helps all fit one page (fix-menu-help-fit-0141, i18n_test "help pages"): what still
-// pages is a mod's About (its author's words) and the title's one-line hint.
+// stay as they are. The helps of co-op's first pages fit one page (fix-menu-help-fit-0141, i18n_test "help pages"); a
+// longer one, and a mod's About (its author's words), turns its pages at a sentence's or a clause's end.
 inline constexpr std::uint64_t kHelpPageMs = 6000;
 // A help as one-line pages (the title's hint line): each at most `letters` letters of width and `bytes` bytes
 // (CoopTextFit's measure), ending at a space where one is in its second half; line ends read as spaces.
@@ -1184,13 +1184,13 @@ bool SnailCodeBuiltIn(std::string_view exefs_list);
 // listed under the pack's folder (".../coop-puppet"). Either fills slot 3 and makes his Customize screen (the same
 // layout CharacterCustomize_00 in both) the one home of Link's look. The kit puts in one or the other, never both.
 bool CharselCodeBuiltIn(std::string_view exefs_list);
-// The - strip's tabs as one compact row (charsel-tab-0119; the owner, 0.11.9 kit: "It's extremely spread out"): before,
-// every tab sat one game step apart, a step the game sized for three or four tabs, so seven ran across the whole bar.
-// Now each two neighbours are as far apart as their words' half widths and the tightest gap the game itself leaves
-// between two of its shown words (at least a tenth of a step, at most a step); a pair with a word not drawn yet (<= 1)
-// keeps one step. The row is centred where the game's shown tabs were. `first`: the game's first tab's x; `step`: its
-// tabs' step; `game`: how many of `widths` (each tab's word width, left to right) are the game's. Each tab's x.
-std::vector<float> TabRowX(float first, float step, int game, const std::vector<float>& widths);
+// The - strip's tabs as one row: every tab one game step from the next, centred where the game's shown tabs were. The lit
+// tab's box is one step wide and the game sizes its step for its words, so no word runs under a neighbour's lit box.
+// (Until 2026-12-23 the row was packed by the words' drawn widths, +0x13c. The game does not write those for the - menu's
+// words: they read 0, or still the + menu's words' widths, so Map sat 114 px from Threads of Time, whose word needs 153,
+// and its lit box covered the word's end.) `first`: the game's first tab's x; `step`: its tabs' step; `game`: how many
+// of the `n` tabs are the game's. Each tab's x, left to right.
+std::vector<float> TabRowX(float first, float step, int game, int n);
 // Character Select's Customize screen while its own state reads open (1, 2): whether co-op takes it as open. Lane 062917
 // (0.11.9): his layout reads open again for about a second while the - menu closes (the strip at 3, closing), and an
 // opening taken there kept his rows' keys from the field. So an opening is taken only with the menu up, and only once the

@@ -397,7 +397,8 @@ void RandoEditor::SettingLine(std::vector<Line>& out, const Item& item, const Va
     if (pages.size() <= 1 || l.act != Act::kSetting) {
         l.help = pages.empty() ? std::string() : pages.front();
     } else {  // (r2 F4: cut: its first page with "A: more"; A opens its About pages)
-        const std::vector<std::string> more = HelpPages(Tr("A: more.") + " " + full);
+        const std::string first = Tr("A: more.") + " ";
+        const std::vector<std::string> more = HelpPages(first + full, first.size());
         l.help = more.empty() ? pages.front() : more.front();
     }
     out.push_back(std::move(l));

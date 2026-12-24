@@ -56,7 +56,7 @@ std::vector<const Mod*> InOrder(const std::vector<Mod>& mods, const State& state
     return out;
 }
 
-constexpr const char* kPinnedNote = "Always on: use its own On setting.";
+constexpr const char* kPinnedNote = "Its own On setting is its switch.";
 
 // Longshot v4: the profile's list as our state (design-longshot4-p4 2.9 P-A): rows in reverse array order (v4: the
 // last entry wins; ours: the first row), off = "on": false, and a mods/ folder the list does not name starts off once

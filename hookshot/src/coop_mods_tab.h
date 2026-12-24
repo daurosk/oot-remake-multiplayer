@@ -177,8 +177,9 @@ private:
 
 // The module's part: tab 2 of hos_coop_menu.h. Before CoopModsRuntime::Start (or with no loader): no tab.
 // A text cut into pages that each fit the help box (CoopPauseTab::kHelpWidth x kHelpLines) whole, at a space or a
-// stop where one is near: nothing is ever cut with "...". Empty text: no page.
-std::vector<std::string> HelpPages(const std::string& text);
+// stop where one is near: nothing is ever cut with "...". Empty text: no page. lead: the bytes of a notice put in front
+// of the text; the first page does not end inside it when a fair part of the text after it fits.
+std::vector<std::string> HelpPages(const std::string& text, std::size_t lead = 0);
 bool Available();
 const char* TabName();
 // The tab's page as the pause menu's - page draws it (0.11.9: the Mods tab right of Map): its rows, and whether a

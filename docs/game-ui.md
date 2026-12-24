@@ -641,9 +641,11 @@ keyboard of its own. These layouts of `Common` can frame one (pane names, kind 1
   (`+0x13c`) still counted it there, so slot 3 now counts when it is visible and the game holds a mod's code:
   `GameTabsShown`, `ModCodeBuiltIn`. Not yet seen in a run with his code built in. (inferred, from the files and the
   owner's report)
-- The - strip's row (ours after the game's) is packed by the words' drawn widths with the tightest gap the game leaves
-  between two of its own words, centred where the game's tabs were (`TabRowX`): one game step apart, seven tabs ran
-  over the whole bar. (code; not yet seen in a run)
+- The - strip's row (ours after the game's) keeps the game's step between every two tabs, centred where the game's tabs
+  were (`TabRowX`). It was packed by the words' drawn widths until 2026-12-23, but the game does not write `+0x13c` for
+  the - menu's words: they read 0, or still the + menu's (295, 313, 159, 201), which put the lit Map's box over the end
+  of Threads of Time. (the widths: from the logs and pictures of a run; the new row: seen by its author, DrHammer79, in a
+  solo game with all 7 tabs, PR 504)
 
 ### The tab highlight
 

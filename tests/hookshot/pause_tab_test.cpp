@@ -1219,33 +1219,18 @@ TEST_CASE("the - strip: a name of the game's its fade never showed is shown, onc
   CHECK_FALSE(NameStuck(2, 5000, 7.0f, 0.0f));
 }
 
-TEST_CASE("the - strip's tabs: one compact row by their words, centred where the game's were") {
+TEST_CASE("the - strip's tabs: one game step apart, centred where the game's were") {
   // (four game tabs 400 apart from x -600: Characters, Key Items, Threads of Time, Map; then Multiplayer, Lobby, Mods)
-  const std::vector<float> w = {280.0f, 250.0f, 313.0f, 159.0f, 325.0f, 201.0f, 180.0f};
-  const std::vector<float> x = TabRowX(-600.0f, 400.0f, 4, w);
+  const std::vector<float> x = TabRowX(-600.0f, 400.0f, 4, 7);
   REQUIRE(x.size() == 7);
-  // the game's tightest gap: 400 - (250 + 313) / 2 = 118.5; every pair that far apart word to word, and (row 357) the
-  // wider of the two clear of the other's lit box (one step wide): 200 + its half + 10
-  const auto apart = [](float a, float b) { return std::max((a + b) / 2 + 118.5f, 200.0f + std::max(a, b) / 2 + 10.0f); };
-  for (std::size_t i = 1; i < x.size(); ++i) CHECK(x[i] - x[i - 1] == doctest::Approx(apart(w[i - 1], w[i])));
+  for (std::size_t i = 1; i < x.size(); ++i) CHECK(x[i] - x[i - 1] == doctest::Approx(400.0f));
   CHECK((x.front() + x.back()) / 2 == doctest::Approx(0.0f));   // centred on the game's -600..600
-  // narrower than one step apart each (the 0.11.9 kit's row): 6 steps would be 2400
-  CHECK(x.back() - x.front() < 6 * 400.0f);
-  // a word not drawn yet: one step to its neighbours, the rest as before
-  std::vector<float> w2 = w;
-  w2[5] = 0.0f;
-  const std::vector<float> y = TabRowX(-600.0f, 400.0f, 4, w2);
-  CHECK(y[5] - y[4] == doctest::Approx(400.0f));
-  CHECK(y[6] - y[5] == doctest::Approx(400.0f));
-  CHECK(y[4] - y[3] == doctest::Approx(apart(159.0f, 325.0f)));
-  // no game word known: every tab one step apart (the old row)
-  const std::vector<float> z = TabRowX(-400.0f, 400.0f, 3, std::vector<float>(6, 0.0f));
+  // (three game tabs: no Characters tab)
+  const std::vector<float> z = TabRowX(-400.0f, 400.0f, 3, 6);
+  REQUIRE(z.size() == 6);
   for (std::size_t i = 1; i < z.size(); ++i) CHECK(z[i] - z[i - 1] == doctest::Approx(400.0f));
   CHECK((z.front() + z.back()) / 2 == doctest::Approx(0.0f));
-  // words wider than the game's step: the gap never below a tenth of a step
-  const std::vector<float> v = TabRowX(0.0f, 100.0f, 2, {150.0f, 150.0f, 150.0f});
-  CHECK(v[1] - v[0] == doctest::Approx(160.0f));
-  CHECK(TabRowX(0.0f, 100.0f, 3, {}).empty());
+  CHECK(TabRowX(0.0f, 100.0f, 3, 0).empty());
 }
 
 TEST_CASE("pause tab (row 199): the menu is up while the tab strip is open or opening and fresh") {
@@ -2601,19 +2586,18 @@ TEST_CASE("pause tab (row 355 c): a value box's own bit is the first opening's, 
 
 TEST_CASE("pause tab (row 357): no tab's word runs under a neighbour's lit box") {
   // rc11 hand shot 06-minus-map-tabs-A, in px at 1280 (step 153, the lit box as wide): Characters 105, Key Items 95,
-  // Threads of Time 150, Map 45, Multiplayer 110, Lobby 60, Mods 55. Packed by the words alone, Map sat 128 from
-  // Threads: its lit box began 51 right of Threads' centre, the word's half is 75 ("Threads of T").
+  // Threads of Time 150, Map 45, Multiplayer 110, Lobby 60, Mods 55. Packed by widths, Map sat 128 (later 114)
+  // from Threads: its lit box began 51 right of Threads' centre, the word's half is 75 ("Threads of T").
   const std::vector<float> w = {105.0f, 95.0f, 150.0f, 45.0f, 110.0f, 60.0f, 55.0f};
   const float step = 153.0f;
-  const std::vector<float> x = TabRowX(0.0f, step, 4, w);
+  const std::vector<float> x = TabRowX(0.0f, step, 4, static_cast<int>(w.size()));
   REQUIRE(x.size() == w.size());
   for (std::size_t i = 1; i < x.size(); ++i) {
     // (either lit: the other's word ends before the box's edge)
     CHECK(x[i] - step / 2 >= x[i - 1] + w[i - 1] / 2);
     CHECK(x[i - 1] + step / 2 <= x[i] - w[i] / 2);
   }
-  // still a compact row, never wider than the game's one step apart each, centred where the game's four were
-  CHECK(x.back() - x.front() <= 6 * step);
+  // centred where the game's four were
   CHECK((x.front() + x.back()) / 2 == doctest::Approx(3 * step / 2));
 }
 

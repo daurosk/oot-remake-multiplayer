@@ -1494,9 +1494,8 @@ std::atomic<int> g_run_page{-1};
 std::atomic<int> g_menu_go{-1};
 std::array<std::uint64_t, 4> g_game_tabs{};
 std::array<float, 4> g_game_tabs_x{};
-std::array<std::uint64_t, 4> g_game_words{};   // each game tab's T_Text_00: its drawn width says whether the tab shows a word
+std::array<std::uint64_t, 4> g_game_words{};   // each game tab's T_Text_00: its drawn width, for the log only (ShowGameNames)
 std::array<std::uint64_t, kMinusTabs> g_minus_panes{}, g_minus_words{};
-std::array<std::uint64_t, kMinusTabs> g_minus_tab_words{};   // each of ours' T_Text_00 (its drawn width: TabRowX)
 // Ours sit under the strip's root (the pack's), the game's under N_MenuChange_00: the two frames apart by how far ours
 // were packed from where the game's step puts them (their own places read at the lookup against the fourth tab's).
 float g_minus_frame_x = 0.0f, g_minus_frame_y = 0.0f;
@@ -1619,7 +1618,7 @@ void LookStrip(void* ctx, bool calls, const Facts& f, std::uint64_t gen) {
     if (gen != g_strip_gen) {
         g_strip_gen = gen, g_strip_looked = false;
         g_minus_screen = 0;   // (this opening's page: LookMinusPage or CoopMenu_00's opening sets it again; nit D2)
-        g_game_tabs = {}, g_game_words = {}, g_minus_panes = {}, g_minus_words = {}, g_minus_tab_words = {}, g_minus_ok = false,
+        g_game_tabs = {}, g_game_words = {}, g_minus_panes = {}, g_minus_words = {}, g_minus_ok = false,
         g_minus_shown = false;
         g_strip_btns = {}, g_strip_moved = false;
         g_game_name_panes = {}, g_names_open_ms = 0, g_names_logged = false;
@@ -1666,7 +1665,6 @@ void LookStrip(void* ctx, bool calls, const Facts& f, std::uint64_t gen) {
         std::snprintf(name, sizeof name, "Pa_Category_%02d", 4 + i);
         g_minus_panes[static_cast<std::size_t>(i)] = FindOwnPane(ctx, f.layout, name);
         g_minus_words[static_cast<std::size_t>(i)] = PaneIn(ctx, PartLayout(table, name), "N_MenuChangeTextIn_00");
-        g_minus_tab_words[static_cast<std::size_t>(i)] = PaneIn(ctx, PartLayout(table, name), "T_Text_00");
         g_minus_ok = g_minus_ok && IsPart(g_minus_panes[static_cast<std::size_t>(i)]);
     }
     // (F6 and F1, and co-op's tabs in Longshot's F1 menu: whether this pack has our - tabs, known at any opening of the
@@ -1829,9 +1827,8 @@ void ShowGameNames(void* ctx, const Facts& f) {
 }
 
 // The - strip as one row (R1, 2026-11-21: ours placed after Map ran past the strip's right end, Mods not seen, and the
-// game's R label stayed on Multiplayer): the game's shown tabs and ours centred where the game's were, packed by their
-// words (TabRowX, charsel-tab-0119: one game step apart spread seven tabs over the bar), the L and R labels as far
-// from the row's ends as the game has them. Everything back at the game's own places whenever ours are not shown (the + menu uses the same strip). Own X (+0x6c) only, as the game's own place setter.
+// game's R label stayed on Multiplayer): the game's shown tabs and ours centred where the game's were, one game
+// step apart (TabRowX), the L and R labels as far from the row's ends as the game has them. Everything back at the game's own places whenever ours are not shown (the + menu uses the same strip). Own X (+0x6c) only, as the game's own place setter.
 // g_mutex.
 void FollowMinus(void* ctx) {
     const auto put_back = [&] {
@@ -1856,12 +1853,7 @@ void FollowMinus(void* ctx) {
     if (!std::isfinite(step) || step == 0.0f) return;
     const float first = g_game_tabs_x[0], last = g_game_tabs_x[static_cast<std::size_t>(game - 1)];
     const int n = game + kMinusTabs;
-    // (one compact row by the words' widths: TabRowX)
-    std::vector<float> widths;
-    const auto width_of = [&](std::uint64_t text) { return text != 0 ? Read<float>(text + kPaneTextWidth) : 0.0f; };
-    for (int k = 0; k < game; ++k) widths.push_back(width_of(g_game_words[static_cast<std::size_t>(k)]));
-    for (int i = 0; i < kMinusTabs; ++i) widths.push_back(width_of(g_minus_tab_words[static_cast<std::size_t>(i)]));
-    const std::vector<float> row = TabRowX(first, step, game, widths);
+    const std::vector<float> row = TabRowX(first, step, game, n);
     const auto x_of = [&](int k) { return row[static_cast<std::size_t>(k)]; };
     for (int k = 0; k < game; ++k) PlacePane(ctx, g_game_tabs[static_cast<std::size_t>(k)], x_of(k));
     // (ours in the root's frame: the game's places plus the frames' distance. R1 lane 12:52 had ours placed with the

@@ -285,38 +285,53 @@ std::string AboutText(const CoopMods::Row& m, bool kit) {
 }
 }  // namespace
 
-std::vector<std::string> HelpPages(const std::string& text) {
+std::vector<std::string> HelpPages(const std::string& text, std::size_t lead) {
     std::vector<std::string> pages;
     const std::vector<Piece> pieces = Pieces(text);
-    std::size_t i = 0;
+    std::size_t i = 0, before = 0;   // (before: the bytes on the pages made so far)
     while (i < pieces.size()) {
         if (pieces[i].space) {
+            before += pieces[i].bytes.size();
             ++i;
             continue;
         }
         std::string cur;
-        std::size_t took = 0, brk = 0, end = 0;
-        for (std::size_t k = i; k < pieces.size(); ++k) {
-            if (!FitsHelp(cur + pieces[k].bytes)) break;
-            cur += pieces[k].bytes;
-            ++took;
-            if (pieces[k].space || pieces[k].stops || pieces[k].bytes == "\n") brk = took;
-            // (a sentence's end: a stop with a space, a line end or nothing after it, or a Chinese one; "1.1.1" is none)
-            const bool next_breaks = k + 1 >= pieces.size() || pieces[k + 1].space || pieces[k + 1].bytes == "\n";
-            if ((pieces[k].ends && (next_breaks || pieces[k].bytes.size() > 1)) || pieces[k].bytes == "\n") end = took;
-        }
-        // tabs-card-0121 (rc4: the Mods list's help read "... A new seed needs a restart of the"): a page ends where a
-        // sentence does when one ends in its second half, else where a word does; the list shows the first page alone.
-        if (i + took < pieces.size() && end > 0 && end * 2 >= took) brk = end;
-        if (i + took < pieces.size() && brk > 0 && brk * 2 >= took) {   // (a page ends where a sentence or word does)
-            cur.clear();
-            for (std::size_t k = 0; k < brk; ++k) cur += pieces[i + k].bytes;
-            took = brk;
+        std::size_t took = 0;
+        while (i + took < pieces.size() && FitsHelp(cur + pieces[i + took].bytes)) cur += pieces[i + took++].bytes;
+        if (i + took < pieces.size()) {
+            // The best place to end the page: a sentence's end in its second half, else a comma, colon or the like
+            // there, else an earlier sentence's end (not in the first quarter: "1.", "e.g."), else a word's end in the
+            // second half. No end inside the lead counts when a fair part of what follows it fits: the callers that
+            // show the first page alone put a notice in front, and a page of only that said nothing about the row.
+            const std::size_t skip = before + cur.size() > lead && (before + cur.size() - lead) * 4 >= cur.size() ? lead : 0;
+            std::size_t word = 0, end = 0, clause = 0, at = before;
+            for (std::size_t n = 1; n <= took; ++n) {
+                const Piece& p = pieces[i + n - 1];
+                at += p.bytes.size();
+                if (at <= skip) continue;
+                if (p.space || p.stops || p.bytes == "\n") word = n;
+                // (a stop with a space, a line end or nothing after it, or a Chinese one; "1.1.1" is none)
+                const bool next_breaks = i + n >= pieces.size() || pieces[i + n].space || pieces[i + n].bytes == "\n";
+                const bool breaks = next_breaks || p.bytes.size() > 1;
+                if ((p.ends && breaks) || p.bytes == "\n") end = n;
+                if (p.stops && breaks) clause = n;
+            }
+            const std::size_t brk = end * 2 >= took      ? end
+                                    : clause * 2 >= took ? clause
+                                    : end * 4 >= took    ? end
+                                    : word * 2 >= took   ? word
+                                                         : 0;
+            if (brk > 0) {
+                cur.clear();
+                for (std::size_t k = 0; k < brk; ++k) cur += pieces[i + k].bytes;
+                took = brk;
+            }
         }
         if (took == 0) {
             took = 1;
             cur = pieces[i].bytes;
         }
+        before += cur.size();
         while (!cur.empty() && (cur.back() == ' ' || cur.back() == '\n')) cur.pop_back();
         if (!cur.empty()) pages.push_back(std::move(cur));
         i += took;

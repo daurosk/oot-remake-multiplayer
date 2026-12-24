@@ -773,36 +773,13 @@ bool NameStuck(int strip_state, std::uint64_t open_ms, float own, float text) {
     return strip_state == 2 && open_ms > kNameFadeMs && real(own) && real(text) && (own < 1.0f || text < 1.0f);
 }
 
-std::vector<float> TabRowX(float first, float step, int game, const std::vector<float>& widths) {
-    const int n = static_cast<int>(widths.size());
-    std::vector<float> x(static_cast<std::size_t>(n), first);
-    if (n == 0) return x;
+std::vector<float> TabRowX(float first, float step, int game, int n) {
+    std::vector<float> x;
+    if (n <= 0) return x;
     game = std::clamp(game, 1, n);
-    const auto w = [&](int i) { return widths[static_cast<std::size_t>(i)]; };
-    const auto known = [&](int i) { return std::isfinite(w(i)) && w(i) > 1.0f; };
-    // (the game's tightest gap between two of its shown words: its own look at its closest)
-    float gap = step;
-    bool any = false;
-    for (int i = 0; i + 1 < game; ++i) {
-        if (!known(i) || !known(i + 1)) continue;
-        gap = any ? std::min(gap, step - (w(i) + w(i + 1)) / 2.0f) : step - (w(i) + w(i + 1)) / 2.0f;
-        any = true;
-    }
-    gap = std::clamp(gap, step / 10.0f, step);
-    // (row 357: the lit tab's backing box is one step wide, centred on its tab: a neighbour's word never runs under it,
-    // whichever of the two is lit. rc11: "Threads of Time" ran under the lit Map tab's box, 128 px from it, the box's
-    // half 77 and the word's 75)
-    const float clear = step / 40.0f;
-    for (int i = 1; i < n; ++i) {
-        float apart = step;
-        if (any && known(i - 1) && known(i)) {
-            apart = std::max((w(i - 1) + w(i)) / 2.0f + gap, step / 2.0f + std::max(w(i - 1), w(i)) / 2.0f + clear);
-        }
-        x[static_cast<std::size_t>(i)] = x[static_cast<std::size_t>(i - 1)] + apart;
-    }
     // (centred where the game's shown tabs were)
-    const float shift = (first + first + step * static_cast<float>(game - 1)) / 2.0f - (x.front() + x.back()) / 2.0f;
-    for (float& v : x) v += shift;
+    const float left = first + step * static_cast<float>(game - n) / 2.0f;
+    for (int i = 0; i < n; ++i) x.push_back(left + step * static_cast<float>(i));
     return x;
 }
 

@@ -583,14 +583,14 @@ void Menu::HostRuleLines(std::vector<Line>& out, bool guest) const {
                                                               : std::string(KindHelp(kind))});
     out.push_back({Toggle("Approve joins", ApproveJoinsChoice()), Act::kApproveJoins,
                    guest ? std::string(kYourNextHost)
-                         : std::string("On: each player who asks to join waits until you let them in or refuse them "
-                                       "(Let in on Your game, or /allow and /deny in the chat). Applies at your next "
+                         : std::string("On: each player who asks to join waits for your answer: "
+                                       "Let in on Your game, or /allow and /deny in the chat. Applies at your next "
                                        "Host.")});
     // design-perma-ban-0144 Phase 2: under Approve joins (coop-options.ini ask_new_players; on unless turned off).
     out.push_back({Toggle("Ask about new players", options_.ask_new_players), Act::kAskNewPlayers,
                    guest ? std::string(kYourNextHost)
-                         : std::string("On: once you have banned someone, a player you have not played with for 10 minutes waits until you let "
-                       "them in (Let in on Your game, or /allow and /deny in the chat). Applies at your next Host.")});
+                         : std::string("On: after a ban, anyone you have not played with for 10 minutes must wait: "
+                       "Let in on Your game, or /allow and /deny in the chat. Applies at your next Host.")});
     // Rows race mode overrides (coop/protocol/race.hpp: a race keeps every Gold Skulltula and floor switch in each
     // game whatever those rows say). One rule for both: their help follows the race mode of the next Host (the one
     // chosen here, or the session's while it is a race: a restart there would not share them either, so no "stop
@@ -700,8 +700,8 @@ void Menu::HostRuleLines(std::vector<Line>& out, bool guest) const {
     const Row party_wait = Toggle("Wait for the party", live ? session_.party_wait : options_.party_wait);
     out.push_back({guest ? Info(party_wait) : party_wait, Act::kPartyWait,
                    guest ? std::string(session_.no_host ? kServerSetsThis : kHostSetsThis)
-                         : std::string("On: before a boss door, a player whose party is "
-                                       "not all there is told on the banner to wait for the others (never stopped). "
+                         : std::string("On: the boss door banner says to wait for "
+                                       "missing players (nobody is stopped). "
                                        "In a game you host it changes at once (as /wait on and /wait off); else it "
                                        "is used at your next Host."),
                    false, guest});
@@ -713,8 +713,7 @@ void Menu::HostRuleLines(std::vector<Line>& out, bool guest) const {
     const std::string dbno_help =
         !live   ? std::string("Not in a game: nothing to switch. Every game you host starts with it on; change it there (as /dbno on and /dbno off).")
         : guest ? std::string(session_.no_host ? kServerSetsThis : kHostSetsThis)
-                : std::string("On: a player who loses their last heart goes down and crawls instead of a Game Over, "
-                              "and another player holds A beside them to revive them (as /dbno on and /dbno off).");
+                : std::string("On: at no hearts a player goes down, no Game Over. Hold A beside them to revive them.");
     if (dbno_read) dbno = Info(dbno);
     if (!live) dbno.value.clear();
     out.push_back({dbno, Act::kDbno, dbno_help, false, dbno_read});
@@ -727,8 +726,8 @@ void Menu::HostRuleLines(std::vector<Line>& out, bool guest) const {
     if (dbno_read) time = Info(time), hold = Info(hold), hearts = Info(hearts);
     const bool mine = live && !guest;
     out.push_back({time, Act::kDbnoTime,
-                   mine ? std::string("How long a downed player has before the Game Over if nobody revives them (10 "
-                                      "to 240 seconds, as /dbno time).")
+                   mine ? std::string("How long a downed player has before the Game Over if nobody revives them: 10 to "
+                                      "240 seconds (as /dbno time).")
                         : dbno_help,
                    false, dbno_read});
     out.push_back({hold, Act::kDbnoHold,
@@ -838,8 +837,7 @@ void Menu::TrialLines(std::vector<Line>& out) const {
         r.fixed = !pick;
         r.left = r.right = pick;
         Line arena{r, Act::kTrialArena,
-                   "Where the run is fought: a sealed room the game itself uses for fights, or a circle in Hyrule "
-                   "Field at dusk (a story file that has reached the field)."};
+                   "Where the run is fought: a sealed room, or Hyrule Field at dusk if your story has reached it."};
         arena.read = !pick;
         out.push_back(arena);
     }
@@ -1048,8 +1046,8 @@ void Menu::HvSetupLines(std::vector<Line>& out, bool guest) const {
                                        "two cannot both be on."
                          : running   ? "Running: Stop it first to turn it off."
                                      : "On: get it ready here, then Start puts it in force for everyone. A Villain is a "
-                                       "spirit no enemy sees, who takes over an enemy by touching it and fights the "
-                                       "Heroes.")};
+                                       "spirit no enemy sees: it takes "
+                                       "over an enemy by touch and fights the Heroes.")};
     if (!s.on) {
         out.push_back(mode);
         return;
@@ -1634,8 +1632,9 @@ std::vector<Menu::Line> Menu::Lines() const {
                        "Your room's name on the relay when you host: 3 to 24 letters, digits, - or _. Friends type "
                        "it to join. Empty: a join code instead. A change while you host applies at your next Host."});
         out.push_back({Toggle("List my room", options_.list_room), Act::kListRoom,
-                       "When you host with a room name, the room shows on your relay's public list (Browse games), so "
-                       "players can pick it. Never your join password. Off: only players who know the name find it."});
+                       "When you host with a room name, the room shows on "
+                       "your relay's public list, so players can pick it. Never your join "
+                       "password. Off: only players who know the name find it."});
         out.push_back({Toggle("Auto-rejoin", options_.auto_rejoin), Act::kAutoRejoin,
                        "Joins your last friend's game again by itself: a few seconds after the game starts, and when "
                        "the connection drops without you leaving. Off: you join again yourself."});
@@ -1649,12 +1648,12 @@ std::vector<Menu::Line> Menu::Lines() const {
                        "How much of an enemy's hit your own Link takes. Only yours: nobody else changes."});
         out.push_back({Choice("Password on this network", options_.same_network_open ? "Not needed" : "Needed"),
                        Act::kSameNetwork,
-                       "Not needed: when you host, players from a private address join without the join password. "
+                       "Not needed: players from a private address join without the join password. "
                        "Only on a network you trust: a tunnel, a VPN or a port forward can bring others in that way."});
         // design-perma-ban-0144 Phase 2 (Settings > Hosting; also under Approve joins on Your game > Who can join).
         out.push_back({Toggle("Ask about new players", options_.ask_new_players), Act::kAskNewPlayers,
-                       "On: once you have banned someone, a player you have not played with for 10 minutes waits until you let "
-                       "them in (Let in on Your game, or /allow and /deny in the chat). Applies at your next Host."});
+                       "On: after a ban, anyone you have not played with for 10 minutes must wait: "
+                       "Let in on Your game, or /allow and /deny in the chat. Applies at your next Host."});
         {
             const char* voice_help = "Talk with players near your Link through your microphone; they sound quieter the "
                                      "farther away they are. Off: you neither send nor hear voices.";
@@ -1684,8 +1683,8 @@ std::vector<Menu::Line> Menu::Lines() const {
             const std::string voice_help =
                 CoopI18n::Tr("Open mic: you are heard whenever you speak (silence and quiet noise are not sent).") +
                 " " + CoopI18n::Tr("Push to talk: only while you hold") + " " + options_.voice_key + ". " +
-                CoopI18n::Tr("On speakers, not headphones? Push to talk keeps the others' voices from coming back to "
-                             "them through your microphone.");
+                CoopI18n::Tr("On speakers, not headphones? Push to talk keeps the others from hearing "
+                             "themselves through your microphone.");
             out.push_back({Choice("Voice mode", mode), Act::kVoiceMode, voice_help});
         }
         out.push_back({Choice("Chat key", ChatKeyWords(options_.chat_key)), Act::kChatKey,
@@ -1702,8 +1701,8 @@ std::vector<Menu::Line> Menu::Lines() const {
                            "only)."});
         }
         out.push_back({Toggle("Show players on map", options_.map_players), Act::kMapPlayers,
-                       "The other players as arrows in their colours on the minimap and on the Map page's area and "
-                       "dungeon maps (not the world map). Off: neither shows them."});
+                       "Arrows for the other players on the minimap and the Map page, but not on the world map. "
+                       "Off: neither shows them."});
         out.push_back({Toggle("Names on map", options_.map_names), Act::kMapNames,
                        "Each player's name beside their arrow on the maps. Off: the arrows only."});
         // player-markers-toggle-0144: this screen only, never sent; a Heroes vs Villains rule that hides a tag stays
@@ -1761,8 +1760,8 @@ std::vector<Menu::Line> Menu::Lines() const {
                                      " now). " + counts + " Off: the game as it is."});
         }
         out.push_back({Choice("Saves", mp_saves_ ? "Multiplayer" : "Solo"), Act::kSaveSet,   // (Navi)
-                       "Solo: your own saves. Multiplayer: a separate set of saves for playing together (made from "
-                       "your solo saves the first time), so co-op progress never mixes with your own. When you join "
+                       "Solo: your own saves. Multiplayer: separate saves for playing together, made from your solo "
+                       "saves the first time, so co-op progress never mixes with your own. When you join "
                        "a friend from the title screen you play the host's save, copied beside your multiplayer saves; "
                        "your saves are not touched. Switched on the title screen with no file loaded."});
         out.push_back({Toggle("Original game", options_.original_game), Act::kOriginal,

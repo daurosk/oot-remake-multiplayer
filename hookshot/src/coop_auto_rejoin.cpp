@@ -31,6 +31,7 @@ bool Planner::Tick(const Facts& f, std::uint64_t now_ms) {
         was_in_ = false;
         tries_ = 0, next_ms_ = 0;
     }
+    if (f.asked) start_done_ = true;
     if (f.guest_in) {   // (in: a drop later is noticed; the start's join is done)
         was_in_ = true;
         start_done_ = true;

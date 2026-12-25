@@ -539,6 +539,11 @@ void Crawl::SetPuppetActor(PuppetActor find, ActorLive live) {
     actor_live_ = std::move(live);
 }
 
+void Crawl::SetRealActor(PuppetActor find) {
+    std::lock_guard lock(mutex_);
+    real_actor_ = std::move(find);
+}
+
 void Crawl::SetGroundOf(GroundOf ground) {
     std::lock_guard lock(mutex_);
     ground_of_ = std::move(ground);
@@ -1395,7 +1400,7 @@ std::optional<CoopPuppet::Call> Crawl::Step(CoopPuppet::Guest& guest, Hold& h, P
         return std::nullopt;
     }
     if (!want_on && h.on_at != now_at) {
-        if (now_at == 0 && kind != Pending::puppet) {
+        if (now_at == 0 && kind != Pending::puppet && kind != Pending::real) {
             // Row 329 (ideas-study item 3: "impossible to hurt after the revive"): our Link's component not read this
             // frame is not a gone one: our key stays noted, and is taken out the frame it is read again. (Before, a
             // frame with no read at the up forgot the key, and our revived Link could stay invincible and unseen.)
@@ -1496,6 +1501,55 @@ std::optional<CoopPuppet::Call> Crawl::StepPuppets(CoopPuppet::Guest& guest, std
     return std::nullopt;
 }
 
+std::optional<CoopPuppet::Call> Crawl::StepReals(CoopPuppet::Guest& guest, std::uint64_t main_base) {
+    // (the lock is held; the block exists) As StepPuppets, on the real Player: never the same body (LiveSeenActor is
+    // never a real Player), so the one key of ours has one writer per emitter.
+    for (const std::uint8_t n : want_.unseen_reals) {
+        reals_.try_emplace(n);
+    }
+    for (auto it = reals_.begin(); it != reals_.end();) {
+        const std::uint8_t n = it->first;
+        Hold& h = it->second;
+        const bool want = std::find(want_.unseen_reals.begin(), want_.unseen_reals.end(), n) != want_.unseen_reals.end();
+        if (!want && h.on_at == 0) {
+            it = reals_.erase(it);
+            continue;
+        }
+        ++it;
+        if (h.tried) {
+            continue;
+        }
+        const auto emitter_of = [&guest](std::uint64_t actor) {
+            std::uint64_t table = 0, component = 0;
+            if (actor == 0 || !guest.Read(actor + CoopBossNative::addr::kActorComponents, &table, sizeof table) ||
+                table == 0 || !guest.Read(table + addr::kComponentEmitter, &component, sizeof component)) {
+                component = 0;
+            }
+            return component;
+        };
+        std::uint64_t actor = real_actor_ ? real_actor_(n) : 0;
+        std::uint64_t component = emitter_of(actor);
+        bool on = want;
+        if (h.on_at != 0 && h.on_at != component) {
+            // Another real Player now (remade, a twin) or none: our key comes out of the old one while it still lives.
+            if (h.on_actor != 0 && actor_live_ && actor_live_(h.on_actor)) {
+                actor = h.on_actor;
+                component = h.on_at;
+                on = false;
+            } else {
+                h.on_at = 0;  // (its component went with it)
+                h.on_actor = 0;
+            }
+        }
+        if (auto c = Step(guest, h, Pending::real, component, main_base, on)) {
+            pending_number_ = n;
+            pending_actor_ = actor;
+            return c;
+        }
+    }
+    return std::nullopt;
+}
+
 void Crawl::EndGoneLink(CoopPuppet::Guest& guest, std::uint64_t main_base) {
     // (the lock is held; want_.actor has no components or work this frame) Nothing of ours stays on that body: no
     // Crawl, world check, pose, steer, camera bit or stand-up is asked on it, and its components' keys went with it.
@@ -1539,6 +1593,9 @@ std::optional<CoopPuppet::Call> Crawl::Next(CoopPuppet::Guest& guest, bool after
         world_verb_ = 0;
         unseen_.tried = false;
         for (auto& [n, h] : puppets_) {
+            h.tried = false;
+        }
+        for (auto& [n, h] : reals_) {
             h.tried = false;
         }
         for (auto& [k, s] : seats_) {
@@ -1591,6 +1648,15 @@ std::optional<CoopPuppet::Call> Crawl::Next(CoopPuppet::Guest& guest, bool after
             }
             Note("the game's perception emitter " + std::string(pending_on_ ? "off" : "on again") + " for player " +
                  std::to_string(pending_number_) + "'s puppet: " + (pending_on_ ? "they are " + pending_why_ : "they are back"));
+            break;
+        }
+        case Pending::real: {
+            Hold& h = reals_[pending_number_];
+            h.on_at = pending_on_ ? pending_at_ : 0;
+            h.on_actor = pending_on_ ? pending_actor_ : 0;
+            Note("the game's perception emitter " + std::string(pending_on_ ? "off" : "on again") + " for player " +
+                 std::to_string(pending_number_) + "'s real Player: " +
+                 (pending_on_ ? "Dark Link is here, he fights our Link only" : "Dark Link is gone, or another body"));
             break;
         }
         case Pending::seat: {
@@ -1741,7 +1807,10 @@ std::optional<CoopPuppet::Call> Crawl::Next(CoopPuppet::Guest& guest, bool after
         }
     }
 
-    bool puppets_held = !want_.unseen_puppets.empty();
+    bool puppets_held = !want_.unseen_puppets.empty() || !want_.unseen_reals.empty();
+    for (const auto& [n, h] : reals_) {
+        puppets_held = puppets_held || h.on_at != 0;
+    }
     for (const auto& [n, h] : puppets_) {
         puppets_held = puppets_held || h.on_at != 0;
     }
@@ -1773,6 +1842,9 @@ std::optional<CoopPuppet::Call> Crawl::Next(CoopPuppet::Guest& guest, bool after
         }
     }
     if (auto c = StepPuppets(guest, main_base)) {
+        return c;
+    }
+    if (auto c = StepReals(guest, main_base)) {
         return c;
     }
     if (auto c = StepSeats(guest, main_base)) {

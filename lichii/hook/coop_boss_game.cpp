@@ -2373,6 +2373,13 @@ std::optional<CoopPuppet::Call> AimFrame(CoopPuppet::Guest& guest, std::uint64_t
     MouthSlotFrame(guest, main_base, bosses, call);  // fix-king-dodongo-bomb-eaten-0152
     if (lone) reads.clear();  // G1: the keeper's only
     for (auto& r : reads) r.reasserts = TheAimGate().Reasserts(r.key);  // fix-boss-target-t1b-0151: the end line's
+    // fix-darklink-nonowner-idle-0152: a mirror boss's copy runs its own AI: who it goes at is watched (the log only) too.
+    if (!lone) {
+        for (const auto& [key, name] : copies) {
+            if (name != CoopBossMirror::kBoss || !CoopBossNative::TheTable().Mirrors(name)) continue;
+            if (auto r = read_slot(key, name)) reads.push_back(std::move(*r));
+        }
+    }
     std::vector<std::string> lines;
     {
         std::lock_guard lock(aim_mutex);

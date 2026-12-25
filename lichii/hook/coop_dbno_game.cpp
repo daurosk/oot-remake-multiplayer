@@ -683,6 +683,15 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
     // Row 178: and every puppet while a boss whose own AI fights the Player only is here
     // (CoopBossNative::Table::FightsPlayerOnly: Phantom Ganon held his phase 2 with a puppet as his target).
     const auto player_only = CoopBossNative::TheTable().PlayerOnlyBoss();
+    // fix-darklink-nonowner-idle-0152: Dark Link (a mirror per game): the others' real Players too, not only their
+    // puppets. Never a seat of ours (WantSeats has its emitter).
+    if (const auto& bosses = CoopBossNative::TheTable(); bosses.MirrorOn() && bosses.MirrorBoss().here) {
+        for (const Teammate& t : team) {
+            if (std::find(seat_numbers.begin(), seat_numbers.end(), t.number) == seat_numbers.end()) {
+                body.unseen_reals.push_back(t.number);
+            }
+        }
+    }
     std::uint32_t cannot_move = 0;  // coop_hallway.h: such a player never blocks a hallway's turn
     for (const Teammate& t : team) {
         if (auto why = Body::UnseenWhy(t.state == State::downed || t.state == State::spectating, t.status)) {

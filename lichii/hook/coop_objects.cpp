@@ -9739,6 +9739,10 @@ private:
                     return CoopDbno::Body::SeenBodyOf(d.LiveSeenActor(number), d.Slots());
                 },
                 [](std::uint64_t actor) { return CoopDbno::Body::LiveBody(actor, CoopPuppet::TheDirector().Slots()); });
+            // fix-darklink-nonowner-idle-0152: their real Player here, shown or parked (Dark Link's fight only).
+            CoopDbno::Body::TheCrawl().SetRealActor([](std::uint8_t number) -> std::uint64_t {
+                return CoopDbno::Body::RealBodyOf(number, CoopPuppet::TheDirector().Slots());
+            });
             // Rows 44 + 337 (patch 0056): our Link held lying moves along the stick on the ground, as the camera sees it
             // (the same camera-to-stick math as the crawl's turn, 0055, and the enemy forms).
             CoopDbno::Body::TheCrawl().SetGroundOf(

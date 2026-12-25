@@ -1454,6 +1454,78 @@ TEST_CASE("dbno body: SeenBodyOf: the shown donor, never the parked real Player 
     CHECK_FALSE(LiveBody(0, slots));
 }
 
+TEST_CASE("dbno body: the mirror boss here: a real Player copy's emitter off beside the puppet's, on again after") {
+    // fix-darklink-nonowner-idle-0152: Dark Link took player 2's real Player as his one target, never our Link.
+    constexpr std::uint64_t kReal = 0x70000, kRealEmitter = 0x72000, kTwin = 0x73000, kTwinEmitter = 0x75000;
+    Guest g;
+    Crawl c;
+    g_lists = {};
+    std::uint64_t real = kReal;
+    GivePuppet(g, kPuppet, kTable, kPuppetEmitter);
+    GivePuppet(g, kReal, 0x71000, kRealEmitter);
+    GivePuppet(g, kTwin, 0x74000, kTwinEmitter);
+    c.SetPuppetActor([](std::uint8_t n) { return n == 2 ? kPuppet : 0; }, [](std::uint64_t) { return true; });
+    c.SetRealActor([&real](std::uint8_t n) { return n == 2 ? real : 0; });
+    const auto off = [](std::uint64_t emitter) {
+        return g_lists.emitter_off.count({emitter + addr::kEmitterKeys, addr::kOurKey}) == 1;
+    };
+    // Any other boss: the puppet only, as before.
+    Crawl::Wanted w = Teammates({2}, "fighting");
+    c.Want(w);
+    RunFrame(c, g, 1000);
+    RunFrame(c, g, 1016);
+    CHECK(off(kPuppetEmitter));
+    CHECK_FALSE(off(kRealEmitter));
+    // Dark Link: both bodies.
+    w.unseen_reals = {2};
+    c.Want(w);
+    RunFrame(c, g, 1032);
+    CHECK(off(kPuppetEmitter));
+    CHECK(off(kRealEmitter));
+    CHECK(RunFrame(c, g, 1048).empty());
+    // Their real Player is another body now: the old one's key out, the new one's in.
+    real = kTwin;
+    RunFrame(c, g, 1064);
+    RunFrame(c, g, 1080);
+    CHECK_FALSE(off(kRealEmitter));
+    CHECK(off(kTwinEmitter));
+    // He is gone: both on again, then nothing is asked.
+    c.Want(Teammates({}));
+    RunFrame(c, g, 1096);
+    RunFrame(c, g, 1112);
+    CHECK(g_lists.emitter_off.empty());
+    CHECK(RunFrame(c, g, 1128).empty());
+    // Their real Player deleted while he is here: nothing is called on it.
+    c.Want(w);
+    RunFrame(c, g, 1144);
+    c.SetPuppetActor([](std::uint8_t n) { return n == 2 ? kPuppet : 0; }, [](std::uint64_t a) { return a == kPuppet; });
+    real = 0;
+    CHECK(RunFrame(c, g, 1160).empty());
+}
+
+TEST_CASE("dbno body: RealBodyOf: the player's real Player, shown or parked, never their donor or another's") {
+    using SV = CoopPuppet::Director::SlotView;
+    std::vector<SV> slots(3);
+    slots[0].number = 2;
+    slots[0].actor = 0x50000;
+    slots[0].actor_name = "CoopNative_Adult_Pvp";
+    slots[0].phase = CoopPuppet::Phase::live;
+    slots[0].parked = true;
+    slots[1].number = 34;
+    slots[1].actor = 0x60000;
+    slots[1].actor_name = "CoopPuppet_Adult_Pvp";
+    slots[1].phase = CoopPuppet::Phase::live;
+    slots[2].number = 3;  // shown by a plain puppet
+    slots[2].actor = 0x80000;
+    slots[2].actor_name = "CoopPuppet_Child";
+    slots[2].phase = CoopPuppet::Phase::live;
+    CHECK(RealBodyOf(2, slots) == 0x50000);
+    CHECK(RealBodyOf(3, slots) == 0);
+    CHECK(RealBodyOf(4, slots) == 0);
+    slots[0].phase = CoopPuppet::Phase::deleting;
+    CHECK(RealBodyOf(2, slots) == 0);
+}
+
 TEST_CASE("dbno body: a puppet without perception (no emitter) or no puppet: the game is never asked") {
     Guest g;
     Crawl c;

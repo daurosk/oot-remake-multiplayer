@@ -18123,6 +18123,38 @@ TEST_CASE("fix-spawn-grief-0144 (review-0144-bj): a made spawn far from the send
   CHECK(messages_to<ObjectSpawn>(h, 1).size() == 1);
 }
 
+TEST_CASE("fix-farore-point-far-0152: a Farore's Wind point already there is taken far from its Link, a just set one not") {
+  GuardHarness h;
+  PlayerSample here = sample_in("Graveyard");
+  here.position = Vec3{0.0f, 0.0f, 0.0f};
+  h.receive(3, here, kChannelPlayerSamples);
+  h.clear();
+  std::uint64_t n = 0;
+  const auto send = [&](const char* actor, std::uint8_t flags, float x) {
+    h.receive(3, ObjectSpawn{0, ObjectId{ObjectKind::made, 3, ++n}, actor,
+                             static_cast<std::uint8_t>(object_spawn::projectile | flags), state_at(x, 1)},
+              kChannelOwnership);
+  };
+  // Come back in by the entrance (settled); out of a warp, the server's Link place still the one before (arrived).
+  send("FaroreWindWarpPoint", object_spawn::settled, 300.0f);
+  send("FaroreWindWarpPoint", object_spawn::arrived, 300.0f);
+  CHECK(h.session.stats().spawn_refused_far == 0);
+  CHECK(messages_to<ObjectSpawn>(h, 1).size() == 2);
+  // Just set: at its own Link.
+  send("FaroreWindWarpPoint", 0, 300.0f);
+  CHECK(h.session.stats().spawn_refused_far == 1);
+  // The flags free no other shot.
+  send("Item_Bomb", object_spawn::settled, 300.0f);
+  send("NormalArrow", object_spawn::arrived, 300.0f);
+  CHECK(h.session.stats().spawn_refused_far == 3);
+  // No finite place: not a message at all, with them too (and spawn_place_finite judges every kind).
+  std::vector<std::uint8_t> bytes;
+  CHECK(encode(Message{ObjectSpawn{0, ObjectId{ObjectKind::made, 3, ++n}, "FaroreWindWarpPoint", object_spawn::settled,
+                                   state_at(std::numeric_limits<float>::infinity(), 1)}},
+               bytes) != Error::none);
+  CHECK(messages_to<ObjectSpawn>(h, 1).size() == 2);
+}
+
 TEST_CASE("fix-placed-announce-far-0144: a placed announce is taken far from its Link, renames and made spawns not") {
   // Rows 1819/1820: a large scene's placed enemies (Hyrule Field's ReDead, a Death Mountain Trail wall's Skullwalltula)
   // are made and announced by their owner well over kSpawnReachM from its Link; refused once, never sent again.

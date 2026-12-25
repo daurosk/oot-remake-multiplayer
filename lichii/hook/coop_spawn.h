@@ -199,6 +199,10 @@ public:
     // design-farore-puppet (Not proven 4): an OwnMade point at a scene's first walk within this of our Link is
     // where we came out of a warp (arrived), farther or Link unknown: it was already there (settled).
     static constexpr float kArrivedAtLinkM = 3.0f;
+    // fix-farore-point-far-0152: the game's WarpMgr makes the point again some frames after our first walk of a scene
+    // we come back into, at its saved place. A cast sets it at our Link, so one first seen farther than this from our
+    // Link (or with no Link) was not just set: settled.
+    static constexpr float kJustSetAtLinkM = 10.0f;
     // Phase 2: walks a copy made ours is offered to the director to let go.
     static constexpr unsigned kReleaseWalks = 30;
     static constexpr std::uint64_t kExplodeMinUs = CoopProjectiles::kExplodeMinUs;

@@ -3991,6 +3991,26 @@ TEST_CASE("farore point: first seen on a later walk it is just set (neither bit)
     CHECK(Of<proto::ObjectSample>(send).size() == 1);
 }
 
+TEST_CASE("farore point: made again by the game after the first walk, away from our Link, it is already there") {
+    // fix-farore-point-far-0152: back in by the entrance, the game's WarpMgr makes the point some frames later.
+    const auto later = [](std::optional<proto::Vec3> link, float x) {
+        CoopSpawn::Sync sync;
+        std::vector<proto::Message> send;
+        std::vector<Copy> copies;
+        const std::map<std::uint64_t, std::uint64_t> none;
+        sync.SetLink(link);
+        sync.Tick(kScene, 1, 1'000'000, {}, none, send, copies);
+        sync.Tick(kScene, 1, 1'033'000, {Made(0x6000, x, kPoint)}, none, send, copies);
+        const auto spawns = Of<proto::ObjectSpawn>(send);
+        REQUIRE(spawns.size() == 1);
+        return spawns[0].flags;
+    };
+    const proto::Vec3 link{0.0f, 1.0f, 2.0f};
+    CHECK(later(link, 150.0f) == (proto::object_spawn::projectile | proto::object_spawn::settled));
+    CHECK(later(std::nullopt, 1.0f) == (proto::object_spawn::projectile | proto::object_spawn::settled));
+    CHECK(later(link, 5.0f) == proto::object_spawn::projectile);  // just set
+}
+
 TEST_CASE("farore point: a copy the director still has after a reset is not taken for ours") {
     const std::map<std::uint64_t, std::uint64_t> live{{7, 0x6000}};
     CHECK(FirstWalk({Made(0x6000, 20.0f, kPoint)}, std::nullopt, live).empty());

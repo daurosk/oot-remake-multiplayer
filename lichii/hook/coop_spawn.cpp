@@ -771,6 +771,17 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         if (const auto first = first_own_.find(s.address); first != first_own_.end()) {
             out.flags |= first->second;  // design-farore-puppet: was there at the first walk (else: just set)
             first_own_.erase(first);
+        } else if (OwnMade(s.name)) {
+            // fix-farore-point-far-0152: made again by the game after the first walk (kJustSetAtLinkM), not just set.
+            const bool known = link_ && Finite(*link_) && Finite(s.position);
+            const float away = known ? Distance(*link_, s.position) : -1.0f;
+            if (!known || away > kJustSetAtLinkM) {
+                out.flags |= proto::object_spawn::settled;
+                char line[160];
+                std::snprintf(line, sizeof(line), "%s after the first walk, our Link %.1f m away (-1: not known): settled",
+                              s.name.c_str(), double(away));
+                own_notes_.emplace_back(line);
+            }
         }
         out.state.time = {now_us, 0};
         out.state.position = s.position;

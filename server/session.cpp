@@ -8364,7 +8364,7 @@ bool Session::spawn_allowed(Connection& c, const ObjectSpawn& spawn, protocol::s
   // fix-placed-announce-burst-0151: Link distance only for what a game makes at its own Link (ReachJudged); a place
   // that is not finite is refused for every kind.
   if (kind != guard::Kind::refused && spawn_far(c, spawn, now_us) &&
-      (guard::ReachJudged(kind, spawn.actor) || !spawn_place_finite(spawn))) {
+      (guard::ReachJudged(kind, spawn.actor, spawn.flags) || !spawn_place_finite(spawn))) {
     ++stats_.spawn_refused_far;
     guard_refused(c, (spawn.actor.size() <= 64 ? spawn.actor : spawn.actor.substr(0, 64) + "...") +
                          ": far from its Link", now_us);

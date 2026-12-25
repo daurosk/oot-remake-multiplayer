@@ -112,7 +112,10 @@ inline constexpr std::size_t kWorldHeldMax = 256;
 // Fountain), well over kSpawnReachM from its Link, and a refused one is never sent again (one game's enemy or shot
 // unseen by the others). Those are judged by their kind's live cap and rate (LimitsFor) only.
 inline constexpr float kSpawnReachM = 100.0f;
-bool ReachJudged(Kind kind, std::string_view actor);
+// fix-farore-point-far-0152: nor a Farore's Wind point its game says was already there (`flags`: object_spawn::settled)
+// or that its Link came out of a warp at (arrived; the server's last place of that Link may be from before the warp):
+// it is where it was set. One with neither (just set) is judged.
+bool ReachJudged(Kind kind, std::string_view actor, std::uint8_t flags = 0);
 
 // A placed object's first announce (OBJECT_SPAWN kind placed: a Gold Skulltula, a late encounter, a room, a boss) per
 // owner: at most kPlacedAnnounceLive announced and owned in its scene, 24 first announces at once then 2 a second. An

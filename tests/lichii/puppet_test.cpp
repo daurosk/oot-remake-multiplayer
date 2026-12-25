@@ -11285,6 +11285,10 @@ TEST_CASE("fight keep T1: an action in a boss fight keeps their real Player at t
     CHECK_FALSE(CoopPuppet::FightKeep(false, 10.0f, 6.0f));
     CHECK_FALSE(CoopPuppet::FightKeep(true, 41.0f, 6.0f));
     CHECK_FALSE(CoopPuppet::FightKeep(true, 10.0f, 2.5f));
+    // fix-meg-height-0152: held by a boss's own search: near our Link and far from the boss too.
+    CHECK(CoopPuppet::FightKeep(true, 10.0f, 2.5f, true));
+    CHECK(CoopPuppet::FightKeep(true, 500.0f, 6.0f, true));
+    CHECK_FALSE(CoopPuppet::FightKeep(false, 10.0f, 6.0f, true));
     const CoopPuppet::Vec3 place{10.0f, 3.0f, 10.0f};
     CHECK(CoopPuppet::ParkSpot(place, true, CoopPuppet::Director::kNativeParkLift) == place);
     CHECK(CoopPuppet::ParkSpot(place, false, CoopPuppet::Director::kNativeParkLift)[1] == 503.0f);
@@ -11335,6 +11339,26 @@ TEST_CASE("fight keep T1: an action in a boss fight keeps their real Player at t
         // N1: our Link within 3 m of them: parked as today (our Link's place stands for theirs).
         ours = {11.0f, 0.0f, 11.0f};
         CHECK_FALSE(plan(now += 20).fight_keep);
+        // fix-meg-height-0152 (o1-1416, retry 1): Meg holds their copy by her own search and stands where it stands: it
+        // stays at their place beside our Link too, also once she is up there; no new candidate for a steered boss.
+        for (const float boss_y : {0.0f, 500.0f}) {
+            CoopPuppet::SetFightPlaces({CoopPuppet::Vec3{20.0f, boss_y, 10.0f}}, 1u << 2);
+            CHECK(plan(now += 20).fight_keep == on);
+            plan(now += 20);
+            CHECK_FALSE(CoopPuppet::FightCandidatePlace(2).has_value());
+        }
+        // Another player's copy held: theirs parks as before. Formed: their hidden copy stays only while held.
+        CoopPuppet::SetFightPlaces({CoopPuppet::Vec3{20.0f, 0.0f, 10.0f}}, 1u << 3);
+        CHECK_FALSE(plan(now += 20).fight_keep);
+        for (const bool held : {false, true}) {
+            CoopPuppet::SetFightPlaces({CoopPuppet::Vec3{20.0f, 0.0f, 10.0f}}, held ? 1u << 2 : 0u);
+            CoopPuppet::Input formed;
+            formed.targets.push_back(plan(now += 20));
+            CoopPuppet::HideFormed(formed, {2});
+            CHECK(formed.targets[0].native_parked);
+            CHECK(formed.targets[0].fight_keep == (held && on));
+        }
+        CoopPuppet::SetFightPlaces({CoopPuppet::Vec3{20.0f, 0.0f, 10.0f}});
         ours = {60.0f, 0.0f, 10.0f};
         // The boss 50 m away (out of its area): parked as today.
         CoopPuppet::SetFightPlaces({CoopPuppet::Vec3{60.0f, 0.0f, 10.0f}});

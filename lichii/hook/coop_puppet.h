@@ -917,8 +917,10 @@ inline std::string ParkReasonText(bool throw_clear, const char* why, const char*
 // N1 fallback: within kFightKeepNearM of our Link it parks as before (our Link's place stands for theirs there).
 inline constexpr float kFightKeepAreaM = 40.0f;  // = CoopBossAim::kAreaM
 inline constexpr float kFightKeepNearM = 3.0f;
-inline bool FightKeep(bool in_fight, float area_m, float our_link_m) {
-    return in_fight && area_m <= kFightKeepAreaM && our_link_m > kFightKeepNearM;
+// fix-meg-height-0152: 'held': a boss of ours holds that copy by its own search (nothing sets another target on it, so
+// our Link's place never stands for theirs, and it stands where that copy stands): kept at any distance.
+inline bool FightKeep(bool in_fight, float area_m, float our_link_m, bool held = false) {
+    return in_fight && (held || (area_m <= kFightKeepAreaM && our_link_m > kFightKeepNearM));
 }
 // Where a parked real Player is put: 'lift' above its place, or at its place when kept for a fight.
 inline Vec3 ParkSpot(const Vec3& place, bool fight_keep, float lift) {
@@ -1001,6 +1003,8 @@ struct Target {
     bool native_parked = false;
     // design-boss-target-all-0151 T1: with native_parked, kept at their place (FightKeep), not lifted.
     bool fight_keep = false;
+    // fix-meg-height-0152: a boss of ours holds it by its own search (FightHeld): fight_keep in every park but a carry.
+    bool fight_held = false;
     // fix-native-player-far-fallback-0144: Remote::sample_age_ms (CoopNativeKeep::PutCounts); unset: not known.
     std::optional<std::uint64_t> sample_age_ms;
 };
@@ -3392,7 +3396,10 @@ void SetDownedPlayers(std::uint32_t bits);
 std::uint32_t UnfightablePlayers();
 // design-boss-target-all-0151 T1: the places of the steered bosses in their fight in our scene (ours and copies), from
 // the boss aim walk once a frame (CoopBoss::AimFrame); an old word (kFightPlacesMs) counts as no fight. Any thread.
-void SetFightPlaces(std::vector<Vec3> places);
+// fix-meg-height-0152: held: bit n = a boss of ours holds player n's copy as the target of its own search.
+void SetFightPlaces(std::vector<Vec3> places, std::uint32_t held = 0);
+// Such a boss holds player 'number''s copy now (as fresh as the places). Any thread.
+bool FightHeld(std::uint8_t number);
 // The nearest fight place to 'at' in metres; none: no fight here.
 std::optional<float> FightAreaM(const Vec3& at);
 // Player 'number''s sampled place while their real Player is a body a boss may aim at (shown, or kept in place for a

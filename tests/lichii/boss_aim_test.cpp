@@ -48,8 +48,15 @@ TEST_CASE("boss aim: the bosses with a clean N4 row are steered, the others not"
                              "Enemy_MiddleBoss_IronKnuckle_Nabooru", "Enemy_MiddleBoss_Lizalfos"}) {
         CHECK(CoopBossAim::Steered(name, true));
     }
-    // meg-wipe-0153: the idle rule's set (15 s in one place: her 13-s provoke) restarted her fight under her doubles.
-    CHECK_FALSE(CoopBossAim::Steered("Enemy_MiddleBoss_Poe_Meg", true));
+    // meg-wipe-0153: the idle rule's set (15 s in one place: her 13-s provoke) restarted her fight under her doubles: she
+    // is in the list, but nothing is ever set on her. fix-meg-height-0152: the body she picks herself stays in place.
+    CHECK(CoopBossAim::KeepsOwnTarget(CoopBossAim::kMeg));
+    CHECK(CoopBossAim::HoldsTargetBody(CoopBossAim::kMeg));
+    CHECK_FALSE(CoopBossAim::HoldsTargetBody("Enemy_MiddleBoss_Poe_Meg_Dummy"));
+    CHECK_FALSE(CoopBossAim::HoldsTargetBody(CoopBossAim::kMorphaTentacle));  // as before
+    for (const auto other : CoopBossAim::kSteeredAllBosses) {
+        CHECK(CoopBossAim::HoldsTargetBody(other) == (other == CoopBossAim::kMeg));
+    }
     // Failed N4 checks: never steered, each with its reason.
     for (const auto& n : CoopBossAim::kNotSteered) {
         CHECK_FALSE(CoopBossAim::Steered(n.actor, true));
@@ -993,6 +1000,7 @@ TEST_CASE("boss aim: a Morpha tentacle's target is never set from outside (it wo
     for (const bool force : {false, true}) {
         for (const bool close : {false, true}) {
             CHECK(judge(CoopBossAim::kMorphaTentacle, 1'000'000, force, close) == Gate::Verdict::none);
+            CHECK(judge(CoopBossAim::kMeg, 1'000'000, force, close) == Gate::Verdict::none);  // meg-wipe-0153
             CHECK(judge(CoopBossAim::kMorpha, 1'000'000, force, close) == Gate::Verdict::set);  // her body: as before
         }
     }

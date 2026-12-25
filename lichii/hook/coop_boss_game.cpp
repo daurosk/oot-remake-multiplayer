@@ -2276,7 +2276,27 @@ std::optional<CoopPuppet::Call> AimFrame(CoopPuppet::Guest& guest, std::uint64_t
                 if (const auto at = PlaceOf(guest, key)) fight.push_back(*at);
             }
         }
-        CoopPuppet::SetFightPlaces(std::move(fight));
+        // fix-meg-height-0152: whose real-Player copy a boss of ours that searches by itself holds as its target.
+        std::uint32_t held = 0;
+        const auto& bodies_of = CoopPuppet::TheDirector();
+        for (const auto& [key, name] : bosses) {
+            if (!CoopBossAim::HoldsTargetBody(name) || !CoopActorLive::LiveIn(guest, key)) continue;
+            const std::uint64_t target =
+                CoopBossWatch::SlotZeroActor(key, [&guest](std::uint64_t at, void* out, std::size_t size) {
+                    return guest.Read(at, out, size);
+                }).value_or(0);
+            for (std::uint8_t n = 1; target != 0 && n <= coop::protocol::kMaxPlayers; ++n) {
+                if (bodies_of.NativeDressedActor(n) == target) held |= 1u << n;
+            }
+        }
+        static std::uint32_t held_was = 0;
+        static std::uint32_t held_said = 0;
+        if (held != held_was && ++held_said <= 32) {
+            LOG_INFO(Core, "coop: boss aim: players whose copy our boss holds by its own search: bits {:#x} (was {:#x}): "
+                     "kept at their place, never parked above it", held, held_was);
+        }
+        held_was = held;
+        CoopPuppet::SetFightPlaces(std::move(fight), held);
     }
     // Phase 1, copy side: the owner's boss hit our Link's real-Player copy in its game: our own game takes that hit
     // (its shield, i-frames and fairy are its own, as a PvP hit). With the owner's kind words (aim_kinds) the game's

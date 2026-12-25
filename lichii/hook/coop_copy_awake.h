@@ -41,6 +41,7 @@ inline constexpr std::uint64_t kHoldInUs = 300'000;        // a candidate this l
 inline constexpr std::uint64_t kHoldOutUs = 2'000'000;     // a held copy not a candidate this long is let go
 inline constexpr float kHoldFarM = 60.0f;                  // the owner's place of it within this (WatchMetres)
 inline constexpr std::size_t kHoldCap = 6;                 // held at once in one game
+inline constexpr std::size_t kLookCap = 8;                 // switches kept awake at once (Table::PublishLooks)
 // fix-copy-near-stays-awake-0153: a copy this near our Link (or one Navi targets) that our game far-skips stands
 // unshown or in an old pose while it can still be targeted and hit. Near, a held copy is not let go because the fight
 // is over, it is out of view, its owner rests or its owner's place is old; and one our game far-skips now is held with
@@ -336,8 +337,11 @@ class Table {
 public:
     // The held set now (at most kHoldCap are kept). Off: nothing held (count 0).
     void Publish(const std::vector<std::uint64_t>& held);
+    // switch-look (coop_switch_look.h): the switches just told of another player's press, beside the held copies: their
+    // far-skip is refused too, or their AI never reads what it was told. The walk's, each time; at most kLookCap.
+    void PublishLooks(const std::vector<std::uint64_t>& looks);
     void Clear();  // nothing held (a scene change, the session's end)
-    // LICHII_COOP_COPY_AWAKE (on unless "0"): off empties the table and keeps it empty.
+    // LICHII_COOP_COPY_AWAKE (on unless "0"): off empties the table and keeps it empty (the told switches' too).
     void SetOn(bool on);
     bool On() const { return on_.load(std::memory_order_relaxed); }
     // The far-skip ask at `site` (kSiteCalc, kSiteLevel) for `actor`: true = refuse the skip (counted).
@@ -362,6 +366,8 @@ public:
 
 private:
     std::array<std::atomic<std::uint64_t>, kHoldCap> slots_{};
+    void Counted();  // count_ from the slots (the writer's thread)
+    std::array<std::atomic<std::uint64_t>, kLookCap> looks_{};
     std::array<std::atomic<std::uint64_t>, kHoldCap> lods_{};  // (fix-copy-lod-area-0144)
     alignas(4) mutable std::uint32_t count_ = 0;  // a plain word (Hookshot's C loads it); written via std::atomic_ref
     std::atomic<bool> on_{true};

@@ -428,11 +428,28 @@ void Table::Publish(const std::vector<std::uint64_t>& held) {
     if (want.empty()) {
         for (auto& l : lods_) l.store(0, std::memory_order_relaxed);  // (nothing held: no component judged near)
     }
-    std::atomic_ref<std::uint32_t>(count_).store(static_cast<std::uint32_t>(want.size()), std::memory_order_release);
+    Counted();
+}
+
+void Table::Counted() {
+    std::uint32_t n = 0;
+    for (const auto& s : slots_) n += s.load(std::memory_order_relaxed) != 0 ? 1 : 0;
+    for (const auto& s : looks_) n += s.load(std::memory_order_relaxed) != 0 ? 1 : 0;
+    std::atomic_ref<std::uint32_t>(count_).store(n, std::memory_order_release);
+}
+
+void Table::PublishLooks(const std::vector<std::uint64_t>& looks) {
+    // (A slot rewritten in between: one ask answered "far" for one frame, and the switch is kept for seconds.)
+    for (std::size_t i = 0; i < looks_.size(); ++i) {
+        const std::uint64_t a = On() && i < looks.size() ? looks[i] : 0;
+        if (looks_[i].load(std::memory_order_relaxed) != a) looks_[i].store(a, std::memory_order_relaxed);
+    }
+    Counted();
 }
 
 void Table::Clear() {
     if (Count() == 0) return;  // (the common case: one load)
+    PublishLooks({});
     Publish({});
 }
 
@@ -448,6 +465,9 @@ bool Table::Ask(std::uint64_t actor, std::uint32_t site) {
             (site == kSiteLevel ? refused_level_ : refused_calc_).fetch_add(1, std::memory_order_relaxed);
             return true;
         }
+    }
+    for (const auto& look : looks_) {
+        if (look.load(std::memory_order_relaxed) == actor) return true;  // (not counted: the count line is the copies')
     }
     return false;
 }

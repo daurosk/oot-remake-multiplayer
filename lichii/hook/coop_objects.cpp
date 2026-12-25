@@ -206,6 +206,8 @@
 #include "coop_ride_start.h"  // design-census-ship-0152: the Shadow Temple ship's place
 #include "coop_room_objects.h"
 #include "coop_switch_share.h"
+#include "coop_eye_switch.h"
+#include "coop_switch_look.h"
 #include "coop_torch_flame.h"
 #include "coop_obstacle_end.h"
 #include "coop_live_events.h"
@@ -4385,6 +4387,12 @@ public:
                                       std::uint64_t now_ms) {
                                        return CoopTorchFlame::TheFlame().Step(guest, after_call, result, now_ms);
                                    });
+                // switch-look: another player's pressed switch looks pressed here, by its own AI.
+                CoopSvc::AddCaller(CoopCallerOrders::kSwitchLook,
+                                   [](CoopPuppet::Guest& guest, bool after_call, std::uint64_t result,
+                                      std::uint64_t now_ms) {
+                                       return CoopSwitchLook::TheLooker().Step(guest, after_call, result, now_ms);
+                                   });
                 // Issue 177: an obstacle another player ended is asked for its own end here.
                 CoopSvc::AddCaller(CoopCallerOrders::kObstacleEnd,
                                    [](CoopPuppet::Guest& guest, bool after_call, std::uint64_t result,
@@ -6091,12 +6099,14 @@ public:
     int switch_share_mode_ = 1;  // 0 off, 1 on, 2 probe
     bool obstacle_end_on_ = true;  // issue 177 (coop_obstacle_end.h); LICHII_COOP_OBSTACLE_END, on unless 0
     bool torch_flame_on_ = true;  // sync-holes p6 (coop_torch_flame.h); LICHII_COOP_TORCH_FLAME, on unless 0
+    bool switch_look_on_ = true;  // coop_switch_look.h; LICHII_COOP_SWITCH_LOOK, on unless 0
     struct ShareSwitch {
         u64 address = 0;
         std::string name;
         std::array<float, 3> position{};
     };
     std::vector<ShareSwitch> share_switches_;  // this walk's switches that have a SwitchPlugs line by name
+    std::vector<ShareSwitch> look_switches_;   // switch-look: this walk's switches an event of CoopEyeSwitch's table may press
     std::vector<std::array<float, 3>> share_askers_;  // issue 194: this walk's event askers (IsRoomAsker), their places
     CoopPlatforms::PlatformSync platforms_;
     std::vector<CoopPlatforms::PlatformSync::Driver> platform_drivers_;
@@ -6766,10 +6776,71 @@ private:
         return false;
     }
 
+    // switch-look: this walk's switches whose room event another player played while we were here. A switch that
+    // writes its own OnState once told waits until our asker cannot ask the event (gone, or its guard flag on).
+    void EventLooks(Core::System& system, const std::string& scene, bool others_here,
+                    std::vector<CoopSwitchLook::Look>& looks) {
+        auto& events = CoopSwitchLook::TheEvents();
+        events.Begin();
+        std::optional<CoopHook::EmulatorMemory> memory;
+        const auto flag = [&](const std::string& name) {
+            if (!memory) memory.emplace(system.ApplicationMemory(), main_);
+            return coop::host::GameFlags(*memory).get_bool(coop::host::flag_hash(name));
+        };
+        const auto near = [](const std::array<float, 3>& a, const std::array<float, 3>& b, float m) {
+            const float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+            return dx * dx + dy * dy + dz * dz <= m * m;
+        };
+        for (const ShareSwitch& s : look_switches_) {
+            for (const CoopEyeSwitch::Switch& line : CoopEyeSwitch::Switches()) {
+                if (line.scene != scene || line.actor != s.name || !near(line.at, s.position, CoopEyeSwitch::kEyeAtM)) {
+                    continue;
+                }
+                const auto played = flag("HavePlayedEvent." + std::string(line.event));
+                // Not read: this switch is forgotten (End), so a later "played" is its first sight, never a press.
+                if (!played || !events.Rose(s.address, line.event, *played, others_here)) continue;
+                if (CoopSwitchLook::WaitsForAsker(CoopSwitchLook::KindOf(line.actor))) {
+                    bool safe = std::ranges::none_of(share_askers_, [&](const auto& at) {
+                        return near(at, line.asker_at, CoopLiveEvents::kAskerNearM);
+                    });
+                    for (const CoopEyeSwitch::Guard& g : CoopEyeSwitch::Guards()) {
+                        if (safe) break;
+                        safe = g.event == line.event && g.scene == scene && flag(std::string(g.flag)).value_or(false);
+                    }
+                    if (!safe) continue;
+                }
+                const CoopSwitchLook::Look look{s.address, line.actor};
+                if (std::ranges::find(looks, look) == looks.end()) looks.push_back(look);
+            }
+        }
+        events.End();
+    }
+
     void SwitchShare(Core::System& system, Reader& r, const std::string& scene, u64 server_now_us,
                      std::vector<coop::protocol::Message>& send) {
         std::vector<CoopSwitchShare::Seen> seen;
         std::optional<CoopHook::EmulatorMemory> memory;
+        const u64 link = OurLinkActor().value_or(0);
+        const auto our_link_over = [&r, link](u64 actor) {
+            if (link == 0) return false;
+            const auto at = [&r](u64 a) {
+                coop::protocol::Vec3 v{};
+                for (std::size_t i = 0; i < 3; ++i) {
+                    v[i] = r.Get<float>(a + kActorPosition + 4 * i).value_or(0.0f);
+                }
+                return v;
+            };
+            CoopLiftRide::Lift l;
+            l.address = actor;
+            l.position = at(actor);
+            return !CoopLiftRide::Stood({l}, {at(link)}).empty();
+        };
+        // Our own player on the switch, and its plate not up: one answer for the share and the look.
+        const auto our_link_on = [&r, &our_link_over](u64 actor) {
+            return our_link_over(actor) &&
+                   !CoopSwitchLook::ShowsUp(
+                       CoopOcarina::AsSlotCommands([&r](u64 a) { return r.Get<u64>(a); }, actor));
+        };
         for (const ShareSwitch& s : share_switches_) {
             for (const CoopRoomObjects::SwitchPlug* line : CoopRoomObjects::SwitchPlugsOf(scene, s.name, s.position)) {
                 CoopSwitchShare::Seen v;
@@ -6792,6 +6863,10 @@ private:
                             break;
                         }
                     }
+                }
+                if (line->plug == "OnState" && CoopLiftRide::IsStandSwitch(s.name)) {
+                    v.others_weight = CoopLiftRide::TheStander().OthersOnly(s.address, v.on.value_or(true),
+                                                                            our_link_on(s.address), SteadyNowMs());
                 }
                 seen.push_back(v);
             }
@@ -6816,6 +6891,21 @@ private:
                 for (const auto& line : flame.TakeNotes()) {
                     LOG_INFO(Core, "coop: {}", line);
                 }
+            }
+        }
+        if (switch_share_mode_ == 1 && switch_look_on_) {
+            auto looks = CoopSwitchShare::TheSharer().TakeLooks();
+            EventLooks(system, scene, !sync_.OthersHere(server_now_us).empty(), looks);
+            auto& looker = CoopSwitchLook::TheLooker();
+            std::vector<CoopSwitchLook::Look> here;
+            for (const ShareSwitch& s : share_switches_) here.push_back({s.address, s.name, our_link_over(s.address)});
+            for (CoopSwitchLook::Look& look : looks) {  // our own player on it too: its let-go is not forced
+                look.ours = look.ours || our_link_on(look.address);
+            }
+            looker.Want(looks, here, main_, SteadyNowMs());
+            CoopCopyAwake::TheTable().PublishLooks(looker.Awake(SteadyNowMs()));  // its AI runs, so it reads what it is told
+            for (const auto& line : looker.TakeNotes()) {
+                LOG_INFO(Core, "coop: {}", line);
             }
         }
         for (const auto& line : notes) {
@@ -8049,6 +8139,7 @@ private:
         ships_seen_.clear();
         stand_switches_.clear();  // ai-switches
         share_switches_.clear();  // room-objects
+        look_switches_.clear();   // switch-look
         share_askers_.clear();    // issue 194: the room's event askers, for a load-guarded switch line
         platform_drivers_.clear();
         scrubs_seen_.clear();  // issue 149
@@ -8589,6 +8680,16 @@ private:
                 std::array<float, 3> at{};
                 for (std::size_t i = 0; i < 3; ++i) at[i] = r.Get<float>(a + kActorPosition + 4 * i).value_or(0.0f);
                 share_askers_.push_back(at);
+            }
+            if (switch_share_mode_ == 1 && switch_look_on_ &&
+                CoopSwitchLook::ForEvent(CoopSwitchLook::KindOf(known.first))) {
+                ShareSwitch s;  // switch-look
+                s.address = a;
+                s.name = known.first;
+                for (std::size_t i = 0; i < 3; ++i) {
+                    s.position[i] = r.Get<float>(a + kActorPosition + 4 * i).value_or(0.0f);
+                }
+                look_switches_.push_back(std::move(s));
             }
             if (switch_share_mode_ != 0 && CoopRoomObjects::SharedSwitchName(known.first)) {
                 ShareSwitch s;  // room-objects: a timed switch some room object reads
@@ -13250,6 +13351,7 @@ Objects& Instance() {
             const std::string share = EnvText("LICHII_COOP_SWITCH_SHARE");  // room-objects
             objects.switch_share_mode_ = share == "0" ? 0 : share == "probe" ? 2 : 1;
             objects.torch_flame_on_ = EnvOnUnlessZero("LICHII_COOP_TORCH_FLAME");  // sync-holes p6
+            objects.switch_look_on_ = EnvOnUnlessZero("LICHII_COOP_SWITCH_LOOK");
             objects.obstacle_end_on_ = EnvOnUnlessZero("LICHII_COOP_OBSTACLE_END");  // issue 177
         }
         objects.scrubs_on_ = EnvOnUnlessZero("LICHII_COOP_SCRUBS");  // issue 149, on unless =0

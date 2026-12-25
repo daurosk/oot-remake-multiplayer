@@ -419,6 +419,25 @@ TEST_CASE("copy awake p2: linked only once Hookshot looked the word up (an older
     CHECK(table.Linked());
 }
 
+TEST_CASE("copy awake: NEXT2-222: a switch just told is kept awake beside the held copies") {
+    Table table;
+    table.PublishLooks({0x5000});
+    CHECK(*table.Word() == 1u);  // (asked with no copy held too)
+    CHECK(table.Ask(0x5000, kSiteCalc));
+    CHECK(table.Ask(0x5000, kSiteLevel));
+    table.Publish({0x1000});
+    CHECK(table.Count() == 2);
+    table.Publish({});
+    CHECK(table.Ask(0x5000, kSiteCalc));
+    CHECK_FALSE(table.Ask(0x1000, kSiteCalc));
+    table.PublishLooks({});
+    CHECK(*table.Word() == 0u);
+    CHECK_FALSE(table.Ask(0x5000, kSiteCalc));
+    table.PublishLooks({0x5000});
+    table.Clear();
+    CHECK(table.Count() == 0);
+}
+
 TEST_CASE("copy awake p2: a release answers 0 on the next ask, a copy still held keeps its slot") {
     Table table;
     table.Publish({0x1000, 0x2000, 0x3000});

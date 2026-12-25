@@ -186,3 +186,24 @@ TEST_CASE("switch stand: the stander sets OnState (the contact bool reads 1 alre
     CHECK(CoopLiftRide::StandKey("1") == CoopLiftRide::kStepOnState);
     CHECK(CoopLiftRide::StandKey("contact") == CoopLiftRide::kStepContact);
 }
+
+TEST_CASE("switch stand: a plug on only by another player's weight is told from our own press") {
+    FakeGuest g;
+    Lift(g, CoopLiftRide::kStepOnState ^ 7u);
+    CoopLiftRide::Rider r(CoopLiftRide::kStepOnState, "switch stand");
+    CHECK_FALSE(r.OthersOnly(kLift, true, false, 1000));  // nobody else on it: ours
+    r.Want({kLift}, kMain, 1000);
+    REQUIRE(r.Step(g, false, 0, 1000));             // the malloc
+    REQUIRE(r.Step(g, true, kBlock, 1000));         // the set
+    CHECK(r.OthersOnly(kLift, false, false, 1010));  // read before the set landed: the mark stays
+    CHECK(r.OthersOnly(kLift, true, false, 1100));
+    CHECK(r.OthersOnly(kLift, true, false, 9000));  // they left, the AI has not put its 0 back yet
+    CHECK_FALSE(r.OthersOnly(kLift, false, false, 9100));
+    CHECK_FALSE(r.OthersOnly(kLift, true, false, 9200));  // a later press is ours
+    // Our own player presses it too: ours, and still ours while a timed plate runs on after them.
+    r.Want({kLift}, kMain, 10000);
+    REQUIRE(r.Step(g, false, 0, 10000));
+    CHECK(r.OthersOnly(kLift, true, false, 10100));
+    CHECK_FALSE(r.OthersOnly(kLift, true, true, 10200));
+    CHECK_FALSE(r.OthersOnly(kLift, true, false, 10300));
+}

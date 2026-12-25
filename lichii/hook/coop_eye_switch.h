@@ -12,8 +12,8 @@
 // the asker's AI is still waiting for its trigger and writes EventBool 0 every frame (deku-platforms-b2).
 //
 // So for these events we do not ask the event: we set our eye's FirstOn to 1 with the game's own set-bool
-// (coop_logic_set.h), as the eye's AI would after our own shot, and the room and its asker do the rest. Only our
-// eye's model stays open (its blackboard isActive is not ours to set). Each frame up to kTryMs until an event runs
+// (coop_logic_set.h), as the eye's AI would after our own shot, and the room and its asker do the rest. Our
+// eye's model is shut by coop_switch_look.h (its AI's board value isActive), once our game has the event played. Each frame up to kTryMs until an event runs
 // (the asker asked it) or the asker is gone; FirstOn already 1 when we come: our game did it, nothing to do. When
 // the eye or its FirstOn plug is never found, or no event starts in time, the event goes back to the old way
 // (Requester::WantFromRoom, TakeFallbacks): no worse than before.

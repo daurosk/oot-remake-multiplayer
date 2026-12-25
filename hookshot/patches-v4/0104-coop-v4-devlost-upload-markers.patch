@@ -11,7 +11,7 @@ the uploads' end.
 - gpu/vk/vk_draw.cpp: buffer_markers_report says 'NOT finished, a lower number' for those; buffer_markers_order (new) says whether the
   last finished marker ends its command buffer, how many lower ones had not finished, and an upload's size, layers, levels and format.
 - gpu/vk/vk_texture.cpp: markers for a GPU ASTC decode (a), a group's BC encodes and copies (q) and the uploads' end (U, two steps).
-- Longshot's own checks: gpu/vk/tests/rt (a new case for the order), gpu/vk/tests/texture/astc_upload_chunking.cpp (a stand-in).
+- Longshot's own checks: gpu/vk/tests/rt (a new case for the order), gpu/vk/tests/texture (stand-ins).
 Nothing is recorded or logged while the markers are off. No change to what is uploaded, when, or how it is split.
 Renderer only: rebuilds the exe, no game site. Solo and co-op alike.
 
@@ -72,17 +72,31 @@ index ab42241..4250f67 100644
  static void blank(const std::string& t, std::string& code, std::string& bare) {
      code = bare = t;
 diff --git a/gpu/vk/tests/texture/astc_upload_chunking.cpp b/gpu/vk/tests/texture/astc_upload_chunking.cpp
-index f266d70..8925826 100644
+index f266d70..fed2006 100644
 --- a/gpu/vk/tests/texture/astc_upload_chunking.cpp
 +++ b/gpu/vk/tests/texture/astc_upload_chunking.cpp
-@@ -174,6 +174,7 @@ static bool bc3t_ready() { return false; }   // (the texel route: off here, the
+@@ -174,6 +174,8 @@ static bool bc3t_ready() { return false; }   // (the texel route: off here, the
  static bool is_bc5(const Texture&) { return false; }   // (BC5 goes by the texel route only)
  template<class... A> static bool upload_texel_route(A&&...) { return false; }
  void bc3_group_flush() {}
 +static void upload_checkpoint(VkCommandBuffer, const Texture&, char) {}   // (Squadala, patch 0104: the device-lost markers: none here)
++static void checkpoint_mark(VkCommandBuffer, uint64_t, char) {}
  static bool bc_scratch_layout(VkCommandBuffer cmd, bool) {
      if (cmd != active_cb) fail("bc_scratch_layout on inactive command buffer");
      return true;
+diff --git a/gpu/vk/tests/texture/upload_all_zero.cpp b/gpu/vk/tests/texture/upload_all_zero.cpp
+index 4e40d4b..e2419a8 100644
+--- a/gpu/vk/tests/texture/upload_all_zero.cpp
++++ b/gpu/vk/tests/texture/upload_all_zero.cpp
+@@ -50,7 +50,7 @@ struct Texture;
+ struct UploadLayoutGuard {   /* (vk_texture.cpp: the clear's layout around it, no layouts here) */
+     UploadLayoutGuard(VkCommandBuffer, Texture*, VkImageLayout, bool) {}
+ };
+-static void checkpoint_mark(VkCommandBuffer, uint64_t, char) {}
++static void upload_checkpoint(VkCommandBuffer, const Texture&, char) {}   // (Squadala, patch 0104)
+ static void logf(const char* fmt, ...) {
+     va_list ap;
+     va_start(ap, fmt);
 diff --git a/gpu/vk/vk_draw.cpp b/gpu/vk/vk_draw.cpp
 index a484370..d010f4c 100644
 --- a/gpu/vk/vk_draw.cpp
@@ -203,22 +217,23 @@ index 0638774..8a4e602 100644
  void memory_pool_created(uint64_t gpu, uint64_t size);
  /// Whether guest memory in [lo, hi) is in an imported pool, live or retired (the GPU may read or write it)
 diff --git a/gpu/vk/vk_texture.cpp b/gpu/vk/vk_texture.cpp
-index 0657888..f4c4bfc 100644
+index 0657888..9284c87 100644
 --- a/gpu/vk/vk_texture.cpp
 +++ b/gpu/vk/vk_texture.cpp
-@@ -814,6 +814,11 @@ uint32_t epoch = 0;
- int64_t st_uploads, st_astc, st_bytes;
+@@ -794,6 +794,12 @@ size_t pool_trim() {
+ // (each thread's own: the display thread's present records barriers too; declared before upload_astc_gpu resets it)
+ thread_local VkCommandBuffer last_barrier_cmd = VK_NULL_HANDLE;   // (the command buffer this thread's last full barrier went into, and the work count then)
  
- void bc3_group_flush();   // (the texel route's pending BC3 encodes and copies: below)
 +/// (Squadala, patch 0104) A texture upload's marker, its size and format with it for the device-lost report
 +void upload_checkpoint(VkCommandBuffer cmd, const Texture& tex, char kind) {
 +    checkpoint_upload_mark(cmd, tex.gpu, kind, (uint32_t)tex.width, (uint32_t)tex.height, (uint32_t)tex.layers, (uint32_t)tex.levels,
 +                           (uint32_t)tex.nvn_format);
 +}
- thread_local bool bc3_group_inside = false;   // (upload_astc_gpu is recording: its own upload_cmd() leaves the group pending)
- /// The recording's upload command buffer. Any upload but a texel-route BC3 one records after the group's pending encodes and copies
- VkCommandBuffer upload_cmd() {
-@@ -2098,6 +2103,7 @@ void bc3_group_flush() {
++
+ // ---- the recording's upload command buffer ----
+ thread_local VkCommandBuffer up_cmd = VK_NULL_HANDLE;
+ std::atomic<uint64_t> next_rec_id{1};
+@@ -2098,6 +2104,7 @@ void bc3_group_flush() {
      Bc3Group& g = bc3_group;
      if (!g.cmd) return;
      const VkCommandBuffer cmd = g.cmd;
@@ -226,7 +241,7 @@ index 0657888..f4c4bfc 100644
      GprofSpan span(cmd, "astc BC3 encodes + copies (a group of textures)");
      if (!g.encodes.empty()) {
          full_barrier(cmd);   // (the decodes' texels before the encoder reads them)
-@@ -2213,6 +2219,7 @@ bool upload_texel_route(Texture& tex, VkCommandBuffer& cmd, const Staging& s, ui
+@@ -2213,6 +2220,7 @@ bool upload_texel_route(Texture& tex, VkCommandBuffer& cmd, const Staging& s, ui
                      up_cmd = cmd;   // (replay_flush_upload may advance to a fresh CB in upload_pool)
                      last_barrier_cmd = VK_NULL_HANDLE;   // (new or reset CB: emit initial full barrier)
                      full_barrier(cmd);
@@ -234,7 +249,7 @@ index 0657888..f4c4bfc 100644
                  }
                  if (flush_t0) {
                      const int64_t d = step_now() - flush_t0;
-@@ -2325,6 +2332,7 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty, uint64_t
+@@ -2325,6 +2333,7 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty, uint64_t
      bc3_group_inside = true;   // (this upload's own upload_cmd() leaves the texel route's group pending: it may join it)
      struct GroupInside { ~GroupInside() { bc3_group_inside = false; } } group_inside;
      VkCommandBuffer cmd = upload_cmd();
@@ -242,7 +257,7 @@ index 0657888..f4c4bfc 100644
      const uint64_t limit = dev.props.limits.maxStorageBufferRange;
      const uint64_t chunk_texels = astc_chunk_texels();
      // (RX_VK_PASS_TIMING=1: the GPU's decode, and its re-encode, one span a texture, named by whether the upload budget could
-@@ -2488,6 +2496,7 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty, uint64_t
+@@ -2488,6 +2497,7 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty, uint64_t
                      up_cmd = cmd;   // (replay_flush_upload may advance to a fresh CB in upload_pool)
                      last_barrier_cmd = VK_NULL_HANDLE;   // (new or reset CB: emit initial full barrier)
                      full_barrier(cmd);
@@ -250,7 +265,7 @@ index 0657888..f4c4bfc 100644
                  }
                  if (flush_t0) {
                      const int64_t d = step_now() - flush_t0;
-@@ -2884,7 +2893,7 @@ bool upload_unswizzle_gpu(Texture& tex, uint64_t total, const Ranges* dirty, uin
+@@ -2884,7 +2894,7 @@ bool upload_unswizzle_gpu(Texture& tex, uint64_t total, const Ranges* dirty, uin
          w[1].dstBinding = 1, w[1].descriptorCount = 1, w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
          w[1].pImageInfo = &ii;
          vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, unsw_layout, 0, 2, w);
@@ -259,7 +274,7 @@ index 0657888..f4c4bfc 100644
          unswizzle_windows(g, tex.L.layer_size, tex.layers, tex.bpb, dirty,
                            [&](uint32_t first, uint32_t rows, uint32_t layer, uint32_t count) {
              unswizzle_window(pc, first, rows, layer);
-@@ -4232,7 +4241,7 @@ bool upload_all_zero(Texture& tex, uint64_t total, const Ranges* dirty, bool wid
+@@ -4232,7 +4242,7 @@ bool upload_all_zero(Texture& tex, uint64_t total, const Ranges* dirty, bool wid
          return false;
      }
      texture_resident_flush(&tex);
@@ -268,7 +283,7 @@ index 0657888..f4c4bfc 100644
      const VkImageSubresourceRange range{tex.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
      if (tex.aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) {
          UploadLayoutGuard lg(upload_cmd(), &tex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, true);
-@@ -4363,7 +4372,7 @@ bool upload_inner(Texture& tex, const Ranges* dirty, uint64_t* moved) {
+@@ -4363,7 +4373,7 @@ bool upload_inner(Texture& tex, const Ranges* dirty, uint64_t* moved) {
                  zero = !acc;
              }
              if (zero) {
@@ -277,7 +292,7 @@ index 0657888..f4c4bfc 100644
                  UploadLayoutGuard lg(upload_cmd(), &tex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, true);
                  const VkImageSubresourceRange range{tex.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
                  const VkClearDepthStencilValue z{0.0f, 0};
-@@ -4419,7 +4428,7 @@ bool upload_inner(Texture& tex, const Ranges* dirty, uint64_t* moved) {
+@@ -4419,7 +4429,7 @@ bool upload_inner(Texture& tex, const Ranges* dirty, uint64_t* moved) {
                  }
                  if (buffer && st.buffer != buffer && !copies.empty()) {   // (a new arena: copy what the last one holds)
                      texture_resident_flush(&tex);
@@ -286,7 +301,7 @@ index 0657888..f4c4bfc 100644
                      const VkImageLayout up_layout =
                          is_depth_texture(&tex) ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
                      up_guard.begin(upload_cmd(), &tex, up_layout, !dirty);
-@@ -4605,7 +4614,7 @@ bool upload_inner(Texture& tex, const Ranges* dirty, uint64_t* moved) {
+@@ -4605,7 +4615,7 @@ bool upload_inner(Texture& tex, const Ranges* dirty, uint64_t* moved) {
      if (astc_bad_blocks) astc_error_blocks_told(tex, astc_bad_blocks);
      if (!copies.empty()) {
          texture_resident_flush(&tex);
@@ -295,7 +310,7 @@ index 0657888..f4c4bfc 100644
          const VkImageLayout up_layout =
              is_depth_texture(&tex) ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
          up_guard.begin(upload_cmd(), &tex, up_layout, !dirty);
-@@ -5544,10 +5553,12 @@ void texture_upload_chunk_ending() {
+@@ -5544,10 +5554,12 @@ void texture_upload_chunk_ending() {
  }
  bool texture_uploads_recorded() {
      bc3_group_flush();   // (the texel route's pending encodes and copies, before the closing barrier)

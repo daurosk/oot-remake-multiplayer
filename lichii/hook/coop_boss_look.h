@@ -47,7 +47,10 @@ inline constexpr std::uint64_t kSets = 0x130;        // component: -> kSetSize e
 inline constexpr std::uint64_t kSetSize = 0x10;
 inline constexpr std::uint64_t kSetSlots = 0x08;
 inline constexpr std::uint64_t kSlotSize = 0x38;
-inline constexpr std::uint64_t kSlotFlags = 0x34;    // u8: bit 1 asked for by an AI node
+inline constexpr std::uint64_t kSlotFlags = 0x34;    // u8: kSlotOn; bits 1 and 2 last until the next update only
+// Bit 0: on, what the update (main+0x804760) aims by. Activate sets bits 0 and 1, the update clears bits 1 and 2 of every
+// slot each frame, and only deactivate clears bit 0. Read after the update, bit 1 is never set.
+inline constexpr std::uint8_t kSlotOn = 1;
 inline constexpr std::uint64_t kActivate = 0xc71a20;    // main+: (component, params)
 inline constexpr std::uint64_t kSetTarget = 0x767dc0;   // main+: (component, params)
 inline constexpr std::uint64_t kDeactivate = 0x890ef0;  // main+: (component, leave params)
@@ -94,8 +97,7 @@ public:
     // Present thread: every boss and part the walk knows; one left out is gone (never touched again).
     void Set(const std::vector<Want>& wants, std::uint64_t now_ms);
     // Present thread: the session ended with our game still in its scene: every look held is let go by the game's own
-    // end call. Forgotten with it still on (Set of nothing), the game's activate does nothing the next time and the
-    // bone stays turned at the last place.
+    // end call. Forgotten with it still on (Set of nothing), the bone stays turned at the last place.
     void EndSession();
     // Object walk: what our own boss's bones turn at now, for one line per start and end (the owner's half of the copy's).
     void NoteOurs(std::uint64_t actor, std::string_view name, const std::optional<coop::protocol::BossLookIk>& look);
@@ -113,6 +115,7 @@ private:
         coop::protocol::LookIkSlot slot;  // the owner's, newest
         bool wanted = false;              // the owner's is on
         bool held = false;                // our activate was made and not ended
+        bool heard = false;               // its log line is said (received, whether or not the call is made)
         std::array<float, 3> from{};
         std::uint64_t since = 0;
         std::uint64_t frame = 0;          // the frame its call was made in

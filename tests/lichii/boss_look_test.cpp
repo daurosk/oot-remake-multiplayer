@@ -101,7 +101,7 @@ TEST_CASE("fix-twinrova-beam: the owner reads the slots its AI gave a place, on 
     p.offset = {0.0f, 0.5f, 0.0f};
     g.Put(kSlots, p);
     g.Put<std::uint32_t>(kSlots + 0x30, 1);
-    g.Put<std::uint8_t>(kSlots + la::kSlotFlags, 3);
+    g.Put<std::uint8_t>(kSlots + la::kSlotFlags, 1);  // on, after the game's update
     Params follows = p;  // it follows a target slot of its own game: no place to send
     follows.controller = 0x99;
     follows.kind = 2;
@@ -153,7 +153,7 @@ TEST_CASE("fix-twinrova-beam: a copy looks where its owner's boss does, follows 
     CHECK(Frame(t, g, 1216).empty());
     CHECK(t.Totals().starts == 1);
     CHECK(t.Totals().ends == 1);
-    CHECK(t.TakeNotes().size() == 2);
+    CHECK(t.TakeNotes().size() == 3);  // hears, looks, lets go: once each
 }
 
 TEST_CASE("fix-twinrova-beam: a copy lets go when it becomes ours or is switched off, and a gone one is not touched") {
@@ -230,8 +230,8 @@ TEST_CASE("fix-twinrova-beam-guest-0152: a sister's broom is read from the game'
     };
     g.Put<std::uint32_t>(kSets + 3 * la::kSetSize, 2);
     g.Put<std::uint64_t>(kSets + 3 * la::kSetSize + la::kSetSlots, kBroomSlots);
-    put(kBroomSlots, 0, kBroom, 10.0f, 3);
-    put(kBroomSlots, 1, kBroom + 1, 10.0f, 3);
+    put(kBroomSlots, 0, kBroom, 10.0f, 1);  // (on, after the game's update)
+    put(kBroomSlots, 1, kBroom + 1, 10.0f, 1);
     auto look = CoopBossLook::ReadSlots(g, kActor);
     REQUIRE(look);
     REQUIRE(look->slots.size() == 2);
@@ -284,4 +284,35 @@ TEST_CASE("fix-twinrova-beam-guest-0152: the owner says one line per start and e
     t.NoteOurs(kActor, "Koume", Look(false, 2.0f));
     t.NoteOurs(kActor, "Koume", Look(false, 2.0f));
     CHECK(t.TakeNotes().size() == 1);
+}
+
+TEST_CASE("fix-twinrova-beam-guest-r2-0152: a look is on from the game's activate to its deactivate, read after each update") {
+    // The slot's flags as the game writes them: activate main+0xc71a20, the component's update main+0x804760 (every frame,
+    // before our walk reads), deactivate main+0x890ef0.
+    FakeGuest g;
+    Boss(g);
+    constexpr std::uint64_t kFlags = kSlots + la::kSlotFlags;
+    const auto flags = [&g] {
+        std::uint8_t f = 0;
+        g.Read(kFlags, &f, sizeof f);
+        return f;
+    };
+    const auto update = [&] { g.Put<std::uint8_t>(kFlags, flags() & 0xf9); };
+    Params p;
+    p.controller = kBroom;
+    p.at = {10.0f, 2.0f, 3.0f};
+    g.Put(kSlots, p);
+    g.Put<std::uint32_t>(kSlots + 0x30, 1);
+    g.Put<std::uint8_t>(kFlags, flags() | 3);
+    for (int frame = 0; frame < 3; ++frame) {
+        update();
+        const auto look = CoopBossLook::ReadSlots(g, kActor);
+        REQUIRE(look);
+        CHECK(look->slots.at(0).active);
+    }
+    g.Put<std::uint8_t>(kFlags, flags() & 0xfc);
+    update();
+    const auto look = CoopBossLook::ReadSlots(g, kActor);
+    REQUIRE(look);
+    CHECK_FALSE(look->slots.at(0).active);
 }

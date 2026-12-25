@@ -72,6 +72,8 @@ class Card {
 public:
     // Counts, and finds the boss beaten in a dungeon we were in.
     void Frame(const In& in);
+    // A frame with no session: the counts stay, its time is not ours in the dungeon.
+    void Away() { last_ms_ = 0; }
     // What to publish now; nothing before a boss we saw fall.
     std::optional<Deeds> Ours() const { return ours_; }
     // The dungeon whose card waits or is open.

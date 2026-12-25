@@ -1524,6 +1524,7 @@ public:
 
     // The dungeon report card (coop_dungeon_card.h): our dungeon and our deeds in, our value out, everybody's read
     // back for the native step. In a session only: alone there is no card. A lost link keeps the counts.
+    std::uint64_t card_chests_ms_ = 0;  // DungeonCardFrame's last look at the chests
     void DungeonCardFrame(bool connected, bool playing, const std::optional<std::string>& scene,
                           const std::optional<std::array<float, 3>>& position,
                           std::optional<EmulatorMemory>& memory) {
@@ -1542,6 +1543,7 @@ public:
             return;
         }
         if (!connected) {
+            card.card.Away();
             return;
         }
         in.now_ms = SteadyMs();
@@ -1549,10 +1551,14 @@ public:
         const CoopBoss::Room* room = playing && scene ? CoopBoss::RoomOfScene(*scene) : nullptr;
         if (room != nullptr && memory) {
             in.room = room->index;
-            coop::host::GameFlags flags(*memory);
-            for (const CoopChests::Opened& chest : CoopChests::OpenedFlags()) {
-                if (chest.area == *scene && flags.get_bool(chest.flag).value_or(false)) {
-                    ++in.chests;
+            // (a flag table lookup per chest: four times a second; the card keeps the most it was told)
+            if (in.now_ms >= card_chests_ms_ + 250) {
+                card_chests_ms_ = in.now_ms;
+                coop::host::GameFlags flags(*memory);
+                for (const CoopChests::Opened& chest : CoopChests::OpenedFlags()) {
+                    if (chest.area == *scene && flags.get_bool(chest.flag).value_or(false)) {
+                        ++in.chests;
+                    }
                 }
             }
             if (position) {

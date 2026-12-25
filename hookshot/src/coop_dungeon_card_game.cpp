@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "common/logging.h"
+#include "coop_dbno_game.h"
 #include "coop_dungeon_card.h"
 #include "coop_enemy_forms_game.h"
 #include "coop_hook.h"
@@ -100,9 +101,11 @@ bool Step(nui::Game& game, std::uint64_t now_ms, std::string_view build, bool so
         std::lock_guard card_lock(card.mutex);
         const auto room = card.card.Due();
         if (room && !solo) {
-            // (not in a Trial run, nor over a cutscene, a load, a menu, a talk or the game's Game Over: it would hold the pad there)
+            // (not in a Trial run, nor over a cutscene, a load, a menu, a talk or the game's Game Over: it would hold the pad there;
+            // nor while we are down: it would hide the way back up)
             CoopHook::MapView map;
-            const bool held = CoopRogueLevels::Busy() || nui::PlayUiDown() || (CoopHook::CurrentMapView(map) && map.event) ||
+            const bool held = CoopRogueLevels::Busy() || nui::PlayUiDown() || !CoopHook::CurrentMapView(map) || map.event ||
+                              CoopDbno::OurState() != CoopDbno::State::up ||
                               CoopTeleport::MapUnderway() || CoopPauseTab::GameMenuUp() ||
                               CoopEnemyFormsGame::StripOpen() || nui::ScreenShows(game, nui::kGameTalkVtable) ||
                               nui::ScreenShows(game, nui::kGameOverVtable);
@@ -134,6 +137,17 @@ std::uint64_t OpenScreen() {
     State& s = The();
     std::lock_guard lock(s.mutex);
     return s.card.IsOpen() ? s.card_life.Screen() : 0;
+}
+
+bool PageOpen() noexcept {
+    if (!g_card.load(std::memory_order_acquire)) return false;
+    try {
+        State& s = The();
+        std::lock_guard lock(s.mutex);
+        return s.pad.IsOpen();
+    } catch (...) {
+        return false;
+    }
 }
 
 std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t now_ms, bool menu_up) noexcept {

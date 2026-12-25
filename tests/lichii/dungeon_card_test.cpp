@@ -148,6 +148,21 @@ TEST_CASE("dungeon card: a lost link empties the list for a moment: no second ca
     CHECK_FALSE(card.Due());
 }
 
+TEST_CASE("dungeon card: the time with no session is not counted, the counts stay") {
+    C::Card card;
+    const std::vector<std::uint8_t> beaten{0};
+    card.Frame(At(1000, 0));
+    C::In in = At(11000, 0);
+    in.hits = 4;
+    card.Frame(in);
+    card.Away();  // the link is lost for ten minutes, our Link still in the dungeon
+    card.Frame(At(611000, 0));
+    card.Frame(At(613000, 0, beaten));
+    REQUIRE(card.Due());
+    CHECK(card.Ours()->hits == 4);
+    CHECK(card.Ours()->seconds == 12);
+}
+
 TEST_CASE("dungeon card: a Trial's arena in a dungeon scene adds nothing to that dungeon") {
     C::Card card;
     const std::vector<std::uint8_t> beaten{2};

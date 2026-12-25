@@ -3018,9 +3018,9 @@ TEST_CASE("fix-pr-511-handover-r3-0152: made ours in the wait its old owner's br
     const auto old_owner_leaves = [&](Table& t) {
         t.NoteRefusedPlay(kActor, "Appear");
         t.Publish({boss(Role::copy, "Appear")});
-        CHECK(t.OnActionVerb(kBsa, GameRequest(40, kNode), true, false));
         put(t, 4, 1, 40);
         REQUIRE(brain == 1);
+        CHECK(t.OnActionVerb(kBsa, GameRequest(40, kNode), true, false));  // (in that wait: the plan would be 'resume')
         t.Publish({boss(Role::copy, "Wait")});
         t.NoteRefusedPlay(kActor, "Appear");
         set.clear();

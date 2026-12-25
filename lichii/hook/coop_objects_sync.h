@@ -621,6 +621,11 @@ bool SplitsAtZero(std::string_view name);
 // copies. A game that splits while another player's Littles are near deletes its own; two splits at once keep the
 // lower player number's (its spawn reaches the other, which removes its own: OBJECT_REMOVE gone).
 bool IsSplitPart(std::string_view name);
+// fix-morpha-stands-after-leave-0152: a child its maker makes once and wakes again for each attack (ActorHolderParam
+// IsAutoRecreate false; its own AI ends with OneShotActorSleepThis, not with a delete): Morpha's tentacles (TentacleMain
+// holds one) and King Dodongo's babies that dive. Deleted, the maker has none left to wake: Morpha's attack (verb 112)
+// waits for a sleeping one with no end, once she is ours (the session's end, a hand-over).
+bool SleepsInItsHolder(std::string_view name);
 inline constexpr float kSplitReachM = 30.0f;  // a brood's reach (its GroupPart's)
 
 // Boss minions (native boss sync, docs/dungeons-boss.md): an enemy a boss makes
@@ -2063,6 +2068,9 @@ public:
     // The loaded actors to delete: pickups another game took, and rolled
     // enemies this game made while another one decides the scene's rolls.
     std::vector<std::uint64_t> Removes() const;
+    // fix-morpha-stands-after-leave-0152: those of Removes that are our own maker's (SleepsInItsHolder) and not dead: put
+    // back to sleep as the game does it, not deleted, so that their maker can wake them again.
+    std::vector<std::uint64_t> HolderSleeps() const;
     // Present thread, before Tick: the enemy copies the director made (key
     // to actor), so a fresh one on the list gets the decided id.
     void Bind(const std::map<std::uint64_t, std::uint64_t>& live);
@@ -2954,6 +2962,7 @@ private:
         std::optional<coop::protocol::ObjectSlot> slot;
         bool slot_bound = false;
         bool replaced = false;  // A336: slot_bound, and the director made one by name before (EnemyCopy::replaced)
+        bool said_dead = false;  // its owner's remove said dead (HolderSleeps: not put back to sleep)
         // fix-spawn-grief-0144 (review-0144-bj): made from another game's announce of a placement we lacked (a late
         // encounter, a Gold Skulltula): what its owner's announce cap counts.
         bool announced = false;
@@ -3196,6 +3205,7 @@ private:
     bool MadeRogue(const coop::protocol::ObjectId& id) const { return id.maker == self_ && self_ != 0; }
     std::uint8_t decider_ = 0;
     std::set<std::uint64_t> refused_;  // our own rolls, to delete
+    std::set<std::uint64_t> refused_sleep_;  // those of refused_ their maker wakes again (HolderSleeps)
     std::size_t refused_count_ = 0;
     // Row 231: when each boss minion name was last refused here (new actors only), and the names refused in a loop
     // (over kMinionLoopMax within kMinionLoopUs): logged once a scene, still refused.

@@ -78,8 +78,8 @@ inline constexpr std::uint64_t kTierRequestBuild = 0x12c2b8;  // main+: ldrh w8,
 inline constexpr std::uint64_t kAnimTierReader = 0x3ad318c;   // main+: ldr w10,[x20,#0x464]; tbnz w10,#17: slots' bit 3
 
 // ---- The game's places this design names (phase 3: docs/objects.md "States seen" and "Why a present actor stands
-// still"; design-enemy-copy-awake-0145 section 2). Named for the docs only: the module calls NONE of them and writes
-// none of the words; patch 0101 / patches-v4 0087 sit at the two far tests. ----
+// still"; design-enemy-copy-awake-0145 section 2). Named for the docs only: the module calls NONE of them (but
+// kRequestSleep, reason 0, for a maker's own child: Sync::HolderSleeps) and writes none of the words; patch 0101 / patches-v4 0087 sit at the two far tests. ----
 
 // main+: RequestSleep (actor, reason): sets bit reason of +0x30 (cas), state 6
 inline constexpr std::uint64_t kRequestSleep = 0x99230;

@@ -1261,9 +1261,11 @@ public:
         return CoopCopyGate::EndWishes(plays_, poses_, removes_, idle_gate_);
     }
 
+    // fix-morpha-stands-after-leave-0152: `sleeps`: those of `removes` that go back to sleep (Sync::HolderSleeps).
     void Want(u64 main, std::vector<Pose> poses, std::vector<u64> removes,
-              std::vector<PlayWish> plays) {
+              std::vector<PlayWish> plays, std::vector<u64> sleeps) {
         std::lock_guard lock(mutex_);
+        sleeps_ = std::move(sleeps);
         main_ = main;
         poses_ = std::move(poses);
         removes_ = std::move(removes);
@@ -1694,13 +1696,14 @@ public:
             }
             work_removes_.clear();
             for (const u64 a : removes_) {
-                if (!asked_.contains(a)) {
+                if (CoopCopyGate::HowRemoved(a, sleeps_, asked_.contains(a)) != CoopCopyGate::RemoveBy::none) {
                     work_removes_.push_back(a);
                 }
             }
             if (removes_.empty()) {
                 asked_.clear();
             }
+            work_sleeps_ = sleeps_;
             next_ = 0;
             next_remove_ = 0;
         }
@@ -1991,6 +1994,19 @@ public:
                 // dead copy asleep when first asked stays for good (issue
                 // 133: enemies left standing, frozen, for a late entrant).
                 continue;
+            }
+            if (CoopCopyGate::HowRemoved(a, work_sleeps_, false) == CoopCopyGate::RemoveBy::sleep) {
+                // fix-morpha-stands-after-leave-0152: as its own AI ends it (OneShotActorSleepThis, main+0x28b2bf0:
+                // RequestSleep with reason 0), so that its maker finds it asleep and can wake it again.
+                if (++slept_ <= 32 || slept_ % 100 == 0) {
+                    LOG_INFO(Core, "coop: objects: {:#x} put back to sleep in its maker's holder, not deleted ({} so far)",
+                             a, slept_);
+                }
+                CoopPuppet::Call c;
+                c.function = main_ + CoopCopyAwake::kRequestSleep;
+                c.x[0] = a;
+                c.x[1] = 0;
+                return c;
             }
             asked_.insert(a);
             ++deleted_;
@@ -2651,6 +2667,7 @@ private:
     CoopFollow::Cadence cadence_;  // jitter-2: the game frames' time made even
     CoopNpcAnim::Resync resync_;  // jitter-b: townspeople's frame sets
     std::vector<u64> removes_;
+    std::vector<u64> sleeps_;  // those of removes_ to put back to sleep
     std::vector<PlayWish> plays_;
     std::size_t replayed_ = 0;
     std::vector<PlayWish> work_plays_;
@@ -2799,6 +2816,8 @@ private:
     std::size_t next_wake_ = 0;
     std::size_t woken_ = 0;
     std::vector<u64> work_removes_;
+    std::vector<u64> work_sleeps_;
+    std::size_t slept_ = 0;  // put back to sleep so far (HolderSleeps)
     std::unordered_set<u64> asked_;  // deletes asked once
     std::size_t next_ = 0;
     std::size_t turn_ = 0;  // where this frame's poses start
@@ -12501,7 +12520,7 @@ private:
         NpcAnim(r, now_us, removes, wish, plays);
         Aggro(r, now_us);
         const std::size_t placed = wish.size();
-        TheMover().Want(main_, std::move(wish), std::move(removes), std::move(plays));
+        TheMover().Want(main_, std::move(wish), std::move(removes), std::move(plays), sync_.HolderSleeps());
         if (now_us - drift_at_ >= kDriftLogUs) {
             const auto [moved, deleted, played, framed] = TheMover().TakeCounts();
             if (const auto [uneven_avg, uneven_max, uneven_n] = TheMover().TakeUneven(); uneven_n > 0) {

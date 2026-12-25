@@ -537,6 +537,16 @@ inline std::size_t TakePassed(std::vector<RefusedAsk>& asks, Handover& handover,
     return gone;
 }
 
+// fix-morpha-stands-after-leave-0152: how the Mover takes a remove. One of the maker's own children it wakes again
+// (Sync::HolderSleeps) goes back to sleep each time it is listed; anything else is deleted, asked once.
+enum class RemoveBy { none, sleep, deletion };
+inline RemoveBy HowRemoved(std::uint64_t address, const std::vector<std::uint64_t>& sleeps, bool asked) {
+    if (std::find(sleeps.begin(), sleeps.end(), address) != sleeps.end()) {
+        return RemoveBy::sleep;
+    }
+    return asked ? RemoveBy::none : RemoveBy::deletion;
+}
+
 // The session ended: the Mover's last wish lists (the owners' plays and places, the removes, the idle gate) are over.
 // Nothing hands in a newer list then, so the owner's last play was put over the copy's own AI's every game frame for
 // good. Empties all four; returns the copies they held (gated, placed or idle-gated, each once), which are ours now.

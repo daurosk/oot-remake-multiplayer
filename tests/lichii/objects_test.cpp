@@ -16414,6 +16414,106 @@ TEST_CASE("objects: a copy maker's own fill waits for the owner's word, then goe
     CHECK(std::find(removes.begin(), removes.end(), 0x200) != removes.end());
 }
 
+TEST_CASE("objects: Morpha's own tentacle goes back to sleep, not deleted: she can wake it again (fix-morpha-stands-after-leave-0152)") {
+    // 2026-12-25, two tries: the guest's Morpha had her one TentacleMain deleted while she was a copy. The guest left,
+    // she was his own, and her attack waited for a sleeping tentacle for good.
+    const std::string kBoss = "Enemy_DungeonBoss_Morpha";
+    std::string part = "Enemy_DungeonBoss_Morpha_Tentacle";
+    const std::string kScene = "WaterTemple";
+    const Seen boss = Enemy(0x100, 0x11, 48, 0.0f, kBoss);
+    const auto woken = [&] {
+        Seen s = Enemy(0x200, 0, 100, 2.0f, part);
+        s.child_slot = CoopObjects::ChildSlotSeen{0x100, 0x8b355d75u, 24};
+        return s;
+    };
+    const auto has = [](const std::vector<std::uint64_t>& list) {
+        return std::find(list.begin(), list.end(), 0x200) != list.end();
+    };
+    Sync b;
+    Tick(b, 0, {boss}, 2, kScene);
+    const proto::ObjectId boss_id = *b.IdOf(0x100);
+    Own(b, boss_id, 1, 1);
+    Tick(b, 50 * kMs, {boss}, 2, kScene);
+    const auto owners = [&](std::uint64_t n) {
+        proto::ObjectSpawn s;
+        s.player_number = 1;
+        s.id = {proto::ObjectKind::made, 1, n};
+        s.actor = part;
+        s.state.position = proto::Vec3{2.0f, 0.0f, 0.0f};
+        s.state.slot = proto::ObjectSlot{boss_id, 0x8b355d75u, 24};
+        return s;
+    };
+    SUBCASE("no owner's word for it") {
+        Tick(b, 100 * kMs, {boss, woken()}, 2, kScene);
+        CHECK(b.HolderSleeps().empty());  // held: the word may still come
+        Tick(b, 100 * kMs + Sync::kSlotWaitUs, {boss, woken()}, 2, kScene);
+        CHECK(has(b.Removes()));
+        CHECK(has(b.HolderSleeps()));
+        Tick(b, 200 * kMs + Sync::kSlotWaitUs, {boss}, 2, kScene);  // asleep: off the walk
+        CHECK(b.HolderSleeps().empty());
+        // Her next attack wakes the same actor: it is the owner's next tentacle.
+        b.Receive(owners(7));
+        Tick(b, 250 * kMs + Sync::kSlotWaitUs, {boss}, 2, kScene);
+        Tick(b, 300 * kMs + Sync::kSlotWaitUs, {boss, woken()}, 2, kScene);
+        REQUIRE(b.IdOf(0x200));
+        CHECK(*b.IdOf(0x200) == owners(7).id);
+        CHECK(b.Removes().empty());
+    }
+    SUBCASE("its owner's went back to sleep") {
+        b.Receive(owners(1));
+        Tick(b, 80 * kMs, {boss}, 2, kScene);
+        Tick(b, 100 * kMs, {boss, woken()}, 2, kScene);
+        REQUIRE(b.IdOf(0x200));
+        CHECK(b.HolderSleeps().empty());
+        b.Receive(proto::ObjectRemove{1, owners(1).id, 0, proto::RemoveReason::gone, {}});
+        Tick(b, 200 * kMs, {boss, woken()}, 2, kScene);
+        Tick(b, 210 * kMs, {boss, woken()}, 2, kScene);
+        CHECK(has(b.Removes()));
+        CHECK(has(b.HolderSleeps()));
+        Tick(b, 300 * kMs, {boss}, 2, kScene);
+        CHECK(b.HolderSleeps().empty());
+        b.Receive(owners(2));
+        Tick(b, 350 * kMs, {boss}, 2, kScene);
+        Tick(b, 400 * kMs, {boss, woken()}, 2, kScene);
+        REQUIRE(b.IdOf(0x200));
+        CHECK(*b.IdOf(0x200) == owners(2).id);
+        CHECK(b.Removes().empty());
+    }
+    SUBCASE("its owner's died: deleted as before") {
+        b.Receive(owners(1));
+        Tick(b, 80 * kMs, {boss}, 2, kScene);
+        Tick(b, 100 * kMs, {boss, woken()}, 2, kScene);
+        REQUIRE(b.IdOf(0x200));
+        b.Receive(proto::ObjectRemove{1, owners(1).id, 0, proto::RemoveReason::dead, {}});
+        Tick(b, 200 * kMs, {boss, woken()}, 2, kScene);
+        CHECK(has(b.Removes()));
+        CHECK(b.HolderSleeps().empty());
+    }
+    SUBCASE("killed here with no owner's word: deleted as before") {
+        Tick(b, 100 * kMs, {boss, woken()}, 2, kScene);
+        Seen killed = woken();
+        killed.life = proto::ObjectLife{0, 100};
+        Tick(b, 100 * kMs + Sync::kSlotWaitUs, {boss, killed}, 2, kScene);
+        CHECK(has(b.Removes()));
+        CHECK(b.HolderSleeps().empty());
+    }
+    SUBCASE("a part that does not sleep: deleted as before") {
+        part = "Enemy_DungeonBoss_Barinade_Jellyfish";
+        Tick(b, 100 * kMs, {boss, woken()}, 2, kScene);
+        Tick(b, 100 * kMs + Sync::kSlotWaitUs, {boss, woken()}, 2, kScene);
+        CHECK(has(b.Removes()));
+        CHECK(b.HolderSleeps().empty());
+    }
+    CHECK(CoopObjects::SleepsInItsHolder("Enemy_DungeonBoss_Dodongo_SpawnBabyDodongo"));
+    CHECK_FALSE(CoopObjects::SleepsInItsHolder("Enemy_Leever"));
+    // The Mover: asleep each time it is listed (the same actor comes back), a delete is asked once.
+    using CoopCopyGate::RemoveBy;
+    CHECK(CoopCopyGate::HowRemoved(0x200, {0x200}, false) == RemoveBy::sleep);
+    CHECK(CoopCopyGate::HowRemoved(0x200, {0x200}, true) == RemoveBy::sleep);
+    CHECK(CoopCopyGate::HowRemoved(0x300, {0x200}, false) == RemoveBy::deletion);
+    CHECK(CoopCopyGate::HowRemoved(0x300, {0x200}, true) == RemoveBy::none);
+}
+
 TEST_CASE("objects: Barinade's jellyfish in his slots, their maker leaves and comes back: bound, not deleted (larvae-return)") {
     // NEXT2-181: player 2 shared three jellyfish by their slots, left, player 1 took them over. Back in, the replayed
     // words were dropped (player 2 is their maker), and the ones its own Barinade made waited and were deleted.

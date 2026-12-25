@@ -7943,7 +7943,7 @@ Menu::ReportState ReportHere() {
 }
 }  // namespace
 
-TEST_CASE("pause menu: report: the row is over Settings, the first page 7 rows at most, none without the module's word") {
+TEST_CASE("pause menu: report: the row is Settings' last, never the first page's, none without the module's word") {
     for (const bool title : {false, true}) {
         for (const bool in_game : {false, true}) {
             for (const bool models : {false, true}) {
@@ -7954,15 +7954,20 @@ TEST_CASE("pause menu: report: the row is over Settings, the first page 7 rows a
                 Session s = in_game ? Hosting(2) : Session{};
                 s.trial.shown = true;
                 m.SetSession(s);
-                if (models) m.SetModels({"zelda"}, "zelda");   // (worn, not chosen: the Restart row shows too)
-                CHECK_FALSE(Has(m, "Report a problem"));
+                if (models) m.SetModels({"zelda"}, "zelda");
                 m.Open(Page::kMain);
-                SelectRow(m, "Settings");
+                const auto first = Names(m);
                 m.SetReport(ReportHere());
-                CHECK(Selected(m) == "Settings");   // (the row came: the cursor stays on its own)
-                CHECK(Names(m).size() <= 7u);
-                if (!models) CHECK(Index(m, "Report a problem") == Index(m, "Settings") - 1);
-                m.Open(Page::kReport);   // (the key opens it whatever the first page has room for)
+                CHECK(Names(m) == first);   // (it took the - menu's fifth button, Settings' own)
+                m.SetReport({});
+                m.Open(Page::kSettings);
+                CHECK_FALSE(Has(m, "Report a problem"));
+                SelectRow(m, "Game");
+                m.SetReport(ReportHere());
+                CHECK(Selected(m) == "Game");   // (the row came: the cursor stays on its own)
+                CHECK(Has(m, "Report a problem") == !title);   // (the title's own rows: as before, the key only)
+                if (!title) CHECK(Names(m).back() == "Report a problem");
+                m.Open(Page::kReport);   // (the key opens it everywhere)
                 CHECK(m.page() == Page::kReport);
             }
         }
@@ -7973,6 +7978,7 @@ TEST_CASE("pause menu: report: picked and typed, sent, cancelled") {
     Menu m;
     m.Show(CoopTitleMenu::Options{});
     m.SetReport(ReportHere());
+    m.Open(Page::kSettings);
     SelectRow(m, "Report a problem");
     m.Press(Input::kDecide);
     CHECK(m.page() == Page::kReport);
@@ -8043,13 +8049,13 @@ TEST_CASE("pause menu: report: picked and typed, sent, cancelled") {
     CHECK(m.view().rows[4].fixed);
     CHECK(SelectedValue(m) == "Sending...");
     CHECK(m.view().help == "Sending...");
-    // Cancel: the draft goes, the first page again on the row
+    // Cancel: the draft goes, Settings again on the row
     SelectRow(m, "Cancel");
     m.Press(Input::kDecide);
     const auto r = m.TakeRequest();
     CHECK(r->kind == Request::Kind::kReportCancel);
     CHECK(r->text.empty());
-    CHECK(m.page() == Page::kMain);
+    CHECK(m.page() == Page::kSettings);
     CHECK(Selected(m) == "Report a problem");
     CHECK(m.report_draft().kind == -1);
     CHECK(m.report_draft().text.empty());
@@ -8061,12 +8067,13 @@ TEST_CASE("pause menu: report: beside another player's report, or on its own") {
     m.Show(CoopTitleMenu::Options{});
     m.SetSession(Joined());
     m.SetReport(ReportHere());
+    m.Open(Page::kSettings);
     SelectRow(m, "Report a problem");
     CHECK(SelectedValue(m).empty());
     Menu::ReportState s = ReportHere();
     s.with = "None";   // (a player's own name, never looked up)
     m.SetReport(s);
-    CHECK(Selected(m) == "Add your report");   // (the - menu's buttons show names only)
+    CHECK(Selected(m) == "Add your report");   // (the row's own name says it)
     CHECK(m.view().help.rfind("None sent a problem report.", 0) == 0);
     m.Press(Input::kDecide);
     CHECK(Names(m) == std::vector<std::string>{"About", "Together with", "What happened?", "Picture", "What is sent", "Send",
@@ -8162,6 +8169,7 @@ TEST_CASE("pause menu: report: opened by its key, Back and Cancel close the menu
     m.Open(Page::kReport);
     CHECK(m.BackTaken());
     CHECK(m.Press(Input::kBack));
+    CHECK(m.page() == Page::kSettings);   // (its row's page)
     m.Open(Page::kReport);
     m.SetReportByKey(true);
     SelectRow(m, "Cancel");

@@ -273,7 +273,7 @@ It must say the verification succeeded. If it fails, do not use the zip, and tel
 
 ## Reporting a problem
 
-**From the game (from 0.15.2):** the **Report a problem** page sends what you type, a small picture if you leave it on, where you were and the last co-op lines of this game's log to the Squadala team. Names from the log, addresses and codes are masked; please leave out names in what you type. Nothing is sent until you press **Send**, and it works with automatic reports off. With no internet it is kept on this PC and sent when the game closes or at the next start. For a crash, or when we ask for the whole log, send the zip described below.
+**From the game (from 0.15.2):** the **Report a problem** page (F7, or Multiplayer > Settings in the - menu) sends what you type, a small picture if you leave it on, where you were and the last co-op lines of this game's log to the Squadala team. Names from the log, addresses and codes are masked; please leave out names in what you type. Nothing is sent until you press **Send**, and it works with automatic reports off. With no internet it is kept on this PC and sent when the game closes or at the next start. For a crash, or when we ask for the whole log, send the zip described below.
 
 **From the Squadala window (also when the game does not start):** `Squadala.exe` > **Report a problem** opens a small form: pick what it is about, type what happened, press **Send**. It sends your words, the version and the last co-op lines of your last game's log, masked the same way, with no picture; nothing is sent before **Send**. **Make a full log zip** beside it makes the zip described below.
 

@@ -47,7 +47,7 @@ enum class Page { kMain, kHost, kJoin, kLocal, kSettings, kCommands, kCustomize,
                   // design-hv-setup-menu-0144: Heroes vs Villains' setup page (from Game modes and the title's Host a
                   // game) and its More rules (the values' pages)
                   kHvSetup, kHvRules,
-                  // design-ingame-bug-report-0153: Report a problem (the first page's row, or the window's key in play)
+                  // design-ingame-bug-report-0153: Report a problem (Settings' row, or the window's key in play)
                   kReport };
 
 // The chat's commands, as the Commands page lists them (docs/setup.md "Chat

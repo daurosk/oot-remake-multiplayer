@@ -80,7 +80,7 @@ did, then v4's close with exit code 0; Linux closes with 75 for `start.sh`), and
 Longshot Builder (`modsHost.restartToApply`). Logs: `restart: through the kit's start file (...)`. Report a problem:
 the mod's second key (`report`, F7 by default) takes Longshot's own screenshot (`gfx.screenshot`, the next frame without
 the mods' windows) and sends `report` with the file's path, or null; the module opens its Report a problem page (also a
-row of the first page), answers with `preview` (the picture at 96x54, base64 RGB; `w` 0 = none) and on Send writes
+row of Settings), answers with `preview` (the picture at 96x54, base64 RGB; `w` 0 = none) and on Send writes
 `coop-player/<id>/` in Longshot's bug-reports folder (`coop_player_report.h`; format: `tests/fixtures/player-report`), which
 the kit sends. Logs: `coop: player report ...`. The window stands at the screen's top left on the theme's `$surface`
 (a Longshot window has no fill of its own), and the party list waits while it is open (`CoopPause::WindowShown`); it opens

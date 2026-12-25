@@ -2711,6 +2711,23 @@ TEST_CASE("pause tab (design-menu-ux G3a): the Multiplayer tab's buttons are the
     CHECK(b.menu_row == std::array<int, kRows>{-1, -1, -1, -1, -1});
 }
 
+// TreeRows drops what comes after the fifth row: Report a problem was the fifth, and Settings had no button.
+TEST_CASE("pause tab: Report a problem takes no button of the Multiplayer tab: Settings keeps its own") {
+    for (const CoopPauseMenu::Session& s : {CoopPauseMenu::Session{}, TreeHosting()}) {
+        CoopPauseMenu::Menu m = TreeMenu(s);
+        const auto before = TreeRows(m.view()).rows;
+        CoopPauseMenu::Menu::ReportState report;
+        report.here = true;
+        for (const char* with : {"", "Zelda"}) {   // (its own row, or the one for another player's report)
+            report.with = with;
+            m.SetReport(report);
+            const auto rows = TreeRows(m.view()).rows;
+            CHECK(rows == before);
+            CHECK(std::find(rows.begin(), rows.end(), "Settings") != rows.end());
+        }
+    }
+}
+
 TEST_CASE("pause tab (design-menu-ux G3a): the list is the page of the button under the cursor, the page A opens") {
     for (const CoopPauseMenu::Session& s : {CoopPauseMenu::Session{}, TreeHosting()}) {
         const CoopPauseMenu::Menu m = TreeMenu(s);

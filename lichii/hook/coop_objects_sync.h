@@ -512,6 +512,7 @@ struct BossLifeSeen {
     std::uint64_t address = 0;
     std::int32_t life = 0;
     bool removed = false;  // a delete request for `address` came after that reading
+    bool left = false;  // our Link was out of the boss's room since that reading, the body off the walk (NoteBossesLeft)
 };
 // One reading per body: a name may have several bodies at once (Gohma's eggs, a boss's two hands), each read by
 // its own address. (Row 191: kept by name alone, two eggs took turns in the one reading, and the dead one logged
@@ -521,6 +522,9 @@ void NoteBossLives(const std::vector<Seen>& walk, BossLives& last);
 // The last reading of the body `name` at `address`; nullptr: never read.
 const BossLifeSeen* BossLifeOf(const BossLives& last, std::string_view name, std::uint64_t address);
 void NoteBossRemoved(std::uint64_t address, BossLives& last);
+// fix-copy-end-boss-made-0153: our Link is out of the room of the boss with these bodies: what is off the walk now is
+// no boss in his fight any more for the next entry, though the game told no delete (BossAway). A new reading clears it.
+void NoteBossesLeft(const std::vector<Seen>& walk, std::span<const std::string_view> bodies, BossLives& last);
 std::optional<bool> BossAliveKept(const std::vector<Seen>& walk, std::span<const std::string_view> bodies,
                                   const BossLives& last);
 // Whether that "dead" (BossAliveKept false) is a reading of its death: a body read at life 0, on this walk or as its
@@ -534,6 +538,16 @@ bool BossGone(const std::vector<Seen>& walk, std::span<const std::string_view> b
 // design-final-intro-late-0153: whether a body of that name (exact) is on this walk, whatever its life: he stands here
 // now. Not BossAliveKept: Ganon's first half, deleted at 1 % life, reads alive there for the rest of the scene.
 bool BossOnWalk(const std::vector<Seen>& walk, std::span<const std::string_view> bodies);
+// fix-copy-end-boss-made-0153: whether our game has made the boss, for an entry into his room: BossAliveKept, but only
+// with a body of his on this walk. One last read alive and off the walk since (away, or deleted alive) is no boss to
+// come in to: lane run NEXT2-206, a second Morpha entry read the body of the first as made, played the bare intro over
+// an empty room, and the room's own ask, the only maker of her, was then refused as a replay.
+std::optional<bool> BossMade(const std::vector<Seen>& walk, std::span<const std::string_view> bodies,
+                             const BossLives& last);
+// ... and whether he is alive in our game but off this walk, not deleted (churn-b), our Link in his room ever since: no
+// entry goes by it, a second ask of his intro in the same fight is still refused by it (Phantom Ganon in his paintings).
+// Once our Link was out of the room it is over: the room's own ask makes him again.
+bool BossAway(const std::vector<Seen>& walk, std::span<const std::string_view> bodies, const BossLives& last);
 // fix-ganon-first-half-bodies-0153: whether the later half of a boss of two halves (Ganon's second) is the boss now:
 // it is on this walk; or neither half is and the later one was read this scene (its death, or away). False while the
 // first half stands (a second try after a wipe too) and while the later half was never read here.

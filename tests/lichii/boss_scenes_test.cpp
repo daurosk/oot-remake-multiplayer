@@ -4328,3 +4328,55 @@ TEST_CASE("boss-story-leavers: two start the intro together and the leading one 
     CHECK_FALSE(b.Tick(in, {}, at + 1'000'000).skip);
     CHECK(b.phase(kVolv) == Phase::fight);
 }
+
+TEST_CASE("fix-copy-end-boss-made-0153: a boss off the walk in his fight: the second ask of his intro stays refused") {
+    Director d;
+    PhantomFightOn(d);
+    Local away = PhantomAt(false, false);  // (made: a body on the walk)
+    away.boss_alive = true;
+    away.boss_away = true;
+    CHECK(d.Tick(PhantomAt(false, true), {}, 20'900'000).refuse_deaths == kPhantomIntro);  // (on the walk since)
+    CHECK(d.Tick(away, {}, 21'000'000).refuse_deaths == kPhantomIntro);
+    CHECK(d.Tick(away, {}, 60'000'000).refuse_deaths == kPhantomIntro);
+    away.boss_away = false;  // (our Link was out of the room: the only ask that makes him goes through)
+    CHECK(d.Tick(away, {}, 61'000'000).refuse_deaths == 0);
+    CHECK(d.Tick(away, {}, 63'000'000).refuse_deaths == 0);
+}
+
+TEST_CASE("fix-copy-end-boss-made-0153: an old body off the walk before the intro ended does not refuse the room's ask") {
+    constexpr std::uint8_t kMorpha = 5;
+    const auto* room = CoopBoss::RoomByIndex(kMorpha);
+    const Vec at{room->centre_x, room->y_low + 1.0f, room->centre_z};
+    const auto in_room = [&](bool event, bool made, bool away) {
+        Local l = At(at, 2, event, std::string(room->scene));
+        l.boss_ours = false;
+        l.boss_alive = true;
+        l.boss_made = made;
+        l.boss_away = away;
+        return l;
+    };
+    Director d;
+    // The body of an earlier entry still sleeps on the walk as player 1 starts the intro: made, so the bare intro plays.
+    d.Tick(in_room(false, true, false), {}, 900'000);
+    d.Receive(Scene(1, kMorpha, proto::BossSceneKind::intro_start, at, std::string(room->scene)));
+    CHECK(d.Tick(in_room(false, true, false), {}, 1'000'000).play == std::optional<std::string>("Dm_WaterTemple_BossIn"));
+    d.Tick(in_room(true, true, false), Took("Dm_WaterTemple_BossIn"), 1'500'000);
+    d.Tick(in_room(true, false, true), {}, 5'000'000);  // it goes off the walk, our Link in the room
+    d.Receive(Scene(1, kMorpha, proto::BossSceneKind::intro_end, at, std::string(room->scene)));
+    CHECK(d.Tick(in_room(false, false, true), {}, 20'000'000).refuse_deaths == 0);
+    CHECK(d.Tick(in_room(false, false, true), {}, 20'100'000).refuse_deaths == 0);  // the only ask that makes her
+    CHECK(d.Tick(in_room(false, false, true), {}, 40'000'000).refuse_deaths == 0);
+}
+
+TEST_CASE("fix-copy-end-boss-made-0153: away as his intro ends, then on the walk: the next ask is refused as a replay") {
+    Director d;
+    PhantomFightOn(d);
+    Local away = PhantomAt(false, false);
+    away.boss_alive = true;
+    away.boss_away = true;
+    CHECK(d.Tick(away, {}, 21'000'000).refuse_deaths == 0);
+    CHECK(d.Tick(away, {}, 23'000'000).refuse_deaths == 0);
+    CHECK(d.Tick(PhantomAt(false, true), {}, 23'100'000).refuse_deaths == kPhantomIntro);
+    CHECK(d.Tick(away, {}, 24'000'000).refuse_deaths == kPhantomIntro);
+    CHECK(d.Tick(away, {}, 60'000'000).refuse_deaths == kPhantomIntro);
+}

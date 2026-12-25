@@ -505,7 +505,7 @@ struct Glue {
         if (scene) {
             if (const Room* room = RoomOfScene(*scene)) {
                 local.boss_alive = CoopObjects::LastBossAlive(Bodies(*room));
-                local.boss_made = CoopObjects::LastBossAlive(AppearBodies(*room));  // row 361
+                local.boss_made = CoopObjects::LastBossMade(AppearBodies(*room));  // row 361
                 local.boss_read_dead = CoopObjects::LastBossReadDead(Bodies(*room));
                 local.boss_hurt = CoopObjects::LastBossHurt(Bodies(*room));
                 // A Game Over here is no boss's death (boss-gameover-b): Link's own Life at 0.
@@ -774,7 +774,8 @@ bool Glue::Scenes(Core::System& system, std::uint64_t main, const Local& local, 
         }
         here.link_dead = link_dead_last;
         if (sb->room != nullptr) {
-            here.boss_made = CoopObjects::LastBossAlive(sb->appear);  // row 361
+            here.boss_made = CoopObjects::LastBossMade(sb->appear);  // row 361
+            here.boss_away = CoopObjects::LastBossAway(sb->appear);
             here.boss_gone = CoopObjects::LastBossGone(sb->appear);
             if (sb->appear.size() > 1) {
                 // fix-twinrova-wipe-catch-up-0153: the sisters appear, the fused Twinrova (Bodies' first) comes later.

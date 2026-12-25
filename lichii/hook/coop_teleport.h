@@ -705,7 +705,7 @@ struct UnstuckIn {
     std::uint64_t now_us = 0;
     std::uint64_t last_move_us = 0;  // the last Unstuck move carried out (0: none)
     const CoopBoss::Room* fight_room = nullptr;  // a fight (intro or fight phase) in our scene (Director::FightRoomIn)
-    std::optional<bool> boss_made;   // our game has made that room's boss (CoopObjects::LastBossAlive of AppearBodies)
+    std::optional<bool> boss_made;   // our game has made that room's boss (CoopObjects::LastBossMade or LastBossAway)
     // phase 3: since when main_verb is what it is (0: not known), and the switch (LICHII_COOP_UNSTUCK_SWIM=0: off,
     // case 7 as phase 1 had it: the design's fallback if a place move is not taken while Link swims or falls).
     std::uint64_t verb_since_us = 0;

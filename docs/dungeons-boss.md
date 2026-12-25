@@ -534,6 +534,20 @@ players, and the host's death left it "fully scuffed".
   The emulator has no delete requests: there a body off the walk with life left is away. So the Game Over rule
   (boss-gameover-b: an event while our Link is dead is the Game Over unless the boss reads gone) holds again:
   "gone" is now a real death.
+- **"Alive" is not "made" (fix-copy-end-boss-made-0153).** In lane run NEXT2-206 a second entry into Morpha's room read
+  the first entry's body, off the walk after a room change and never deleted, as "our game has made the boss". Link was
+  moved in and the bare `Dm_WaterTemple_BossIn` played with no boss, then the room's own ask, which makes her, was
+  refused as a replay. An entry now goes by `CoopObjects::BossMade`: a body on the walk, for every event-appear boss.
+  So no bare intro plays and the room's ask goes through. The refusal of a replay also takes `BossAway` (alive, off the
+  walk, not deleted, our Link in the room ever since), so Phantom Ganon in his paintings still gets no second intro, but only
+  if a body was on the walk at some tick since the intro ended here (`Fight::made_since_intro`): an old body still asleep
+  on the walk when another player starts the intro lets the bare intro play, and if it goes before the end, the room's
+  ask must make the boss. Volvagia (by reading): her room does not ask again once the intro was played, but an old body
+  of hers means her appear flag is still set (only her death clears it), and the room makes her from that flag. The death
+  rules are unchanged.
+- **The copies are let go when the session ends (same branch).** The Mover puts its last lists on the copies every game
+  frame, and after a leave nobody handed in new ones: Morpha stood still for good. `Mover::EndWishes` empties them and
+  `ReleaseOurs` lets every copy go, bosses and plain enemies, as a hand-over to us does.
 - **His painting show follows him.** `Enemy_GhostPicturePerformer_PhantomGanon`, `_PhantomGanonHorse` and their
   `_Imitation` (the riders in the paintings, real and fake) were shared objects with their own owner: in the log
   they stayed with player 2 while the boss went to player 1, so a copy game's riders came from another game than

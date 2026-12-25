@@ -736,7 +736,10 @@ void UnstuckFrame(Core::System& system, std::uint64_t main_base, const Local& lo
     if (local.scene) {
         in.fight_room = CoopBoss::FightRoomIn(*local.scene);
         if (in.fight_room != nullptr) {
-            in.boss_made = CoopObjects::LastBossAlive(CoopBoss::AppearBodies(*in.fight_room));
+            const auto bodies = CoopBoss::AppearBodies(*in.fight_room);
+            // (Away: Phantom Ganon in a painting with our Link in his room: his fight goes on here, not out of the dungeon.)
+            in.boss_made = CoopObjects::LastBossAway(bodies) ? std::optional<bool>(true)
+                                                             : CoopObjects::LastBossMade(bodies);
         }
     }
     const auto held = PlanUnstuck(in);

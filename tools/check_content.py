@@ -14,12 +14,12 @@ second argument of TEST_CASE_FIXTURE) splits the name for ctest, which then runs
 tests/CMakeLists.txt refuses it at configure time. The guard refuses it at commit time, before any
 configure (three branches in one day only found out from a failed build).
 
-Private names: the owner's real name must never appear in the repository (in
-any case, also inside a path or a longer word); the owner is "Alex". The guard
-keeps only a hash of the name, so the name itself is not in this file either.
+Private names: words that must never appear in the repository (in any case, also
+inside a path or a longer word). The list is local and never committed: one name per
+line in <git folder>/info/private-names, or the environment variable
+CONTENT_GUARD_PRIVATE_NAMES (split by commas or line ends). With no list this one check is off.
 """
 
-import hashlib
 import os
 import posixpath
 import re
@@ -44,12 +44,8 @@ STEAM_SDK_DIRS = {"redistributable_bin"}
 MAX_BYTES = 2 * 1024 * 1024
 
 RELEASE_NAME = re.compile(r"\btest[0-9]+(?:\.[0-9]+)?\b|\bv?0\.1\.0-test", re.IGNORECASE)
-# sha256 of private names (lowercase) that must never appear anywhere.
-PRIVATE_NAME_HASHES = {
-    "813a0c3c8e05421428b2e4cc7513a7d29e3e02a2567375c178f77780cf3a56ed",
-}
-PRIVATE_NAME_LENGTHS = {5}
-LETTERS = re.compile(r"[a-z]+")
+PRIVATE_NAMES_ENV = "CONTENT_GUARD_PRIVATE_NAMES"
+PRIVATE_NAMES_FILE = "info/private-names"  # in the git folder all worktrees share: git never tracks it
 
 # A doctest name as written in a test source: the macro, then the name's string literal.
 TEST_SOURCE_EXTENSIONS = (".cpp", ".hpp", ".h")
@@ -145,24 +141,40 @@ def text_lines(root, path):
     return data.decode("utf-8", "replace").splitlines()
 
 
-def has_private_name(text):
-    """True if any run of letters in text contains a private name."""
-    for run in LETTERS.findall(text.lower()):
-        for size in PRIVATE_NAME_LENGTHS:
-            for start in range(len(run) - size + 1):
-                part = run[start:start + size].encode("ascii")
-                if hashlib.sha256(part).hexdigest() in PRIVATE_NAME_HASHES:
-                    return True
-    return False
+def load_private_names(root):
+    """The private names, lowercase, from the environment and the local file; empty when there is no list."""
+    text = os.environ.get(PRIVATE_NAMES_ENV, "").replace(",", "\n")
+    try:
+        folder = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=root, check=True,
+                                capture_output=True, text=True).stdout.strip()
+        with open(os.path.join(root, folder, PRIVATE_NAMES_FILE), encoding="utf-8") as f:
+            text += "\n" + f.read()
+    except (OSError, subprocess.CalledProcessError):
+        pass
+    return tuple(sorted({line.strip().lower() for line in text.splitlines() if line.strip()}))
+
+
+_names = {}  # root -> its private names, read once
+
+
+def has_private_name(text, names):
+    """True if text contains one of names (lowercase) in any case."""
+    low = text.lower()
+    return any(name in low for name in names)
 
 
 def private_names(root, path):
     """The lines (and the path itself) that contain a private name."""
+    if root not in _names:
+        _names[root] = load_private_names(root)
+    names = _names[root]
+    if not names:
+        return []
     found = []
-    if has_private_name(path):
+    if has_private_name(path, names):
         found.append("the file path")
     for number, line in enumerate(text_lines(root, path), 1):
-        if has_private_name(line):
+        if has_private_name(line, names):
             found.append(f"line {number}")
     return found
 
@@ -331,7 +343,7 @@ def main():
         for line in named:
             print("  " + line)
     if private:
-        print("Content guard failed. These name the owner by a private name; write Alex:")
+        print("Content guard failed. These hold a private name:")
         for line in private:
             print("  " + line)
     if semicolons:

@@ -2508,6 +2508,10 @@ std::vector<std::uint64_t> Table::EndSession() {
         // own time (our event, our hit, its start: its own AI ran its body).
         // fix-scrub-brother-stays-down-0152: a plain enemy only to make its skipped wake (else it waits on, alone).
         if (e.role != Role::copy || !e.wanted || (e.plain && !e.own_wake) || e.dying || OwnTime(e)) {
+            if (e.role == Role::copy && !e.plain) {
+                Note(e.name + ": the session ended in its own time (event, death or mirror) or with no state of its "
+                              "owner's: its own AI runs it already");
+            }
             continue;
         }
         const auto own_last = e.put_action ? e.own_last_verb.find(e.put_action->slot) : e.own_last_verb.end();

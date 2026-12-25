@@ -624,7 +624,7 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<st
             const BossDoorHold hold =
                 room == nullptr ? BossDoorHold::open
                                 : HoldAtBossDoor(*room, *position, s.bosses.HeroPastDoor(*room, server_now_us, is_hero),
-                                                 CoopObjects::LastBossAlive(CoopBoss::AppearBodies(*room)));
+                                                 CoopObjects::LastBossMade(CoopBoss::AppearBodies(*room)));
             const auto to = sp::PassDoor(d, *position, velocity, hold == BossDoorHold::open);
             if (!to && hold != BossDoorHold::open && sp::PassDoor(d, *position, velocity, true) &&
                 (!g.held_line_ms || now - *g.held_line_ms >= kHeldLineMs)) {

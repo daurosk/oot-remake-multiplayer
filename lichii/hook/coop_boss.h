@@ -117,7 +117,7 @@ std::span<const std::string_view> Bodies(const Room& room);
 // tools/autotest/scenarios/kd-roll.A.txt), nor did a place into his room (runs 070704-080820). Empty for Gohma: placed.
 std::span<const std::string_view> AppearBodies(const Room& room);
 // Whether our Link may be moved into the room (a pull or the area rules' move): never past the door of a boss
-// our game has not made yet (AppearBodies, `made`: CoopObjects::LastBossAlive of them; nothing when unread). Such
+// our game has not made yet (AppearBodies, `made`: CoopObjects::LastBossMade of them; nothing when unread). Such
 // a move skips the door's appear event, the only thing that makes the boss: an empty room for that player
 // (row 361: the third player's Barinade). That player walks in through the door, as the game has it.
 bool MayMoveIn(const Room& room, std::optional<bool> made);
@@ -239,8 +239,8 @@ struct Local {
     // walk (CoopObjects::OurLinkLife), nothing when unread. A Game Over is a long
     // event in the boss room with the boss alive; it is never the boss's death.
     std::optional<bool> link_dead;
-    // Row 361: whether our game has made the room's boss (CoopObjects::LastBossAlive of AppearBodies: true while
-    // one is there with life left; nothing when unread). A pull goes only where MayMoveIn says so.
+    // Row 361: whether our game has made the room's boss (CoopObjects::LastBossMade of AppearBodies: true while
+    // one is on the walk with life left; nothing when unread). A pull goes only where MayMoveIn says so.
     std::optional<bool> boss_made;
     // fix-boss-entry-giveup-0143: whether our Link may be moved now as the hook read it: no menu in front and his main
     // action verb one of the ground's (MovableVerb: not swimming, in the air, climbing, on Epona, downed). Nothing:

@@ -191,6 +191,16 @@ void NoteBossLives(const std::vector<Seen>& walk, BossLives& last) {
     }
 }
 
+void NoteBossesLeft(const std::vector<Seen>& walk, std::span<const std::string_view> bodies, BossLives& last) {
+    for (const std::string_view body : bodies) {
+        const auto it = last.find(body);
+        if (it == last.end()) continue;
+        for (BossLifeSeen& b : it->second) {
+            b.left = b.left || std::none_of(walk.begin(), walk.end(), [&](const Seen& s) { return s.address == b.address; });
+        }
+    }
+}
+
 const BossLifeSeen* BossLifeOf(const BossLives& last, std::string_view name, std::uint64_t address) {
     const auto it = last.find(name);
     if (it == last.end()) return nullptr;
@@ -288,6 +298,22 @@ bool BossReadDead(const std::vector<Seen>& walk, std::span<const std::string_vie
 bool BossOnWalk(const std::vector<Seen>& walk, std::span<const std::string_view> bodies) {
     return std::any_of(walk.begin(), walk.end(), [&](const Seen& s) {
         return std::find(bodies.begin(), bodies.end(), s.name) != bodies.end();
+    });
+}
+
+std::optional<bool> BossMade(const std::vector<Seen>& walk, std::span<const std::string_view> bodies,
+                             const BossLives& last) {
+    const auto alive = BossAliveKept(walk, bodies, last);
+    return alive == true && !BossOnWalk(walk, bodies) ? std::optional<bool>(false) : alive;
+}
+
+bool BossAway(const std::vector<Seen>& walk, std::span<const std::string_view> bodies, const BossLives& last) {
+    if (BossOnWalk(walk, bodies) || BossAliveKept(walk, bodies, last) != true) return false;
+    return std::any_of(bodies.begin(), bodies.end(), [&](std::string_view body) {
+        const auto it = last.find(body);
+        return it != last.end() && std::any_of(it->second.begin(), it->second.end(), [](const BossLifeSeen& b) {
+            return b.life > 0 && !b.removed && !b.left;
+        });
     });
 }
 

@@ -357,7 +357,8 @@ void Director::StagesUnsure(const proto::BossScene& s, const Local& local, std::
         if (local.scene && PastStage(st, local)) return;  // (told already)
         ran = ran || fights_[st].stage_here;
     }
-    if (local.link_dead || (local.scene && (*local.scene != s.scene || !ran || local.boss_made == true))) {
+    if (local.link_dead || (local.scene && (*local.scene != s.scene || !ran || local.boss_made == true ||
+                                          local.boss_away))) {
         return;  // sure: a Game Over, another place, or still in the stage before
     }
     std::erase_if(stages_asked_, [&](const StagesAsk& a) { return a.ask.player_number == s.player_number; });
@@ -368,7 +369,7 @@ void Director::StagesAskedStep(const Local& local, std::uint64_t now_us, Actions
     std::erase_if(stages_asked_, [&](const StagesAsk& a) {
         if (now_us >= a.until || local.link_dead || fights_[a.ask.boss].phase >= Phase::outro) return true;
         if (!local.scene) return false;
-        if (*local.scene != a.ask.scene || local.boss_made == true) return true;
+        if (*local.scene != a.ask.scene || local.boss_made == true || local.boss_away) return true;
         if (local.boss_later != true) return false;
         TellStagesPast(a.ask, local, out);
         return true;
@@ -1278,7 +1279,7 @@ void Director::DropDueForNewFight(std::uint8_t b, std::uint8_t player, const Loc
     Fight& f = fights_[b];
     const bool intro_runs = playing_ && playing_->boss == b && playing_->kind == Kind::intro;
     const bool ours_on = f.starter == local.self && Here(b, local) &&
-                         (intro_runs || local.boss_made == true || local.boss_later == true);
+                         (intro_runs || local.boss_made == true || local.boss_away || local.boss_later == true);
     Fight next;
     if (ours_on) {
         next.phase = intro_runs ? Phase::intro : Phase::fight;
@@ -1839,6 +1840,7 @@ Actions Director::Tick(const Local& local, const std::vector<Request>& ours, std
         played_at_[b][playing_->kind == Kind::intro ? 0 : 1] = now_us;  // C4
         if (playing_->kind == Kind::intro) {
             f.intro_over = true;  // fix-phantom-intro-replay-0152
+            f.made_since_intro = false;
             f.unmade_since = 0;
             f.appear_over = f.appear_over || playing_->own_appear;
             if (f.phase == Phase::intro && f.starter == local.self) {
@@ -2063,13 +2065,18 @@ Actions Director::Tick(const Local& local, const std::vector<Request>& ours, std
         }
         // (Only in his area, with a body of his in our game: a Link who walked out needs the room's ask to make him.)
         const CoopBoss::Room* room = RoomOf(kBosses[i]);
-        if (room != nullptr && local.scene == room->scene && local.boss_made == true && !local.boss_gone &&
-            Here(static_cast<std::uint8_t>(i), local)) {
+        const bool here = room != nullptr && local.scene == room->scene && Here(static_cast<std::uint8_t>(i), local);
+        f.made_since_intro = f.made_since_intro || (here && local.boss_made == true && !local.boss_gone);
+        if (here && (local.boss_made == true || (local.boss_away && f.made_since_intro)) && !local.boss_gone) {
             f.unmade_since = 0;
             if (!local.event && !playing_ && (f.phase == Phase::intro || f.phase == Phase::fight)) {
                 f.intro_refused = true;
                 out.refuse_deaths |= 1u << (i + 16);
             }
+        } else if (here && local.boss_away && !local.boss_gone) {
+            // Away since before the intro ended: no ask is refused (it may be the one that makes the boss), but the intro
+            // stays over: once a body of his is on the walk (out of a painting) the next ask is a replay.
+            f.unmade_since = 0;
         } else if (f.unmade_since == 0) {
             f.unmade_since = std::max<std::uint64_t>(now_us, 1);
         } else if (now_us - f.unmade_since >= kIntroUnmadeUs) {

@@ -2,9 +2,11 @@
 
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
@@ -232,6 +234,39 @@ class UnlistedPythonTests(unittest.TestCase):
         files = check_content.tracked_files(root)
         self.assertEqual(check_content.unlisted_python_tests(files, check_content.workflow_text(root),
                                                              check_content.runner_text(root, files)), [])
+
+
+class TestPrivateNames(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.env = mock.patch.dict(os.environ)
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        os.environ.pop(check_content.PRIVATE_NAMES_ENV, None)
+        check_content._names.clear()
+        self.addCleanup(check_content._names.clear)
+        subprocess.run(["git", "init", "-q", self.root], check=True)
+        with open(os.path.join(self.root, "a.txt"), "w", encoding="utf-8") as f:
+            f.write("nothing\nsaid by myZORBLATs\n")
+
+    def write_list(self, text):
+        folder = os.path.join(self.root, ".git", "info")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "private-names"), "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def test_no_list_means_no_check(self):
+        self.assertEqual(check_content.private_names(self.root, "a.txt"), [])
+
+    def test_the_local_file_is_used_in_any_case_and_inside_a_word(self):
+        self.write_list("\n Zorblat \n")
+        self.assertEqual(check_content.private_names(self.root, "a.txt"), ["line 2"])
+        self.assertEqual(check_content.private_names(self.root, "zorblat.txt")[:1], ["the file path"])
+
+    def test_the_environment_is_used(self):
+        os.environ[check_content.PRIVATE_NAMES_ENV] = "other,zorblat"
+        self.assertEqual(check_content.private_names(self.root, "a.txt"), ["line 2"])
 
 
 if __name__ == "__main__":

@@ -41,6 +41,29 @@ std::array<float, 3> Floats(const std::array<std::uint8_t, 3>& b) {
     return {b[0] * k, b[1] * k, b[2] * k};
 }
 
+}  // namespace
+
+std::uint64_t Method(const Game& game, std::uint64_t object, std::uint64_t offset) {
+    std::uint64_t table = 0, f = 0;
+    if (object == 0 || !game.read(object, &table, sizeof table) || table == 0 ||
+        !game.read(table + offset, &f, sizeof f)) {
+        return 0;
+    }
+    return IsCode(game.main_base, f) ? f : 0;
+}
+
+bool TextureCallable(const Game& game, std::uint64_t object) {
+    std::uint64_t f = 0;
+    return object != 0 && game.read(object + kObjTextureCall, &f, sizeof f) && (f == 0 || IsCode(game.main_base, f));
+}
+
+bool ActorUsable(const Game& game, std::uint64_t actor) {
+    std::uint32_t state = 0;
+    return actor != 0 && game.read && game.read(actor + kActorStateAt, &state, sizeof state) && state - 7u >= 5u;
+}
+
+namespace {
+
 class Dresser {
 public:
     Dresser(const Game& g, State& s, Result& r, std::size_t max_calls, bool learn = false)
@@ -84,7 +107,7 @@ public:
         } else {
             x[1] = s_.cell + kCellName;
         }
-        const auto v = Call(Virtual(unit, offset), x);
+        const auto v = Call(Method(g_, unit, offset), x);
         return v ? static_cast<std::int16_t>(*v & 0xFFFF) : static_cast<std::int16_t>(-1);
     }
 
@@ -116,7 +139,7 @@ public:
             r_.failed = true;
             return;
         }
-        Call(Virtual(unit, kUnitSetFloats),
+        Call(Method(g_, unit, kUnitSetFloats),
              {unit, static_cast<std::uint64_t>(static_cast<std::int64_t>(mat)), static_cast<std::uint64_t>(param),
               s_.cell + kCellFloats});
     }
@@ -134,6 +157,10 @@ public:
         if (views == 0 || slots == 0 || live == 0) return;
         const std::array<std::uint64_t, 2> pair{R64(views + 8u * place), R64(slots + 8u * place)};
         if (pair[0] == 0 || R64(live) == pair[0]) return;
+        if (!TextureCallable(g_, object)) {   // (no material object: nothing written, the unit looked up anew later)
+            r_.failed = true;
+            return;
+        }
         if (!g_.write(s_.cell + kCellTexture, pair.data(), sizeof pair)) {
             r_.failed = true;
             return;
@@ -142,9 +169,25 @@ public:
     }
 
     void Unit(State::Unit& u, const Options& o, bool put_back, int iris_shift) {
+        const std::uint64_t count_of = Method(g_, u.unit, kUnitMaterialCount);
+        if (count_of == 0) {   // (no model unit: its memory is freed or another object's)
+            r_.failed = true;
+            return;
+        }
+        if (u.looked_up && !learn_) {
+            // A unit made again at the same address may have fewer materials: past them lies other memory, and a heap
+            // address there reads as a clothing palette (ClothRow). So the count is asked again before it is used.
+            const auto count = Call(count_of, {u.unit});
+            if (!count) return;
+            if (std::min<std::uint64_t>(*count & 0xFFFFFFFFu, 256) != u.materials) {
+                const std::uint64_t unit = u.unit;
+                u = State::Unit();
+                u.unit = unit;
+            }
+        }
         if (!u.looked_up) {
             // The unit's material count first: a number the by-name call gives is used only below it.
-            const auto count = Call(Virtual(u.unit, kUnitMaterialCount), {u.unit});
+            const auto count = Call(count_of, {u.unit});
             if (!count) return;
             u.materials = std::min<std::uint64_t>(*count & 0xFFFFFFFFu, 256);
             for (std::size_t i = 0; i < kNames && !Stopped(); i++) {
@@ -256,6 +299,7 @@ public:
             if (unit == 0 || R64(unit) == 0) continue;
             r_.units++;
             Unit(s_.units[i], o, put_back, iris_shift);
+            if (r_.failed) s_.units[i] = State::Unit();   // (looked up anew at the next try)
         }
     }
 
@@ -391,7 +435,7 @@ std::size_t NaviBody::Frame(const Game& g, std::uint64_t actor, std::uint64_t ce
         calls++;
         return g.call(f, x);
     };
-    const auto method = [&](std::uint64_t offset) { return Read64(g, Read64(g, unit) + offset); };
+    const auto method = [&](std::uint64_t offset) { return Method(g, unit, offset); };
     if (!names_written_) {
         std::array<char, kNaviNameSlot * 3> names{};
         const auto put = [&names](std::size_t slot, const char* s) {
@@ -465,7 +509,7 @@ std::size_t HorseLook::Frame(const Game& g, std::uint64_t actor, std::uint64_t c
     }
     std::size_t calls = 0;
     const auto call = [&](std::uint64_t offset, const std::array<std::uint64_t, 8>& x) -> std::optional<std::uint64_t> {
-        const std::uint64_t f = Read64(g, Read64(g, unit) + offset);
+        const std::uint64_t f = Method(g, unit, offset);
         if (f == 0) return std::nullopt;
         calls++;
         return g.call(f, x);
@@ -803,6 +847,11 @@ std::size_t Wardrobe::Frame(const Game& game, const std::vector<Target>& targets
             k.seen = true;
             k.gear_hidden = std::move(hidden);
             k.gear_said = said;
+        }
+        // A model being deleted (the menu's, as the menu closes) is left alone; one made there later is looked up anew.
+        if (!ActorUsable(game, t.actor)) {
+            k.state.units.clear();
+            continue;
         }
         // npc-customize, Equipment Hidden: the game shows a piece again when it uses it, so it is hidden every frame
         // (as the mod did from its per-frame code); shown again once, when Hidden ends. Reads and the flag word only.

@@ -40,6 +40,10 @@ inline constexpr std::uint64_t kUnitMaterialCount = 0xc8, kUnitMaterialByName = 
                                kUnitSetFloats = 0x158;     // the unit's virtual functions
 inline constexpr std::uint64_t kMatSamplers = 0xA2, kMatTextures = 0xA3, kMatViews = 0x18, kMatSlots = 0x98;
 inline constexpr std::uint64_t kObjViews = 0x50;
+inline constexpr std::uint64_t kObjTextureCall = 0x78;   // kSetTexture ends in a jump to it (0: none)
+inline constexpr std::uint64_t kActorStateAt = 0x2c;     // u32: 7..11 the actor is being made or deleted
+// The game's modules lie in this range from main on; its heaps are far above it.
+inline constexpr std::uint64_t kModulesSpan = 0x10000000;
 
 inline constexpr std::array<const char*, 8> kHairNames = {"Mt_Hairs",    "Mt_HairLong", "Mt_Hair_Front",
                                                           "Mt_Hair1",    "Mt_Hair3",    "Mt_Ponytail",
@@ -96,6 +100,18 @@ struct Game {
     // A game function's call with x0-x7: its x0, or nothing when it could not be made.
     std::function<std::optional<std::uint64_t>(std::uint64_t function, const std::array<std::uint64_t, 8>& x)> call;
 };
+
+// Whether `f` can be a function of the game: a model being freed, or whose memory is another object's by now, gives
+// heap data where its functions were, and a call there ends the game ("indirect jump to an address with no function").
+constexpr bool IsCode(std::uint64_t main_base, std::uint64_t f) {
+    return main_base != 0 && f >= main_base && f - main_base < kModulesSpan && (f & 3) == 0;
+}
+// The function at `offset` of an object's virtual table, or 0 when that is no code (IsCode).
+std::uint64_t Method(const Game& game, std::uint64_t object, std::uint64_t offset);
+// Whether kSetTexture may be called on a material object: its own function (kObjTextureCall) is none or code.
+bool TextureCallable(const Game& game, std::uint64_t object);
+// Whether an actor's model may be touched: not one being made or deleted.
+bool ActorUsable(const Game& game, std::uint64_t actor);
 
 // Guest memory the dresser keeps its names and arguments in (a puppet's block, coop_puppet.h block::kDress).
 inline constexpr std::uint64_t kCellBytes = 0x100;

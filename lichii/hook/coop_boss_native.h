@@ -730,6 +730,31 @@ constexpr bool PlainBrainElsewhere(bool plain, std::optional<std::int32_t> own_b
     return plain && own_brain_want.has_value() && *own_brain_want != owner_brain;
 }
 
+// fix-pr-511-handover-r3-0152: a dungeon boss's brain waits for a target in kWaitBrainVerb and leaves it for its fight
+// verb only when its perception finds a NEW target (<boss>.brain.root: Common.MinimumPerceptionSetTarget, the branch
+// NewTargetFound). Out of its territory it goes back there (King Dodongo, Volvagia, Morpha, Bongo Bongo). So the old
+// owner's Link leaves the room: that wait comes with the hand-over, and the new owner's boss has our Link in its slot 0
+// already: no new target, 'Wait' for good, also when that verb is set again (jv-2304 B 22169-23054, A 33467-33929).
+// The value here is what that module sets. If no Link is in its territory the boss's own brain goes back to its wait.
+// None: Gohma and Barinade (their brains have no such wait), the mid-bosses but Big Octo.
+inline constexpr std::int32_t kWaitBrainVerb = 1;
+constexpr std::optional<std::int32_t> FightBrainOf(std::string_view name) {
+    if (name == "Enemy_DungeonBoss_Ganondorf") {
+        return 14;
+    }
+    if (name == "Enemy_DungeonBoss_Dodongo" || name == "Enemy_DungeonBoss_PhantomGanon" ||
+        name == "Enemy_DungeonBoss_Volvagia" || name == "Enemy_DungeonBoss_Morpha" ||
+        name.starts_with("Enemy_DungeonBoss_BongoBongo") || name == "Enemy_DungeonBoss_Kotake" ||
+        name == "Enemy_DungeonBoss_Koume" || name == "Enemy_DungeonBoss_Twinrova" ||
+        name == "Enemy_DungeonBoss_Ganon" || name == "Enemy_DungeonBoss_Ganon_SecondHalfBattle" ||
+        name == "Enemy_MiddleBoss_BigOcto") {
+        return 12;
+    }
+    return std::nullopt;
+}
+// A brain verb of a fight that runs (12, and 14: Ganondorf's, Phantom Ganon's ball half).
+constexpr bool IsFightBrain(std::int32_t verb) { return verb == 12 || verb == 14; }
+
 // fix-scrub-brother-stays-down-0152 (Deku Tree: the last Scrub Brother stayed dug in as long as a player stood in the
 // fight). An enemy's wait phase (brain verb 1) goes to its fight (12) only when its target search finds a NEW target
 // (Common.MinimumPerceptionSetTarget, NewTargetFound), and only entering the wait phase clears its targets. A copy
@@ -886,6 +911,10 @@ struct Counts {
     // fix-enemy-frozen-until-hit-0144: a plain enemy made ours between moves whose own brain had asked another phase
     // than its owner's as a copy (skipped, PlainBrainElsewhere): its AI chose again instead of going on.
     std::uint64_t made_ours_brain_elsewhere = 0;
+    // fix-pr-511-handover-r3-0152: made ours in the wait its old owner's brain went to when its Link left, and the fight
+    // verbs set instead of that wait (LostFight).
+    std::uint64_t made_ours_lost_fight = 0;
+    std::uint64_t fight_put_back = 0;
     std::uint64_t made_ours_wakes = 0;  // fix-scrub-brother-stays-down-0152: a copy's skipped wake made as ours
     std::uint64_t takeover_stuck = 0;  // design-boss-owner-model-0144 P1c: stuck soon after its take-over: re-chosen
     // fix-twinrova-hostquit-koume-hangs-0144 F1: a sister's after-attack verb put in before her re-choice (each put);
@@ -1651,6 +1680,8 @@ private:
         // fix-enemy-frozen-until-hit-0144: a plain copy's own brain's last ask of a phase other than its owner's (skipped
         // and told, OnBrainVerb's plain_wants); none once it asks the owner's phase again or its role changes.
         std::optional<std::int32_t> own_brain_want;
+        // fix-pr-511-handover-r3-0152: its fight has begun (its brain was in a fight verb, or its own AI asked one).
+        bool fought = false;
         // fix-scrub-brother-stays-down-0152 (IsSkippedWake): a copy's own last brain ask was its wake, skipped, and no
         // other phase was put in since; and, made ours, that wake is still to be made (with `rechoose`).
         bool own_wake = false;
@@ -1909,6 +1940,8 @@ private:
     // design-boss-takeover-stuck-0153 P3: its take-over watch runs: within kTakeoverWatchSteps, or past them while a hold
     // it entered as ours inside them goes on.
     bool TakeoverWatched(const Entry& e) const;
+    // fix-pr-511-handover-r3-0152: a boss whose fight runs, its brain (`brain`) in the wait for a new target.
+    static bool LostFight(const Entry& e, std::optional<std::int32_t> brain, std::string_view animation);
     void StillWatch(Entry& e, const Boss& b, bool member_waits);  // P1c: the take-over and idle stuck watch (Publish)
     // design-boss-takeover-stuck-0153 P0: "; plan <name>, <n> late, ..." inside the stuck line's brackets (the reports'
     // tally leaves it out, problem_report.py fingerprint; short: a report keeps 300 characters of a line).

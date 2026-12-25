@@ -2959,6 +2959,170 @@ TEST_CASE("fix-pr-511-handover-r2-0152: a covered play, a late read ask, and the
     }
 }
 
+TEST_CASE("fix-pr-511-handover-r3-0152: made ours in the wait its old owner's brain went to, a boss fights on") {
+    // jv-2304 B 21994-23054 (A 33318-33929 the same, the other way round): the owner's Link is put outside while she is
+    // down. Her brain leaves its fight (12) for its wait (1), she comes up into 'Wait' (verb 40), then she is ours. Our
+    // Link is in her slot 0 already, so her wait never ends, and set again (10 s, 18 s) it started nothing.
+    FakeGuest g;
+    std::int32_t brain = 12;
+    const auto set_brain = [&](std::int32_t verb) {
+        brain = verb;
+        g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    };
+    const auto move = [](std::int32_t verb) {
+        auto a = ActionFromRequest(GameRequest(verb, 0));
+        REQUIRE(a);
+        a->flags = 0;
+        return a;
+    };
+    std::string name;
+    const auto boss = [&](Role role, const char* animation) {
+        Boss b = Phantom(role);
+        b.name = name;
+        b.attacking = false;
+        b.animation = animation;
+        b.position = coop::protocol::Vec3{1.0f, 2.0f, 3.0f};
+        b.life = 60;
+        return b;
+    };
+    // The brain verbs our caller sets, made in the game as they are asked.
+    std::vector<std::int32_t> set;
+    const auto step = [&](Table& t) {
+        auto c = t.Step(g, false, 0, kMain);
+        for (int i = 0; c && i < 4; ++i) {
+            std::uint64_t result = 0;
+            if (c->function == kMain + addr::kSetBrainVerb) {
+                set.push_back(static_cast<std::int32_t>(c->x[1]));
+                set_brain(set.back());
+            } else if (c->function == kMain + addr::kMalloc) {
+                result = kBlock;
+            }
+            c = t.Step(g, true, result, kMain);
+        }
+    };
+    const auto put = [&](Table& t, std::uint32_t seq, std::int32_t owner_brain, std::int32_t verb) {
+        t.Receive(kActor, BossBsa{seq, owner_brain, move(verb), {}});
+        for (int i = 0; i < 4; ++i) {
+            step(t);
+        }
+    };
+    const auto start = [&](Table& t) {
+        set_brain(12);
+        t.SetOn(true, true);
+        t.SetTurns(true);
+        t.Publish({boss(Role::copy, "InGroundWait")});
+        CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(95, kNode), true, false));
+        put(t, 3, 12, 95);
+    };
+    // The owner's Link leaves: its wait comes; her own AI asks that move too and its 'Appear' was refused.
+    const auto old_owner_leaves = [&](Table& t) {
+        t.NoteRefusedPlay(kActor, "Appear");
+        t.Publish({boss(Role::copy, "Appear")});
+        CHECK(t.OnActionVerb(kBsa, GameRequest(40, kNode), true, false));
+        put(t, 4, 1, 40);
+        REQUIRE(brain == 1);
+        t.Publish({boss(Role::copy, "Wait")});
+        t.NoteRefusedPlay(kActor, "Appear");
+        set.clear();
+        (void)t.TakeStartPlays();
+        (void)t.TakeNotes();
+    };
+    for (const char* who : {"Enemy_DungeonBoss_Volvagia", "Enemy_DungeonBoss_Dodongo", "Enemy_DungeonBoss_Morpha",
+                            "Enemy_DungeonBoss_BongoBongo", "Enemy_DungeonBoss_BongoBongo_LeftHand"}) {
+        for (const bool asked : {false, true}) {
+            // Whether or not her own brain had asked its fight as a copy (skipped, answered as taken: never again).
+            CAPTURE(who);
+            CAPTURE(asked);
+            name = who;
+            Table t;
+            start(t);
+            old_owner_leaves(t);
+            if (asked) {
+                CHECK(t.OnBrainVerb(kBsa, 12, false, false));
+            }
+            t.Publish({boss(Role::owner, "Wait")});
+            CHECK(t.TakeStartPlays().empty());  // (her fight plays its own)
+            for (int i = 0; i < 10; ++i) {
+                step(t);
+                t.Publish({boss(Role::owner, "Wait")});
+            }
+            CHECK(set == std::vector<std::int32_t>{12});  // (once)
+            CHECK(t.Totals().made_ours_lost_fight == 1);
+            CHECK(t.Totals().fight_put_back == 1);
+        }
+    }
+    {
+        // The session ends in that wait: the same.
+        name = "Enemy_DungeonBoss_Volvagia";
+        Table t;
+        start(t);
+        old_owner_leaves(t);
+        t.EndSession();
+        CHECK(t.TakeStartPlays().empty());
+        step(t);
+        CHECK(set == std::vector<std::int32_t>{12});
+    }
+    {
+        // Before the owner's wait comes ('InGroundWait', brain 12): r2's way, the refused play is given back.
+        Table t;
+        start(t);
+        t.NoteRefusedPlay(kActor, "Appear");
+        set.clear();
+        (void)t.TakeStartPlays();
+        t.Publish({boss(Role::owner, "InGroundWait")});
+        CHECK(t.TakeStartPlays().size() == 1);
+        step(t);
+        CHECK(set.empty());
+    }
+    {
+        // Resumed in her fight, then her own brain falls into its wait: the stuck watch sets the fight, not that wait.
+        Table t;
+        start(t);
+        t.Publish({boss(Role::owner, "Wait")});
+        step(t);
+        set_brain(1);
+        set.clear();
+        for (std::uint64_t i = 0; i < Table::kTakeoverStillSteps + 4; ++i) {
+            t.Publish({boss(Role::owner, "Wait")});
+            step(t);
+        }
+        CHECK(set == std::vector<std::int32_t>{12});
+    }
+    {
+        // A copy that never saw her fight (joined in that wait) is only freed by the watch, not at the hand-over.
+        Table t;
+        set_brain(1);
+        t.SetOn(true, true);
+        t.SetTurns(true);
+        t.Publish({boss(Role::copy, "Wait")});
+        CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(40, kNode), true, false));
+        put(t, 3, 1, 40);
+        set.clear();
+        t.Publish({boss(Role::owner, "Wait")});
+        step(t);
+        CHECK(set.empty());
+        CHECK(t.Totals().made_ours_lost_fight == 0);
+        for (std::uint64_t i = 0; i < Table::kTakeoverStillSteps + 4; ++i) {
+            t.Publish({boss(Role::owner, "Wait")});
+            step(t);
+        }
+        CHECK(set == std::vector<std::int32_t>{12});
+    }
+    {
+        // Gohma's brain has no such wait: as before.
+        name = "Enemy_DungeonBoss_Gohma";
+        Table t;
+        start(t);
+        old_owner_leaves(t);
+        t.Publish({boss(Role::owner, "Wait")});
+        step(t);
+        CHECK(std::find(set.begin(), set.end(), 12) == set.end());
+        CHECK(t.Totals().made_ours_lost_fight == 0);
+    }
+    static_assert(CoopBossNative::FightBrainOf("Enemy_DungeonBoss_Ganondorf") == 14);
+    static_assert(!CoopBossNative::FightBrainOf("Enemy_DungeonBoss_Barinade"));
+}
+
 TEST_CASE("native boss: row 178: a boss on the brain path gets no issue-157 animation replay, a plain enemy does") {
     Table t;
     t.Publish({Phantom(Role::copy)});

@@ -15,6 +15,11 @@
 //   deactivate         0x890ef0(component, {u32 controller, u32 mode, u32 arbiter index}), as its Leave 0x2727aa0
 //   the slots          +0x128 u32 count, +0x130 -> 16 bytes per arbiter index {u32 controllers, ptr -> 0x38 bytes each}
 //                      (made by main+0xa646e0 from 0x2e55380: always 9 indexes, whatever the body; the node uses 3 or 4)
+//   the update         0x804760(component): for every slot that is on, the place goes into its controller's entry, which the
+//                      bones' solver (0x2edf60) turns them by. The actor's calc leaves the update out while its model set has
+//                      the warp bits (+0x228 bits 0-1, main+0x2c1ea74), and our place setter for a copy (main+0x4c6580) sets
+//                      them every frame; they are cleared later in the same calc (main+0x2c211e4). So a placed copy's calls
+//                      above never turned a bone: the Table writes the entry of the controllers it holds itself, as the update.
 // A slot that follows a target slot of its own game (kind other than 0x10, ExecuteLookIKArbiterActivateByTargetSlot) is
 // not sent: it holds no place.
 #pragma once
@@ -54,6 +59,28 @@ inline constexpr std::uint8_t kSlotOn = 1;
 inline constexpr std::uint64_t kActivate = 0xc71a20;    // main+: (component, params)
 inline constexpr std::uint64_t kSetTarget = 0x767dc0;   // main+: (component, params)
 inline constexpr std::uint64_t kDeactivate = 0x890ef0;  // main+: (component, leave params)
+inline constexpr std::uint64_t kStop = 0xc72590;        // main+: (component, on, {value, class, controller}): a controller's stops
+inline constexpr std::uint32_t kFrameStop = 2;          // the class the update (left out here) drops and its animation sets anew each frame
+// What the update writes: [[set+0x1c8]+0x10] -> pointers to {.., +8 u32 name, +0x10 controller}, and in the controller
+// one entry for each arbiter index.
+inline constexpr std::uint64_t kControllers = 0x1c8;     // model set: -> {.., +8 u32 count, +0x10 -> the pointers}
+inline constexpr std::uint64_t kListCount = 0x08;
+inline constexpr std::uint64_t kListItems = 0x10;
+inline constexpr std::uint64_t kItemName = 0x08;
+inline constexpr std::uint64_t kItemController = 0x10;
+inline constexpr std::uint64_t kControllerFlags = 0x09;  // u8, bit 6: made (the update asks it too)
+inline constexpr std::uint64_t kSolverPlace = 0x24;      // 3 x f32: where its solver turned to last
+inline constexpr std::uint64_t kEntryCount = 0x128;      // u32
+inline constexpr std::uint64_t kEntries = 0x130;         // -> kEntrySize each
+inline constexpr std::uint64_t kStopCount = 0x220;       // u32: while any is there the solver turns nothing
+inline constexpr std::uint64_t kEntrySize = 0x30;
+inline constexpr std::uint64_t kEntryOn = 0x00;          // u8
+inline constexpr std::uint64_t kEntryWord = 0x04;        // u32
+inline constexpr std::uint64_t kEntryPlace = 0x0c;       // 3 x f32, the world
+inline constexpr std::uint64_t kEntryVariation = 0x18;   // u32
+inline constexpr std::uint64_t kEntryName = 0x20;        // -> a variation's name, read by the solver when the u32 above is 0
+inline constexpr std::uint64_t kNoName = 0x4c7dad0;      // main+: -> the game's empty name, which the update puts there each frame
+inline constexpr std::uint64_t kEntryKeep = 0x28;        // u8 0; +0x29 u8 0 (the place is the world's); +0x2a u8 1 (set this frame)
 inline constexpr std::uint64_t kMalloc = 0x14c6c90;     // main+, as coop_boss_shooter_table.h
 }  // namespace addr
 
@@ -83,6 +110,7 @@ std::optional<coop::protocol::BossLookIk> ReadSlots(CoopPuppet::Guest& guest, st
 class Table {
 public:
     static constexpr int kCallerOrder = CoopCallerOrders::kBossLook;
+    static constexpr std::uint32_t kSayFrames = 20;  // held this long, one line says where the game's solver turned it
     static constexpr std::uint64_t kEaseMs = 100;  // from one place received to the next (samples: 20 a second)
     struct Want {
         std::uint64_t actor = 0;
@@ -119,9 +147,13 @@ private:
         std::array<float, 3> from{};
         std::uint64_t since = 0;
         std::uint64_t frame = 0;          // the frame its call was made in
+        std::uint32_t frames = 0;         // held for this many frames
+        bool unstop = false;              // a stop left on its controller: dropped by the game's own call next frame
     };
     using Key = std::pair<std::uint32_t, std::uint8_t>;  // controller, arbiter index
     static std::array<float, 3> Place(const Aim& a, std::uint64_t now_ms);
+    // Our look into its controller's entry, as the game's update (left out for a placed copy). Notes once what came of it.
+    void Turn(CoopPuppet::Guest& guest, std::uint64_t actor, Aim& a, const std::array<float, 3>& at);  // (needs main_base_)
 
     mutable std::mutex mutex_;
     bool on_ = true;

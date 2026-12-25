@@ -2180,7 +2180,7 @@ namespace {
 // murmur3("IsSongOfTimeSymbolChangeState.<sign Hash>") of the 13 Obj_SongOfTimeSign_A_01 placements
 // (Banc/<scene>/*_Static.bcett.byml), every one matched. The 12 with isSaveGameData are here. Left out:
 // Spirit Temple room 22's sign (11723591217473557144, Bool 0xcb75045e) has no isSaveGameData, so its AI
-// never writes the Bool (its OneShotSetGameDataBool is behind isSaveGameData); that room's block is kept by
+// never writes the Bool (its OneShotSetGameDataBool is behind isSaveGameData); that room only sets
 // SpiritTemple_Room22_MarkBlock_Appear, a shared named flag. The Sacred Forest Meadow's child and adult maps
 // place the same sign (one Hash, one Bool). No Temple of Time map places a Song of Time sign or block.
 constexpr std::array kSongOfTimeFlags = std::to_array<SongOfTimeFlag>({  // 12 signs

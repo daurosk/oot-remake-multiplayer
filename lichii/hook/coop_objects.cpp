@@ -210,6 +210,7 @@
 #include "coop_switch_look.h"
 #include "coop_torch_flame.h"
 #include "coop_obstacle_end.h"
+#include "coop_time_block.h"
 #include "coop_live_events.h"
 #include "coop_logic_probe.h"
 #include "coop_logic_set.h"  // row 362: kInputType
@@ -4399,6 +4400,12 @@ public:
                                       std::uint64_t now_ms) {
                                        return CoopObstacleEnd::TheEnder().Step(guest, after_call, result, now_ms);
                                    });
+                // time-block-live: a loaded Song of Time sign another player's song switched, switched here.
+                CoopSvc::AddCaller(CoopCallerOrders::kTimeBlock,
+                                   [](CoopPuppet::Guest& guest, bool after_call, std::uint64_t result,
+                                      std::uint64_t now_ms) {
+                                       return CoopTimeBlock::TheSwitcher().Step(guest, after_call, result, now_ms);
+                                   });
                 // Issue 149: another player's hit on a Scrub Brother, given to our manager.
                 CoopSvc::AddCaller(kScrubsCallerOrder,
                                    [](CoopPuppet::Guest& guest, bool after_call, std::uint64_t result,
@@ -4541,6 +4548,7 @@ public:
         for (const std::string& note : CoopObstacleEnd::TheEnder().TakeNotes()) {
             LOG_INFO(Core, "coop: objects: {}", note);
         }
+        TimeBlocks(system);
         world_.SetEnding(sync_.Endings());
         CoopFrameTop::Here("objects-sync-tick");
         FightCount(system, session, *scene, self, server_now_us, seen);
@@ -6098,6 +6106,8 @@ public:
     // "probe" sends and logs, never sets.
     int switch_share_mode_ = 1;  // 0 off, 1 on, 2 probe
     bool obstacle_end_on_ = true;  // issue 177 (coop_obstacle_end.h); LICHII_COOP_OBSTACLE_END, on unless 0
+    bool time_block_on_ = true;  // time-block-live (coop_time_block.h); LICHII_COOP_TIME_BLOCK, on unless 0
+    std::vector<CoopTimeBlock::Seen> time_signs_;  // (every walk; the Bool is read in TimeBlocks)
     bool torch_flame_on_ = true;  // sync-holes p6 (coop_torch_flame.h); LICHII_COOP_TORCH_FLAME, on unless 0
     bool switch_look_on_ = true;  // coop_switch_look.h; LICHII_COOP_SWITCH_LOOK, on unless 0
     struct ShareSwitch {
@@ -7105,6 +7115,23 @@ private:
         CoopWorldSnapshot::TheStore().Put(std::move(snap));
     }
     CoopEvery::Every world_every_{100'000};
+
+public:
+    // time-block-live: the walk's Song of Time signs with their shared Bools, for the svc caller.
+    void TimeBlocks(Core::System& system) {
+        if (!time_signs_.empty()) {
+            CoopHook::EmulatorMemory memory(system.ApplicationMemory(), main_);
+            coop::host::GameFlags flags(memory);
+            for (CoopTimeBlock::Seen& s : time_signs_) {
+                s.flag = flags.get_bool(CoopTimeBlock::FindSign(s.hash)->flag);
+            }
+        }
+        CoopTimeBlock::TheSwitcher().Want(time_signs_, TheLocalEvent().load(), main_, SteadyNowMs());
+        for (const CoopTimeBlock::Switcher::Told& t : CoopTimeBlock::TheSwitcher().TakeTold()) {
+            LOG_INFO(Core, "coop: objects: Song of Time sign {} told to switch {} (another player's song)", t.hash,
+                     t.active ? "on" : "off");
+        }
+    }
 
     // A randomizer's Gold Skulltula items with no session (coop_gs_item.h): the present thread, every frame. Nothing is
     // read of the actors but while one is known, in an event of our game and 3 s after it (the get event), or, 10 times a
@@ -8143,6 +8170,7 @@ private:
         share_askers_.clear();    // issue 194: the room's event askers, for a load-guarded switch line
         platform_drivers_.clear();
         scrubs_seen_.clear();  // issue 149
+        time_signs_.clear();   // time-block-live
         own_mobs_.clear();
         std::vector<u64> actors;
         if (!List(r, actors)) {
@@ -8652,6 +8680,9 @@ private:
                 // Read whatever event_running says: it has not been seen during a scrub's event.
                 t.in_event = member_of(a, known.first);  // bound into our running event (row 97)
                 talk_scrubs.push_back(t);
+            }
+            if (time_block_on_ && CoopTimeBlock::FindSign(known.second) != nullptr) {
+                time_signs_.push_back({a, known.second, std::nullopt});
             }
             if (CoopScrubs::FindBrother(known.second) != nullptr || CoopScrubs::IsManager(known.second)) {
                 CoopScrubs::Seen sc;  // issue 149: the Scrub Brothers and their manager
@@ -13353,6 +13384,7 @@ Objects& Instance() {
             objects.torch_flame_on_ = EnvOnUnlessZero("LICHII_COOP_TORCH_FLAME");  // sync-holes p6
             objects.switch_look_on_ = EnvOnUnlessZero("LICHII_COOP_SWITCH_LOOK");
             objects.obstacle_end_on_ = EnvOnUnlessZero("LICHII_COOP_OBSTACLE_END");  // issue 177
+            objects.time_block_on_ = EnvOnUnlessZero("LICHII_COOP_TIME_BLOCK");  // time-block-live
         }
         objects.scrubs_on_ = EnvOnUnlessZero("LICHII_COOP_SCRUBS");  // issue 149, on unless =0
         objects.door_seen_on_ = EnvText("LICHII_COOP_DOOR_SEEN") != "0";  // build-sync-world-0144 P1: on unless 0

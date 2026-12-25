@@ -69,6 +69,7 @@ inline constexpr int kTorchFlame = 92;    // sync-holes p6: another player's tor
 inline constexpr int kObstacleEnd = 93;   // issue 177: a taken obstacle asked for its own end (coop_obstacle_end.h)
 inline constexpr int kGsItem = 94;        // a randomizer's Gold Skulltula item ended after its get event (coop_gs_item.h)
 inline constexpr int kBossLook = 95;      // fix-twinrova-beam: boss copies' bones turned where their owner's are (coop_boss_look.h)
+inline constexpr int kTimeBlock = 96;     // a loaded Song of Time sign switched as another player's (coop_time_block.h)
 inline constexpr int kRogueFx = 97;       // design-element-fx-0152 P2 (dev): the element band's effect sets (coop_rogue_fx.h)
 inline constexpr int kRoguePropFlame = 98;  // design-trial-six-merge-0153: a Trial run's own torches (coop_rogue_prop_game.h)
 inline constexpr int kRogueChestLid = 99;   // design-trial-spoils-chests-0153: the run's chest, its lid (coop_rogue_chest_lid.h)
@@ -83,7 +84,7 @@ inline constexpr std::array kAll{kSpawn,     kShotReflect, kFairy,       kMover,
                                  kHeldGravity, kLiftHeldStill, kPvpStun, kHookState, kFormScream, kHvProbe, kHvGame, kHvSpirit, kSwordEquip,
                                  kRogueEffects, kFormSwapEffect, kFormSwapCopies, kEnemySound, kBossGuard, kBurnLook, kTorchFlame,
                                  kObstacleEnd, kGsItem,   kBossLook, kRogueFx, kRoguePropFlame,
-                                 kRogueChestLid, kSavedFights, kSwitchLook};
+                                 kRogueChestLid, kSavedFights, kSwitchLook, kTimeBlock};
 
 constexpr bool Unique() {
     for (std::size_t i = 0; i < kAll.size(); ++i) {

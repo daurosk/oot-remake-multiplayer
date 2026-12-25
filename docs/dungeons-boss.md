@@ -918,13 +918,17 @@ reached the player who does not own the sisters, each ended 5 to 15 m short, and
 The game makes 9 arbiter indexes in every look-IK component (main+0xa646e0, from its set-up main+0x2e55380); the owner's
 reader took a count over 8 for no component, so nothing was ever sent for any boss. The unit test's fake body had 1.
 The sisters' node uses index 3 or 4 (main+0x2727bd0). Now all are read, those that are on go first (a sample holds 4).
+**Nor did the second (fix-twinrova-beam-guest-r2-0152).** Five beams in a two-game run: each 8 to 16 m short, no `boss
+look` line. The reader took bit 1 of the slot's flags (+0x34) for "on". Activate sets bits 0 and 1, the component's update
+(main+0x804760) clears bits 1 and 2 of every slot each frame and aims by bit 0, and only deactivate clears bit 0. Our walk
+reads after the update, so every look read as ended and no copy made a call. Now bit 0 is read (found by Geno).
 
 **Fix (module, OBJECT_SAMPLE component 45, no version change).** The owner sends a sister's look-IK slots that an AI
 node gave a place. The copy makes the node's own calls on its look-IK component: activate (main+0xc71a20), the place
 each frame (main+0x767dc0, eased over 100 ms), deactivate with the owner's own mode (main+0x890ef0). An owner whose
 component stops, or a boss made ours, lets go, and its own AI aims again. Nothing is asked with co-op idle.
 Code `coop_boss_look.{h,cpp}`; `LICHII_COOP_BOSS_LOOK=0` turns it off. Log: `coop: boss look: ...` per start and end, `our
-<boss>` in the owner's game and `copy` in the others'.
+<boss>` in the owner's game and `copy` in the others' (`copy ... hears its owner's look` when it arrives).
 Tests: boss_look_test, codec_test (component 45).
 
 | Case | Covered |

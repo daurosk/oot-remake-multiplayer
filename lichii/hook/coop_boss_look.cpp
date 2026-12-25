@@ -79,7 +79,7 @@ std::optional<proto::BossLookIk> ReadSlots(CoopPuppet::Guest& guest, std::uint64
             s.at = p.at;
             s.offset = p.offset;
             s.index = static_cast<std::uint8_t>(set);
-            s.active = (bytes[addr::kSlotFlags] & 2) != 0;
+            s.active = (bytes[addr::kSlotFlags] & addr::kSlotOn) != 0;
             s.mode = static_cast<std::uint8_t>(mode);
             if (p.kind == kKindPlace && mode <= 0xff && proto::ValidLookIkSlot(s)) {
                 out.slots.push_back(s);
@@ -127,6 +127,10 @@ void Table::Set(const std::vector<Want>& wants, std::uint64_t now_ms) {
             if (!a.held) {
                 a.from = s.at;  // starts there, as the node does
                 a.since = now_ms;
+                if (s.active && !a.wanted && !a.heard) {
+                    a.heard = true;
+                    notes_.push_back(Line("copy", "hears its owner's look", w.actor, s));
+                }
             } else if (a.slot.at != s.at) {
                 a.from = Place(a, now_ms);
                 a.since = now_ms;

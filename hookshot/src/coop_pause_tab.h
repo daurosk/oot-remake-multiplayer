@@ -607,6 +607,8 @@ struct ListLine {
     // A note of co-op's menu (RowKind::kNote): words only, drawn as CoopTabLayout's kNote (no strip, no arrow). Before,
     // it took the button's look, its right arrow too, on a line no pad or mouse could pick (0.14.1, a player's shot).
     bool plain = false;
+    // A row of co-op's menu that cannot be used now (CoopPauseMenu::Row::fixed): drawn dim, the only dim rows.
+    bool unusable = false;
 };
 
 // Row 339b: the line of `lines` that is an empty list's note (ListLine::note) when it is the only line shown besides
@@ -1699,22 +1701,24 @@ struct PageCursor {
     int frame_row = -1;    // the row (0..kRows-1) whose focus frame shows; -1 none
     int frame_line = -1;   // the list's pane (0..kCursorLines-1) whose focus frame shows; -1 none
     bool list = false;     // the list (or a field's keys) has the pad: the rows dimmed, no frame on them
+    int open_row = -1;     // the rows' cursor, the section open in the list: bright also while the list has the pad
     bool operator==(const PageCursor&) const = default;
 };
 // `row` the rows' cursor, `rows_shown` the rows with words (bit r), `list` whether the list has the pad, `line` the
 // list's pane lit there (-1 none). The frame is on exactly the one thing shown lit, or on nothing.
 PageCursor CursorAt(int row, std::uint32_t rows_shown, bool list, int line);
-// A row's alpha on the - menu's page: the framed one bright, the others a little dim, all dimmed while the list has the
-// pad.
+// A row's alpha on the - menu's page: the framed one and the open section's bright, the others a little dim (dimmer
+// while the list has the pad).
 float MinusRowAlpha(const PageCursor& c, int r);
 // Whether the - page's words are read again at the next update (MinusWords): the Lobby tab's presses run on the game's
 // main thread a frame site later (CoopLobbyTab::NativeTick), so words read from a snapshot that does not hold every
 // queued press yet (fresh false) are stale; read again until it does. Every other tab's presses run at once.
 bool MinusWordsAgain(bool lobby, bool fresh);
 // A list pane's alpha on the - menu's page: `pickable` the panes that can be picked (bit i), `picked` the pane lit (co-op's
-// menu's own selection even while the rows have the pad): the heading (0) a little dim when it cannot be picked, a line of
-// text dim, and while the list has the pad the picked one bright and the others dimmed.
-float MinusLineAlpha(int i, std::uint32_t pickable, int picked, bool list);
+// menu's own selection even while the rows have the pad): the heading (0) a little dim when it cannot be picked, the
+// others readable, the picked one bright. `unusable` the rows that cannot be used now (bit i): the only really dim ones
+// (the one picked less so: it is there to be read).
+float MinusLineAlpha(int i, std::uint32_t pickable, int picked, bool list, std::uint32_t unusable = 0);
 
 // The frame the game's cursor is on (its focused button's name: Pa_Button_NN a row, Pa_List_NN a line of the list;
 // "" or any other none), for the frames a page gives back to the game.

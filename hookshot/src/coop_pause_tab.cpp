@@ -1682,6 +1682,7 @@ MenuList MenuLines(const CoopPauseMenu::View& menu, int tab, int top, bool list,
         out.rows[k] = i;
         out.selectable[k] = tr.kind != RowKind::kHeading && tr.kind != RowKind::kNote;
         out.lines[k].plain = tr.kind == RowKind::kNote;   // (a note draws as one: no strip, no arrow)
+        out.lines[k].unusable = tr.fixed && out.selectable[k];
         if (list && i == sel) out.picked = c;
     }
     MarkShown(&out.lines);   // (all in the player's language now: the module draws them as they are)
@@ -1760,6 +1761,7 @@ int SystemButtonOf(const std::vector<SystemButtonSeen>& seen, std::optional<std:
 PageCursor CursorAt(int row, std::uint32_t rows_shown, bool list, int line) {
     PageCursor c;
     c.list = list;
+    if (row >= 0 && row < kRows && ((rows_shown >> row) & 1u) != 0) c.open_row = row;
     if (list) {
         if (line >= 0 && line < kCursorLines) c.frame_line = line;
         return c;
@@ -1773,15 +1775,17 @@ bool MinusWordsAgain(bool lobby, bool fresh) {
 }
 
 float MinusRowAlpha(const PageCursor& c, int r) {
-    if (c.list) return 0.45f;
-    return r == c.frame_row ? 1.0f : 0.8f;
+    if (r == c.open_row) return 1.0f;
+    return c.list ? 0.7f : 0.8f;
 }
 
-float MinusLineAlpha(int i, std::uint32_t pickable, int picked, bool list) {
+float MinusLineAlpha(int i, std::uint32_t pickable, int picked, bool list, std::uint32_t unusable) {
+    // (dim; the one the cursor is on still easy to read: a guest reads the host's rules and mods there)
+    if (i >= 0 && i < 32 && ((unusable >> i) & 1u) != 0) return list && picked == i ? 0.7f : 0.45f;
     const bool pick = i >= 0 && i < 32 && ((pickable >> i) & 1u) != 0;
     if (i == 0 && !pick) return 0.7f;               // (a header, as a table's)
-    if (!pick && picked != i) return 0.55f;         // (a line of text, a heading)
-    return !list || picked == i ? 1.0f : 0.45f;
+    if (!pick && picked != i) return 0.8f;          // (a line of text, a heading)
+    return !list || picked == i ? 1.0f : 0.8f;
 }
 
 

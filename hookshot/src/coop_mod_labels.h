@@ -29,6 +29,7 @@ inline constexpr const char* kOffPicture = "off the picture";
 inline constexpr const char* kBehind = "behind the camera";
 inline constexpr const char* kMenu = "menu";
 inline constexpr const char* kEvent = "event";
+inline constexpr const char* kGameOver = "game over";
 inline constexpr const char* kNoCamera = "no camera";
 inline constexpr const char* kTitleOrLoad = "title or load";
 inline constexpr const char* kOverCap = "over the cap";

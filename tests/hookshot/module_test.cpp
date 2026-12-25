@@ -3879,3 +3879,26 @@ TEST_CASE("hookshot: patch 0102 / patches-v4 0093 (boss copy CCT, design-boss-ra
     CHECK(module.find("const bool cct = WrapIn(HOS_COOP_WRAP_CCT_MOVE) && Env(\"LICHII_COOP_CCT_GATE\") != \"0\";") !=
           std::string::npos);
 }
+
+TEST_CASE("hookshot: the party list and enemy hearts wait where the chat does, and are asked again every step (PR 527)") {
+    const std::string hook = ReadFile(kRepo / "hookshot" / "src" / "coop_hookshot.cpp");
+    const std::size_t step = hook.find("void PartyStep(NativeGame& game, void* ctx, std::uint64_t now) {");
+    REQUIRE(step != std::string::npos);
+    const std::size_t end = hook.find("\n}", step);
+    // Only this step's own copies are emptied: g_party and g_enemy_hearts keep theirs, so the next step after shows them.
+    const std::size_t hide = hook.find(
+        "if ((!blocks.empty() || foe) && TalkBlocked(game)) blocks.clear(), own.clear(), foe.reset();", step);
+    REQUIRE(hide != std::string::npos);
+    const std::size_t draw = hook.find("hud.Step(party, blocks, bottom, &log, now, own, foe ? &*foe : nullptr);", hide);
+    REQUIRE(draw != std::string::npos);
+    CHECK(draw < end);
+    // Nothing returns between the two: the HUD's step runs hidden too, so what it showed goes.
+    CHECK(hook.substr(hide, draw - hide).find("return") == std::string::npos);
+    // The one rule: a load or the title, our own event, a menu, the game's talk window, Game Over. None of it is latched.
+    const std::size_t rule = hook.find("bool TalkBlocked(CoopNativeUi::Game& game) {");
+    REQUIRE(rule != std::string::npos);
+    const std::string body = hook.substr(rule, hook.find("\n}", rule) - rule);
+    for (const char* part : {"PlayUiDown()", "view.event", "GameMenuCovers()", "kGameTalkVtable", "kGameOverVtable"})
+        CHECK(body.find(part) != std::string::npos);
+    CHECK(body.find("static") == std::string::npos);
+}

@@ -2151,9 +2151,9 @@ TEST_CASE("pause tab: one cursor a page, the frame on the one row or line lit or
     CHECK(c.frame_row == -1);
     CHECK(c.frame_line == 3);
     CHECK(c.list);
-    for (int r = 0; r < kRows; ++r) CHECK(MinusRowAlpha(c, r) == 0.45f);
+    for (int r = 0; r < kRows; ++r) CHECK(MinusRowAlpha(c, r) == (r == c.open_row ? 1.0f : 0.7f));
     // Nothing picked in the list (or past its panes): no frame anywhere rather than one on what is not lit.
-    CHECK(CursorAt(2, all, true, -1) == PageCursor{-1, -1, true});
+    CHECK(CursorAt(2, all, true, -1) == PageCursor{-1, -1, true, 2});
     CHECK(CursorAt(2, all, true, kCursorLines).frame_line == -1);
     CHECK(CursorAt(2, all, true, kCursorLines - 1).frame_line == kCursorLines - 1);
     // The same inputs, the same cursor: the frames and the alphas set from it agree at every update.
@@ -2164,19 +2164,23 @@ TEST_CASE("pause tab: the - page's list's alphas come from the same pick as its 
     const std::uint32_t pickable = (1u << 1) | (1u << 2) | (1u << 3);   // three games; the heading (0) and a note (4) not
     // The rows have the pad: the heading a little dim, a line of text dim, the lines that can be picked bright.
     CHECK(MinusLineAlpha(0, pickable, -1, false) == 0.7f);
-    CHECK(MinusLineAlpha(4, pickable, -1, false) == 0.55f);
+    CHECK(MinusLineAlpha(4, pickable, -1, false) == 0.8f);
     CHECK(MinusLineAlpha(2, pickable, -1, false) == 1.0f);
     // The list has the pad on line 2: it bright, the other games dimmed; the framed line is that same one.
     CHECK(MinusLineAlpha(2, pickable, 2, true) == 1.0f);
-    CHECK(MinusLineAlpha(1, pickable, 2, true) == 0.45f);
-    CHECK(MinusLineAlpha(3, pickable, 2, true) == 0.45f);
+    CHECK(MinusLineAlpha(1, pickable, 2, true) == 0.8f);
+    CHECK(MinusLineAlpha(3, pickable, 2, true) == 0.8f);
+    // (only a row that cannot be used now is dim; the picked one can still be read: a guest on the host's rules)
+    CHECK(MinusLineAlpha(3, pickable, 2, true, 1u << 3) == 0.45f);
+    CHECK(MinusLineAlpha(2, pickable, 2, true, 1u << 2) == 0.7f);
+    CHECK(MinusLineAlpha(2, pickable, 2, false, 1u << 2) == 0.45f);
     CHECK(CursorAt(0, 1u, true, 2).frame_line == 2);
     // A field's keys (nothing in `pickable`): the key picked bright, as its frame.
     CHECK(MinusLineAlpha(5, 0, 5, true) == 1.0f);
-    CHECK(MinusLineAlpha(6, 0, 5, true) == 0.55f);
+    CHECK(MinusLineAlpha(6, 0, 5, true) == 0.8f);
     // A heading that can be picked (co-op's menu's): as any line.
     CHECK(MinusLineAlpha(0, 1u, 0, true) == 1.0f);
-    CHECK(MinusLineAlpha(0, 1u, 1, true) == 0.45f);
+    CHECK(MinusLineAlpha(0, 1u, 1, true) == 0.8f);
 }
 
 TEST_CASE("pause tab: the frames given back to the game after the list show only where its cursor is now (review-01112-h)") {
@@ -2524,9 +2528,9 @@ TEST_CASE("pause tab (owner6): in co-op's own menus' lists the frame goes only o
     CHECK(FramedLine(-1, pickable, false) == -1);
     // (owner6 review: the bright line is the framed one: a heading the menu reports picked is neither framed nor lit)
     CHECK(MinusLineAlpha(0, pickable, FramedLine(0, pickable, true), true) == 0.7f);
-    CHECK(MinusLineAlpha(3, pickable, FramedLine(3, pickable, true), true) == 0.55f);
+    CHECK(MinusLineAlpha(3, pickable, FramedLine(3, pickable, true), true) == 0.8f);
     CHECK(MinusLineAlpha(1, pickable, FramedLine(1, pickable, true), true) == 1.0f);
-    CHECK(MinusLineAlpha(2, pickable, FramedLine(1, pickable, true), true) == 0.45f);
+    CHECK(MinusLineAlpha(2, pickable, FramedLine(1, pickable, true), true) == 0.8f);
 }
 
 TEST_CASE("pause tab: the footer's A key hides when the game lays it on a shown key of its own (row 339b safety)") {

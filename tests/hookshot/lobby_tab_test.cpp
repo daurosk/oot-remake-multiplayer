@@ -279,6 +279,7 @@ TEST_CASE("lobby tab G2: Players: own row first, the player's colour, (you) / (h
     Open(t, "Players (3)");
     CHECK(t.page() == Page::kPlayers);
     View v = t.view();
+    CHECK(v.title == "Players");
     REQUIRE(v.rows.size() >= 3);
     CHECK(v.rows[0].name == "Saria (you)");
     CHECK(v.rows[0].value == "Hyrule Field");
@@ -332,6 +333,7 @@ TEST_CASE("lobby tab G2: a player's page: Teleport and own mutes for all, the ho
         CHECK(t.page() == Page::kPlayer);
         CHECK(t.shown_player() == 3);
         View v = t.view();
+        CHECK(v.title == "Mido");
         if (host) {
             CHECK(Names(v) == std::vector<std::string>{"Teleport to Mido", "Mute their voice", "Mute their chat",
                                                        "Mute voice for all", "Mute chat for all", "Kick", "Ban"});

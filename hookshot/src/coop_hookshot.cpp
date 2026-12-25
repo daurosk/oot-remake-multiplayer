@@ -303,6 +303,12 @@
 #include "coop_clipboard_posix.h"
 #endif
 
+namespace CoopHookshot {
+namespace {
+bool GameOverUp(void* ctx);   // (defined with TalkBlocked; used by NativeTags below)
+}  // namespace
+}  // namespace CoopHookshot
+
 namespace {
 
 const HosCoopApi* g_api = nullptr;
@@ -1438,6 +1444,10 @@ void NativeTags(void* ctx) {
     CoopModLabels::Plan label_plan;
     float label_width = 0.0f, label_height = 0.0f;
     const bool labels_run = !labels.empty() || !label_log.Idle();
+    // (menu-look: no name tags or mod labels over the Game Over screen; events already give no markers. Read only
+    // with a tag or a label to hide)
+    const bool game_over = (!spots.empty() || !labels.labels.empty()) && CoopHookshot::GameOverUp(ctx);
+    if (game_over) spots.clear();
     if (!labels.labels.empty()) {
         // Dropped on a scene change (CurrentMapView's scene name), a warp, a reload and at the title; the mod sets
         // them again. A room change keeps the scene's name: nothing dropped.
@@ -1468,6 +1478,7 @@ void NativeTags(void* ctx) {
         if (title || !have_view) hide = CoopModLabels::kTitleOrLoad;
         else if (CoopPauseTab::GameMenuUp()) hide = CoopModLabels::kMenu;
         else if (view.event) hide = CoopModLabels::kEvent;
+        else if (game_over) hide = CoopModLabels::kGameOver;
         std::optional<CoopHook::PlacedPoints> placed;
         if (hide == nullptr && !labels.labels.empty()) {
             std::vector<std::array<float, 3>> points;
@@ -2579,6 +2590,8 @@ bool PartyProbe(NativeGame& game) {
     return true;
 }
 
+bool TalkBlocked(CoopNativeUi::Game& game);
+
 void PartyStep(NativeGame& game, void* ctx, std::uint64_t now) {
     if (PartyProbe(game)) return;   // (the probe: logs only, the HUD makes no game call)
     static CoopPartyHud::Hud hud;
@@ -2622,6 +2635,8 @@ void PartyStep(NativeGame& game, void* ctx, std::uint64_t now) {
         std::lock_guard lock(g_enemy_hearts.mutex);
         foe = g_enemy_hearts.foe;
     }
+    // Game Over, a cutscene or talk, a load, a menu: nothing of ours up, as the chat does it; back the next step after.
+    if ((!blocks.empty() || foe) && TalkBlocked(game)) blocks.clear(), own.clear(), foe.reset();
     const bool on = hud.Step(party, blocks, bottom, &log, now, own, foe ? &*foe : nullptr);
     if (EnemyHeartsOn()) {
         std::lock_guard lock(g_enemy_hearts.mutex);
@@ -2805,7 +2820,13 @@ void HideChatBox(bool hidden) {   // under g_box_mutex
     }
 }
 
-// Whether the chat window must wait now (NativeTalk).
+// Whether the game's Game Over screen is up (NativeTags).
+bool GameOverUp(void* ctx) {
+    NativeGame game(ctx);
+    return CoopNativeUi::ScreenShows(game, CoopNativeUi::kGameOverVtable);
+}
+
+// Whether the chat window must wait now (NativeTalk); the party list and enemy hearts too (PartyStep).
 bool TalkBlocked(CoopNativeUi::Game& game) {
     if (CoopNativeUi::PlayUiDown()) return true;
     thread_local CoopHook::MapView view;

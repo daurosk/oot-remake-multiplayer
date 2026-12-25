@@ -45,9 +45,11 @@ TEST_CASE("session request: a good host and a good join") {
     CHECK(*join.action == Action::join);
 }
 
-TEST_CASE("session request: its age, from now to the longest start") {
+TEST_CASE("session request: its age, from now to the longest way from the game's process to its first update") {
+    CHECK(kMaxAgeS == 300);
     CHECK(Check(Text("host", kNow), kNow).action);
-    CHECK(Check(Text("host", kNow - 45 * 60), kNow).action);   // (a first build)
+    CHECK(Check(Text("host", kNow - 250), kNow).action);         // (a cold shader cache)
+    CHECK_FALSE(Check(Text("host", kNow - 3600), kNow).action);   // (left by a start that failed: a later start is solo)
     CHECK(Check(Text("host", kNow - kMaxAgeS), kNow).action);
     CHECK_FALSE(Check(Text("host", kNow - kMaxAgeS - 1), kNow).action);
     CHECK_FALSE(Check(Text("host", kNow + 1), kNow).action);   // (made in the future)
@@ -153,4 +155,58 @@ TEST_CASE("session request: it is this start's session, so auto-rejoin's join at
         CHECK_FALSE(p.Tick(f, 61000));
         CHECK(p.Tick(f, 61000 + CoopAutoRejoin::kFirstRetryMs));
     }
+}
+
+TEST_CASE("session request: the launcher's newer file moved over the old one is read whole, and none is left") {
+    const fs::path file = TempDir() / kFile;
+    const fs::path fresh = file.parent_path() / "session-request.ini.new";
+    Put(file, Text("host", kNow - kMaxAgeS - 60));   // (made when the start began, a build ago)
+    Put(fresh, Text("host", kNow - 5));
+    fs::rename(fresh, file);
+    const auto got = Take(file, kNow);
+    REQUIRE(got);
+    REQUIRE(got->action);
+    CHECK(got->age_s == 5);
+    CHECK_FALSE(fs::exists(file));
+    const std::string whole = Text("host");   // (one cut short anywhere never does another thing than asked)
+    for (std::size_t n = 0; n < whole.size(); ++n) {
+        const Read r = Check(std::string_view(whole).substr(0, n), kNow);
+        CHECK((!r.action || *r.action == Action::host));
+    }
+}
+
+TEST_CASE("session request: that it came to nothing is said once, and only of the request's own Host or Join") {
+    using Say = Outcome::Say;
+    const Outcome::Facts before{7, 3, true, false};   // (an older failure is not the request's)
+    Outcome::Facts f = before;
+    Outcome none;
+    CHECK(none.Step({8, 4, true, false}, 1000) == Say::nothing);   // (no request: never)
+
+    Outcome refused;
+    refused.Asked(before, 1000);
+    CHECK(refused.Step(f, 1250) == Say::nothing);
+    f.page_gen = 8;
+    CHECK(refused.Step(f, 1500) == Say::page);
+    CHECK(refused.Step(f, 1750) == Say::nothing);
+
+    Outcome failed;
+    failed.Asked(before, 1000);
+    CHECK(failed.Step({7, 4, false, false}, 1250) == Say::nothing);   // (joining)
+    CHECK(failed.Step({7, 4, true, false}, 1500) == Say::failed);
+    CHECK(failed.Step({7, 4, true, false}, 1750) == Say::nothing);
+
+    Outcome in;
+    in.Asked(before, 1000);
+    CHECK(in.Step({7, 4, false, true}, 1250) == Say::nothing);
+    CHECK(in.Step({8, 5, true, false}, 1500) == Say::nothing);   // (later in the game: not the request's any more)
+
+    Outcome by_hand;
+    by_hand.Asked(before, 1000);
+    by_hand.Forget();   // (the player's own Host, Join or Leave)
+    CHECK(by_hand.Step({8, 5, true, false}, 1250) == Say::nothing);
+
+    Outcome late;
+    late.Asked(before, 1000);
+    CHECK(late.Step({7, 4, false, false}, 1000 + kOutcomeMs) == Say::nothing);
+    CHECK(late.Step({8, 4, true, false}, 1250 + kOutcomeMs) == Say::nothing);
 }

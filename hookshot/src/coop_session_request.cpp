@@ -102,4 +102,23 @@ std::optional<Action> Start::Step(std::uint64_t now_ms, bool session_on) {
     return std::exchange(action_, std::nullopt);
 }
 
+void Outcome::Asked(const Facts& before, std::uint64_t now_ms) {
+    waits_ = true;
+    asked_ms_ = now_ms;
+    page_gen_ = before.page_gen;
+    session_ = before.session;
+}
+
+Outcome::Say Outcome::Step(const Facts& f, std::uint64_t now_ms) {
+    if (!waits_) return Say::nothing;
+    Say say = Say::nothing;
+    if (f.page_gen != page_gen_) {
+        say = Say::page;
+    } else if (f.failed && f.session != session_) {
+        say = Say::failed;
+    }
+    if (say != Say::nothing || f.in || now_ms - asked_ms_ >= kOutcomeMs) waits_ = false;
+    return say;
+}
+
 }  // namespace CoopSessionRequest

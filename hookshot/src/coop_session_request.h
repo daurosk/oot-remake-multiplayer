@@ -22,10 +22,11 @@
 namespace CoopSessionRequest {
 
 inline constexpr const char* kFile = "session-request.ini";
-// The oldest request still done. The launcher makes it before the start script runs, and that script may build first: a
-// new Longshot is about 15 minutes, a first build 15 to 45 (docs/setup.md, docs/mods.md). 120 s would have dropped the
-// request at every start after an update.
-inline constexpr std::int64_t kMaxAgeS = 3600;
+// The oldest request still done. The launcher stamps `made` anew about every 30 s while its start runs (a build may take
+// 45 minutes) and deletes the file when that start fails or is cancelled, so only the time from the game's process to its
+// first update counts: seconds as a rule, up to about 250 s seen with a cold shader cache. Not longer: a file left by a
+// launcher that was closed must not host, or join what is on the clipboard, at a later start of the player's own.
+inline constexpr std::int64_t kMaxAgeS = 300;
 inline constexpr std::size_t kMaxBytes = 4096;        // (a real one is under 100)
 inline constexpr std::uint64_t kStartDelayMs = 4000;  // as CoopAutoRejoin::kStartDelayMs: the title is up
 
@@ -62,5 +63,27 @@ private:
     std::uint64_t looked_ms_ = 0;
     std::optional<Action> action_;
 };
+
+// Whether the request's Host or Join came to nothing, to be said once: it was pressed in no menu, so none is open to say
+// it. Only of the request's own: the player's own Host, Join or Leave after it ends this (their page says theirs).
+class Outcome {
+public:
+    enum class Say { nothing, page, failed };   // page: what the page would say; failed: the status line of a failed start
+    struct Facts {
+        std::uint64_t page_gen = 0;   // one more for each line the page was given
+        std::uint64_t session = 0;    // one more for each Host or Join that got as far as starting
+        bool failed = false;          // co-op's state now: a start failed
+        bool in = false;              // ... hosting, or on the way into the friend's game
+    };
+    // The request is done now; `before`: the facts just before it (a failure older than it is not its own).
+    void Asked(const Facts& before, std::uint64_t now_ms);
+    void Forget() { waits_ = false; }
+    Say Step(const Facts& f, std::uint64_t now_ms);
+
+private:
+    bool waits_ = false;
+    std::uint64_t asked_ms_ = 0, page_gen_ = 0, session_ = 0;
+};
+inline constexpr std::uint64_t kOutcomeMs = 60000;   // (a join still trying after this is said by nobody)
 
 }  // namespace CoopSessionRequest

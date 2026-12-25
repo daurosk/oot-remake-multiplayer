@@ -168,6 +168,7 @@ bool g_hosted_friends_only = false;  // ... as Steam friends only (design-lobby-
 // g_join_keeps (made again after a drop: the game being played goes on).
 CoopAutoRejoin::Planner g_rejoin;
 CoopSessionRequest::Start g_request;   // (the launcher's Host or Join for this start, taken once: FollowStep)
+CoopSessionRequest::Outcome g_request_outcome;   // (... and whether it is still to be said that it came to nothing)
 bool g_player_acted = false, g_player_left = false, g_auto_join = false;
 bool g_join_planned = false, g_join_keeps = false;
 CoopAutoRejoin::WayBack g_way_back;   // (the link kept dropping: the player's own Join of that game keeps the game too)
@@ -1485,6 +1486,7 @@ CoopSaveFirst::NextJoin JoinAfterRefusal(Unsaved last, const std::string& text, 
 
 // Parks the join and asks our game's autosave. SaveFirstStep goes on.
 void ParkJoin(const std::string& text, bool keeps_game, const std::string& asker) {
+    g_request_outcome.Forget();   // (what comes of this join is said in the chat already: NotSaved, SaveFirstStep)
     SaveFirst p;
     p.text = text;
     p.asker = asker;
@@ -2468,6 +2470,15 @@ const char* ActName(Request::Kind kind) {
 
 void Act(const Request& r) {
     const Part part(ActName(r.kind));
+    switch (r.kind) {   // (the player's own from here on: the chat line of the launcher's request is not for it)
+    case Request::Kind::kHost:
+    case Request::Kind::kJoin:
+    case Request::Kind::kJoinUnsaved:
+    case Request::Kind::kSteam:
+    case Request::Kind::kLeave:
+    case Request::Kind::kToTitle: g_request_outcome.Forget(); break;
+    default: break;
+    }
     switch (r.kind) {
     case Request::Kind::kReportOpen:   // design-ingame-bug-report-0153
         g_report_used = true;
@@ -3401,7 +3412,7 @@ void RefreshFound(std::uint64_t now) {
 
 namespace {
 void RequestSays(std::uint64_t now);   // (below: the launcher's request, why it did not start)
-void RequestDone(std::uint64_t now);
+void RequestNow(CoopSessionRequest::Action action, std::uint64_t now);
 }  // namespace
 
 // The follow-ups of the Multiplayer tab and the session (Tick, the game's main thread).
@@ -3426,7 +3437,6 @@ static void FollowStep() {
         }
     }
     std::optional<CoopLan::Game> announce;
-    std::optional<CoopSessionRequest::Action> asked;
     LocalOrder order;
     std::uint64_t now = 0;
     {
@@ -3462,23 +3472,19 @@ static void FollowStep() {
             const Part part("network join");
             LanJoinStep(now);
         }
+        RequestSays(now);
+        g_outside = nullptr;
         if (g_request.Pending()) {   // (after Follow: auto-rejoin saw it wait, so the start's join is not made)
-            asked = g_request.Step(due, Busy());
-            if (!asked && !g_request.Pending()) {
+            if (const auto asked = g_request.Step(due, Busy())) {
+                RequestNow(*asked, now);
+            } else if (!g_request.Pending()) {
                 LOG_INFO(Core, "coop: multiplayer tab: the launcher's request: not done: co-op is on already");
             }
         }
-        RequestSays(now);
-        if (asked) RequestDone(now);
-        g_outside = nullptr;
         announce = std::exchange(g_announce, std::nullopt);
         order = std::exchange(g_local_order, LocalOrder{});
     }
     LocalAct(order);
-    if (asked) {   // (the menu's own calls, which take g_mutex; every refusal is theirs)
-        LOG_INFO(Core, "coop: multiplayer tab: the launcher's request: done now");
-        *asked == CoopSessionRequest::Action::host ? HostNow() : JoinPasteNow();
-    }
     if (announce) {
         CoopLanNet::Announce(*announce, now);
     }
@@ -4313,27 +4319,18 @@ constexpr const char* kSayRefused = "Co-op did not start.";
 
 // The launcher's Host or Join (coop_session_request.h) was pressed in no menu, so none is open to say why it did not
 // start: what the page would say (PageSays), or a failed start's status line, is said in the chat, once. g_mutex.
-constexpr std::uint64_t kRequestSaysMs = 60000;
-std::uint64_t g_request_ms = 0;    // when it was done; 0: nothing to say (any more)
-std::uint64_t g_request_gen = 0;   // g_page_says_gen then
-void RequestSays(std::uint64_t now) {
-    if (g_request_ms == 0) return;
-    const HosCoopStatus st = Status();
-    std::string why;
-    if (g_page_says_gen != g_request_gen) {
-        why = g_page_says;
-    } else if (st.state == HOS_COOP_FAILED) {
-        why.assign(st.message, strnlen(st.message, sizeof st.message));
-        if (why.empty()) why = kSayRefused;
-    } else if (st.state != HOS_COOP_HOSTING && st.state != HOS_COOP_CONNECTED && now - g_request_ms < kRequestSaysMs) {
-        return;
-    }
-    g_request_ms = 0;
-    if (!why.empty()) CoopHook::LocalNotice(why);
+CoopSessionRequest::Outcome::Facts RequestFacts(const HosCoopStatus& st) {
+    return {g_page_says_gen, g_session, st.state == HOS_COOP_FAILED,
+            st.state == HOS_COOP_HOSTING || st.state == HOS_COOP_CONNECTED};
 }
-void RequestDone(std::uint64_t now) {
-    g_request_ms = now;
-    g_request_gen = g_page_says_gen;
+void RequestSays(std::uint64_t now) {
+    using Say = CoopSessionRequest::Outcome::Say;
+    const HosCoopStatus st = Status();
+    const Say say = g_request_outcome.Step(RequestFacts(st), now);
+    if (say == Say::nothing) return;
+    std::string why = say == Say::page ? g_page_says : std::string(st.message, strnlen(st.message, sizeof st.message));
+    if (why.empty()) why = kSayRefused;
+    CoopHook::LocalNotice(why);
 }
 
 // A title or - menu row's Join: refused, the page says why (also when the refusal comes with a name lookup's answer).
@@ -4371,9 +4368,22 @@ void JoinLooked() {
 
 // The menu on its main page, the settings as the files have them now (Host reads them from the menu), no note.
 void FreshMain() {
+    g_request_outcome.Forget();   // (a page's own Host or Join: the chat line is not for it; RequestNow asks after this)
     g_menu.Show(ReadOptions());
     g_menu.Open(CoopPauseMenu::Page::kMain);
     RefreshSession(true);
+}
+
+void HostHere();        // (HostNow and JoinPasteNow, with g_mutex held)
+void JoinPasteHere();
+
+// The launcher's request done: the page's own Host or Join (every refusal is theirs). FollowStep, under g_mutex, so no
+// press of the player's comes between it and what is kept of it.
+void RequestNow(CoopSessionRequest::Action action, std::uint64_t now) {
+    LOG_INFO(Core, "coop: multiplayer tab: the launcher's request: done now");
+    const CoopSessionRequest::Outcome::Facts before = RequestFacts(Status());
+    action == CoopSessionRequest::Action::host ? HostHere() : JoinPasteHere();
+    g_request_outcome.Asked(before, now);
 }
 
 }  // namespace
@@ -4390,6 +4400,11 @@ bool HostStarted() {
 
 void HostNow() {
     MenuLock lock(__func__);
+    HostHere();
+}
+
+namespace {
+void HostHere() {
     FreshMain();
     LOG_INFO(Core, "coop: multiplayer tab: host from the pause menu's Multiplayer page");
     if (LauncherLive()) {   // (the Host page says why: LauncherLines; not in a game: Host() ends it first)
@@ -4401,6 +4416,7 @@ void HostNow() {
         SayOnPage(kSayRefused);
     }
 }
+}  // namespace
 
 void LeaveNow() {
     MenuLock lock(__func__);
@@ -4409,6 +4425,11 @@ void LeaveNow() {
 
 void JoinPasteNow() {
     MenuLock lock(__func__);
+    JoinPasteHere();
+}
+
+namespace {
+void JoinPasteHere() {
     FreshMain();
     LOG_INFO(Core, "coop: multiplayer tab: join with the clipboard's code from the pause menu's Multiplayer page");
     if (LauncherLive()) {   // (not in a game: Join() ends it first, row 170)
@@ -4438,6 +4459,7 @@ void JoinPasteNow() {
         JoinOrSay(line);
     });
 }
+}  // namespace
 
 bool AutoRejoin() {
     MenuLock lock(__func__);

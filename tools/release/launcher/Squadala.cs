@@ -22,7 +22,7 @@
 //                                       saves one Player page value exactly as the page does; prints "saved" or why not; tests only
 //   Squadala.exe --shot <play|player|kit|starting|focus> <file.png>
 //                                       draws that page into a PNG without showing or focusing the window and prints "cut: ..." for
-//                                       every text that does not fit (exit 3); tests and pictures only. OOT_COOP_LAUNCHER_SCALE=100|150|200
+//                                       every text that does not fit (exit 3; 4: Windows makes no window here, a session with no desktop); tests and pictures only. OOT_COOP_LAUNCHER_SCALE=100|150|200
 //                                       draws it at that scale; OOT_COOP_LAUNCHER_GAME=0|1 counts a game as not running / running;
 //                                       OOT_COOP_LAUNCHER_PLAIN=1 draws the high contrast layout (system colours).
 //   OOT_COOP_LAUNCHER_UNSEEN=1 (tests): the window opens off screen and never takes the focus; everything else as always.
@@ -443,6 +443,8 @@ namespace Squadala
         public static readonly int[] TunicRgb = new int[] { 0xFF3030, 0xFF8020, 0xFFC020, 0x30D040, 0x20D0E0, 0x3070FF, 0xA040FF, 0xFF60C0, 0xFFFFFF, 0x202020 };
         public const string GameRuns = "A game is running: change this in the game (Settings, then You). It is saved there at once.";
 
+        public const string StartRuns = "Squadala is starting: change this in the game (Settings, then You).";
+
         // The kit's coop-options.ini: the colour, the voice and the local co-op setup (the game saves its switches there).
         public static string OptionsFile(string top)
         {
@@ -505,10 +507,45 @@ namespace Squadala
             catch (Exception) { lastEncoding = Encoding.GetEncoding(28591); return lastEncoding.GetString(b); }
         }
 
+        // (another program may have the file open for writing: that never stops the reading)
+        private static byte[] Bytes(string file)
+        {
+            using (FileStream f = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (MemoryStream m = new MemoryStream()) { f.CopyTo(m); return m.ToArray(); }
+        }
+
+        // To show it: "" when it is not there or cannot be read.
         public static string Read(string file)
         {
-            try { return file != null && File.Exists(file) ? Decode(File.ReadAllBytes(file)) : ""; }
+            try { return file != null && File.Exists(file) ? Decode(Bytes(file)) : ""; }
             catch (Exception) { return ""; }
+        }
+
+        // Before a write: a file that is there and cannot be read is never taken for an empty one (every other line of it
+        // would be lost). Returns why it cannot be read, else null; tried again for about 200 ms.
+        private static string ReadToWrite(string file, out string text)
+        {
+            text = "";
+            Exception last = null;
+            for (int i = 0; i < 8; i++)
+            {
+                try { if (File.Exists(file)) text = Decode(Bytes(file)); return null; }
+                catch (Exception e) { last = e; System.Threading.Thread.Sleep(25); }
+            }
+            return "Could not save " + Path.GetFileName(file) + ": " + last.Message;
+        }
+
+        // A value as the text of the file last read holds it, and back: the game reads and writes UTF-8 bytes also in a file
+        // that has other bytes in it (Decode reads such a file one to one).
+        private static string ToFile(string v)
+        {
+            return lastEncoding is UTF8Encoding ? v : lastEncoding.GetString(new UTF8Encoding(false).GetBytes(v));
+        }
+
+        private static string FromFile(string v)
+        {
+            if (v == null || lastEncoding is UTF8Encoding) return v;
+            try { return new UTF8Encoding(false, true).GetString(lastEncoding.GetBytes(v)); } catch (Exception) { return v; }
         }
 
         // The whole file through a new one moved over the old (as the game's CoopFileWrite::WriteWhole): never half a file.
@@ -523,19 +560,24 @@ namespace Squadala
             {
                 try
                 {
-                    File.WriteAllBytes(fresh, lastEncoding.GetBytes(text));
+                    byte[] b = lastEncoding.GetBytes(text);
+                    using (FileStream f = new FileStream(fresh, FileMode.Create, FileAccess.Write, FileShare.None))
+                    {
+                        f.Write(b, 0, b.Length);
+                        f.Flush(true);      // (on the disk before it takes the old one's place: a power cut leaves one of the two whole)
+                    }
                     if (File.Exists(file))
                     {
                         FileAttributes a = File.GetAttributes(file);
                         if ((a & FileAttributes.ReadOnly) != 0) File.SetAttributes(file, a & ~FileAttributes.ReadOnly);
-                        File.Replace(fresh, file, null);
+                        File.Replace(fresh, file, null, true);
                     }
                     else File.Move(fresh, file);
                     return null;
                 }
                 catch (Exception e) { last = e; System.Threading.Thread.Sleep(25); }
             }
-            try { File.Delete(fresh); } catch (Exception) { }
+            try { if (File.Exists(file)) File.Delete(fresh); } catch (Exception) { }     // (never the only copy)
             return "Could not save " + name + ": " + (last != null ? last.Message : "unknown error");
         }
 
@@ -558,10 +600,31 @@ namespace Squadala
             return false;
         }
 
+        // A start of any Squadala window on this PC runs (its scripts write coop-options.ini too): the window holds this name
+        // while its start runs.
+        public const string StartName = "Local\\Squadala-launcher-start";
+        public static bool StartRunning()
+        {
+            try
+            {
+                System.Threading.Mutex m;
+                if (!System.Threading.Mutex.TryOpenExisting(StartName, out m)) return false;
+                m.Dispose();
+                return true;
+            }
+            catch (Exception) { return false; }
+        }
+
+        // Why nothing may be saved now, else null.
+        public static string Busy()
+        {
+            return GameRunning() ? GameRuns : StartRunning() ? StartRuns : null;
+        }
+
         // ---- name (coop.ini "name = ") ----
         public static string Name()
         {
-            string v = Ini.Get(Read(CoopIni()), "name");
+            string v = FromFile(Ini.Get(Read(CoopIni()), "name"));
             return v != null && NameOk(v) ? v.Trim(' ', '\t') : "";
         }
 
@@ -580,12 +643,17 @@ namespace Squadala
 
         public static string SetName(string name)
         {
-            if (GameRunning()) return GameRuns;
+            string busy = Busy();
+            if (busy != null) return busy;
             if (!NameOk(name)) return "A name has 1 to 16 characters. It was not saved.";
+            name = name.Trim(' ', '\t');
+            // (in the file that is where a comment starts: the game would read back the part before it)
+            if (Ini.Get("name = " + name, "name") != name) return "A name cannot have # or ; after a space. It was not saved.";
             string file = CoopIni();
             if (file == null) return "The game makes your name file at its first start. Press Play once, then name yourself here or in the game.";
-            string was = Read(file);
-            return Write(file, was, Ini.Set(was, "name", name.Trim(' ', '\t'), true));
+            string was;
+            string problem = ReadToWrite(file, out was);
+            return problem != null ? problem : Write(file, was, Ini.Set(was, "name", ToFile(name), true));
         }
 
         // ---- tunic colour (coop-options.ini "color = "; no line: by player number) ----
@@ -600,12 +668,14 @@ namespace Squadala
 
         public static string SetColor(string top, string color)
         {
-            if (GameRunning()) return GameRuns;
+            string busy = Busy();
+            if (busy != null) return busy;
             string c = color.Trim().ToLowerInvariant();
             if (c.Length > 0 && Array.IndexOf(Tunics, c) < 0) return "Not a tunic colour: " + String.Join(", ", Tunics) + ". It was not saved.";
             string file = OptionsFile(top);
-            string was = Read(file);
-            return Write(file, was, c.Length == 0 ? Ini.Unset(was, "color") : Ini.Set(was, "color", c, true));
+            string was;
+            string problem = ReadToWrite(file, out was);
+            return problem != null ? problem : Write(file, was, c.Length == 0 ? Ini.Unset(was, "color") : Ini.Set(was, "color", c, true));
         }
 
         // ---- voice chat (coop-options.ini LICHII_COOP_VOICE=off|open|ptt; no line: off) ----
@@ -628,12 +698,14 @@ namespace Squadala
 
         public static string SetVoice(string top, string mode)
         {
-            if (GameRunning()) return GameRuns;
+            string busy = Busy();
+            if (busy != null) return busy;
             string m = mode.Trim().ToLowerInvariant();
             if (m != "off" && m != "open" && m != "ptt") return "Voice chat is off, open or ptt. It was not saved.";
             string file = OptionsFile(top);
-            string was = Read(file);
-            return Write(file, was, Ini.Set(was, "LICHII_COOP_VOICE", m, false));
+            string was;
+            string problem = ReadToWrite(file, out was);
+            return problem != null ? problem : Write(file, was, Ini.Set(was, "LICHII_COOP_VOICE", m, false));
         }
 
         // The last local co-op setup the kit's setup window saved (coop-options.ini local_players, local_layout), in words.
@@ -773,6 +845,7 @@ namespace Squadala
         private bool loading;
         private readonly Timer timer = new Timer();
         private Process start;
+        private System.Threading.Mutex starting;    // (Settings.StartRunning: another Squadala window saves nothing meanwhile)
         private IntPtr console = IntPtr.Zero;
         private string lastText = "";
         private DateTime stillSince = DateTime.UtcNow;
@@ -794,6 +867,15 @@ namespace Squadala
             float real = 1F;
             try { using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) { real = g.DpiX / 96F; } } catch (Exception) { }
             scale = real;
+            // A small screen at a big scale (1366x768 at 150%, 1920x1080 at 200%): as big as fits above the taskbar, so the status
+            // line and "Show the start window" are never off the screen.
+            try
+            {
+                Size room = Screen.PrimaryScreen.WorkingArea.Size;
+                float fits = Math.Min((room.Width - 16 * real) / 720F, (room.Height - SystemInformation.CaptionHeight - 16 * real) / 484F);
+                if (fits < scale) scale = Math.Max(0.75F, (float)Math.Floor(fits * 4) / 4);     // (whole quarters: the scales the tests draw)
+            }
+            catch (Exception) { }
             int asked;
             if (Int32.TryParse(Environment.GetEnvironmentVariable("OOT_COOP_LAUNCHER_SCALE"), out asked) && asked >= 100 && asked <= 300) scale = asked / 100F;
             fontMul = scale / real;
@@ -955,6 +1037,17 @@ namespace Squadala
             if (!shot && runNow != null) Shown += delegate { Begin(runNow, runArgs); };
         }
 
+        // (--shot: Windows keeps a window no bigger than the screen; a picture at 200% on a small screen is drawn whole)
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            if (m.Msg != 0x24 || !shot) return;         // WM_GETMINMAXINFO: ptMaxTrackSize
+            Marshal.WriteInt32(m.LParam, 32, 16000);
+            Marshal.WriteInt32(m.LParam, 36, 16000);
+        }
+
+        [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+
         private int S(int at100)
         {
             return (int)Math.Round(at100 * scale);
@@ -1054,7 +1147,8 @@ namespace Squadala
             loading = true;
             try
             {
-                bool running = start != null || Settings.GameRunning();
+                string busy = Settings.Busy();
+                bool running = start != null || busy != null;
                 bool hasName = Settings.CoopIni() != null;
                 string name = Settings.Name();
                 if (!(nameBox.Focused && nameBox.Text != loadedName)) { nameBox.Text = name; }
@@ -1076,7 +1170,7 @@ namespace Squadala
                 voiceBox.SelectedIndex = loadedVoice == "open" ? 1 : loadedVoice == "ptt" ? 2 : 0;
                 voiceBox.Enabled = !running;
                 lockNote.Text = start != null ? "The game is starting: these are saved again once it has closed."
-                    : running ? Settings.GameRuns
+                    : busy != null ? busy
                     : hasName ? "" : "Your name is made at the game's first start: press Play once, then it can be changed here.";
                 string tunic = loadedColor.Length == 0 ? "by player number" : loadedColor;
                 string voice = loadedVoice == "open" ? "open mic" : loadedVoice == "ptt" ? "push to talk" : "off";
@@ -1219,6 +1313,7 @@ namespace Squadala
             }
             if (!watched) { status.Text = what == "tools" ? "" : "Started (its window opens)."; return; }
             start = p;
+            try { starting = new System.Threading.Mutex(false, Settings.StartName); } catch (Exception) { }
             ShowRunning(what);
             stillSince = DateTime.UtcNow;
             timer.Start();
@@ -1267,6 +1362,9 @@ namespace Squadala
                 start = null;
             }
             if (which == "focus") { playButton.ShowRing = true; tabs[1].ShowRing = true; ((KitButton)buttons[1]).ShowRing = true; }
+            // (Windows Forms has cut a window bigger than the screen; this sets its whole size: no move, no order, no focus)
+            if (ClientSize.Width != S(720) || ClientSize.Height != S(484))
+                SetWindowPos(Handle, IntPtr.Zero, 0, 0, Width + S(720) - ClientSize.Width, Height + S(484) - ClientSize.Height, 0x16);
             Application.DoEvents();
             List<string> cut = new List<string>();
             FindCut(this, cut);
@@ -1372,9 +1470,16 @@ namespace Squadala
                 if (value.Length == 0 || Array.IndexOf(new string[] { "play", "player", "kit", "starting", "focus" }, what) < 0) { Out("usage: --shot <play|player|kit|starting|focus> <file.png>"); return 2; }
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
+                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);   // (never a message box a test waits for)
                 List<string> cut = null;
                 string failed = null;
-                LauncherForm f = new LauncherForm(top, "", null, null, true);
+                LauncherForm f;
+                try
+                {
+                    f = new LauncherForm(top, "", null, null, true);
+                    IntPtr made = f.Handle;
+                }
+                catch (System.ComponentModel.Win32Exception e) { Out("no desktop: Windows makes no window here: " + e.Message); return 4; }
                 f.Shown += delegate
                 {
                     try { cut = f.Shoot(what, Path.GetFullPath(value)); } catch (Exception e) { failed = e.Message; }

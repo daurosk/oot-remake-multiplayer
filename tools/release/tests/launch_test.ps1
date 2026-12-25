@@ -2336,7 +2336,7 @@ try {
     # design-launcher-session-ui phase 1: the Player page's values are the game's OWN lines (the kit's coop-options.ini color and
     # LICHII_COOP_VOICE, the game's coop.ini name), read (--get) and saved (--set, the page's own code) by the game's rules: the
     # active line, else the first commented line of that key, else a new last line; every other line and the line ends kept;
-    # nothing saved while a game runs or for a value the game would not take. --shot draws each page at 100, 150 and 200%
+    # nothing saved while a game runs or for a value the game would not take. --shot draws each page at 100 to 200%
     # without showing it and names every text that does not fit. None of them starts anything or writes launcher-ok.txt.
     $lopt = Join-Path $k 'coop-options.ini'
     $loptHad = if (Test-Path -LiteralPath $lopt) { [System.IO.File]::ReadAllBytes($lopt) } else { $null }
@@ -2373,6 +2373,37 @@ try {
         $lr = Invoke-Launcher $lexe '--get'
         Check ($lr[1] -match '(?m)^color=#FF8020\r?$' -and $lr[1] -match '(?m)^voice=ptt\r?$' -and $lr[1] -match '(?m)^voice_key=B\r?$' -and $lr[1] -match '(?m)^local=No setup is saved yet') "launcher page: a hand-written colour is shown as written, an older voice 1 is push to talk, its key [$($lr[1] -replace '\r?\n', ' | ')]"
         # The game's coop.ini place: the profile's first, else the program folder's (install.json version_dir); none: no name.
+        # Files other hands touched: a UTF-8 mark, a key set twice, a file another program has open for writing (read, never taken
+        # for an empty one) or holds alone (refused, nothing lost), a read-only one, bytes that are no UTF-8; names the game reads back.
+        $lutf = New-Object System.Text.UTF8Encoding $true
+        [System.IO.File]::WriteAllText($lopt, "color = red`r`npvp = on`r`ncolor = blue`r`n", $lutf)
+        $lr = Invoke-Launcher $lexe '--set color green'
+        Check ($lr[0] -eq 0 -and [System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes($lopt)) -ceq "color = green`r`npvp = on`r`n# color = blue`r`n") "launcher page: a UTF-8 mark and a key set twice are saved as the game saves them [$((Read-File $lopt) -replace '\r?\n', ' | ')]"
+        $lh = New-Object System.IO.FileStream $lopt, 'Open', 'ReadWrite', 'ReadWrite, Delete'
+        try { $lr = Invoke-Launcher $lexe '--set color pink' } finally { $lh.Dispose() }
+        Check ($lr[0] -eq 0 -and (Read-File $lopt) -ceq "color = pink`r`npvp = on`r`n# color = blue`r`n") "launcher page: a file another program has open for writing keeps its other lines [$($lr[1])] [$((Read-File $lopt) -replace '\r?\n', ' | ')]"
+        $lh = New-Object System.IO.FileStream $lopt, 'Open', 'ReadWrite', 'None'
+        try { $lr = Invoke-Launcher $lexe '--set color cyan' } finally { $lh.Dispose() }
+        Check ($lr[0] -eq 1 -and $lr[1] -match '^Could not save coop-options\.ini' -and (Read-File $lopt) -ceq "color = pink`r`npvp = on`r`n# color = blue`r`n") "launcher page: a file another program holds alone is not saved, and said [$($lr[1])]"
+        Set-ItemProperty -LiteralPath $lopt -Name IsReadOnly -Value $true
+        try { $lr = Invoke-Launcher $lexe '--set color cyan' } finally { Set-ItemProperty -LiteralPath $lopt -Name IsReadOnly -Value $false }
+        Check ($lr[0] -eq 0 -and (Read-File $lopt) -ceq "color = cyan`r`npvp = on`r`n# color = blue`r`n") "launcher page: a read-only file is saved, as the game does [$($lr[1])]"
+        $lmutex = New-Object System.Threading.Mutex $false, 'Local\Squadala-launcher-start'
+        try { $lr = Invoke-Launcher $lexe '--set color red' } finally { $lmutex.Dispose() }
+        Check ($lr[0] -eq 1 -and $lr[1] -match 'is starting' -and (Read-File $lopt) -match '(?m)^color = cyan') "launcher page: nothing is saved while another Squadala window's start runs [$($lr[1])]"
+        $lnames = @()
+        $lkana = -join [char[]](0x30EA, 0x30F3, 0x30AF)
+        foreach ($head in [byte[]]@(), [byte[]](0x23, 0x20, 0xE9, 0x0A)) {
+            foreach ($n in $lkana, '#1 = "Zo;ra"') {
+                [System.IO.File]::WriteAllBytes($lcoop, [byte[]]($head + [System.Text.Encoding]::ASCII.GetBytes("name = x`n")))
+                $lr = Invoke-Launcher $lexe ('--set name "' + $n.Replace('"', '\"') + '"')
+                $want = [byte[]]($head + [System.Text.Encoding]::UTF8.GetBytes("name = $n`n"))
+                if ($lr[0] -ne 0 -or [BitConverter]::ToString([System.IO.File]::ReadAllBytes($lcoop)) -ne [BitConverter]::ToString($want)) { $lnames += "$n ($($head.Count)): $($lr[1])" }
+            }
+        }
+        $lwas = Read-File $lcoop
+        foreach ($n in 'Link #1', 'Link ;)') { $lr = Invoke-Launcher $lexe "--set name ""$n"""; if ($lr[0] -ne 1 -or (Read-File $lcoop) -cne $lwas) { $lnames += "$($n): $($lr[1])" } }
+        Check ($lnames.Count -eq 0) "launcher page: a name with other letters, quotes, = or # is UTF-8 in the file, one the game would read back shorter is refused [$($lnames -join '; ')]"
         Remove-Item -LiteralPath $lcoop -Force
         $lr = Invoke-Launcher $lexe '--set name Bo'
         $lr2 = Invoke-Launcher $lexe '--get'
@@ -2385,18 +2416,20 @@ try {
         $lr = Invoke-Launcher $lexe '--print local 3'
         Check ($lr[0] -eq 0 -and $lr[1] -eq "$lcmd /d /c """"$lt\Start Squadala Local Co-op.bat"" 3""") "launcher: Local co-op with 3 players chosen runs ""Start Squadala Local Co-op.bat"" 3 [$($lr[1])]"
         Add-Type -AssemblyName System.Drawing
-        $lshots = @()
-        foreach ($scale in 100, 150, 200) {
+        $lshots = @(); $lnodesk = ''
+        foreach ($scale in 100, 125, 150, 175, 200) {
             $env:OOT_COOP_LAUNCHER_SCALE = "$scale"
             foreach ($pg in 'play', 'player', 'kit', 'starting') {
                 $png = "$sk\launcher-shots\$pg-$scale.png"
                 $lr = Invoke-Launcher $lexe "--shot $pg ""$png"""
+                if ($lr[0] -eq 4) { $lnodesk = $lr[1]; continue }
                 $size = ''
                 if (Test-Path -LiteralPath $png) { $img = [System.Drawing.Image]::FromFile($png); $size = "$($img.Width)x$($img.Height)"; $img.Dispose() }
                 if ($lr[0] -ne 0 -or $lr[1] -match 'cut:' -or $size -ne "$(720 * $scale / 100)x$(484 * $scale / 100)") { $lshots += "$pg $scale%: exit $($lr[0]) $size $($lr[1] -replace '\r?\n', ' | ')" }
             }
         }
-        Check ($lshots.Count -eq 0) "launcher window: every page is drawn at 100, 150 and 200% with no text cut (720x484 at 100%: fits 1280x720) [$($lshots -join '; ')]"
+        if ($lnodesk) { Write-Host "SKIP launcher window pictures: $lnodesk" }
+        Check ($lshots.Count -eq 0) "launcher window: every page is drawn at 100 to 200% with no text cut (720x484 at 100%: fits 1280x720) [$($lshots -join '; ')]"
     } finally {
         foreach ($n in $lenvHad.Keys) { [Environment]::SetEnvironmentVariable($n, $lenvHad[$n]) }
         if ($null -ne $loptHad) { [System.IO.File]::WriteAllBytes($lopt, $loptHad) } else { Remove-Item -LiteralPath $lopt -Force -ErrorAction SilentlyContinue }

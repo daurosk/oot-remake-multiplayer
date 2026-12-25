@@ -7,11 +7,12 @@
 // buttons and background captures stored hidden, on a screen of the banner's class. It is made at MY result (the run's
 // over/result, from core's run end), only after the pick screen and the HUD are unloaded, and only while the game's own
 // Game Over is not up; it shows:
-//   T_Text_00:            "Wave 7   Time 12:34   Defeated 85   Level 6", with shrines filled "..., 3 shrines"
-//   T_RogueResult_00..03: one line per player, "Saria: 5 picks", with a hero kit "Saria (Bombs): 5 picks" (from 5 players on 3 of them and "+2 more"),
-//   T_RogueResult_05:     the feats this player did in this run (design-trial-feats-0153), between the players' lines and the
+// (the lines stand from the top as Panes() names them: rogue_ui.RESULT_ORDER, then T_Text_00 below them)
+//   the first line:       "Wave 7   Time 12:34   Defeated 85   Level 6", with shrines filled "..., 3 shrines"
+//   the next four:        one line per player, "Saria: 5 picks", with a hero kit "Saria (Bombs): 5 picks" (from 5 players on 3 of them and "+2 more"),
+//   the sixth:            the feats this player did in this run (design-trial-feats-0153), between the players' lines and the
 //                         last; empty with none. A pack made before it has no such pane: the card is shown without it.
-//   T_RogueResult_04:     what to press (design-trial-run-pages-0153): "A: Again   B: Back" for who owns the run, "The host
+//   T_Text_00 (lowest):   what to press (design-trial-run-pages-0153): "A: Again   B: Back" for who owns the run, "The host
 //                         chooses Again or Back.   A: Close   B: Back" for a guest.
 // The owner's card stays until the run leaves over/result (his choice does that). A guest's A closes it, his B closes it
 // and takes him home (every other button and both sticks are held from Link while it is up; every button down at the close,
@@ -35,12 +36,11 @@ inline constexpr const char* kScreen = "CoopRogueResult_00";
 inline constexpr const char* kOwnPane = "T_RogueResult_00";   // only our layout has it (how the screen is found)
 inline constexpr const char* kTextPane = "T_Text_00";
 inline constexpr int kLines = 6;                              // rogue_ui.RESULT_LINES
-inline constexpr int kPlayers = 4;                            // T_RogueResult_00..03
-inline constexpr int kActionLine = 4, kFeatsLine = 5;
+inline constexpr int kPlayers = 4;                            // the player lines
 // A line's width in CoopNativeUi::Width units: the box is 2600 wide at the font's size 54 (48 em), less a margin.
 inline constexpr std::size_t kLineWidth = 4400;
 std::string LinePane(int line);                               // "T_RogueResult_02"
-std::vector<std::string> Panes();                             // T_Text_00, then the lines from the top (TextsFor's order)
+std::vector<std::string> Panes();                             // the lines from the top, T_Text_00 the last (TextsFor's order)
 
 struct Player {
     std::string name;

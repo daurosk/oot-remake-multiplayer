@@ -19,10 +19,10 @@ std::string LinePane(int line) {
 }
 
 std::vector<std::string> Panes() {
-    std::vector<std::string> p{kTextPane};
-    for (int i = 0; i < kPlayers; ++i) p.push_back(LinePane(i));
-    p.push_back(LinePane(kFeatsLine));
-    p.push_back(LinePane(kActionLine));
+    // (rogue_ui.RESULT_ORDER puts the copies from the top in this order between the title and T_Text_00)
+    std::vector<std::string> p;
+    for (const int line : {0, 1, 2, 3, 5, 4}) p.push_back(LinePane(line));
+    p.push_back(kTextPane);
     return p;
 }
 

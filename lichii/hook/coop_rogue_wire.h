@@ -32,7 +32,7 @@ using Bytes = std::vector<std::uint8_t>;
 
 inline constexpr std::string_view kModId = "coop.trial";
 // Co-op's own mod ids: no mod gets their data channel.
-constexpr bool OwnId(std::string_view id) { return id == "coop" || id == kModId; }
+constexpr bool OwnId(std::string_view id) { return id == "coop" || id == kModId || id == "coop.card"; }
 
 // The run owner's keys (bodies after the head), then each player's own. 3 of the id's 8 keys are free.
 inline constexpr std::string_view kShrineKey = "shrine";   // body 6 to 36: levels u8[5], n u8, n x 10 bytes

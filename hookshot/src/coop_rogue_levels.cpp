@@ -864,6 +864,13 @@ bool Step(nui::Game& game, std::uint64_t now_ms, std::string_view build, bool so
     return heap;
 }
 
+std::uint64_t ResultScreen() {
+    if (!g_live.load(std::memory_order_acquire)) return 0;
+    Levels& L = The();
+    std::lock_guard lock(L.mutex);
+    return L.result.IsOpen() ? L.result_life.Screen() : 0;
+}
+
 CoopHoldView::Mode ViewHold() noexcept {
     const std::uint8_t mode = g_view.load(std::memory_order_acquire);
     if (mode == 0) return CoopHoldView::Mode::free;

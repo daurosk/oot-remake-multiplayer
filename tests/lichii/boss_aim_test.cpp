@@ -48,6 +48,8 @@ TEST_CASE("boss aim: the bosses with a clean N4 row are steered, the others not"
                              "Enemy_MiddleBoss_IronKnuckle_Nabooru", "Enemy_MiddleBoss_Lizalfos"}) {
         CHECK(CoopBossAim::Steered(name, true));
     }
+    // meg-wipe-0153: the idle rule's set (15 s in one place: her 13-s provoke) restarted her fight under her doubles.
+    CHECK_FALSE(CoopBossAim::Steered("Enemy_MiddleBoss_Poe_Meg", true));
     // Failed N4 checks: never steered, each with its reason.
     for (const auto& n : CoopBossAim::kNotSteered) {
         CHECK_FALSE(CoopBossAim::Steered(n.actor, true));

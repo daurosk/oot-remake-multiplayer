@@ -93,7 +93,6 @@ inline constexpr std::string_view kSteeredAllBosses[] = {
     "Enemy_DungeonBoss_Morpha_Tentacle",
     // Mid-bosses: only the common enemy nodes (TargetIsValid / IsDefeated / IsInaccessible) and their events.
     "Enemy_MiddleBoss_BigOcto",
-    "Enemy_MiddleBoss_Poe_Meg",
     "Enemy_MiddleBoss_FlareDancer",  // IsCheckPlayerAttackOnly is a param of her hookshot-hit sensor (false)
     // QueryTargetIsSameTarget (sameness) and the pair's CoopSwitch read places; ContactSurfaceMaterial is physics.
     "Enemy_MiddleBoss_Lizalfos",
@@ -118,6 +117,9 @@ inline constexpr NotSteered kNotSteered[] = {
     {"Enemy_MiddleBoss_GerudoThief_02", "QueryPlayerGetCurrentActionVerb / TargetIsInAttackMotionLastFrame pick her counter"},
     {"Enemy_MiddleBoss_GerudoThief_03", "QueryPlayerGetCurrentActionVerb / TargetIsInAttackMotionLastFrame pick her counter"},
     {"Enemy_MiddleBoss_GerudoThief_04", "QueryPlayerGetCurrentActionVerb / TargetIsInAttackMotionLastFrame pick her counter"},
+    // meg-wipe-0153: a slot 0 set from outside never stayed (39 sets in the kept logs, 0 frames on a copy): her AI
+    // drops it, searches again and starts LandBattle anew, which then waits for good for her living doubles to go.
+    {"Enemy_MiddleBoss_Poe_Meg", "a target set from outside restarts her fight while her doubles live"},
     {"Enemy_MiddleBoss_DarkLink", "his mirror copy runs its own AI by design (outside the owner model)"},
 };
 // Why a boss is not steered (a kNotSteered row), none for a steered or unknown name.

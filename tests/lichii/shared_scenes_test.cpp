@@ -162,6 +162,8 @@ TEST_CASE("row 176: a start we were too far from is held and joined when we come
     far.dungeon = true;
     far.room = 1;
     j.Started(1, "Dm_ForestTemple_0015", "ForestTemple", kMeg, 900'000, 2);
+    CHECK(j.WaitsIn("Dm_ForestTemple_0015", "ForestTemple"));  // CoopStory::MegStartMend leaves it alone
+    CHECK_FALSE(j.WaitsIn("Dm_ForestTemple_0015", "HyruleField"));
     CHECK_FALSE(j.Next(far, kNotPlayed));
     CHECK(j.Waiting() == 1);
     CHECK(j.TakeNotes().at(0).find("too far") != std::string::npos);

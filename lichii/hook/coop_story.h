@@ -161,6 +161,26 @@ inline constexpr std::uint32_t kQuest = 0x5bca02a6u;     // Step_Get_StoneOfWate
 } // namespace ruto
 bool RutoMetMend(std::optional<bool> hole_open, std::optional<std::uint32_t> step, std::optional<bool> met);
 
+// Meg's start in the Forest Temple (HavePlayedEvent.Dm_ForestTemple_0015). Her room (Logic/
+// ForestTemple_Level_Room_02_Prefab_7182) sets ForestTemple_MegBattleStart from that played flag and from nothing
+// else, so the game alone never has the first at 1 and the second at 0. Co-op does: MegBattleStart is shared and put
+// back into the save a Game Over's Try Again loads, the played flag is each game's own. Then the scene's asker is gone
+// (it reads MegBattleStart) and the area that starts her fight without the scene wants the played flag: she never
+// starts, and the lift she holds never comes. Due in her dungeon when the fight was started, she is not beaten and the
+// scene is not played here. Not while another player's start of the scene still waits here (`start_waits`): that one
+// is joined late, and a set played flag would refuse it. Unread counts as not due.
+namespace meg {
+inline constexpr std::uint32_t kStarted = 0x5a52cb64u;  // ForestTemple_MegBattleStart
+inline constexpr std::uint32_t kBeaten = 0x53a6cb87u;   // ForestTemple_DefeatMeg
+inline constexpr std::string_view kScene = "ForestTemple";
+inline constexpr std::string_view kStart = "Dm_ForestTemple_0015";
+inline constexpr std::string_view kPlayedName = "HavePlayedEvent.Dm_ForestTemple_0015";
+// Longer than the other mends' 3 s: a fight under way is told to a game that comes in every 6 s (STORY_RUNS).
+inline constexpr std::uint64_t kHoldUs = 10'000'000;
+} // namespace meg
+bool MegStartMend(std::string_view scene, std::optional<bool> started, std::optional<bool> beaten,
+                  std::optional<bool> played, bool start_waits);
+
 // Row 145: a quest step the game's own flows set back below a step that a
 // played story scene proves. Get_StoneOfWater (romfs Event/EventFlow/
 // Get_StoneOfWater.bfevfl): StoneOfWater_ClearDivingGame sets Step05,

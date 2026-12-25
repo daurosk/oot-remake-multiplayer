@@ -818,6 +818,22 @@ TEST_CASE("story: a group that met Ruto before the meeting's flag was shared get
     CHECK_FALSE(CoopStory::RutoMetMend(true, host::flag_hash("Step10"), std::nullopt));
 }
 
+TEST_CASE("story: Meg starts again after a wipe, her fight started but her scene not played in the save (meg-wipe)") {
+    namespace m = CoopStory::meg;
+    CHECK(m::kStarted == host::flag_hash("ForestTemple_MegBattleStart"));
+    CHECK(m::kBeaten == host::flag_hash("ForestTemple_DefeatMeg"));
+    CHECK(m::kPlayedName == "HavePlayedEvent." + std::string(m::kStart));
+    CHECK(CoopStory::MegStartMend("ForestTemple", true, false, false, false));  // Try Again: the group's 1, our own 0
+    CHECK_FALSE(CoopStory::MegStartMend("ForestTemple", true, false, false, true));   // joined late instead
+    CHECK_FALSE(CoopStory::MegStartMend("ForestTemple", false, false, false, false));  // not started: the scene plays
+    CHECK_FALSE(CoopStory::MegStartMend("ForestTemple", true, true, false, false));    // beaten
+    CHECK_FALSE(CoopStory::MegStartMend("ForestTemple", true, false, true, false));    // nothing to mend
+    CHECK_FALSE(CoopStory::MegStartMend("HyruleField", true, false, false, false));    // may still join it late
+    CHECK_FALSE(CoopStory::MegStartMend("ForestTemple", std::nullopt, false, false, false));
+    CHECK_FALSE(CoopStory::MegStartMend("ForestTemple", true, std::nullopt, false, false));
+    CHECK_FALSE(CoopStory::MegStartMend("ForestTemple", true, false, std::nullopt, false));
+}
+
 TEST_CASE("story effects: the owl's HyruleField_ArriveEntrance, which starts the clock, is one (row 129)") {
     const auto* owl = FindEffect("HyruleField_Goto_HyruleCastle_Kaepora", "HyruleField_ArriveEntrance");
     REQUIRE(owl != nullptr);

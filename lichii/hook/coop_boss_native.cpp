@@ -757,6 +757,7 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                 }
                 e.still_since = 0;  // (design-boss-owner-model-0144 P1c: its take-over watch starts anew)
                 e.takeover_rechoices = 0;
+                e.home_until = 0;
                 e.takeover_alive = false;
                 e.takeover_left = false;
                 e.copied_move.clear();
@@ -969,7 +970,7 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                 // (fix-twinrova-takeover-wait-idle-0144 R3: a sister whose AI flies while her body holds the animation she
                 // was made ours in is judged by CopiedMoveWatch, whose re-choice puts her after-attack verb in first.)
                 // (fix-darklink-takeover-restart-0152: a mirror boss is never judged still: its own Link's fight.)
-                if (takeover_watch_ && !e.mirror && !e.rechoose && !(e.copied_fly && e.fly_wait_asked && !e.copied_move.empty())) {
+                if (takeover_watch_ && !e.mirror && !e.rechoose && e.home_until == 0 && !(e.copied_fly && e.fly_wait_asked && !e.copied_move.empty())) {
                     StillWatch(e, b, member_waits(b));  // design-boss-owner-model-0144 P1c
                 }
                 if (takeover_watch_ && !e.mirror) {
@@ -2471,6 +2472,17 @@ bool IdleWaitJudged(std::string_view name) {
     return name == "Enemy_DungeonBoss_Ganondorf";
 }
 
+std::int32_t RechooseVerb(std::string_view name, std::int32_t own) {
+    return name == "Enemy_MiddleBoss_Poe_Meg" && own == kMegFightVerb ? kMegHomeVerb : own;
+}
+
+void Table::DropReleased() {
+    std::lock_guard lock(mutex_);
+    std::erase_if(by_bsa_, [this](const auto& kv) {
+        return kv.second.released && (pending_ == Pending::none || kv.first != pending_bsa_);
+    });
+}
+
 bool Table::OwnTime(const Entry& e) const {
     // design-enemy-sync phase 6: our event (and kAfterEventSteps after it), its death (and a part's way back from
     // life 0), and a plain enemy's answer to its own shot sent back by our Link (NoteOurReturn). Nothing else: a hit, a
@@ -2510,6 +2522,14 @@ std::vector<std::uint64_t> Table::EndSession() {
     early_.clear();  // B3 (3.4): the table is emptied (its released entries aside)
     std::map<std::uint64_t, Entry> kept;
     for (auto& [bsa, e] : by_bsa_) {
+        if (e.role == Role::owner && e.name == "Enemy_MiddleBoss_Poe_Meg" && (e.home_until != 0 || e.rechoose) &&
+            !e.dying) {
+            // meg-wipe-0153: ours already and sent home by us, or about to be: her fight still comes.
+            e.released = true;
+            e.released_at = steps_;
+            kept.emplace(bsa, std::move(e));
+            continue;
+        }
         // As Publish's hand-over to us: a copy that took the owner's state, no plain enemy, not in its death or its
         // own time (our event, our hit, its start: its own AI ran its body).
         // fix-scrub-brother-stays-down-0152: a plain enemy only to make its skipped wake (else it waits on, alone).
@@ -3917,6 +3937,16 @@ bool Table::StepOne(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e, std::
                 call = std::move(c);
                 return true;
             }
+            bool fight = false;  // meg-wipe-0153: her fight goes in now, after her way home
+            if (e.home_until != 0 && read && !e.dying) {
+                // Judged at its step only: the game may put a brain verb off, so 12 read right after says nothing.
+                const bool now_due = steps_ >= e.home_until;
+                if (own == kMegHomeVerb) {
+                    e.rechoose = fight = now_due;  // (a re-choice asked meanwhile: her fight comes anyway)
+                } else if (now_due) {
+                    e.home_until = 0;  // (she left it by herself)
+                }
+            }
             OldTargetWatch(guest, e, own);
             if (e.rechoose && !e.dying && steps_ >= e.unlock_until && e.after_attack_at == 0 &&
                 (!read || RefuseBrain(e, own, "set again when made ours"))) {
@@ -3936,7 +3966,10 @@ bool Table::StepOne(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e, std::
                 // in, set again, enters no phase: its search never finds the target it already has).
                 const bool wake = e.wake_due && IsWaitBrain(own);
                 e.wake_due = wake;  // (it left its wait by itself: nothing to make)
-                const std::int32_t verb = lost ? *FightBrainOf(e.name) : wake ? kBrainLandBattle : own;
+                const std::int32_t verb = lost    ? *FightBrainOf(e.name)
+                                          : wake  ? kBrainLandBattle
+                                          : fight ? kMegFightVerb  // (meg-wipe-0153)
+                                                  : RechooseVerb(e.name, own);
                 if (lost) {
                     ++counts_.fight_put_back;
                     Note(e.name + ": brain " + std::to_string(verb) + " set, not its wait " + std::to_string(own) +
@@ -3945,6 +3978,7 @@ bool Table::StepOne(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e, std::
                 CoopPuppet::Call c;
                 c.function = main_base + addr::kSetBrainVerb;
                 c.x[0] = bsa;
+                pending_verb_ = verb;  // (meg-wipe-0153: its answer tells her way home from her fight)
                 c.x[1] = static_cast<std::uint32_t>(verb);
                 c.x[2] = 1;
                 c.x[3] = 0;  // (the asking node: not read by the function)
@@ -4469,6 +4503,11 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                     ++counts_.made_ours_wakes;
                 }
                 ++counts_.owner_rechosen;
+                if (e->name == "Enemy_MiddleBoss_Poe_Meg") {
+                    e->home_until = pending_verb_ == kMegHomeVerb ? steps_ + kMegHomeSteps : 0;
+                    Note(e->name + ": her AI chose again: brain verb " + std::to_string(pending_verb_) +
+                         (pending_verb_ == kMegHomeVerb ? " (her way home: it ends her doubles)" : " set"));
+                }
                 if (IsTwinrovaSister(e->name)) {
                     // rca-twinrova-first-takeover-0144: the in-game proof that her re-choice is made (then her next ask).
                     Note(e->name + ": her AI chose again (brain verb set again) in '" + e->seen_animation + "'");
@@ -4558,13 +4597,14 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
         pools_.clear();
         allocating_ = false;
     }
+    WatchMegVerbs(guest);  // (before a released entry goes: its last change too)
     // boss-3p G1: a released entry (EndSession) goes once its call is made, or after kReleasedSteps (not made: its
     // game may have left the scene).
     for (auto it = by_bsa_.begin(); it != by_bsa_.end();) {
         const Entry& e = it->second;
         if (e.released && (pending_ == Pending::none || it->first != pending_bsa_) &&
-            ((!e.rechoose && !e.restart_action && e.after_attack_at == 0) || e.dying ||
-             steps_ > e.released_at + kReleasedSteps)) {
+            ((!e.rechoose && !e.restart_action && e.after_attack_at == 0 && e.home_until == 0) || e.dying ||
+             steps_ > std::max(e.released_at, e.home_until) + kReleasedSteps)) {
             it = by_bsa_.erase(it);
         } else {
             ++it;
@@ -4593,6 +4633,34 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
         }
     }
     return std::nullopt;
+}
+
+void Table::WatchMegVerbs(CoopPuppet::Guest& guest) {
+    // (the lock is held) Read once a frame, a line per change: which comes first after her way home, her fight (12)
+    // or action 96 (the dismiss message to her doubles goes with it).
+    for (auto& [bsa, e] : by_bsa_) {
+        if (!e.name.starts_with("Enemy_MiddleBoss_Poe_Meg")) {
+            continue;
+        }
+        std::array<std::int32_t, 2> now{};
+        if (!guest.Read(bsa + addr::kBsaBrainVerb, &now[0], sizeof now[0]) ||
+            !guest.Read(addr::ActionVerbAt(bsa, 0), &now[1], sizeof now[1])) {
+            continue;
+        }
+        const bool home = now[0] == kMegHomeVerb && e.meg_verbs[0] != kMegHomeVerb;
+        if (home && e.name == "Enemy_MiddleBoss_Poe_Meg") {
+            meg_watch_from_ = steps_;
+            meg_watch_until_ = steps_ + kMegWatchSteps;
+        }
+        if (now != e.meg_verbs && steps_ < meg_watch_until_ && meg_watch_notes_ < kMaxStreamNotes) {
+            ++meg_watch_notes_;
+            Note(e.name + " " + std::to_string(bsa & 0xffffff) + ": verbs " +
+                 std::to_string(steps_ - meg_watch_from_) + " frames after her way home: brain " +
+                 std::to_string(e.meg_verbs[0]) + " -> " + std::to_string(now[0]) + ", action " +
+                 std::to_string(e.meg_verbs[1]) + " -> " + std::to_string(now[1]));
+        }
+        e.meg_verbs = now;
+    }
 }
 
 void Table::NoteAnswer(const char* what, std::uint64_t result, bool is_action, const std::string& facts) {

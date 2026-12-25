@@ -9053,6 +9053,132 @@ TEST_CASE("design-boss-owner-model-0144 P1c: a boss made ours held still in one 
     CHECK(t.Totals().takeover_stuck == 2);
 }
 
+TEST_CASE("meg-wipe-0153: Meg made ours with her doubles alive goes home first, then fights") {
+    // NEXT2-256, the guest's game: made ours in verb 3 (no attack) in brain 12, 12 set again: verb 40 for good. Then
+    // made ours in brain 16 with no target: 16 set again twice, she never fought.
+    FakeGuest g;
+    const auto meg = [](Role role, const char* animation) {
+        Boss b{kActor, kBsa, role, "Enemy_MiddleBoss_Poe_Meg", 1};
+        b.animation = animation;
+        b.life = 30;
+        b.position = coop::protocol::Vec3{0.0f, 100.0f, 0.0f};
+        b.own_attack = false;
+        b.attacking = false;
+        b.owner = role == Role::owner ? 1 : 2;
+        return b;
+    };
+    BossAction walk;
+    walk.slot = 0;
+    walk.verb = 3;
+    const auto brain = [&g](std::int32_t v) { g.Write(kBsa + addr::kBsaBrainVerb, &v, 4); };
+    const auto next = [&](Table& t, const char* animation, std::uint64_t frames) -> std::optional<std::uint64_t> {
+        for (std::uint64_t i = 0; i < frames; ++i) {
+            t.Publish({meg(Role::owner, animation)});
+            const auto c = t.Step(g, false, 0, kMain);
+            if (!c) continue;
+            if (c->function != kMain + addr::kSetBrainVerb) return std::nullopt;
+            CHECK_FALSE(t.OnBrainVerb(kBsa, static_cast<std::int32_t>(c->x[1]), true, true));
+            brain(static_cast<std::int32_t>(c->x[1]));
+            CHECK_FALSE(t.Step(g, true, 0, kMain));
+            return c->x[1];
+        }
+        return std::nullopt;
+    };
+    for (const std::int32_t in : {12, 16}) {
+        CAPTURE(in);
+        Table t;
+        t.SetOn(true, true);
+        brain(in);
+        t.Publish({meg(Role::copy, "SideWalk")});
+        t.Receive(kActor, BossBsa{3, 12, walk, {}});
+        for (int i = 0; i < 8; ++i) {
+            t.Publish({meg(Role::copy, "SideWalk")});
+            if (t.Step(g, false, 0, kMain)) (void)t.Step(g, true, 0, kMain);
+        }
+        brain(in);
+        CHECK(next(t, "Wait", Table::kTakeoverEnteredSteps + 10) == std::optional<std::uint64_t>(16));
+        // Still nothing: the fight, not 16 again.
+        CHECK(next(t, "Wait", Table::kTakeoverEnteredSteps + 10) == std::optional<std::uint64_t>(12));
+    }
+    const auto copied = [&](Table& t) {
+        t.SetOn(true, true);
+        brain(12);
+        t.Publish({meg(Role::copy, "SideWalk")});
+        t.Receive(kActor, BossBsa{3, 12, walk, {}});
+        for (int i = 0; i < 8; ++i) {
+            t.Publish({meg(Role::copy, "SideWalk")});
+            if (t.Step(g, false, 0, kMain)) (void)t.Step(g, true, 0, kMain);
+        }
+        brain(12);
+    };
+    {
+        // She left 16 by herself and fights with new doubles: the next re-choice is her way home, never 12.
+        Table t;
+        copied(t);
+        CHECK(next(t, "Wait", 10) == std::optional<std::uint64_t>(16));
+        brain(12);
+        CHECK_FALSE(next(t, "SideWalk", 5));
+        REQUIRE(t.ChooseAgain(kActor));
+        CHECK(next(t, "SideWalk", 10) == std::optional<std::uint64_t>(16));
+    }
+    // The session ends mid-fight (no walk any more): 16, then 12 only while she is still home and in the scene.
+    const auto alone = [&](Table& t, std::uint64_t frames) -> std::optional<std::uint64_t> {
+        for (std::uint64_t i = 0; i < frames; ++i) {
+            const auto c = t.Step(g, false, 0, kMain);
+            if (!c) continue;
+            CHECK(c->function == kMain + addr::kSetBrainVerb);
+            brain(static_cast<std::int32_t>(c->x[1]));
+            CHECK_FALSE(t.Step(g, true, 0, kMain));
+            return c->x[1];
+        }
+        return std::nullopt;
+    };
+    for (const int then : {0, 1, 2}) {  // 0: she stays home; 1: she fights by herself; 2: our game left the scene
+        CAPTURE(then);
+        Table t;
+        copied(t);
+        t.EndSession();
+        t.Publish({});
+        CHECK(alone(t, 10) == std::optional<std::uint64_t>(16));
+        if (then == 1) brain(12);
+        if (then == 2) t.DropReleased();
+        CHECK(alone(t, kMegHomeSteps + 10) == (then == 0 ? std::optional<std::uint64_t>(12) : std::nullopt));
+        CHECK_FALSE(alone(t, kMegHomeSteps * 2));  // forgotten: nothing more
+    }
+    {
+        // Ours already and sent home when the session ends: her fight still comes.
+        Table t;
+        copied(t);
+        CHECK(next(t, "Wait", 10) == std::optional<std::uint64_t>(16));
+        t.EndSession();
+        t.Publish({});
+        CHECK(alone(t, kMegHomeSteps + 10) == std::optional<std::uint64_t>(12));
+        CHECK_FALSE(alone(t, kMegHomeSteps * 2));
+        // The log shows when her brain verb changed, counted from her way home.
+        const auto notes = t.TakeNotes();
+        const auto noted = [&](const char* what) {
+            return std::any_of(notes.begin(), notes.end(),
+                               [&](const std::string& n) { return n.find(what) != std::string::npos; });
+        };
+        CHECK(noted("verbs 0 frames after her way home: brain 12 -> 16"));
+        CHECK(noted("brain 16 -> 12"));
+    }
+    {
+        // Made ours, and the session ends before her way home was asked: both still come.
+        Table t;
+        copied(t);
+        t.Publish({meg(Role::owner, "Wait")});
+        t.EndSession();
+        t.Publish({});
+        CHECK(alone(t, 10) == std::optional<std::uint64_t>(16));
+        CHECK(alone(t, kMegHomeSteps + 10) == std::optional<std::uint64_t>(12));
+    }
+    // Every other boss, and Meg outside her fight: the verb it is in, as before.
+    CHECK(RechooseVerb("Enemy_DungeonBoss_Dodongo", 12) == 12);
+    CHECK(RechooseVerb("Enemy_MiddleBoss_Poe_Meg", 16) == 16);
+    CHECK(RechooseVerb("Enemy_MiddleBoss_Poe_Meg", 18) == 18);
+}
+
 TEST_CASE("fix-phantom-ride-handover-0152: Phantom Ganon's wait for a painting is not stuck after 3 s, a real hang is") {
     FakeGuest g;
     const std::int32_t brain = 6;

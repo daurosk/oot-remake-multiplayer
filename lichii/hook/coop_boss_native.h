@@ -470,6 +470,16 @@ bool StallJudged(std::string_view animation, std::optional<std::int32_t> life,
 // ground (fix-deadhand-wait-stall-0141, fix-boss-stall-waits-0143): never re-chosen there.
 bool IdleWaitJudged(std::string_view name);
 
+// meg-wipe-0153: the brain verb a re-choice sets on a boss of ours in brain verb `own`. Every boss: that verb again.
+// Meg: her fight (12, LandBattle) started again while her doubles live waits for good for them to go (verb 40): only
+// a hit or her own message ends them, and nobody sends it. Her way home (16) sends it, so it goes in instead. It
+// finds no target by itself: kMegHomeSteps later, when she is still in it, her fight goes in, whose start searches one
+// (Entry::home_until). One that left it by herself fights with new doubles: a later re-choice is her way home again.
+inline constexpr std::int32_t kMegFightVerb = 12;
+inline constexpr std::int32_t kMegHomeVerb = 16;
+inline constexpr std::uint64_t kMegHomeSteps = 180;  // 3 s: her doubles' own disappear
+std::int32_t RechooseVerb(std::string_view name, std::int32_t own);
+
 // fix-boss-stall-waits-0143: the group a boss member belongs to whose members order each other by the game's own
 // actor messages (docs/dungeons-boss.md "Bongo Bongo's messages", read-bpt-5: the body orders a hand 0x34260000 and
 // waits for its action end 0x34260001; a clapping hand waits for both hands' ready flags in the body). Such a member
@@ -1092,6 +1102,9 @@ public:
     // session; the caller hands them to the same consumer as TakeLockClears (CoopBossSisters::DeliverLockClears).
     // A sister's re-choice waits kUnlockWaitSteps for it, as in Publish.
     std::vector<std::uint64_t> EndSession();
+    // meg-wipe-0153: our game left the scene with no session: its released bosses are gone, no call is made on one
+    // (Meg's second one comes kMegHomeSteps after her first).
+    void DropReleased();
 
     // The wraps, phase 0 (any game thread). own: the call is our caller's.
     // True: skip the game's function (a copy's own change). changed: the game's w2 (the verb changed), sent with
@@ -1763,6 +1776,8 @@ private:
         TakeoverPlan takeover_plan = TakeoverPlan::none;
         std::size_t takeover_late = 0;
         std::string takeover_animation{};
+        std::uint64_t home_until = 0;  // meg-wipe-0153: Meg sent home by us: her fight goes in at this step (0: no)
+        std::array<std::int32_t, 2> meg_verbs{-1, -1};  // her brain and action verb last frame (WatchMegVerbs)
         std::optional<std::int32_t> takeover_brain_own = std::nullopt;
         std::optional<std::int32_t> takeover_brain_owner = std::nullopt;
         std::optional<std::int32_t> own_brain_last = std::nullopt;
@@ -2073,6 +2088,12 @@ private:
     std::set<std::pair<std::string, std::int32_t>> named_moves_;  // (kind, verb) seen with a name
     std::uint64_t variation_notes_ = 0;
     std::uint64_t stream_notes_ = 0;
+    // meg-wipe-0153: Meg's brain and action verb (her doubles have no BSA), a line per change for 10 s after each way home.
+    void WatchMegVerbs(CoopPuppet::Guest& guest);
+    static constexpr std::uint64_t kMegWatchSteps = 600;
+    std::uint64_t meg_watch_from_ = 0;
+    std::uint64_t meg_watch_until_ = 0;
+    std::uint64_t meg_watch_notes_ = 0;
     std::uint64_t hold_notes_ = 0;  // the start holds' lines (at most kMaxStreamNotes)
     std::vector<std::string> lod_kinds_;     // fix-enemy-verb233-cause-0153: kinds said "not synced" once (per session)
     std::vector<std::string> asleep_kinds_;  // build-enemy-copy-asleep-0145: kinds said asleep once (per session)
@@ -2168,6 +2189,7 @@ private:
     void NoteAnswer(const char* what, std::uint64_t result, bool is_action, const std::string& facts = {});
     std::uint64_t pending_bsa_ = 0;  // the copy whose change pending_ is (brain, action, late)
     bool pending_stand_ = false;     // design-boss-softlocks-0144 P3: pending_ (rechoose) is ThroneWatch's stand-up
+    std::int32_t pending_verb_ = 0;  // meg-wipe-0153: the verb Pending::rechoose sets
     // pending_bsa_'s asked change: out of its queue (made) or asked again; late_ran: a late move the game ran
     // (taken, or its AI's same ask of that frame), the only kind that sets own_action_ran.
     void Made(bool made, bool late_ran = true);

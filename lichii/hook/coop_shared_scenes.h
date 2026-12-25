@@ -306,6 +306,10 @@ public:
     // Log lines since the last call.
     std::vector<std::string> TakeNotes();
     std::size_t Waiting() const { return pending_.size(); }
+    // Another player's start of `name` in `scene` still waits here.
+    bool WaitsIn(std::string_view name, std::string_view scene) const {
+        return Waits(std::string(name), std::string(scene));
+    }
     // The starter of the cutscene Next last returned (story-skip-together: its STORY_END skips ours).
     std::uint8_t LastJoinedFrom() const { return last_joined_from_; }
     // The player whose start of `name` runs or ran here this visit; nothing: not joined (our own, or not here).

@@ -4090,6 +4090,9 @@ public:
                 CoopBossShots::TheTable().Leave();       // no owner or copy: no shot is sent or counted
                 sharing_ = false;
             }
+            if (!scene || scene->empty()) {
+                CoopBossNative::TheTable().DropReleased();  // meg-wipe-0153: a load: a released boss is gone
+            }
             // (No scene check: SoloWorld does not use it, and a scene the reader cannot name, as in the adult field, must not
             // stop the play-test's world, BSA and ride reads.)
             if (CoopWorldSnapshot::TheStore().Enabled() && Ready(system)) {

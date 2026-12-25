@@ -494,6 +494,8 @@ struct MendClocks {
     bool zelda_mended = false;  // once per load
     std::uint64_t ruto = 0;     // CoopStory::RutoMetMend's hold
     bool ruto_mended = false;   // once per load
+    std::uint64_t meg = 0;      // CoopStory::MegStartMend's hold
+    bool meg_mended = false;    // once per load
     std::uint64_t effects = 0;
     CoopStory::EffectsGiven given;  // once per flag per load (review of owl-time)
     std::array<std::uint64_t, CoopStory::kGiftsMax> gifts{};  // rows 195/204: hold clocks
@@ -509,6 +511,8 @@ struct MendClocks {
         zelda_mended = false;
         ruto = 0;
         ruto_mended = false;
+        meg = 0;
+        meg_mended = false;
         effects = 0;
         given.NewLoad();
     }
@@ -670,7 +674,8 @@ void MendSavedFightsAlone(EmulatorMemory& memory, u64 base, bool in_play, std::o
     challenges.Want(std::move(wants));
 }
 
-void MendStory(EmulatorMemory& memory, MendClocks& clocks, bool idle) {
+// `scene`: our Link's; `meg_waits`: another player's start of Meg's scene waits here (CoopStory::MegStartMend).
+void MendStory(EmulatorMemory& memory, MendClocks& clocks, bool idle, std::string_view scene, bool meg_waits) {
     static constexpr std::uint64_t kHoldUs = 3'000'000;
     if (!CoopStory::On()) return;
     auto& since_us = clocks.mends;
@@ -754,6 +759,21 @@ void MendStory(EmulatorMemory& memory, MendClocks& clocks, bool idle) {
         clocks.ruto_mended = true;
         LOG_INFO(Core, "coop: story: the meeting with Ruto was played by the group but not marked here: set to 1 "
                        "(it does not start again)");
+    }
+    static const std::uint32_t meg_played = coop::host::flag_hash(CoopStory::meg::kPlayedName);
+    // (her dungeon first: nothing of hers is read anywhere else)
+    if (!idle || clocks.meg_mended || scene != CoopStory::meg::kScene ||
+        !CoopStory::MegStartMend(scene, flags.get_bool(CoopStory::meg::kStarted),
+                                 flags.get_bool(CoopStory::meg::kBeaten), flags.get_bool(meg_played), meg_waits)) {
+        clocks.meg = 0;
+    } else if (clocks.meg == 0) {
+        clocks.meg = now_us;
+    } else if (now_us - clocks.meg >= CoopStory::meg::kHoldUs &&
+               coop::host::GameFlags::set_bool(memory, meg_played, true)) {
+        clocks.meg = 0;
+        clocks.meg_mended = true;
+        LOG_INFO(Core, "coop: story: Meg's fight was started but her scene is not marked played here (a retry): set "
+                       "to 1 (she starts when Link walks up)");
     }
     MendGifts(memory, flags, clocks, idle, now_us, kHoldUs);
     std::array<const CoopStory::Effect*, CoopStory::kEffectsMax> due{};
@@ -1603,7 +1623,9 @@ public:
                     SayLostDog(*memory, reading && CoopQuests::InLostDogScene(reading->scene));
                     if (CoopStory::On()) {
                         CatchUpQuest(*memory, reading && reading->event_running.has_value() &&
-                                                  !*reading->event_running);  // issue 130: the Kokiri Shop opens
+                                                  !*reading->event_running,
+                                     reading && reading->scene ? std::string_view(*reading->scene)
+                                                               : std::string_view());  // issue 130: the Kokiri Shop opens
                     }
                 } else {
                     ocarina_equip_.link(false, {});  // a load or scene change: the next stay asks again (row 103)
@@ -6339,7 +6361,7 @@ private:
     // Meet_DekuTree quest to what the shared story says (Mido let someone by:
     // Step03; the Deku Tree scene played: Complete), so the Kokiri Shop sells
     // here too. Only ever raised; anything unread is left alone.
-    void CatchUpQuest(EmulatorMemory& memory, bool idle) {
+    void CatchUpQuest(EmulatorMemory& memory, bool idle, std::string_view scene) {
         namespace quest = CoopStory::quest;
         coop::host::GameFlags flags(memory);
         const auto step = flags.get_enum(quest::kMeetDekuTree);
@@ -6349,7 +6371,8 @@ private:
             LOG_INFO(Core, "coop: story: quest Meet_DekuTree {:#x} -> {:#x} (shared story; issue 130)",
                      *step, *raise);
         }
-        MendStory(memory, mend_since_us_, idle);  // issue 84, row 129
+        MendStory(memory, mend_since_us_, idle, scene,
+                  shared_joiner_.WaitsIn(CoopStory::meg::kStart, scene));  // issue 84, row 129
     }
     MendClocks mend_since_us_{};  // CatchUpQuest's (game thread)
 
@@ -6786,7 +6809,8 @@ void LocalFrameOff(Core::System& system, bool writes) {
         MendSavedFightsAlone(memory, base, facts.position.has_value(), solo_running_known, scene);  // rows 1949, A256
         static MendClocks mend_since_us{};
         if (facts.position.has_value()) {
-            MendStory(memory, mend_since_us, solo_running_known.has_value() && !*solo_running_known);  // issue 84,
+            MendStory(memory, mend_since_us, solo_running_known.has_value() && !*solo_running_known,
+                      scene ? std::string_view(*scene) : std::string_view(), false);  // issue 84,
             // row 129: a stuck save, played alone
         } else {
             mend_since_us.NewLoad();  // the title or a load: nothing to read yet

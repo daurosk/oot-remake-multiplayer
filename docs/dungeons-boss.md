@@ -913,21 +913,29 @@ is bound to the broom's tip and flies where the broom points. The attack turns t
 ExecuteLookIKActivateAndSetLookTarget (enter main+0x2727900, update 0x2727a10, leave 0x2727aa0; controller `Broom`).
 A copy's own AI is held and nothing carried the look-IK, so the copy's broom kept the bare animation's pitch.
 
-**Fix (module, OBJECT_SAMPLE component 45, no version change).** The owner sends its boss's look-IK slots that an AI
+**The first build of this never worked (fix-twinrova-beam-guest-0152, 0.15.2).** Seen in a two-game run: 0 of 12 beams
+reached the player who does not own the sisters, each ended 5 to 15 m short, and neither log had one `boss look` line.
+The game makes 9 arbiter indexes in every look-IK component (main+0xa646e0, from its set-up main+0x2e55380); the owner's
+reader took a count over 8 for no component, so nothing was ever sent for any boss. The unit test's fake body had 1.
+The sisters' node uses index 3 or 4 (main+0x2727bd0). Now all are read, those that are on go first (a sample holds 4).
+
+**Fix (module, OBJECT_SAMPLE component 45, no version change).** The owner sends a sister's look-IK slots that an AI
 node gave a place. The copy makes the node's own calls on its look-IK component: activate (main+0xc71a20), the place
 each frame (main+0x767dc0, eased over 100 ms), deactivate with the owner's own mode (main+0x890ef0). An owner whose
 component stops, or a boss made ours, lets go, and its own AI aims again. Nothing is asked with co-op idle.
-Code `coop_boss_look.{h,cpp}`; `LICHII_COOP_BOSS_LOOK=0` turns it off. Log: `coop: boss look: ...` per start and end.
+Code `coop_boss_look.{h,cpp}`; `LICHII_COOP_BOSS_LOOK=0` turns it off. Log: `coop: boss look: ...` per start and end, `our
+<boss>` in the owner's game and `copy` in the others'.
 Tests: boss_look_test, codec_test (component 45).
 
 | Case | Covered |
 |---|---|
 | Kotake's ice beam, Koume's fire beam | yes, the same node and controller (fire was measured short too) |
-| Volvagia's fire breath | yes, the same node (controller `Default`); not checked in a game |
+| Volvagia's fire breath | not yet: the same node (controller `Default`), but only the sisters' look is sent (`SendsLook`) until it was seen in a game |
 | Nabooru's Iron Knuckle | no: its node (ExecuteLookIKArbiterActivateByTargetSlot) follows a target slot of its own game and holds no place |
-| Barinade's beam | not this cause: it is steered in each game |
+| Barinade's beam | not this cause: it is steered in each game. Her aim uses the same node on her copies too, so her look is not sent (`SendsLook`) |
 | The beam a Mirror Shield sends back | **no**, see below |
-| A beam taken in by a player who does not own the sister | not known: her beam aims at the owner's Link; not seen in a game |
+| A beam taken in by a player who does not own the sister | it flies the owner's line, so it reaches a player who stands on that line, in their own game (one hit: the owner's game sends none for a boss that is not steered); not seen in a game yet |
+| A sister aiming at a player who does not own her | **no**: both sisters run in one game (`boss_parts_follow_root`) and go at that game's own Link; they go at the other player when that one owns the fight (the owner down, dead or away) |
 
 **The reflected beam is not shown to the others.** The shield of the player who reflects makes it, in that game only
 (`Twinrova_Bullet_IceBeam_MirrorShieldReflect` and the fire one; nodes SelectorMirrorShieldReflectAndAbsorb,

@@ -49,7 +49,7 @@ public:
     std::map<std::uint64_t, std::uint8_t> bytes;
 };
 
-// A boss with one arbiter index and two controllers.
+// A boss as the game makes it (main+0xa646e0): 9 arbiter indexes, here two controllers in the first.
 void Boss(FakeGuest& g) {
     g.Put<std::uint64_t>(kActor + la::kActorComponents, kComponents);
     g.Put<std::uint64_t>(kComponents + la::kLookIk, kLook);
@@ -57,7 +57,7 @@ void Boss(FakeGuest& g) {
     g.Put<std::uint64_t>(kComponents + la::kModel, kModel);
     g.Put<std::uint64_t>(kModel + la::kModelBones, kBones);
     g.Put<std::uint8_t>(kLook + la::kEnabled, 1);
-    g.Put<std::uint32_t>(kLook + la::kSetCount, 1);
+    g.Put<std::uint32_t>(kLook + la::kSetCount, 9);
     g.Put<std::uint64_t>(kLook + la::kSets, kSets);
     g.Put<std::uint32_t>(kSets, 2);
     g.Put<std::uint64_t>(kSets + la::kSetSlots, kSlots);
@@ -213,4 +213,75 @@ TEST_CASE("fix-twinrova-beam: no call on a body with no model, or whose memory i
     CHECK(Frame(t, g, 32).empty());
     g.Put<std::uint64_t>(kLook + la::kOwner, kActor);
     CHECK(Frame(t, g, 48).size() == 2);  // the block, then the start
+}
+
+TEST_CASE("fix-twinrova-beam-guest-0152: a sister's broom is read from the game's 9 arbiter indexes") {
+    // Koume and Kotake: ExecuteLookIKActivateAndSetLookTarget puts Broom and Broom_Center at index 3 or 4.
+    FakeGuest g;
+    Boss(g);
+    constexpr std::uint64_t kBroomSlots = 0x5800;
+    const auto put = [&g](std::uint64_t slots, std::uint32_t i, std::uint32_t controller, float x, std::uint8_t flags) {
+        Params p;
+        p.controller = controller;
+        p.at = {x, 2.0f, 3.0f};
+        g.Put(slots + i * la::kSlotSize, p);
+        g.Put<std::uint32_t>(slots + i * la::kSlotSize + 0x30, 1);
+        g.Put<std::uint8_t>(slots + i * la::kSlotSize + la::kSlotFlags, flags);
+    };
+    g.Put<std::uint32_t>(kSets + 3 * la::kSetSize, 2);
+    g.Put<std::uint64_t>(kSets + 3 * la::kSetSize + la::kSetSlots, kBroomSlots);
+    put(kBroomSlots, 0, kBroom, 10.0f, 3);
+    put(kBroomSlots, 1, kBroom + 1, 10.0f, 3);
+    auto look = CoopBossLook::ReadSlots(g, kActor);
+    REQUIRE(look);
+    REQUIRE(look->slots.size() == 2);
+    CHECK(look->slots[0].index == 3);
+    CHECK(look->slots[0].active);
+    CHECK(look->slots[1].controller == kBroom + 1);
+
+    // The copy makes the game's calls for both, at the owner's place and index.
+    Table t;
+    t.Set({{kActor, look}}, 0);
+    const auto m = Frame(t, g, 0);
+    REQUIRE(m.size() == 3);
+    CHECK(m[1].function == la::kActivate);
+    CHECK(m[1].params.index == 3);
+    CHECK(m[1].params.at[0] == 10.0f);
+    CHECK(m[2].function == la::kActivate);
+
+    // Ended slots before it never crowd out one that is on.
+    constexpr std::uint64_t kOld = 0x6800;
+    g.Put<std::uint32_t>(kSets, 5);
+    g.Put<std::uint64_t>(kSets + la::kSetSlots, kOld);
+    for (std::uint32_t i = 0; i < 5; ++i) put(kOld, i, 0x500 + i, 1.0f, 0);
+    look = CoopBossLook::ReadSlots(g, kActor);
+    REQUIRE(look);
+    REQUIRE(look->slots.size() == coop::protocol::kMaxLookIkSlots);
+    CHECK(look->slots[0].controller == kBroom);
+    CHECK(look->slots[1].controller == kBroom + 1);
+
+    // Not a component: no count of the game's.
+    g.Put<std::uint32_t>(kLook + la::kSetCount, 0x10000);
+    CHECK_FALSE(CoopBossLook::ReadSlots(g, kActor));
+}
+
+TEST_CASE("fix-twinrova-beam-guest-0152: only the sisters' look is sent") {
+    CHECK(CoopBossLook::SendsLook("Enemy_DungeonBoss_Koume"));
+    CHECK(CoopBossLook::SendsLook("Enemy_DungeonBoss_Kotake"));
+    CHECK_FALSE(CoopBossLook::SendsLook("Enemy_DungeonBoss_Volvagia"));
+    CHECK_FALSE(CoopBossLook::SendsLook("Enemy_DungeonBoss_Twinrova"));
+    CHECK_FALSE(CoopBossLook::SendsLook("Enemy_DungeonBoss_Barinade"));
+}
+
+TEST_CASE("fix-twinrova-beam-guest-0152: the owner says one line per start and end of its boss's look") {
+    Table t;
+    t.NoteOurs(kActor, "Koume", std::nullopt);
+    t.NoteOurs(kActor, "Koume", Look(false, 1.0f));  // ended before we saw it
+    CHECK(t.TakeNotes().empty());
+    t.NoteOurs(kActor, "Koume", Look(true, 1.0f));
+    t.NoteOurs(kActor, "Koume", Look(true, 2.0f));
+    CHECK(t.TakeNotes().size() == 1);
+    t.NoteOurs(kActor, "Koume", Look(false, 2.0f));
+    t.NoteOurs(kActor, "Koume", Look(false, 2.0f));
+    CHECK(t.TakeNotes().size() == 1);
 }

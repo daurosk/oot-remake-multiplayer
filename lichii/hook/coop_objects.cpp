@@ -8843,9 +8843,10 @@ private:
                     s.part_orders = CoopBossOrders::TheTable().RootOrders(a);  // S4: a root's orders per part, ours
                     s.shooter = CoopBossShooter::TheTable().OwnerShots(a, SteadyNowMs());  // rows 222, 286: ours
                     s.shooter_body = CoopBossShooter::TheTable().OwnerBodies(a, SteadyNowMs());  // (component 39)
-                    if (CoopBossLook::TheTable().On()) {
+                    if (CoopBossLook::TheTable().On() && CoopBossLook::SendsLook(s.name)) {
                         ReaderGuest look_guest(r);
                         s.look_ik = CoopBossLook::ReadSlots(look_guest, a);  // fix-twinrova-beam (component 45)
+                        if (sync_.Ours(a) == true) CoopBossLook::TheTable().NoteOurs(a, s.name, s.look_ik);
                     }
                     s.rally_done = CoopBossRally::TheRally().DoneMask(s.name, CoopBossAim::TheBoard().Self());
                     s.shots = CoopBossShots::TheTable().OwnerShots(a, CoopEvery::NowUs());  // PR #335: its shots, ours

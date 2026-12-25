@@ -12,7 +12,10 @@ namespace CoopBossLook {
 namespace proto = coop::protocol;
 
 namespace {
-constexpr std::uint32_t kMaxSets = 8;
+// fix-twinrova-beam-guest-0152: the game makes 9 arbiter indexes for every body (main+0xa646e0). The limit was 8, so
+// nothing was ever read of any boss. kMaxSets only tells a component from other memory; the wire holds index 0 to 7.
+constexpr std::uint32_t kMaxSets = 32;
+constexpr std::uint32_t kWireSets = 8;
 constexpr std::uint32_t kMaxControllers = 16;
 constexpr std::uint64_t kBlockSize = sizeof(Params);
 
@@ -31,14 +34,18 @@ std::uint64_t Component(CoopPuppet::Guest& guest, std::uint64_t actor) {
     return component;
 }
 
-std::string Line(const char* what, std::uint64_t actor, const proto::LookIkSlot& s) {
-    char text[160];
-    std::snprintf(text, sizeof text, "copy 0x%llx: controller %08x %s at %.1f %.1f %.1f",
-                  static_cast<unsigned long long>(actor), s.controller, what, static_cast<double>(s.at[0]),
+std::string Line(const char* whose, const char* what, std::uint64_t actor, const proto::LookIkSlot& s) {
+    char text[224];
+    std::snprintf(text, sizeof text, "%s 0x%llx: controller %08x (index %u) %s at %.1f %.1f %.1f", whose,
+                  static_cast<unsigned long long>(actor), s.controller, static_cast<unsigned>(s.index), what, static_cast<double>(s.at[0]),
                   static_cast<double>(s.at[1]), static_cast<double>(s.at[2]));
     return text;
 }
 }  // namespace
+
+bool SendsLook(std::string_view name) {
+    return name == "Enemy_DungeonBoss_Koume" || name == "Enemy_DungeonBoss_Kotake";
+}
 
 std::optional<proto::BossLookIk> ReadSlots(CoopPuppet::Guest& guest, std::uint64_t actor) {
     const std::uint64_t component = Component(guest, actor);
@@ -49,14 +56,14 @@ std::optional<proto::BossLookIk> ReadSlots(CoopPuppet::Guest& guest, std::uint64
         return std::nullopt;
     }
     proto::BossLookIk out;
-    for (std::uint32_t set = 0; set < sets; ++set) {
+    for (std::uint32_t set = 0; set < std::min(sets, kWireSets); ++set) {
         std::uint32_t count = 0;
         std::uint64_t slots = 0;
         if (!guest.Read(at + set * addr::kSetSize, &count, sizeof count) || count > kMaxControllers ||
             !guest.Read(at + set * addr::kSetSize + addr::kSetSlots, &slots, sizeof slots) || slots == 0) {
             continue;
         }
-        for (std::uint32_t i = 0; i < count && out.slots.size() < proto::kMaxLookIkSlots; ++i) {
+        for (std::uint32_t i = 0; i < count; ++i) {
             std::array<std::uint8_t, addr::kSlotSize> bytes{};
             if (!guest.Read(slots + i * addr::kSlotSize, bytes.data(), bytes.size())) {
                 continue;
@@ -78,6 +85,10 @@ std::optional<proto::BossLookIk> ReadSlots(CoopPuppet::Guest& guest, std::uint64
                 out.slots.push_back(s);
             }
         }
+    }
+    if (out.slots.size() > proto::kMaxLookIkSlots) {
+        std::stable_partition(out.slots.begin(), out.slots.end(), [](const proto::LookIkSlot& s) { return s.active; });
+        out.slots.resize(proto::kMaxLookIkSlots);
     }
     return out.slots.empty() ? std::nullopt : std::optional(std::move(out));
 }
@@ -132,6 +143,35 @@ void Table::EndSession() {
         for (auto& [key, aim] : aims) {
             aim.wanted = false;  // (Step makes the game's end call, then forgets it)
         }
+    }
+}
+
+void Table::NoteOurs(std::uint64_t actor, std::string_view name, const std::optional<proto::BossLookIk>& look) {
+    std::lock_guard lock(mutex_);
+    const auto known = ours_on_.find(actor);
+    const bool any = look && std::any_of(look->slots.begin(), look->slots.end(), [](const auto& s) { return s.active; });
+    if (!any && known == ours_on_.end()) {
+        return;
+    }
+    if (ours_on_.size() >= 64 && known == ours_on_.end()) {
+        ours_on_.clear();  // (actors long gone)
+    }
+    std::set<Key>& on = ours_on_[actor];
+    std::set<Key> now;
+    if (look) {
+        for (const proto::LookIkSlot& s : look->slots) {
+            const Key key{s.controller, s.index};
+            if (s.active) {
+                now.insert(key);
+            }
+            if (s.active != on.contains(key)) {
+                notes_.push_back(Line(("our " + std::string(name)).c_str(), s.active ? "looks" : "lets go", actor, s));
+            }
+        }
+    }
+    on = std::move(now);
+    if (on.empty()) {
+        ours_on_.erase(actor);
     }
 }
 
@@ -221,7 +261,7 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
             if (want != a.held) {
                 a.held = want;
                 ++(want ? counts_.starts : counts_.ends);
-                notes_.push_back(Line(want ? "looks" : "lets go", actor, a.slot));
+                notes_.push_back(Line("copy", want ? "looks" : "lets go", actor, a.slot));
             }
             ++counts_.calls;
             return c;
@@ -243,6 +283,7 @@ Table::Counts Table::Totals() const {
 void Table::Reset() {
     std::lock_guard lock(mutex_);
     actors_.clear();
+    ours_on_.clear();
     main_base_ = 0;
     block_ = 0;
     allocating_ = false;

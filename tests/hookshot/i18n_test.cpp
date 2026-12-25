@@ -1319,17 +1319,18 @@ std::vector<std::string> EveryPageHelps() {
 
 TEST_CASE("coop i18n (help pages): no help of any page turns its page inside a clause, English and Chinese") {
     const std::vector<std::string> helps = EveryPageHelps();
-    std::size_t arena = 0, dbno = 0;
+    std::size_t arena = 0, dbno = 0, rejoin = 0;
     for (const std::string& en : helps) {
         const bool is_arena = en.rfind("Where the run is fought", 0) == 0, is_dbno = en.rfind("On: at no hearts", 0) == 0;
-        arena += is_arena, dbno += is_dbno;
+        const bool is_rejoin = en.rfind("Joins your last friend's game again", 0) == 0;
+        arena += is_arena, dbno += is_dbno, rejoin += is_rejoin;
         std::vector<std::string> texts{en};
         for (const char* code : {"zh-Hans", "zh-Hant"}) {
             if (std::string zh = Line(*ByCode(code), en.c_str()); !zh.empty()) texts.push_back(std::move(zh));
         }
         for (const std::string& text : texts) {
             const std::size_t count = CheckHelpPages(text);
-            if (is_arena || is_dbno) CHECK_MESSAGE(count == 1, "past the caption's 4 lines: " << text);
+            if (is_arena || is_dbno || is_rejoin) CHECK_MESSAGE(count == 1, "past the caption's 4 lines: " << text);
             const std::vector<std::string> pages = CoopModsTab::HelpPages(text);
             for (std::size_t i = 0; i + 1 < pages.size(); ++i) {
                 bool stop = false;
@@ -1342,6 +1343,7 @@ TEST_CASE("coop i18n (help pages): no help of any page turns its page inside a c
     }
     CHECK(arena == 1);
     CHECK(dbno == 1);
+    CHECK(rejoin == 1);
 }
 
 TEST_CASE("coop i18n: Wait for the party, its help and the /wait commands' helps have their Chinese") {

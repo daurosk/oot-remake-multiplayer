@@ -1610,8 +1610,7 @@ std::vector<Menu::Line> Menu::Lines() const {
                        "your relay's public list, so players can pick it. Never your join "
                        "password. Off: only players who know the name find it."});
         out.push_back({Toggle("Auto-rejoin", options_.auto_rejoin), Act::kAutoRejoin,
-                       "Joins your last friend's game again by itself: a few seconds after the game starts, and when "
-                       "the connection drops without you leaving. Off: you join again yourself."});
+                       "Joins your last friend's game again by itself: after the game starts or the connection drops."});
         out.push_back({Toggle("Match the host's mods", options_.match_host_mods), Act::kMatchMods,
                        "On: mods that change the game are switched to the host's when you join, and come back when you "
                        "host or play alone. Looks and sound mods always stay yours. Public games need this on."});

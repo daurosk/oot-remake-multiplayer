@@ -113,7 +113,7 @@ std::string Told(const Status& s);
 bool Refused(const Status& s);
 // The two lines in play for another player's report: who sent one (around their name), and where ours is added.
 inline constexpr const char* kOfferSent = " sent a problem report.";
-inline constexpr const char* kOfferWhere = "- menu > Multiplayer > Settings > Add your report";
+inline constexpr const char* kOfferWhere = "Add yours: - menu > Multiplayer > Settings";
 // The version a report names: what this module was built as (coop::version_text(), the log's "coop: build" line), without
 // its v; a build that names no release (a bare commit, "unknown"): the kit's release around it, when there is one.
 std::string ModuleVersion(std::string_view built, std::string_view kit_release);

@@ -1018,8 +1018,8 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
             }
         } else {
             client.refuse_join(event.player, event.request_id, a.reason);
-            LOG_INFO(Core, "coop: teleport: {} asked to come here: refused, reason {}", name,
-                     static_cast<int>(a.reason));
+            LOG_INFO(Core, "coop: teleport: {} asked to come here: refused, reason {} ({})", name,
+                     static_cast<int>(a.reason), a.why);
         }
         break;
     }
@@ -1064,6 +1064,7 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<co
         local.world_held = CoopRogue::PartyHeld();
         local.link = reading->link_actor;   // rca-trial-start-warp-0144: the place outlives Link (issue #341)
     }
+    g.link_home.Look(now);
     if (local.link) {  // (his id: with no session this does not run each frame, so his going may not be seen)
         CoopHook::EmulatorMemory memory(system.ApplicationMemory(), main_base);
         const std::uint64_t link = coop::host::PlayerReader(memory).find_player_actor().value_or(0);

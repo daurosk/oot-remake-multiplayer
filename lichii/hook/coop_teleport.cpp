@@ -183,6 +183,14 @@ std::optional<Age> AgeOfScene(std::string_view scene) {
     return std::nullopt;
 }
 
+void LinkHome::Look(std::uint64_t now_us) {
+    const std::uint64_t since = now_us > asked_us_ ? now_us - asked_us_ : 0;
+    ++look_;
+    asked_us_ = now_us;
+    unasked_ = since >= kUnaskedUs;
+    now_us_ += std::min(since, kLookMostUs);
+}
+
 bool LinkHome::Here(std::string_view scene, std::uint64_t address, std::uint32_t id) {
     if (address == 0 || id == 0) {
         return false;  // (the known ones are kept: not read for a moment, he is no new Link when he is back)
@@ -193,16 +201,42 @@ bool LinkHome::Here(std::string_view scene, std::uint64_t address, std::uint32_t
         if (seen_.size() >= kMost) {
             seen_.erase(seen_.begin());
         }
-        seen_.push_back({address, id, {}});
+        Seen s;
+        s.address = address;
+        s.id = id;
+        seen_.push_back(std::move(s));
         it = std::prev(seen_.end());
+    } else {
+        const bool gone = look_ - it->look > kGoneLooks && now_us_ - it->at_us >= kGoneUs;
+        const bool unasked = it->look != look_ && unasked_;
+        if (gone || unasked) {
+            it->scene.clear();  // he came back: the scene named next is his
+            it->other.clear();
+        }
     }
+    it->look = look_;
+    it->at_us = now_us_;
     if (scene.empty()) {
+        it->other.clear();
         return false;
     }
     if (it->scene.empty()) {
         it->scene = std::string(scene);
     }
-    return it->scene == scene;
+    if (it->scene == scene) {
+        it->other.clear();
+        return true;
+    }
+    if (it->other != scene) {
+        it->other = std::string(scene);
+        it->other_us = now_us_;
+    }
+    if (now_us_ - it->other_us < kStandsUs) {
+        return false;
+    }
+    it->scene = std::move(it->other);
+    it->other.clear();
+    return true;
 }
 
 void Grounded::Add(const Local& local, std::uint64_t now_us) {
@@ -242,15 +276,19 @@ Answer AnswerFor(const Local& local, const Grounded& grounded) {
     Answer a;
     if (!local.scene || !local.position || local.event) {
         a.reason = JoinRefuseReason::busy;
+        a.why = !local.scene ? "no scene read" : !local.position ? "no place read" : "an event runs";
         return a;
     }
     if (local.fighting) {
+        a.why = "a boss fight";
         a.reason = JoinRefuseReason::cannot_warp;
         return a;
     }
     const auto at = grounded.Last();
     if (!at || grounded.Scene() != *local.scene) {
         a.reason = JoinRefuseReason::busy;  // not stood still in this scene yet (just loaded, falling)
+        a.why = local.not_here ? "our Link is not this scene's (a load, or no Link)"
+                               : "our Link has not stood still in this scene yet";
         return a;
     }
     a.accept = true;

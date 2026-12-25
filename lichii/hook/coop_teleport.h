@@ -292,13 +292,28 @@ struct Local {
     bool in_hands = false;
 };
 
-// fix-trial-first-shrine-elsewhere-0152: which scene our Link was made for. A load names the new scene up to 2 s before
-// it takes the old Link away, no event on: he stands still at his old place under the new scene's name. Every load makes
-// a new Link (a new actor id; the address often comes back), so a Link seen under one scene is never in another.
+// fix-trial-first-shrine-elsewhere-0152: which scene our Link stands in. A load may name the new scene up to 2 s before
+// it takes the old Link away, no event on: he stands still at his old place under the new scene's name.
+// fix-teleport-always-busy-0152: every load takes our Link off the actor list and puts one back, but not always a new one:
+// the same actor may come back with the same address and the same id (Forest Temple to Gerudo Training Ground, one
+// age). So a Link belongs to the scene he was first seen in since he last came: a new id, or gone and back.
 class LinkHome {
 public:
-    // Our Link's actor now and its id (either 0: none, or not read) and the scene read with it ("": no name). True: he
-    // stands in it. The calls may stop for a while (no session): another id is another Link, seen going or not.
+    // Gone: this many looks in a row without him over this long (one failed read is no load), or no look at all for
+    // kUnaskedUs (no session: what happened since is not known).
+    static constexpr std::uint64_t kGoneLooks = 2;
+    static constexpr std::uint64_t kGoneUs = 300'000;
+    // (Long: a slow PC may freeze for seconds in a load, the old Link there before and after it.)
+    static constexpr std::uint64_t kUnaskedUs = 10'000'000;
+    // Seen all this time under one other name: it is his scene, however he came (the old Link stands 2 s at most).
+    static constexpr std::uint64_t kStandsUs = 10'000'000;
+    // The most one look adds to the two times above: a freeze is no time he was seen, or gone.
+    static constexpr std::uint64_t kLookMostUs = 500'000;
+
+    // One look at the game's Links begins (a walk of the actor list, a frame), Links there or not, the scene named or not.
+    void Look(std::uint64_t now_us);
+    // In that look: our Link's actor and its id (either 0: none, or not read) and the scene read with it ("": no name).
+    // True: he stands in it.
     bool Here(std::string_view scene, std::uint64_t address, std::uint32_t id);
 
 private:
@@ -306,7 +321,15 @@ private:
         std::uint64_t address = 0;
         std::uint32_t id = 0;
         std::string scene;
+        std::uint64_t look = 0;      // the last look with him, and when
+        std::uint64_t at_us = 0;
+        std::string other;           // the other name he is seen under, since when
+        std::uint64_t other_us = 0;
     };
+    std::uint64_t look_ = 0;
+    std::uint64_t now_us_ = 0;    // our own clock: the looks' time, each at most kLookMostUs
+    std::uint64_t asked_us_ = 0;  // the last look's real time
+    bool unasked_ = false;        // no look for kUnaskedUs before this one
     std::vector<Seen> seen_;  // the newest last: ours, and split screen's other Links, which a walk lists by the same names
 };
 
@@ -401,6 +424,7 @@ struct Answer {
     bool accept = false;
     coop::protocol::JoinRefuseReason reason = coop::protocol::JoinRefuseReason::busy;
     coop::protocol::JoinTarget target;  // accept
+    const char* why = "";  // refused: which condition, for the log
 };
 Answer AnswerFor(const Local& local, const Grounded& grounded);
 

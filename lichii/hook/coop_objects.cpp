@@ -4101,6 +4101,9 @@ public:
                 solo_stamps_.clear();
                 }
             }
+            if (!scene || scene->empty()) {
+                LinkHomeNameless(system);
+            }
             if (RogueOn() && session == nullptr) {
                 // Trial of Courage P0: the dev command, solo (no session needed). Not in a session waiting for its
                 // clock: there the share walk owns the director's enemy list (a rogue-only list would drop its copies).
@@ -8216,6 +8219,7 @@ private:
             }
             raises_waiting = std::move(walk.waiting);
         }
+        link_home_.Look(SteadyNowMs() * 1000);
         rogue_link_here_ = false;
         rogue_link_ = 0;  // (this walk's; our_link_ keeps the last one, whose memory may be another's by now)
         const u64 now_ms = SteadyNowMs();
@@ -11065,6 +11069,26 @@ private:
     // Solo (no session: Share's early return): our own walk every kRogueWalkMs, the director's enemy list ours alone.
     static constexpr u64 kRogueWalkMs = 100;
     static constexpr unsigned kRogueLostMost = 2;  // build-trial-spots-0144 fix 4: a sealed room's lost entry, asked again
+    // fix-teleport-always-busy-0152: the scene has no name (a load): no walk runs then, so whether our Link goes in it or
+    // stands through it is seen here.
+    void LinkHomeNameless(Core::System& system) {
+        const u64 now = SteadyNowMs();
+        if (now - link_home_ms_ < kRogueWalkMs || !Ready(system)) {
+            return;
+        }
+        link_home_ms_ = now;
+        Reader r(system.ApplicationMemory());
+        std::vector<u64> actors;
+        if (!List(r, actors)) {
+            return;
+        }
+        link_home_.Look(now * 1000);
+        for (const u64 a : actors) {
+            if (const std::string name = r.Name(a); name == "Player_Child" || name == "Player_Adult") {
+                link_home_.Here("", a, r.Get<u32>(a + CoopNativeGuard::kActorId).value_or(0));
+            }
+        }
+    }
     void RogueSolo(Core::System& system, const std::optional<std::string>& scene) {
         const u64 now = SteadyNowMs();
         if (!scene || scene->empty() || now - rogue_walk_ms_ < kRogueWalkMs || !Ready(system)) {
@@ -11076,6 +11100,7 @@ private:
         if (!List(r, walk.actors)) {
             return;
         }
+        link_home_.Look(now * 1000);
         const CoopRogueDirector::RunView run = CoopRogueDirector::Current();
         u64 link = 0;
         bool here = false;
@@ -13113,7 +13138,8 @@ private:
     CoopRogueSpawn::Spots rogue_spots_;
     CoopRogueSpawn::FrameMeter rogue_frames_;
     CoopTeleport::Grounded rogue_grounded_;
-    CoopTeleport::LinkHome link_home_;  // which scene our Link was made for (each session walk; solo RogueSolo's)
+    CoopTeleport::LinkHome link_home_;  // which scene our Link stands in (each session walk; solo RogueSolo's; a load's)
+    u64 link_home_ms_ = 0;              // LinkHomeNameless's last look
     u64 rogue_link_ = 0;                // our Link in this session walk (0: not listed), and whether he is in its scene
     bool rogue_link_here_ = false;
     std::vector<u64> rogue_actors_;  // the session walk's actors (Collect)

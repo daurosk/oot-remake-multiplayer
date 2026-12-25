@@ -142,6 +142,7 @@ TEST_CASE("teleport: a Link of the scene before is not in the new one, though it
         for (int i = 0; i < 12; ++i, t += kS / 10) {
             Local l = At(scene, at.x, at.y, at.z);
             if (l.scene->empty()) l.scene.reset();
+            home.Look(t);
             l.not_here = !home.Here(scene, link, id);
             g.Add(l, t);
         }
@@ -185,6 +186,71 @@ TEST_CASE("teleport: a Link of the scene before is not in the new one, though it
     CHECK(seats.Here("B", 1, 20));
     CHECK_FALSE(seats.Here("B", 2, 8));
     for (std::uint32_t id = 30; id < 60; ++id) CHECK(seats.Here("B", 1, id));
+}
+
+TEST_CASE("teleport: a load may keep our Link: the same actor and id, gone and back, is the new scene's (always busy)") {
+    // m1-0405, game B: Player_Adult 0x1050ceac58 id 0x43d goes in the load (no name) and is back in the training ground.
+    CoopTeleport::LinkHome home;
+    Grounded g;
+    std::uint64_t t = kS;
+    Local l;
+    const auto frames = [&](const char* scene, std::uint64_t link, std::uint32_t id, const Vec& at, int n = 12) {
+        for (int i = 0; i < n; ++i, t += kS / 10) {
+            l = At(scene, at.x, at.y, at.z);
+            if (l.scene->empty()) l.scene.reset();
+            home.Look(t);
+            l.not_here = !home.Here(scene, link, id);
+            g.Add(l, t);
+        }
+    };
+    const Vec temple{-7.0f, 74.7f, -64.8f}, ground{-1.8f, 102.7f, 11.0f};
+    frames("ForestTemple", 0x10, 0x43d, temple);
+    REQUIRE(CoopTeleport::AnswerFor(l, g).accept);
+    frames("", 0, 0, temple);
+    frames("GerudoTrainingGround", 0x10, 0x43d, ground);
+    const auto a = CoopTeleport::AnswerFor(l, g);
+    REQUIRE(a.accept);
+    CHECK(a.target.position[1] == doctest::Approx(102.7f));
+    // Named before he goes, too: the old one is not the new scene's until he was gone.
+    frames("KokiriForest_Child", 0x10, 0x43d, ground);
+    CHECK_FALSE(CoopTeleport::AnswerFor(l, g).accept);
+    CHECK(std::string(CoopTeleport::AnswerFor(l, g).why).find("not this scene's") != std::string::npos);
+    frames("KokiriForest_Child", 0, 0, ground, 4);
+    frames("KokiriForest_Child", 0x10, 0x43d, temple);
+    CHECK(CoopTeleport::AnswerFor(l, g).accept);
+    // One look without him is no load, however long the hitch around it.
+    frames("Market_Child", 0x10, 0x43d, temple, 3);
+    t += kS;
+    frames("Market_Child", 0, 0, temple, 1);
+    t += kS;
+    frames("Market_Child", 0x10, 0x43d, temple, 3);
+    CHECK(l.not_here);
+    // Never for good: seen there all the time, it is his scene.
+    frames("Market_Child", 0x10, 0x43d, temple, 110);
+    CHECK(CoopTeleport::AnswerFor(l, g).accept);
+    // A slow PC freezes in a load, the old Link there before and after: still the old one, by no rule the new scene's.
+    frames("Lake_Child", 0x10, 0x43d, temple, 3);
+    t += 4 * kS;
+    frames("Lake_Child", 0x10, 0x43d, temple, 10);
+    CHECK(l.not_here);
+    t += 8 * kS;
+    frames("Lake_Child", 0x10, 0x43d, temple, 10);
+    CHECK(l.not_here);
+    // Not asked over a load (no session): the Link there now is that scene's.
+    t += 11 * kS;
+    frames("Graveyard_Child", 0x10, 0x43d, ground);
+    CHECK(CoopTeleport::AnswerFor(l, g).accept);
+    // Split screen: both kept, in one look each time.
+    CoopTeleport::LinkHome seats;
+    for (int i = 0; i < 5; ++i, t += kS / 10) {
+        seats.Look(t);
+        CHECK(seats.Here("A", 1, 7));
+        CHECK(seats.Here("A", 2, 8));
+    }
+    for (int i = 0; i < 5; ++i, t += kS / 10) seats.Look(t);
+    seats.Look(t);
+    CHECK(seats.Here("B", 1, 7));
+    CHECK(seats.Here("B", 2, 8));
 }
 
 TEST_CASE("teleport: the answer is refused when busy, in a boss fight or not grounded") {

@@ -1,7 +1,8 @@
 # Builds Squadala.exe, the kit's launcher window (design-launcher-exe-0144), from Squadala.cs beside this file with the
 # in-box .NET Framework 4.x C# compiler (csc.exe in every Windows 10/11's Framework64\v4.0.30319: no SDK, no download).
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\release\launcher\build-launcher.ps1 -Out <dir>\Squadala.exe [-Release v0.15.0]
-# The kit's icon (kit\assets\squadala.ico) is the exe's icon; squadala-icon.png is in it as a resource (the window's picture).
+# The kit's icon (kit\assets\squadala.ico) is the exe's icon; squadala-art.png is in it as a resource (the window's picture: the
+# owner's drawing on its own background colour, which is the window's). Squadala.manifest: asInvoker, DPI aware.
 # -Release: the kit's tag; its numbers are the exe's version (0.0.0.0 for a test kit). Throws (exit 1) when csc.exe
 # is missing or the build fails: make_kit_hookshot.ps1 never makes a kit without its launcher.
 param(
@@ -28,7 +29,8 @@ try {
         "[assembly: System.Reflection.AssemblyFileVersion(""$ver"")]",
         "[assembly: System.Reflection.AssemblyInformationalVersion(""$inf"")]"))
     $a = @('/nologo', '/target:winexe', '/platform:anycpu', '/optimize+', '/langversion:5', "/out:$Out",
-        "/win32icon:$(Join-Path $assets 'squadala.ico')", "/resource:$(Join-Path $assets 'squadala-icon.png'),squadala-icon.png",
+        "/win32icon:$(Join-Path $assets 'squadala.ico')", "/win32manifest:$(Join-Path $here 'Squadala.manifest')",
+        "/resource:$(Join-Path $assets 'squadala-art.png'),squadala-art.png",
         '/r:System.dll', '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll', (Join-Path $here 'Squadala.cs'), $info)
     $o = & $csc @a 2>&1
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $Out)) { throw "Squadala.exe did not build (csc exit $LASTEXITCODE): $($o -join ' ')" }

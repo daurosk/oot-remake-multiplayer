@@ -16,6 +16,22 @@
 // Every start but --print (Windows, SmartScreen and the antivirus let it run) writes "Squadala files\launcher-ok.txt"
 // with this PC's id (a hash of its name): from then on update.ps1 Update-KitStartLinks points this kit's shortcuts and Steam entries at
 // "Squadala.exe --play" instead of "Start Squadala.bat" (design-launcher-exe-0144 P2). Never written, they stay on the .bat.
+//   Squadala.exe --get                  prints what the Player page shows: name, color, voice, voice_key, options (the file),
+//                                       coop (the file), game (1: a game runs), local (the last local co-op setup); tests only
+//   Squadala.exe --set <name|color|voice> <value>
+//                                       saves one Player page value exactly as the page does; prints "saved" or why not; tests only
+//   Squadala.exe --shot <play|player|kit|starting|focus> <file.png>
+//                                       draws that page into a PNG without showing or focusing the window and prints "cut: ..." for
+//                                       every text that does not fit (exit 3); tests and pictures only. OOT_COOP_LAUNCHER_SCALE=100|150|200
+//                                       draws it at that scale; OOT_COOP_LAUNCHER_GAME=0|1 counts a game as not running / running;
+//                                       OOT_COOP_LAUNCHER_PLAIN=1 draws the high contrast layout (system colours).
+//   OOT_COOP_LAUNCHER_UNSEEN=1 (tests): the window opens off screen and never takes the focus; everything else as always.
+//
+// The window (design-launcher-session-ui, phase 1): three pages. Play (Play, Local co-op with the number of players), Player (name,
+// tunic colour, voice chat: the SAME lines the game's own Settings > You saves, in the kit's coop-options.ini and the game's
+// coop.ini; this exe keeps no settings file of its own) and Kit and help (update, report, logs, tools, shortcut). Every in-game
+// option stays: this is a second way to the same values. The Player page is read-only while a game runs (the game holds its
+// options in memory and writes them back whole).
 // Any other arguments go on to Play ("Squadala.exe -Repair" opens the window; Play runs "Start Squadala.bat -Repair").
 //
 // Play, Local co-op and Update now (and --play/--local) run their start file with its console window HIDDEN and
@@ -314,15 +330,447 @@ namespace Squadala
         }
     }
 
+    // A settings file's "key = value" lines, by the game's own rules (hookshot/src/coop_title_menu.cpp IniGet, IniSet,
+    // IniUnset): comments, every other line and the line ends are kept.
+    internal static class Ini
+    {
+        private static readonly char[] Blank = new char[] { ' ', '\t', '\r' };
+
+        private static List<string> Lines(string text, out bool crlf)
+        {
+            crlf = text.IndexOf("\r\n", StringComparison.Ordinal) >= 0;
+            List<string> list = new List<string>();
+            int at = 0;
+            while (at < text.Length)
+            {
+                int end = text.IndexOf('\n', at);
+                if (end < 0) end = text.Length;
+                string line = text.Substring(at, end - at);
+                if (line.EndsWith("\r", StringComparison.Ordinal)) line = line.Substring(0, line.Length - 1);
+                list.Add(line);
+                at = end + 1;
+            }
+            return list;
+        }
+
+        private static string Join(List<string> lines, bool crlf)
+        {
+            StringBuilder sb = new StringBuilder();
+            foreach (string l in lines) sb.Append(l).Append(crlf ? "\r\n" : "\n");
+            return sb.ToString();
+        }
+
+        // "key = value" without a comment mark: the value, else null.
+        private static string ActiveValue(string line, string key)
+        {
+            string t = line.Trim(Blank);
+            if (t.Length <= key.Length || !t.StartsWith(key, StringComparison.Ordinal)) return null;
+            string rest = t.Substring(key.Length).Trim(Blank);
+            if (rest.Length == 0 || rest[0] != '=') return null;
+            return rest.Substring(1).Trim(Blank);
+        }
+
+        private static bool CommentedKey(string line, string key)
+        {
+            string t = line.Trim(Blank);
+            if (t.Length == 0 || (t[0] != '#' && t[0] != ';')) return false;
+            t = t.TrimStart('#', ';');
+            if (ActiveValue(t, key) != null) return true;
+            t = t.Trim(Blank);
+            return t.Length == key.Length + 1 && t.StartsWith(key, StringComparison.Ordinal) && t[t.Length - 1] == '=';
+        }
+
+        // The value of the last active line of key (a comment after it is not part of it), else null.
+        public static string Get(string text, string key)
+        {
+            bool crlf;
+            string found = null;
+            foreach (string line in Lines(text, out crlf))
+            {
+                string v = ActiveValue(line, key);
+                if (v == null) continue;
+                for (int i = 1; i < v.Length; i++)
+                {
+                    if ((v[i] == '#' || v[i] == ';') && (v[i - 1] == ' ' || v[i - 1] == '\t')) { v = v.Substring(0, i).Trim(Blank); break; }
+                }
+                found = v;
+            }
+            return found;
+        }
+
+        // key set: its active line (later ones commented out), else its first commented-out line, else a new last line.
+        public static string Set(string text, string key, string value, bool spaced)
+        {
+            bool crlf;
+            List<string> lines = Lines(text, out crlf);
+            string made = key + (spaced ? " = " : "=") + value;
+            bool done = false;
+            for (int i = 0; i < lines.Count; i++)
+            {
+                if (ActiveValue(lines[i], key) == null) continue;
+                lines[i] = done ? "# " + lines[i] : made;
+                done = true;
+            }
+            for (int i = 0; i < lines.Count && !done; i++)
+            {
+                if (CommentedKey(lines[i], key)) { lines[i] = made; done = true; }
+            }
+            if (!done) lines.Add(made);
+            return Join(lines, crlf || text.Length == 0);
+        }
+
+        // Every active line of key commented out: the default comes back.
+        public static string Unset(string text, string key)
+        {
+            bool crlf;
+            List<string> lines = Lines(text, out crlf);
+            bool changed = false;
+            for (int i = 0; i < lines.Count; i++)
+            {
+                if (ActiveValue(lines[i], key) == null) continue;
+                lines[i] = "# " + lines[i];
+                changed = true;
+            }
+            return changed ? Join(lines, crlf) : text;
+        }
+    }
+
+    // The Player page's values: where the game keeps them, read and saved by the game's rules (CoopTitleMenu::Options::Read /
+    // Write). Each Set returns null when saved, else why not (a sentence for the status line).
+    internal static class Settings
+    {
+        public static readonly string[] Tunics = new string[] { "red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink", "white", "black" };
+        public static readonly int[] TunicRgb = new int[] { 0xFF3030, 0xFF8020, 0xFFC020, 0x30D040, 0x20D0E0, 0x3070FF, 0xA040FF, 0xFF60C0, 0xFFFFFF, 0x202020 };
+        public const string GameRuns = "A game is running: change this in the game (Settings, then You). It is saved there at once.";
+
+        // The kit's coop-options.ini: the colour, the voice and the local co-op setup (the game saves its switches there).
+        public static string OptionsFile(string top)
+        {
+            return Path.Combine(top, Kit.HomeName + "\\coop-options.ini");
+        }
+
+        // Squadala's home on this PC (scripts\longshot-find.ps1 Get-SquadalaHome): SQUADALA_HOME, else the folder
+        // %LOCALAPPDATA%\Squadala-home.txt names, else %LOCALAPPDATA%\Squadala.
+        public static string Home()
+        {
+            string h = Environment.GetEnvironmentVariable("SQUADALA_HOME");
+            if (!String.IsNullOrEmpty(h)) return h;
+            string local = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+            if (String.IsNullOrEmpty(local)) return null;
+            try
+            {
+                string p = Path.Combine(local, "Squadala-home.txt");
+                if (File.Exists(p))
+                {
+                    string named = File.ReadAllText(p).Trim();
+                    if (named.Length > 0 && Path.IsPathRooted(named)) return named;
+                }
+            }
+            catch (Exception) { }
+            return Path.Combine(local, "Squadala");
+        }
+
+        // The game's coop.ini (its name line), as the game chooses it (CoopFiles::CoopIni, kit-paths.ps1 Get-KitV4Layout): the
+        // profile's squadala\coop.ini when there, else the one in the game program's folder (install.json version_dir); null
+        // when the game was never installed or started on this PC.
+        public static string CoopIni()
+        {
+            try
+            {
+                string home = Home();
+                if (String.IsNullOrEmpty(home)) return null;
+                string own = Path.Combine(home, "profile\\squadala\\coop.ini");
+                if (File.Exists(own)) return own;
+                string json = Path.Combine(home, "install.json");
+                if (!File.Exists(json)) return null;
+                System.Text.RegularExpressions.Match m = System.Text.RegularExpressions.Regex.Match(
+                    Decode(File.ReadAllBytes(json)), "\"version_dir\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+                if (!m.Success) return null;
+                string dir = System.Text.RegularExpressions.Regex.Unescape(m.Groups[1].Value);
+                string module = Path.Combine(dir, "squadala\\coop.ini");
+                return File.Exists(module) ? module : null;
+            }
+            catch (Exception) { return null; }
+        }
+
+        // A file's text: UTF-8 (a mark dropped), UTF-16 with its mark; bytes that are no UTF-8 are read one to one.
+        private static Encoding lastEncoding = new UTF8Encoding(false);
+        public static string Decode(byte[] b)
+        {
+            lastEncoding = new UTF8Encoding(false);
+            if (b.Length >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF) return lastEncoding.GetString(b, 3, b.Length - 3);
+            if (b.Length >= 2 && b[0] == 0xFF && b[1] == 0xFE) return Encoding.Unicode.GetString(b, 2, b.Length - 2);
+            if (b.Length >= 2 && b[0] == 0xFE && b[1] == 0xFF) return Encoding.BigEndianUnicode.GetString(b, 2, b.Length - 2);
+            try { return new UTF8Encoding(false, true).GetString(b); }
+            catch (Exception) { lastEncoding = Encoding.GetEncoding(28591); return lastEncoding.GetString(b); }
+        }
+
+        public static string Read(string file)
+        {
+            try { return file != null && File.Exists(file) ? Decode(File.ReadAllBytes(file)) : ""; }
+            catch (Exception) { return ""; }
+        }
+
+        // The whole file through a new one moved over the old (as the game's CoopFileWrite::WriteWhole): never half a file.
+        // A file another program holds for a moment is tried again for about 200 ms.
+        private static string Write(string file, string was, string text)
+        {
+            if (text == was) return null;
+            string name = Path.GetFileName(file);
+            string fresh = file + ".launcher-new";
+            Exception last = null;
+            for (int i = 0; i < 8; i++)
+            {
+                try
+                {
+                    File.WriteAllBytes(fresh, lastEncoding.GetBytes(text));
+                    if (File.Exists(file))
+                    {
+                        FileAttributes a = File.GetAttributes(file);
+                        if ((a & FileAttributes.ReadOnly) != 0) File.SetAttributes(file, a & ~FileAttributes.ReadOnly);
+                        File.Replace(fresh, file, null);
+                    }
+                    else File.Move(fresh, file);
+                    return null;
+                }
+                catch (Exception e) { last = e; System.Threading.Thread.Sleep(25); }
+            }
+            try { File.Delete(fresh); } catch (Exception) { }
+            return "Could not save " + name + ": " + (last != null ? last.Message : "unknown error");
+        }
+
+        // A game of Squadala runs on this PC (OOT_COOP_LAUNCHER_GAME=0|1: tests).
+        public static bool GameRunning()
+        {
+            string forced = Environment.GetEnvironmentVariable("OOT_COOP_LAUNCHER_GAME");
+            if (forced == "1") return true;
+            if (forced == "0") return false;
+            foreach (string n in new string[] { "longshot-game", "longshot", "hookshot" })
+            {
+                try
+                {
+                    Process[] ps = Process.GetProcessesByName(n);
+                    foreach (Process p in ps) p.Dispose();
+                    if (ps.Length > 0) return true;
+                }
+                catch (Exception) { }
+            }
+            return false;
+        }
+
+        // ---- name (coop.ini "name = ") ----
+        public static string Name()
+        {
+            string v = Ini.Get(Read(CoopIni()), "name");
+            return v != null && NameOk(v) ? v.Trim(' ', '\t') : "";
+        }
+
+        // A name the server takes (CoopTitleMenu::NameOk): 1 to 16 characters, no control characters.
+        public static bool NameOk(string name)
+        {
+            string t = name.Trim(' ', '\t');
+            int points = 0;
+            foreach (char c in t)
+            {
+                if (c < 0x20 || c == 0x7F) return false;
+                if (!Char.IsLowSurrogate(c)) points++;
+            }
+            return points >= 1 && points <= 16;
+        }
+
+        public static string SetName(string name)
+        {
+            if (GameRunning()) return GameRuns;
+            if (!NameOk(name)) return "A name has 1 to 16 characters. It was not saved.";
+            string file = CoopIni();
+            if (file == null) return "The game makes your name file at its first start. Press Play once, then name yourself here or in the game.";
+            string was = Read(file);
+            return Write(file, was, Ini.Set(was, "name", name.Trim(' ', '\t'), true));
+        }
+
+        // ---- tunic colour (coop-options.ini "color = "; no line: by player number) ----
+        // A tunic's name in lower case, "" for none, else the text as the player wrote it in the file (#FF8020, gray).
+        public static string Color(string top)
+        {
+            string v = Ini.Get(Read(OptionsFile(top)), "color");
+            if (String.IsNullOrEmpty(v)) return "";
+            string low = v.ToLowerInvariant();
+            return Array.IndexOf(Tunics, low) >= 0 ? low : v;
+        }
+
+        public static string SetColor(string top, string color)
+        {
+            if (GameRunning()) return GameRuns;
+            string c = color.Trim().ToLowerInvariant();
+            if (c.Length > 0 && Array.IndexOf(Tunics, c) < 0) return "Not a tunic colour: " + String.Join(", ", Tunics) + ". It was not saved.";
+            string file = OptionsFile(top);
+            string was = Read(file);
+            return Write(file, was, c.Length == 0 ? Ini.Unset(was, "color") : Ini.Set(was, "color", c, true));
+        }
+
+        // ---- voice chat (coop-options.ini LICHII_COOP_VOICE=off|open|ptt; no line: off) ----
+        public static string Voice(string top)
+        {
+            string v = Ini.Get(Read(OptionsFile(top)), "LICHII_COOP_VOICE");
+            string low = v == null ? "" : v.Trim().ToLowerInvariant();
+            if (low.Length == 0 || low == "0" || low == "no" || low == "off" || low == "false") return "off";
+            return low == "open" || low == "open-mic" ? "open" : "ptt";
+        }
+
+        // The push-to-talk key as the game's Voice mode row names it.
+        public static string VoiceKey(string top)
+        {
+            string k = Ini.Get(Read(OptionsFile(top)), "LICHII_COOP_VOICE_KEY");
+            k = k == null ? "" : k.Trim();
+            if (k.Length == 1 && Char.IsLetterOrDigit(k[0]) && k[0] < 0x80) return k.ToUpperInvariant();
+            return k.Length > 0 ? "your key" : "V";
+        }
+
+        public static string SetVoice(string top, string mode)
+        {
+            if (GameRunning()) return GameRuns;
+            string m = mode.Trim().ToLowerInvariant();
+            if (m != "off" && m != "open" && m != "ptt") return "Voice chat is off, open or ptt. It was not saved.";
+            string file = OptionsFile(top);
+            string was = Read(file);
+            return Write(file, was, Ini.Set(was, "LICHII_COOP_VOICE", m, false));
+        }
+
+        // The last local co-op setup the kit's setup window saved (coop-options.ini local_players, local_layout), in words.
+        public static string LocalSetup(string top)
+        {
+            string text = Read(OptionsFile(top));
+            string n = Ini.Get(text, "local_players");
+            if (n != "2" && n != "3" && n != "4") return "No setup is saved yet: the setup window asks.";
+            string layout = Ini.Get(text, "local_layout");
+            string where;
+            switch (layout == null ? "" : layout.Trim().ToLowerInvariant())
+            {
+                case "monitors": where = "a monitor each"; break;
+                case "auto": where = "a monitor each when there are enough"; break;
+                case "side": where = "side by side on one monitor"; break;
+                case "stacked": where = "top and bottom on one monitor"; break;
+                case "quarters": where = "quarters of one monitor"; break;
+                case "free": where = "the windows where the games open them"; break;
+                default: where = "tiled on the main monitor"; break;
+            }
+            return "Last setup: " + n + " players, " + where + ".";
+        }
+    }
+
+    // The window's colours: the art's own (the window is the art's background, so the picture has no frame). Windows high
+    // contrast: none of them, the system's colours and standard buttons.
+    internal static class Look
+    {
+        public static readonly Color Sand = Color.FromArgb(0xE4, 0xC2, 0x95);
+        public static readonly Color Brown = Color.FromArgb(0x6E, 0x34, 0x1E);
+        public static readonly Color BrownOver = Color.FromArgb(0x86, 0x45, 0x2B);
+        public static readonly Color Ink = Color.FromArgb(0x4A, 0x24, 0x14);
+        public static readonly Color Cream = Color.FromArgb(0xFB, 0xF1, 0xDE);
+        public static readonly Color CreamOver = Color.FromArgb(0xFF, 0xFB, 0xF2);
+        public static readonly Color Faded = Color.FromArgb(0xD3, 0xB0, 0x86);
+        // (OOT_COOP_LAUNCHER_PLAIN=1: pictures of the high contrast layout without switching Windows to it)
+        private static readonly bool asked = Environment.GetEnvironmentVariable("OOT_COOP_LAUNCHER_PLAIN") == "1";
+        public static bool Plain { get { return asked || SystemInformation.HighContrast; } }
+    }
+
+    // A button in the window's colours with a focus ring that always shows. Kind: 0 a button, 1 Play, 2 a page's tab.
+    internal sealed class KitButton : Button
+    {
+        private readonly int kind;
+        private bool chosen;
+        public float Ring = 1F;
+        public bool ShowRing;       // (--shot focus: the ring drawn without the focus)
+
+        public KitButton(int kind)
+        {
+            this.kind = kind;
+            Restyle();
+        }
+
+        public bool Chosen
+        {
+            get { return chosen; }
+            set { chosen = value; Restyle(); }
+        }
+
+        private bool Dark { get { return Enabled && (kind == 1 || (kind == 2 && chosen)); } }
+
+        private void Restyle()
+        {
+            if (Look.Plain) return;
+            FlatStyle = FlatStyle.Flat;
+            UseVisualStyleBackColor = false;
+            FlatAppearance.BorderColor = Look.Brown;
+            FlatAppearance.BorderSize = kind == 2 ? 0 : 1;
+            if (Dark)
+            {
+                BackColor = Look.Brown; ForeColor = Look.Cream;
+                FlatAppearance.MouseOverBackColor = Look.BrownOver; FlatAppearance.MouseDownBackColor = Look.Ink;
+            }
+            else if (kind == 2 || !Enabled)
+            {
+                BackColor = kind == 2 ? Look.Sand : Look.Faded; ForeColor = Look.Ink;
+                FlatAppearance.MouseOverBackColor = Look.Cream; FlatAppearance.MouseDownBackColor = Look.CreamOver;
+            }
+            else
+            {
+                BackColor = Look.Cream; ForeColor = Look.Ink;
+                FlatAppearance.MouseOverBackColor = Look.CreamOver; FlatAppearance.MouseDownBackColor = Color.White;
+            }
+            Invalidate();
+        }
+
+        protected override bool ShowFocusCues { get { return Look.Plain ? base.ShowFocusCues : false; } }
+        protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Restyle(); }
+        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+        protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            if (Look.Plain || !(Focused || ShowRing)) return;
+            int w = Math.Max(2, (int)Math.Round(2 * Ring));
+            int inset = Math.Max(3, (int)Math.Round(3 * Ring));
+            using (Pen p = new Pen(Dark ? Look.Cream : Look.Brown, w))
+            {
+                p.Alignment = System.Drawing.Drawing2D.PenAlignment.Inset;
+                e.Graphics.DrawRectangle(p, inset, inset, Width - 2 * inset - 1, Height - 2 * inset - 1);
+            }
+        }
+    }
+
     internal sealed class LauncherForm : Form
     {
         private readonly string top;
         private readonly string extra;
+        private readonly bool shot;
+        private readonly bool unseen;           // (--shot, or OOT_COOP_LAUNCHER_UNSEEN=1 in tests: off screen, never the focus)
+        private readonly float scale = 1F;      // what 96 units are drawn as (1.5 at 150%)
+        private readonly float fontMul = 1F;    // (OOT_COOP_LAUNCHER_SCALE: the fonts at that scale on this screen)
         private readonly Label status;
-        private readonly Button showButton;
-        private readonly Button reportButton;
+        private readonly Label runNote;
+        private readonly KitButton showButton;
+        private readonly KitButton playButton;
+        private readonly KitButton reportButton;
         private Process report;
         private readonly List<Button> buttons = new List<Button>();
+        private readonly List<KitButton> tabs = new List<KitButton>();
+        private readonly List<Panel> pages = new List<Panel>();
+        private int page;
+        private readonly Label playingAs;
+        private readonly ComboBox localPlayers;
+        private readonly Label localSetup;
+        private readonly TextBox nameBox;
+        private readonly Label nameNote;
+        private readonly ComboBox colorBox;
+        private readonly Panel swatch;
+        private readonly ComboBox voiceBox;
+        private readonly Label lockNote;
+        private string loadedName = "";
+        private string loadedColor = "";
+        private string loadedVoice = "off";
+        private bool loading;
         private readonly Timer timer = new Timer();
         private Process start;
         private IntPtr console = IntPtr.Zero;
@@ -334,92 +782,356 @@ namespace Squadala
         // The start sits still this long (no new text in its window, no CPU) before this window shows it.
         private static readonly TimeSpan StillLimit = TimeSpan.FromSeconds(8);
 
-        public LauncherForm(string top, string extra, string runNow, string runArgs)
+        // (--shot: the window is drawn into a picture and never takes the focus)
+        protected override bool ShowWithoutActivation { get { return unseen; } }
+
+        public LauncherForm(string top, string extra, string runNow, string runArgs, bool shot)
         {
             this.top = top;
             this.extra = extra;
+            this.shot = shot;
+            unseen = shot || Environment.GetEnvironmentVariable("OOT_COOP_LAUNCHER_UNSEEN") == "1";
+            float real = 1F;
+            try { using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) { real = g.DpiX / 96F; } } catch (Exception) { }
+            scale = real;
+            int asked;
+            if (Int32.TryParse(Environment.GetEnvironmentVariable("OOT_COOP_LAUNCHER_SCALE"), out asked) && asked >= 100 && asked <= 300) scale = asked / 100F;
+            fontMul = scale / real;
+
+            // Every place and size below is written for 100% and scaled here (S), not by Windows Forms: its own scaling
+            // made the wrapped texts twice as wide as their boxes at 150%.
+            SuspendLayout();
+            AutoScaleMode = AutoScaleMode.None;
             string ver = Kit.Version(top);
-            Text = "Squadala" + (ver.Length > 0 ? " " + ver : "");
-            FormBorderStyle = FormBorderStyle.FixedDialog;
+            Text = "Squadala!" + (ver.Length > 0 ? " " + ver : "");
+            FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             MinimizeBox = true;
             StartPosition = FormStartPosition.CenterScreen;
-            AutoScaleMode = AutoScaleMode.Font;
-            Font = new Font("Segoe UI", 9F);
-            ClientSize = new Size(420, 402);
+            Font = F(9.75F, FontStyle.Regular);
+            if (!Look.Plain) { BackColor = Look.Sand; ForeColor = Look.Ink; }
+            ClientSize = new Size(S(720), S(484));
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch (Exception) { }
 
-            PictureBox banner = new PictureBox();
-            banner.SizeMode = PictureBoxSizeMode.Zoom;
-            banner.SetBounds(20, 16, 96, 96);
-            Stream png = Assembly.GetExecutingAssembly().GetManifestResourceStream("squadala-icon.png");
-            if (png != null) banner.Image = Image.FromStream(png);
-            Controls.Add(banner);
+            // ---- the left side: the art, the title, the pages' tabs ----
+            PictureBox art = new PictureBox();
+            art.SizeMode = PictureBoxSizeMode.Zoom;
+            art.SetBounds(S(14), S(14), S(212), S(187));
+            art.AccessibleName = "Squadala art: four fairies around a leaf creature";
+            art.AccessibleRole = AccessibleRole.Graphic;
+            Stream png = Assembly.GetExecutingAssembly().GetManifestResourceStream("squadala-art.png");
+            if (png != null) art.Image = Image.FromStream(png);
+            Controls.Add(art);
+            Label title = Say(this, "Squadala!", 14, 204, 0, 0, F(20F, FontStyle.Bold));
+            title.UseMnemonic = false;
+            if (!Look.Plain) title.ForeColor = Look.Brown;
+            Say(this, ver.Length > 0 ? ver : "test build", 19, 244, 0, 0, null);
+            string[] names = new string[] { "&1   Play", "&2   Player", "&3   Kit and help" };
+            for (int i = 0; i < names.Length; i++)
+            {
+                KitButton t = new KitButton(2);
+                t.Ring = scale;
+                t.Text = names[i];
+                t.TextAlign = ContentAlignment.MiddleLeft;
+                t.Padding = new Padding(S(8), 0, 0, 0);
+                t.SetBounds(S(12), S(282 + 40 * i), S(216), S(36));
+                t.AccessibleRole = AccessibleRole.PageTab;
+                int which = i;
+                t.Click += delegate { SelectPage(which); };
+                Controls.Add(t);
+                tabs.Add(t);
+            }
 
-            Label title = new Label();
-            title.Text = "Squadala";
-            title.Font = new Font("Segoe UI", 20F, FontStyle.Bold);
-            title.AutoSize = true;
-            title.Location = new Point(130, 28);
-            Controls.Add(title);
-            Label version = new Label();
-            version.Text = ver.Length > 0 ? ver : "test build";
-            version.AutoSize = true;
-            version.Location = new Point(134, 72);
-            Controls.Add(version);
+            // ---- page 1: Play ----
+            Panel p = AddPage("Play");
+            playButton = Do(p, "&Play", 0, 40, 456, 56, 1, "play");
+            playButton.Font = F(14F, FontStyle.Bold);
+            Say(p, "Solo or online. Host a game and Join a game are in the game's menu: the Multiplayer tab (F1).", 0, 104, 456, 38, null);
+            playingAs = Say(p, "", 0, 150, 356, 40, null);
+            KitButton change = Make(p, "&Change", 366, 152, 90, 32, 0);
+            change.AccessibleName = "Change your name, tunic colour and voice chat";
+            change.Click += delegate { SelectPage(1); };
+            buttons.Add(change);
+            Say(p, "Local co-op on this PC", 0, 206, 0, 0, F(12F, FontStyle.Bold));
+            Say(p, "&Number of players:", 0, 244, 0, 0, null);
+            localPlayers = Pick(p, 136, 240, 176, "Number of players");
+            localPlayers.Items.AddRange(new object[] { "Ask in the setup window", "2 players", "3 players", "4 players" });
+            localPlayers.SelectedIndex = 0;
+            Do(p, "Start &local co-op", 322, 238, 134, 32, 0, "local");
+            localSetup = Say(p, "", 0, 280, 456, 76, null);
 
-            Button play = AddButton("&Play", 20, 128, 380, 44, "play");
-            play.Font = new Font("Segoe UI", 12F, FontStyle.Bold);
-            AcceptButton = play;
-            AddButton("&Local co-op", 20, 182, 185, 34, "local");
-            AddButton("&Update now", 215, 182, 185, 34, "update");
-            reportButton = AddButton("&Report a problem", 20, 224, 185, 34, "report");
-            AddButton("&Make a full log zip", 215, 224, 185, 34, "logs");
-            AddButton("&Tools folder", 20, 266, 185, 34, "tools");
-            Button desk = new Button();
-            desk.Text = "&Desktop shortcut";
-            desk.SetBounds(215, 266, 185, 34);
-            desk.Click += delegate { MakeDesktopShortcut(); };
-            Controls.Add(desk);
-            buttons.Add(desk);
+            // ---- page 2: Player ----
+            p = AddPage("Player");
+            Say(p, "The same settings as the game's own (Settings, then You). A change here shows in the game at its next start, and a change in the game shows here.", 0, 38, 456, 56, null);
+            Say(p, "&Name:", 0, 108, 0, 0, null);
+            nameBox = new TextBox();
+            nameBox.MaxLength = 32;     // (16 characters; a character may be two units)
+            nameBox.SetBounds(S(120), S(104), S(200), S(26));
+            nameBox.AccessibleName = "Name";
+            if (!Look.Plain) { nameBox.BackColor = Look.CreamOver; nameBox.ForeColor = Look.Ink; nameBox.BorderStyle = BorderStyle.FixedSingle; }
+            nameBox.Leave += delegate { CommitName(); };
+            nameBox.KeyDown += delegate(object s, KeyEventArgs e) { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; CommitName(); } };
+            p.Controls.Add(nameBox);
+            nameNote = Say(p, "1 to 16 characters", 330, 108, 126, 22, null);
+            Say(p, "&Tunic colour:", 0, 148, 0, 0, null);
+            colorBox = Pick(p, 120, 144, 200, "Tunic colour");
+            colorBox.SelectionChangeCommitted += delegate { CommitColor(); };
+            swatch = new Panel();
+            swatch.SetBounds(S(330), S(144), S(28), S(28));
+            swatch.BorderStyle = BorderStyle.FixedSingle;
+            swatch.AccessibleName = "The tunic colour";
+            p.Controls.Add(swatch);
+            Say(p, "&Voice chat:", 0, 188, 0, 0, null);
+            voiceBox = Pick(p, 120, 184, 200, "Voice chat");
+            voiceBox.SelectionChangeCommitted += delegate { CommitVoice(); };
+            Say(p, "The microphone opens only while you are in a co-op session, never solo.", 120, 216, 336, 38, null);
+            Say(p, "More of Link's look (each part of the tunics, shields, swords, boots) is in the game: Customize Link, with a live picture. The microphone is picked there too.", 0, 264, 456, 56, null);
+            lockNote = Say(p, "", 0, 326, 456, 40, F(9.75F, FontStyle.Bold));
+
+            // ---- page 3: Kit and help ----
+            p = AddPage("Kit and help");
+            string[][] rows = new string[][] {
+                new string[] { "update", "&Update now", "Looks for a newer Squadala and installs it. Your saves and settings are kept." },
+                new string[] { "report", "&Report a problem", "A small form: say what happened. Nothing is sent before you press Send." },
+                new string[] { "logs", "&Make a full log zip", "The logs of this kit in one zip, to attach to a bug report on Discord." },
+                new string[] { "tools", "&Tools folder", "Opens the kit's Tools folder: choose the game file, upscaling, revert, uninstall." },
+                new string[] { "desktop", "&Desktop shortcut", "Puts Squadala on your desktop. It starts the game at once (Play)." } };
+            for (int i = 0; i < rows.Length; i++)
+            {
+                int y = 44 + 62 * i;
+                KitButton b;
+                if (rows[i][0] == "desktop")
+                {
+                    b = Make(p, rows[i][1], 0, y, 176, 34, 0);
+                    b.Click += delegate { MakeDesktopShortcut(); };
+                    buttons.Add(b);
+                }
+                else b = Do(p, rows[i][1], 0, y, 176, 34, 0, rows[i][0]);
+                if (rows[i][0] == "report") reportButton = b;
+                Label about = Say(p, rows[i][2], 190, y - 3, 266, 40, null);
+                about.UseMnemonic = false;
+            }
+
+            // ---- under every page: what happens now ----
+            status = Say(this, "", 248, 392, 456, 38, null);
+            status.AutoEllipsis = true;
+            status.UseMnemonic = false;
+            status.Tag = "may be cut";
+            status.AccessibleName = "Status";
+            status.AccessibleRole = AccessibleRole.StatusBar;
+            showButton = Make(this, "&Show the start window", 248, 438, 190, 32, 0);
+            showButton.Visible = false;
+            showButton.Click += delegate { ShowStart(); };
+            runNote = Say(this, "", 448, 432, 256, 44, null);
+            runNote.Visible = false;
 
             Button close = new Button();
             close.Text = "Close";
             close.TabStop = false;
-            close.SetBounds(-200, -200, 10, 10);    // Esc closes (CancelButton); not shown
+            close.SetBounds(-2000, -2000, 10, 10);    // Esc closes (CancelButton); not shown
             close.Click += delegate { Close(); };
             Controls.Add(close);
             CancelButton = close;
+            ResumeLayout(false);
+            PerformLayout();
 
-            status = new Label();
-            status.AutoSize = false;
-            status.AutoEllipsis = true;
-            status.SetBounds(20, 310, 380, 44);
-            status.Text = "Play starts the game as \"Start Squadala.bat\" does. Host and Join are in the game's menu.";
-            Controls.Add(status);
-
-            showButton = new Button();
-            showButton.Text = "&Show the start window";
-            showButton.SetBounds(20, 358, 380, 30);
-            showButton.Visible = false;
-            showButton.Click += delegate { ShowStart(); };
-            Controls.Add(showButton);
-
+            SelectPage(0);
+            LoadSettings();
+            ActiveControl = playButton;
             timer.Interval = 500;
             timer.Tick += delegate { Watch(); };
-            FormClosing += delegate { if (start != null && !HasEnded()) ShowStart(); };
-            if (runNow != null) Shown += delegate { Begin(runNow, runArgs); };
+            Activated += delegate { if (start == null) LoadSettings(); };
+            FormClosing += delegate
+            {
+                if (start != null && !HasEnded()) ShowStart();
+                else if (!shot) CommitName();
+            };
+            if (unseen)
+            {
+                StartPosition = FormStartPosition.Manual;
+                Location = new Point(-30000, -30000);
+                ShowInTaskbar = false;
+            }
+            if (!shot && runNow != null) Shown += delegate { Begin(runNow, runArgs); };
         }
 
-        private Button AddButton(string text, int x, int y, int w, int h, string what)
+        private int S(int at100)
         {
-            Button b = new Button();
+            return (int)Math.Round(at100 * scale);
+        }
+
+        private Font F(float points, FontStyle style)
+        {
+            return new Font("Segoe UI", points * fontMul, style);
+        }
+
+        // A text. w = 0: as wide as its words; else that box (words wrap in it).
+        private Label Say(Control parent, string text, int x, int y, int w, int h, Font font)
+        {
+            Label l = new Label();
+            l.Text = text;
+            if (font != null) l.Font = font;
+            if (w == 0) { l.AutoSize = true; l.Location = new Point(S(x), S(y)); }
+            else { l.AutoSize = false; l.SetBounds(S(x), S(y), S(w), S(h)); }
+            parent.Controls.Add(l);
+            return l;
+        }
+
+        private KitButton Make(Control parent, string text, int x, int y, int w, int h, int kind)
+        {
+            KitButton b = new KitButton(kind);
+            b.Ring = scale;
             b.Text = text;
-            b.SetBounds(x, y, w, h);
+            b.SetBounds(S(x), S(y), S(w), S(h));
+            parent.Controls.Add(b);
+            return b;
+        }
+
+        // A button that runs one of the kit's start files (Kit.Command).
+        private KitButton Do(Control parent, string text, int x, int y, int w, int h, int kind, string what)
+        {
+            KitButton b = Make(parent, text, x, y, w, h, kind);
             b.Click += delegate { Press(what); };
-            Controls.Add(b);
             buttons.Add(b);
             return b;
+        }
+
+        private ComboBox Pick(Control parent, int x, int y, int w, string name)
+        {
+            ComboBox c = new ComboBox();
+            c.DropDownStyle = ComboBoxStyle.DropDownList;
+            c.SetBounds(S(x), S(y), S(w), S(26));
+            c.AccessibleName = name;
+            if (!Look.Plain) { c.FlatStyle = FlatStyle.Flat; c.BackColor = Look.CreamOver; c.ForeColor = Look.Ink; }
+            parent.Controls.Add(c);
+            return c;
+        }
+
+        private Panel AddPage(string name)
+        {
+            Panel p = new Panel();
+            p.SetBounds(S(248), S(14), S(456), S(372));
+            p.AccessibleName = name;
+            p.AccessibleRole = AccessibleRole.Pane;
+            p.Visible = false;
+            Controls.Add(p);
+            pages.Add(p);
+            Label h = Say(p, name, -2, 0, 0, 0, F(15F, FontStyle.Bold));
+            if (!Look.Plain) h.ForeColor = Look.Brown;
+            return p;
+        }
+
+        private void SelectPage(int which)
+        {
+            if (page == 1 && which != 1) CommitName();
+            page = which;
+            for (int i = 0; i < pages.Count; i++)
+            {
+                pages[i].Visible = i == which;
+                tabs[i].Chosen = i == which;
+            }
+            // Enter is Play on the Play page only: on the others it would start the game from a list or the name box.
+            AcceptButton = which == 0 && start == null ? playButton : null;
+            if (start == null) LoadSettings();
+        }
+
+        // Ctrl+Tab and Ctrl+Shift+Tab: the next and the last page.
+        protected override bool ProcessCmdKey(ref Message msg, Keys keys)
+        {
+            if (keys == (Keys.Control | Keys.Tab)) { SelectPage((page + 1) % pages.Count); tabs[page].Select(); return true; }
+            if (keys == (Keys.Control | Keys.Shift | Keys.Tab)) { SelectPage((page + pages.Count - 1) % pages.Count); tabs[page].Select(); return true; }
+            return base.ProcessCmdKey(ref msg, keys);
+        }
+
+        private static string Cap(string s)
+        {
+            return s.Length == 0 ? s : Char.ToUpperInvariant(s[0]) + s.Substring(1);
+        }
+
+        // The files' values into the pages (when the window opens, comes to the front or changes its page).
+        private void LoadSettings()
+        {
+            loading = true;
+            try
+            {
+                bool running = start != null || Settings.GameRunning();
+                bool hasName = Settings.CoopIni() != null;
+                string name = Settings.Name();
+                if (!(nameBox.Focused && nameBox.Text != loadedName)) { nameBox.Text = name; }
+                loadedName = name;
+                nameBox.Enabled = hasName && !running;
+                nameNote.Text = hasName ? "1 to 16 characters" : "";
+                loadedColor = Settings.Color(top);
+                colorBox.Items.Clear();
+                colorBox.Items.Add("By player number");
+                foreach (string t in Settings.Tunics) colorBox.Items.Add(Cap(t));
+                int at = loadedColor.Length == 0 ? 0 : Array.IndexOf(Settings.Tunics, loadedColor) + 1;
+                if (at == 0 && loadedColor.Length > 0) { colorBox.Items.Add("As in the file (" + loadedColor + ")"); at = colorBox.Items.Count - 1; }
+                colorBox.SelectedIndex = at;
+                colorBox.Enabled = !running;
+                ShowSwatch();
+                loadedVoice = Settings.Voice(top);
+                voiceBox.Items.Clear();
+                voiceBox.Items.AddRange(new object[] { "Off", "Open mic", "Push to talk (hold " + Settings.VoiceKey(top) + ")" });
+                voiceBox.SelectedIndex = loadedVoice == "open" ? 1 : loadedVoice == "ptt" ? 2 : 0;
+                voiceBox.Enabled = !running;
+                lockNote.Text = start != null ? "The game is starting: these are saved again once it has closed."
+                    : running ? Settings.GameRuns
+                    : hasName ? "" : "Your name is made at the game's first start: press Play once, then it can be changed here.";
+                string tunic = loadedColor.Length == 0 ? "by player number" : loadedColor;
+                string voice = loadedVoice == "open" ? "open mic" : loadedVoice == "ptt" ? "push to talk" : "off";
+                playingAs.Text = (name.Length > 0 ? "Playing as " + name.Replace("&", "&&") + ".\n" : "") + "Tunic: " + tunic.Replace("&", "&&") + ". Voice chat: " + voice + ".";
+                localSetup.Text = "2 to 4 players: a game window and a controller each. The setup window chooses the screens and names. " + Settings.LocalSetup(top);
+            }
+            finally { loading = false; }
+        }
+
+        private void ShowSwatch()
+        {
+            int at = Array.IndexOf(Settings.Tunics, loadedColor);
+            int rgb = at >= 0 ? Settings.TunicRgb[at] : -1;
+            if (at < 0 && loadedColor.Length == 7 && loadedColor[0] == '#')
+            {
+                try { rgb = Convert.ToInt32(loadedColor.Substring(1), 16); } catch (Exception) { rgb = -1; }
+            }
+            swatch.Visible = rgb >= 0;
+            if (rgb >= 0) swatch.BackColor = Color.FromArgb(255, Color.FromArgb(rgb));
+        }
+
+        private void Saved(string problem, string done)
+        {
+            if (start != null) return;
+            status.Text = problem != null ? problem : done;
+            LoadSettings();
+        }
+
+        private void CommitName()
+        {
+            if (loading || start != null || !nameBox.Enabled) return;
+            string typed = nameBox.Text.Trim(' ', '\t');
+            if (typed == loadedName) return;
+            string problem = Settings.SetName(typed);
+            if (problem != null) { status.Text = problem; return; }     // (the box keeps what was typed)
+            loadedName = typed;
+            Saved(null, "Saved: your name is " + typed + ".");
+        }
+
+        private void CommitColor()
+        {
+            if (loading || start != null) return;
+            int i = colorBox.SelectedIndex;
+            if (i < 0 || i > Settings.Tunics.Length) return;       // ("As in the file": nothing to save)
+            string c = i == 0 ? "" : Settings.Tunics[i - 1];
+            if (c == loadedColor) return;
+            Saved(Settings.SetColor(top, c), c.Length == 0 ? "Saved: your tunic goes by your player number (the host blue, the others red)." : "Saved: your tunic is " + c + ".");
+        }
+
+        private void CommitVoice()
+        {
+            if (loading || start != null) return;
+            string m = voiceBox.SelectedIndex == 1 ? "open" : voiceBox.SelectedIndex == 2 ? "ptt" : "off";
+            if (m == loadedVoice) return;
+            Saved(Settings.SetVoice(top, m), m == "off" ? "Saved: voice chat is off." : m == "open" ? "Saved: voice chat is on, open mic." : "Saved: voice chat is on, push to talk.");
         }
 
         private void MakeDesktopShortcut()
@@ -438,7 +1150,10 @@ namespace Squadala
         private void Press(string what)
         {
             if (what == "report") { Report(); return; }
-            Begin(what, what == "play" ? extra : "");
+            string args = "";
+            if (what == "play") args = extra;
+            if (what == "local" && localPlayers.SelectedIndex > 0) args = " " + (localPlayers.SelectedIndex + 1);
+            Begin(what, args);
         }
 
         // The report form, one at a time. Its console is hidden, so a form that cannot open (a policy, an antivirus) is said here.
@@ -472,10 +1187,25 @@ namespace Squadala
             }
         }
 
+        // A start runs: every button off, the start's last line in the status line, and what ends it said beside
+        // "Show the start window".
+        private void ShowRunning(string what)
+        {
+            foreach (Button b in buttons) b.Enabled = false;
+            localPlayers.Enabled = false;
+            AcceptButton = null;
+            showButton.Visible = true;
+            runNote.Text = what == "update" ? "This window closes by itself when the update is done." : "This window closes by itself when the game opens.";
+            runNote.Visible = true;
+            status.Text = "Starting...";
+            LoadSettings();
+        }
+
         private void Begin(string what, string args)
         {
             string zip = Kit.ZipProblem(top);
             if (zip != null) { MessageBox.Show(this, zip, "Squadala", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+            if (page == 1) CommitName();
             bool watched = Kit.Watched(what);
             Process p;
             try
@@ -489,10 +1219,7 @@ namespace Squadala
             }
             if (!watched) { status.Text = what == "tools" ? "" : "Started (its window opens)."; return; }
             start = p;
-            foreach (Button b in buttons) b.Enabled = false;
-            AcceptButton = null;
-            showButton.Visible = true;
-            status.Text = "Starting...";
+            ShowRunning(what);
             stillSince = DateTime.UtcNow;
             timer.Start();
         }
@@ -525,10 +1252,77 @@ namespace Squadala
             if (v.Text != lastText || (cpu - cpuSince).TotalMilliseconds > 250) { lastText = v.Text; cpuSince = cpu; stillSince = now; return; }
             if (now - stillSince >= StillLimit) ShowStart();
         }
+
+        // ---- --shot: a page drawn into a PNG (the client area), and every text that does not fit its box ----
+        public List<string> Shoot(string which, string png)
+        {
+            if (which == "player") SelectPage(1);
+            else if (which == "kit") SelectPage(2);
+            else SelectPage(0);
+            if (which == "starting")
+            {
+                start = Process.GetCurrentProcess();        // (drawn only: nothing is started or watched)
+                ShowRunning("play");
+                status.Text = "Checking for a newer co-op release...";
+                start = null;
+            }
+            if (which == "focus") { playButton.ShowRing = true; tabs[1].ShowRing = true; ((KitButton)buttons[1]).ShowRing = true; }
+            Application.DoEvents();
+            List<string> cut = new List<string>();
+            FindCut(this, cut);
+            using (Bitmap all = new Bitmap(Width, Height))
+            {
+                DrawToBitmap(all, new Rectangle(0, 0, Width, Height));
+                Rectangle client = RectangleToScreen(ClientRectangle);
+                client.Offset(-Left, -Top);
+                using (Bitmap inner = all.Clone(client, all.PixelFormat)) { inner.Save(png, System.Drawing.Imaging.ImageFormat.Png); }
+            }
+            return cut;
+        }
+
+        private static void FindCut(Control parent, List<string> cut)
+        {
+            foreach (Control c in parent.Controls)
+            {
+                if (!c.Visible || c.Right <= 0) continue;        // (the hidden Close button: Esc)
+                string text = c.Text;
+                bool bad = false;
+                if (c is Label && (c.Tag as string) != "may be cut")
+                {
+                    Label l = (Label)c;
+                    if (l.AutoSize) bad = l.Right > parent.ClientSize.Width || l.Bottom > parent.ClientSize.Height;
+                    else
+                    {
+                        Size need = TextRenderer.MeasureText(text, l.Font, new Size(l.Width, Int32.MaxValue), TextFormatFlags.WordBreak);
+                        bad = need.Height > l.Height || need.Width > l.Width || l.Right > parent.ClientSize.Width || l.Bottom > parent.ClientSize.Height;
+                    }
+                }
+                else if (c is Button)
+                {
+                    Size need = TextRenderer.MeasureText(text, c.Font);
+                    bad = need.Width > c.Width - c.Padding.Horizontal || need.Height > c.Height;
+                }
+                else if (c is ComboBox)
+                {
+                    foreach (object item in ((ComboBox)c).Items)
+                    {
+                        if (TextRenderer.MeasureText(Convert.ToString(item), c.Font).Width > c.Width - SystemInformation.VerticalScrollBarWidth - 4) { bad = true; text = Convert.ToString(item); }
+                    }
+                }
+                if (bad) cut.Add(text);
+                if (c.HasChildren && !(c is ComboBox)) FindCut(c, cut);
+            }
+        }
     }
 
     internal static class Program
     {
+        private static void Out(string line)
+        {
+            Console.Out.WriteLine(line);
+            Console.Out.Flush();
+        }
+
         [STAThread]
         private static int Main(string[] argv)
         {
@@ -539,29 +1333,75 @@ namespace Squadala
             if (first == "--print")
             {
                 string button = args.Count > 1 ? args[1].ToLowerInvariant() : "";
-                if (zip != null) { Console.Out.WriteLine(zip); Console.Out.Flush(); return 1; }
+                if (zip != null) { Out(zip); return 1; }
                 string[] cmd = Kit.Command(top, button, Kit.Join(args, 2));
-                if (cmd == null) { Console.Out.WriteLine("unknown button: " + button); Console.Out.Flush(); return 2; }
-                Console.Out.WriteLine(cmd[0] + " " + cmd[1]);
-                Console.Out.Flush();
+                if (cmd == null) { Out("unknown button: " + button); return 2; }
+                Out(cmd[0] + " " + cmd[1]);
                 return 0;
+            }
+            // Tests and pictures (nothing is started, no launcher-ok.txt): the Player page's values read and saved, a page drawn.
+            if (first == "--get" || first == "--set" || first == "--shot")
+            {
+                if (zip != null) { Out(zip); return 1; }
+                try { Console.OutputEncoding = new UTF8Encoding(false); } catch (Exception) { }
+                if (first == "--get")
+                {
+                    string coop = Settings.CoopIni();
+                    Out("name=" + Settings.Name());
+                    Out("color=" + Settings.Color(top));
+                    Out("voice=" + Settings.Voice(top));
+                    Out("voice_key=" + Settings.VoiceKey(top));
+                    Out("options=" + Settings.OptionsFile(top));
+                    Out("coop=" + (coop == null ? "" : coop));
+                    Out("game=" + (Settings.GameRunning() ? "1" : "0"));
+                    Out("local=" + Settings.LocalSetup(top));
+                    return 0;
+                }
+                string what = args.Count > 1 ? args[1].ToLowerInvariant() : "";
+                string value = args.Count > 2 ? args[2] : "";
+                if (first == "--set")
+                {
+                    string problem;
+                    if (what == "name") problem = Settings.SetName(value);
+                    else if (what == "color") problem = Settings.SetColor(top, value);
+                    else if (what == "voice") problem = Settings.SetVoice(top, value);
+                    else { Out("unknown setting: " + what); return 2; }
+                    Out(problem == null ? "saved" : problem);
+                    return problem == null ? 0 : 1;
+                }
+                if (value.Length == 0 || Array.IndexOf(new string[] { "play", "player", "kit", "starting", "focus" }, what) < 0) { Out("usage: --shot <play|player|kit|starting|focus> <file.png>"); return 2; }
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                List<string> cut = null;
+                string failed = null;
+                LauncherForm f = new LauncherForm(top, "", null, null, true);
+                f.Shown += delegate
+                {
+                    try { cut = f.Shoot(what, Path.GetFullPath(value)); } catch (Exception e) { failed = e.Message; }
+                    f.Close();
+                };
+                Application.Run(f);
+                if (failed != null || cut == null) { Out("failed: " + failed); return 1; }
+                foreach (string c in cut) Out("cut: " + c);
+                Out("drawn: " + what + " " + f.ClientSize.Width + "x" + f.ClientSize.Height);
+                return cut.Count == 0 ? 0 : 3;
             }
             if (zip != null) { MessageBox.Show(zip, "Squadala", MessageBoxButtons.OK, MessageBoxIcon.Warning); return 1; }
             Kit.MarkStarted(top);
             if (first == "--desktop-shortcut")
             {
-                try { Console.Out.WriteLine(Kit.DesktopShortcut(top)); Console.Out.Flush(); return 0; }
-                catch (Exception e) { Console.Out.WriteLine("failed: " + e.Message); Console.Out.Flush(); return 1; }
+                try { Out(Kit.DesktopShortcut(top)); return 0; }
+                catch (Exception e) { Out("failed: " + e.Message); return 1; }
             }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             // --play / --local: as the button at once (the window shows the start and closes when it ends).
             if (first == "--play" || first == "--local")
             {
-                Application.Run(new LauncherForm(top, "", first.Substring(2), Kit.Join(args, 1)));
+                Application.Run(new LauncherForm(top, "", first.Substring(2), Kit.Join(args, 1), false));
                 return 0;
             }
-            Application.Run(new LauncherForm(top, Kit.Join(args, 0), null, null));
+            Application.Run(new LauncherForm(top, Kit.Join(args, 0), null, null, false));
             return 0;
         }
     }

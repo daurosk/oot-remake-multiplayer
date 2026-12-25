@@ -2333,6 +2333,75 @@ try {
     Copy-Item -LiteralPath $lexe -Destination "$lz\Squadala.exe"
     $lr = Invoke-Launcher "$lz\Squadala.exe" '--print play'
     Check ($lr[0] -eq 1 -and $lr[1] -match 'still inside its zip file') "launcher: a copy outside its kit (zip temp) starts nothing and says to unzip [$($lr[1])]"
+    # design-launcher-session-ui phase 1: the Player page's values are the game's OWN lines (the kit's coop-options.ini color and
+    # LICHII_COOP_VOICE, the game's coop.ini name), read (--get) and saved (--set, the page's own code) by the game's rules: the
+    # active line, else the first commented line of that key, else a new last line; every other line and the line ends kept;
+    # nothing saved while a game runs or for a value the game would not take. --shot draws each page at 100, 150 and 200%
+    # without showing it and names every text that does not fit. None of them starts anything or writes launcher-ok.txt.
+    $lopt = Join-Path $k 'coop-options.ini'
+    $loptHad = if (Test-Path -LiteralPath $lopt) { [System.IO.File]::ReadAllBytes($lopt) } else { $null }
+    $lhome = Join-Path $sk 'launcher-home'
+    $lcoop = "$lhome\profile\squadala\coop.ini"
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $lcoop), "$lhome\longshot-9\squadala", "$sk\launcher-shots" | Out-Null
+    $lenvHad = @{}; foreach ($n in 'SQUADALA_HOME', 'OOT_COOP_LAUNCHER_GAME', 'OOT_COOP_LAUNCHER_SCALE') { $lenvHad[$n] = [Environment]::GetEnvironmentVariable($n) }
+    try {
+        $env:SQUADALA_HOME = $lhome; $env:OOT_COOP_LAUNCHER_GAME = '0'
+        [System.IO.File]::WriteAllText($lopt, "# top comment`r`n# color = blue`r`npvp = on`r`n# LICHII_COOP_VOICE=open`r`nlocal_players = 3`r`nlocal_layout = monitors`r`n")
+        [System.IO.File]::WriteAllText($lcoop, "port = 27510`nname = Goron-4821`n")
+        $lr = Invoke-Launcher $lexe '--get'
+        $lg = @{}; foreach ($line in ($lr[1] -split "\r?\n")) { $i = $line.IndexOf('='); if ($i -gt 0) { $lg[$line.Substring(0, $i)] = $line.Substring($i + 1) } }
+        Check ($lr[0] -eq 0 -and $lg['name'] -eq 'Goron-4821' -and $lg['color'] -eq '' -and $lg['voice'] -eq 'off' -and $lg['voice_key'] -eq 'V' -and $lg['options'] -ieq $lopt -and
+            $lg['coop'] -ieq $lcoop -and $lg['game'] -eq '0' -and $lg['local'] -eq 'Last setup: 3 players, a monitor each.') "launcher page: --get reads the name from the game's coop.ini, colour, voice and the local setup from the kit's coop-options.ini [$($lr[1] -replace '\r?\n', ' | ')]"
+        $lr = Invoke-Launcher $lexe '--set color Purple'
+        $lr2 = Invoke-Launcher $lexe '--set voice ptt'
+        Check ($lr[0] -eq 0 -and $lr[1] -eq 'saved' -and $lr2[0] -eq 0 -and (Read-File $lopt) -ceq "# top comment`r`ncolor = purple`r`npvp = on`r`nLICHII_COOP_VOICE=ptt`r`nlocal_players = 3`r`nlocal_layout = monitors`r`n") "launcher page: colour and voice go into their commented lines as the game writes them, every other line and CRLF kept [$((Read-File $lopt) -replace '\r?\n', ' | ')]"
+        $lr = Invoke-Launcher $lexe '--get'
+        Check ($lr[1] -match '(?m)^color=purple\r?$' -and $lr[1] -match '(?m)^voice=ptt\r?$') 'launcher page: what was saved is read back'
+        $lr = Invoke-Launcher $lexe '--set color ""'
+        $lr2 = Invoke-Launcher $lexe '--set voice off'
+        Check ($lr[0] -eq 0 -and $lr2[0] -eq 0 -and (Read-File $lopt) -ceq "# top comment`r`n# color = purple`r`npvp = on`r`nLICHII_COOP_VOICE=off`r`nlocal_players = 3`r`nlocal_layout = monitors`r`n") "launcher page: By player number comments the colour line out, voice off is LICHII_COOP_VOICE=off (as the game's own rows) [$((Read-File $lopt) -replace '\r?\n', ' | ')]"
+        $lr = Invoke-Launcher $lexe '--set name "Deku Scrub 7"'
+        Check ($lr[0] -eq 0 -and (Read-File $lcoop) -ceq "port = 27510`nname = Deku Scrub 7`n") "launcher page: the name goes into the game's coop.ini name line, its LF line ends kept [$((Read-File $lcoop) -replace '\r?\n', ' | ')]"
+        $lwas = (Read-File $lopt) + (Read-File $lcoop)
+        $lbad = @()
+        foreach ($a in '--set name ""', '--set name "seventeen letters"', '--set color mauve', '--set voice loud', '--set speed 9') { $lr = Invoke-Launcher $lexe $a; if ($lr[0] -eq 0 -or $lr[1] -eq 'saved') { $lbad += $a } }
+        $env:OOT_COOP_LAUNCHER_GAME = '1'
+        foreach ($a in '--set name Bo', '--set color red', '--set voice open') { $lr = Invoke-Launcher $lexe $a; if ($lr[0] -ne 1 -or $lr[1] -notmatch 'A game is running') { $lbad += "game runs: $a" } }
+        $env:OOT_COOP_LAUNCHER_GAME = '0'
+        Check ($lbad.Count -eq 0 -and ((Read-File $lopt) + (Read-File $lcoop)) -ceq $lwas) "launcher page: a value the game would not take, and any value while a game runs, is refused and nothing is written [$($lbad -join '; ')]"
+        [System.IO.File]::WriteAllText($lopt, "color = #FF8020 # mine`nLICHII_COOP_VOICE_KEY=b`nLICHII_COOP_VOICE=1`n")
+        $lr = Invoke-Launcher $lexe '--get'
+        Check ($lr[1] -match '(?m)^color=#FF8020\r?$' -and $lr[1] -match '(?m)^voice=ptt\r?$' -and $lr[1] -match '(?m)^voice_key=B\r?$' -and $lr[1] -match '(?m)^local=No setup is saved yet') "launcher page: a hand-written colour is shown as written, an older voice 1 is push to talk, its key [$($lr[1] -replace '\r?\n', ' | ')]"
+        # The game's coop.ini place: the profile's first, else the program folder's (install.json version_dir); none: no name.
+        Remove-Item -LiteralPath $lcoop -Force
+        $lr = Invoke-Launcher $lexe '--set name Bo'
+        $lr2 = Invoke-Launcher $lexe '--get'
+        Check ($lr[0] -eq 1 -and $lr[1] -match 'first start' -and $lr2[1] -match '(?m)^coop=\r?$' -and -not (Test-Path -LiteralPath $lcoop)) "launcher page: no coop.ini yet (the game never started): the name is not saved and no file is made [$($lr[1])]"
+        [System.IO.File]::WriteAllText("$lhome\install.json", (@{ version_dir = "$lhome\longshot-9"; kit = $k } | ConvertTo-Json))
+        [System.IO.File]::WriteAllText("$lhome\longshot-9\squadala\coop.ini", "name = Zora-1`r`n")
+        $lr = Invoke-Launcher $lexe '--set name Bo'
+        Check ($lr[0] -eq 0 -and (Read-File "$lhome\longshot-9\squadala\coop.ini") -ceq "name = Bo`r`n") "launcher page: without a profile coop.ini the name is the program folder's (install.json version_dir) [$($lr[1])]"
+        Check (@(Get-ChildItem -LiteralPath $k, "$lhome\longshot-9\squadala" -Filter '*.launcher-new' -ErrorAction SilentlyContinue).Count -eq 0) 'launcher page: no half-written file is left beside the settings'
+        $lr = Invoke-Launcher $lexe '--print local 3'
+        Check ($lr[0] -eq 0 -and $lr[1] -eq "$lcmd /d /c """"$lt\Start Squadala Local Co-op.bat"" 3""") "launcher: Local co-op with 3 players chosen runs ""Start Squadala Local Co-op.bat"" 3 [$($lr[1])]"
+        Add-Type -AssemblyName System.Drawing
+        $lshots = @()
+        foreach ($scale in 100, 150, 200) {
+            $env:OOT_COOP_LAUNCHER_SCALE = "$scale"
+            foreach ($pg in 'play', 'player', 'kit', 'starting') {
+                $png = "$sk\launcher-shots\$pg-$scale.png"
+                $lr = Invoke-Launcher $lexe "--shot $pg ""$png"""
+                $size = ''
+                if (Test-Path -LiteralPath $png) { $img = [System.Drawing.Image]::FromFile($png); $size = "$($img.Width)x$($img.Height)"; $img.Dispose() }
+                if ($lr[0] -ne 0 -or $lr[1] -match 'cut:' -or $size -ne "$(720 * $scale / 100)x$(484 * $scale / 100)") { $lshots += "$pg $scale%: exit $($lr[0]) $size $($lr[1] -replace '\r?\n', ' | ')" }
+            }
+        }
+        Check ($lshots.Count -eq 0) "launcher window: every page is drawn at 100, 150 and 200% with no text cut (720x484 at 100%: fits 1280x720) [$($lshots -join '; ')]"
+    } finally {
+        foreach ($n in $lenvHad.Keys) { [Environment]::SetEnvironmentVariable($n, $lenvHad[$n]) }
+        if ($null -ne $loptHad) { [System.IO.File]::WriteAllBytes($lopt, $loptHad) } else { Remove-Item -LiteralPath $lopt -Force -ErrorAction SilentlyContinue }
+        Remove-Item -LiteralPath $lhome, "$sk\launcher-shots" -Recurse -Force -ErrorAction SilentlyContinue
+    }
     # design-launcher-exe-0144 P2: --print writes no launcher-ok.txt; any other start does (with this PC's id, a hash of its name: then
     # update.ps1 moves the kit's shortcuts and Steam entries to Squadala.exe). "Desktop shortcut" (--desktop-shortcut, no
     # window): Squadala.lnk -> Squadala.exe --play with its icon; another kit's Squadala.lnk stays. A temp desktop only.

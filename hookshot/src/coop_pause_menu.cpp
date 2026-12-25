@@ -2269,8 +2269,8 @@ void Menu::TitleHostLines(std::vector<Line>& out, bool host, bool guest) const {
     const std::string players =
         std::to_string(std::max(1, session_.players)) + "/" + std::to_string(options_.max_players);
     if (session_.public_game) {
-        out.push_back({NamedNote("Room  ", options_.relay_room, ""), Act::kNone, {}});
-        out.push_back({Note("Players  " + players), Act::kNone, {}});
+        out.push_back({NamedNote("Room: ", options_.relay_room, ""), Act::kNone, {}});
+        out.push_back({Note("Players: " + players), Act::kNone, {}});
     } else {
         SteamCodeLine(out);
         if (!session_.friends_only) {   // (Steam friends only: the Steam code, the password, players, Stop)
@@ -2283,7 +2283,7 @@ void Menu::TitleHostLines(std::vector<Line>& out, bool host, bool guest) const {
             out.push_back({Action("Password", shown), Act::kShowPassword,
                            "Your friend types it after picking your game. A shows it."});
         }
-        out.push_back({Note("Players  " + players), Act::kNone, {}});
+        out.push_back({Note("Players: " + players), Act::kNone, {}});
         if (!session_.friends_only) {
             out.push_back({Action("Same network", "Copy address"), Act::kCopyLan,
                            "For friends on your home network: copies one line they paste in Enter a code."});
@@ -5349,10 +5349,10 @@ void Menu::YourGameLines(std::vector<Line>& out, bool host) const {
     } else {
         if (session_.no_host) {   // (design-official-game-host-rows-0145: the official game: nobody hosts it)
             out.push_back({Note("This public game has no host."), Act::kNone, {}});
-        } else if (rejoin_host_.empty()) {
+        } else if (const std::string& who = session_.host_name.empty() ? rejoin_host_ : session_.host_name; who.empty()) {
             out.push_back({Note("In your friend's game"), Act::kNone, {}});
         } else {
-            out.push_back({NamedNote("Host  ", rejoin_host_, ""), Act::kNone, {}});
+            out.push_back({NamedNote("Host: ", who, ""), Act::kNone, {}});
         }
         // (row 620: held off, the game's own dim row, with the line the press would say, when the save cannot ask)
         out.push_back({Action("Resync from host", "Resync", !session_.resync_held.empty()), Act::kResync,

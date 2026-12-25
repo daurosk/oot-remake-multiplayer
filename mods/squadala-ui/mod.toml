@@ -29,7 +29,7 @@ builds = ["*"]
 id = "open"
 type = "keybind"
 label = "Open Squadala"
-default = "F2"
+default = "F5"
 help = "Opens the Squadala window (Host, Join, co-op settings); pressed again while it has the focus, it closes it."
 
 # design-ingame-bug-report-0153: no pad chord by default (every chord tried has a button the game uses in play); the player

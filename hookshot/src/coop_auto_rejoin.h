@@ -103,6 +103,31 @@ constexpr AfterJoin AfterJoined(bool race, bool title_up, bool keeps_game) {
     return keeps_game ? AfterJoin::stay : AfterJoin::to_title;
 }
 
+// The host's name kept with the joined game's code ("Join <host> again"): given once, when the player list first has
+// it (at the join the list may still be empty). The first host seen is the one: a later host has another address.
+class KeptHost {
+public:
+    void Start() { due_ = true, number_ = 0; }
+    // `host`: the server's host number (0: not heard yet); `players`: rows with number, name and self.
+    template <class Rows>
+    std::optional<std::string> Tick(unsigned host, bool no_host, const Rows& players) {
+        if (!due_ || no_host) return std::nullopt;
+        if (number_ == 0) number_ = host;
+        if (number_ == 0) return std::nullopt;
+        for (const auto& row : players) {
+            if (row.number != number_ || row.name.empty()) continue;
+            due_ = false;
+            if (row.self) return std::nullopt;
+            return row.name;
+        }
+        return std::nullopt;
+    }
+
+private:
+    bool due_ = false;
+    unsigned number_ = 0;
+};
+
 // Whether a join made again keeps the game being played (fix-race-drop-before-told-0153). `asked`: it is made again
 // after a drop (the planner's tries, a taken name's "(2)", WayBack). That holds only while the file being played is the
 // session's: kept with the player's own file, the join never went to the title, and nothing was shared (or the host's

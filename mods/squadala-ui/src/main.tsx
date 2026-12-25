@@ -23,7 +23,7 @@ import { frame as gameFrame } from "longshot/game";
 import gfx from "longshot/gfx";
 import { info as logInfo } from "longshot/log";
 import { action } from "longshot/input";
-import { ButtonPrompt, Canvas, Pressable, Scroll, Text, Window, mount, screen, styles } from "longshot/ui";
+import { ButtonPrompt, Canvas, Icon, Pressable, Scroll, Text, Window, mount, screen, styles } from "longshot/ui";
 import type { Mounted, UiNode } from "longshot/ui";
 import { Choice, Column, Row as KitRow, Tabs, TextInput } from "longshot/ui/kit";
 import {
@@ -55,6 +55,7 @@ const CHROME = 8;           // (virtual px the window's border adds round its bo
 const EDGE = 24;            // (the window's room to the screen's edges)
 const WIDTH = 720;
 const TITLE_BAR = 54;
+const LONG_VALUE = 24;      // (characters: a choice's value longer than this is drawn in the small text, to be read whole)
 const ROOM_LEAST = 320;     // (virtual px: a body never held smaller than this, whatever the screen says)
 
 const s = styles({
@@ -65,14 +66,29 @@ const s = styles({
   body: { flexDirection: "column", gap: 12, padding: 16, size: { width: WIDTH } },
   // (the tabs and the page shrink into the body's room; only the rows' Scroll gives way, never the help or prompts)
   fill: { flexDirection: "column", flexShrink: 1, minSize: { height: 0 } },
-  rows: { flexDirection: "column", gap: 4, flexShrink: 1, minSize: { height: 0 } },
+  // (4 px all round inside the Scroll, taken back outside it: it cut the right side off the chosen row's gold frame)
+  rows: { flexDirection: "column", gap: 4, flexShrink: 1, minSize: { height: 0 }, padding: 4, margin: -4 },
   keep: { flexShrink: 0 },
-  row: { flexDirection: "row", alignItems: "center", justifyContent: "spaceBetween", padding: 8, gap: 16 },
-  name: { flexGrow: 1 },
-  value: { color: "$muted" },
+  // (every row as high as the kit's controls, its text 8 px in from either side, headings and notes too)
+  row: { flexDirection: "row", alignItems: "center", justifyContent: "spaceBetween", gap: 16,
+    padding: { left: 8, right: 8 }, minSize: { height: "$row" } },
+  name: { flexGrow: 1, flexShrink: 1, minSize: { width: 0 } },
+  // (the controls stand in columns: a choice's and a text field's arrows and edges under each other, wide enough for the
+  //  settings' longest values; an On/Off needs less, which leaves its name the room)
+  control: { flexShrink: 0, size: { width: 412 } },
+  toggle: { flexShrink: 0, size: { width: 200 } },
+  longValue: { fontSize: "$text.small" },
+  // (an action's value ends where a choice's right arrow starts; the arrow of a row that opens a page is under those)
+  valueName: { flexShrink: 0, maxSize: { width: "55%" } },
+  value: { color: "$muted", flexGrow: 1, flexShrink: 1, minSize: { width: 0 }, textAlign: "end" },
+  end: { flexShrink: 0, size: { width: "$row" }, margin: { left: -16 }, alignItems: "center", justifyContent: "center" },
+  endMark: { color: "$sand", fontSize: "$icon" },
   fixed: { opacity: 0.5 },
   heading: { color: "$accent", fontWeight: "bold" },
+  inset: { padding: { left: 8, right: 8 } },
+  part: { margin: { top: 12 } },   // (a heading below other rows: room above it)
   note: { color: "$muted" },
+  noteRow: { color: "$ink" },   // (a page's own line, such as who hosts: read, not stepped over)
   // G6: a HEADING with a value (the chat's name row: the name in its colour, the time right, dim)
   headingRow: { flexDirection: "row", alignItems: "center", justifyContent: "spaceBetween", gap: 16 },
   time: { opacity: DIM_OPACITY },
@@ -280,7 +296,7 @@ let rectSent = "";    // (the last `rect`, to send only a change)
 
 function sendRect(): void {
   const open = !!win?.isOpen && state.connected;
-  const r = open ? liveRect(bodyWidth + CHROME, screen()) : null;
+  const r = open ? liveRect(EDGE + bodyWidth, screen()) : null;
   const msg = r ? { t: "rect", tab: state.tab, ...r, open: true }
     : { t: "rect", tab: state.tab, x0: 0, y0: 0, x1: 0, y1: 0, aspect: 0, open: false };
   const key = JSON.stringify(msg);
@@ -489,14 +505,19 @@ function RowView({ row, index, page }: { row: Row; index: number; page: Page }):
   const tint = tintLook(row, page);   // (G6: a player's colour, gold, or dim; null: the window's own)
   if (row.kind === HEADING) {
     // (design-menu-ux 3.4.2: a HEADING may carry a value, drawn right and dim: the chat's time)
-    const name = <Text style={tint ? [s.heading, tint] : s.heading}>{row.name}</Text>;
-    return row.value ? <KitRow style={s.headingRow}>{name}<Text style={s.time}>{row.value}</Text></KitRow> : name;
+    const part = index > 0 && !page.end ? s.part : null;
+    if (!row.value) return <Text style={[s.heading, s.inset, part, tint]}>{row.name}</Text>;
+    return (
+      <KitRow style={[s.headingRow, s.inset, part]}>
+        <Text style={[s.heading, tint]}>{row.name}</Text><Text style={s.time}>{row.value}</Text>
+      </KitRow>
+    );
   }
   if (row.kind === NOTE) {
     // (on an `end` page a NOTE is a message's text: the window's own text colour, as the native list draws it white;
-    // elsewhere a page's note, muted)
-    const base = page.end ? null : s.note;
-    return <Text style={tint ? [base, tint] : base}>{row.name}</Text>;
+    // elsewhere a page's note, in the theme's text colour)
+    const base = page.end ? null : s.noteRow;
+    return <Text style={[s.inset, base, tint]}>{row.name}</Text>;
   }
   const key = `row:${page.tab}:${index}`;
   const selected = page.selected === index;
@@ -508,7 +529,7 @@ function RowView({ row, index, page }: { row: Row; index: number; page: Page }):
     return (
       <KitRow style={look}>
         <Text style={s.name}>{row.name}</Text>
-        <TextInput value={fieldText(page, row)} placeholder={fieldHint(row)} label={row.name} focusKey={key} autoFocus
+        <TextInput style={s.control} value={fieldText(page, row)} placeholder={fieldHint(row)} label={row.name} focusKey={key} autoFocus
           onChange={(v) => send({ t: "text", seq: ++seq, tab: page.tab, row: index, value: v })}
           onSubmit={() => press("confirm")} />
       </KitRow>
@@ -519,7 +540,8 @@ function RowView({ row, index, page }: { row: Row; index: number; page: Page }):
     return (
       <KitRow style={look}>
         <Text style={s.name}>{row.name}</Text>
-        <Choice options={[`‹ ${value}`, value, `${value} ›`]} value={1} label={row.name} focusKey={key}
+        <Choice style={[row.kind === TOGGLE ? s.toggle : s.control, value.length > LONG_VALUE ? s.longValue : null]}
+          options={[`‹ ${value}`, value, `${value} ›`]} value={1} label={row.name} focusKey={key}
           autoFocus={selected} onFocus={focus}
           onChange={(i) => {
             const step = choiceStep(i);
@@ -536,9 +558,10 @@ function RowView({ row, index, page }: { row: Row; index: number; page: Page }):
         if (page.selected !== index) press("select", index);
         press("confirm");
       }}>
-      <Text style={tint ? [s.name, tint] : s.name}>{row.name}</Text>
-      {row.value ? <Text style={s.value}>{row.right ? `${row.value} ›` : row.value}</Text>
-        : row.right ? <Text style={s.value}>{"›"}</Text> : null}
+      <Text style={[row.value ? s.valueName : s.name, tint]}>{row.name}</Text>
+      {row.value ? <Text style={s.value}>{row.value}</Text> : null}
+      {row.value || row.right
+        ? <Column style={s.end}>{row.right ? <Icon name="chevron-right" style={s.endMark} /> : null}</Column> : null}
     </Pressable>
   );
 }

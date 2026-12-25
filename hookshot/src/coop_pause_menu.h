@@ -256,6 +256,7 @@ struct Session {
     // kJoined: the server has no hosting game (design-official-game-host-rows-0145, CoopLobby seen.no_host): host_now
     // is false for every game, and the words say nobody hosts ("This public game has no host.", "The server sets this").
     bool no_host = false;
+    std::string host_name;     // kJoined: the name of the player who hosts now ("" not heard yet: the name kept for a rejoin)
     int players = 0;           // in the session, this one included (0: not known)
     std::string code;          // the invite code (hosting), or the answer code (kWaitHost)
     bool code_done = false;    // hosting: the code's making ended (an empty `code` then: none could be made)

@@ -84,7 +84,7 @@ row of the first page), answers with `preview` (the picture at 96x54, base64 RGB
 `coop-player/<id>/` in Longshot's bug-reports folder (`coop_player_report.h`; format: `tests/fixtures/player-report`), which
 the kit sends. Logs: `coop: player report ...`. The window stands at the screen's top left on the theme's `$surface`
 (a Longshot window has no fill of its own), and the party list waits while it is open (`CoopPause::WindowShown`); it opens
-when the module wants it (the title's Multiplayer rows: Host, Join, Settings) or on its key (**Open Squadala**, F2 by default), with co-op's
+when the module wants it (the title's Multiplayer rows: Host, Join, Settings) or on its key (**Open Squadala**, F5 by default; F2 is Longshot's Progress; a key the player chose stays), with co-op's
 tabs in free play too (`CoopMenuTabsRule::WindowTabs`; only Longshot's own menu has none there), and B or
 Esc is the module's Back (the window stays when Back went somewhere, closes when not). Logs: `coop: Squadala window:
 listening at ...`, `connected`, `disconnected`. Tests: `tests/hookshot/ui_ipc_test.cpp`, the mod's

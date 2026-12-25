@@ -864,8 +864,8 @@ TEST_CASE("coop i18n: the title's Host and Join pages, Who can join (title-join,
     CHECK(CoopI18n::Tr(hant, "Page 1/2") == "第 1/2 頁");
     CHECK(CoopI18n::Tr(hans, "Page") == "页");
     CHECK(CoopI18n::Tr(hant, "Turn the page") == "翻頁");
-    CHECK(CoopI18n::Tr(hans, "Room  forest-4821") == "房间  forest-4821");
-    CHECK(CoopI18n::Tr(hant, "Room  forest-4821") == "房間  forest-4821");
+    CHECK(CoopI18n::Tr(hans, "Room: forest-4821") == "房间：forest-4821");
+    CHECK(CoopI18n::Tr(hant, "Room: forest-4821") == "房間：forest-4821");
     CHECK(CoopI18n::Tr(hans, "Join Saria again") == "再次加入 Saria");
     CHECK(CoopI18n::Tr(hans, "Let in Saria") == "放行 Saria");
     // (the short page header: the name column cuts at 30 bytes and the full "第1页，共3页" shape was cut off mid-word)

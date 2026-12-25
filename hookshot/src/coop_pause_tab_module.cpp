@@ -3406,7 +3406,7 @@ void TreeFollow() {
     }
     if (!in_list) {
         g_tree_entered = false;
-        // (the Squadala window over the - menu, F2: its presses move the same menu, so its page stays while it shows; the
+        // (the Squadala window over the - menu, F5: its presses move the same menu, so its page stays while it shows; the
         // first page again once it closes)
         if (!first && !CoopPause::TabShown()) CoopPause::NativeGo(P::kMain), g_live_poke = true;
         return;

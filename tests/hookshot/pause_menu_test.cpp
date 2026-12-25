@@ -4215,6 +4215,22 @@ TEST_CASE("pause tab: fix-handover-host-page-0145: a launcher game the server na
     CHECK(std::find(rows.begin(), rows.end(), "Leave the game") != rows.end());
 }
 
+TEST_CASE("pause tab: a guest's page names who hosts now, before the name kept for a rejoin") {
+    Menu m;
+    m.Show(CoopTitleMenu::Options{});
+    m.SetRejoin("", "code");   // (joined before the player list came: no name kept)
+    Session s = Joined();
+    m.SetSession(s);
+    m.Open(Page::kYourGame);
+    CHECK(Names(m).front() == "Host: your friend");
+    s.host_name = "Saria";
+    m.SetSession(s);
+    CHECK(Names(m).front() == "Host: Saria");
+    s.host_name = "Malon";   // (the host changed)
+    m.SetSession(s);
+    CHECK(Names(m).front() == "Host: Malon");
+}
+
 TEST_CASE("pause tab: fix-host-migration-page-0141: the other players keep the guest page, a reconnect never flashes the host's") {
     Menu m;
     m.Show(CoopTitleMenu::Options{});

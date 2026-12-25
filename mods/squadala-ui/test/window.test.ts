@@ -179,6 +179,88 @@ export default {
     assert.ok(Math.abs(pic.height - 320) < 1 && pic.y + pic.height <= screenH, `the picture whole on a long page: ${JSON.stringify(pic)}`);
   },
 
+  // party-hud-readable: the hearts showed through the rows, the rows ran past the window's right edge, and
+  // "Auto-rejoin" wrapped into two lines
+  "the window has a ground of its own, its rows end inside it, and a short name beside a choice stays on one line": async (game, assert) => {
+    const fake = await connected(game);
+    await opened(game, fake);
+    fake.send({ ...PAGE, rev: 2, rows: [
+      { name: "Host: Saria", value: "", kind: 4, on: 0, left: 0, right: 0, fixed: 0 },
+      { name: "Resync from host", value: "Resync", kind: 0, on: 0, left: 0, right: 0, fixed: 0 },
+      { name: "Auto-rejoin", value: "Off", kind: 2, on: 0, left: 1, right: 1, fixed: 0 },
+    ] });
+    await game.frames(6);
+    const window = game.ui.find({ kind: "Window" });
+    const w = game.ui.layout(window);
+    const ends = (what: string, b: { x: number; width: number }) =>
+      assert.ok(b.x >= w.x && b.x + b.width <= w.x + w.width, `${what} inside the window: ${JSON.stringify(b)} ${JSON.stringify(w)}`);
+    ends("the value", game.ui.layout(game.ui.find("Resync")));
+    ends("the rows", game.ui.layout(game.ui.find({ kind: "Scroll" })));
+    const one = game.ui.layout(game.ui.find("Resync from host")).height;
+    assert.equal(game.ui.layout(game.ui.find("Auto-rejoin")).height, one, "Auto-rejoin on one line");
+    const ground = game.ui.look(window).background;
+    assert.ok(ground[3] > 0.9, `the window's ground, nearly solid: ${JSON.stringify(ground)}`);
+  },
+
+  // hud-fit: the chosen row's frame had no right side
+  "the window keeps its top on a long page and stays on the screen, and a row's frame has room on every side": async (game, assert) => {
+    const fake = await connected(game);
+    await opened(game, fake);
+    const place = () => game.ui.layout(game.ui.find({ kind: "Window" }));
+    const short = place();
+    assert.ok(short.x === 24 && Math.abs(short.y - 24) < 1, `at the top: ${JSON.stringify(short)}`);
+    const rows = Array.from({ length: 36 }, (_, i) => ({ name: `Setting ${i}`, value: "Off", kind: 1, on: 0, left: 1, right: 1, fixed: 0 }));
+    fake.send({ ...PAGE, rev: 2, rows, help: "A help text. ".repeat(20) });
+    await game.frames(6);
+    const long = place();
+    assert.ok(long.y === short.y && long.y + long.height <= 1080, `a long page: the same top, on the screen: ${JSON.stringify(long)}`);
+    fake.send({ ...PAGE, rev: 3 });
+    await game.frames(6);
+    const box = game.ui.layout(game.ui.find({ kind: "Scroll" }));
+    const row = game.ui.layout(game.ui.find({ kind: "Pressable", label: "Host a game" }));
+    assert.ok(row.x - box.x >= 4 && box.x + box.width - row.x - row.width >= 4 && row.y - box.y >= 4,
+      `room for the frame: row ${JSON.stringify(row)} in ${JSON.stringify(box)}`);
+    // (the player's own place for it is kept when a page is drawn again)
+    game.ui.move(squadala(game)!, 100, 20);
+    await game.frames(2);
+    fake.send({ ...PAGE, rev: 4, selected: 1 });
+    await game.frames(4);
+    assert.ok(Math.abs(squadala(game)!.x - 124) < 1, `dragged: it stays there: ${JSON.stringify(squadala(game))}`);
+  },
+
+  "the title is said once, and the rows stand in columns: texts, controls and values under each other, none cut": async (game, assert) => {
+    const fake = await connected(game);
+    await opened(game, fake);
+    assert.equal(squadala(game)!.title ?? "", "", "no title of its own after the mod's name");
+    const row = (name: string, value: string, kind: number, right = 0) =>
+      ({ name, value, kind, on: 0, left: 0, right, fixed: 0 });
+    fake.send({ ...PAGE, rev: 2, selected: 1, rows: [
+      row("Host: Saria", "", 4), row("Resync from host", "Resync", 0), row("Unstuck", "Go", 0), row("Game rules", "", 0, 1),
+      row("Players", "2 of 4", 0, 1), row("Rules", "", 3),
+      row("Goal", "Dungeons", 1, 1), row("Return with Navi", "Dungeons and overworld", 1, 1),
+      row("Bunny Hood effect", "Faster running and longer jumps", 1, 1),
+      row("Starting item", "Echo Gem (Stone of Agony)", 1, 1),
+      row("Night Gold Skulltulas expect Sun's Song", "", 2, 1), row("PvP", "", 2, 1),
+    ] });
+    await game.frames(6);
+    const at = (t: string) => game.ui.layout(game.ui.find(t));
+    const end = (b: { x: number; width: number }) => Math.round(b.x + b.width);
+    const left = Math.round(at("Host: Saria").x);
+    assert.ok(Math.abs(at("Rules").x - left) < 1, "a heading starts where a note does");
+    assert.equal(end(at("Go")), end(at("Resync")), "values end together");
+    assert.equal(end(at("2 of 4")), end(at("Resync")), "with or without an arrow after them");
+    const choice = (label: string) => game.ui.layout(game.ui.find({ kind: "Choice", label }));
+    const goal = choice("Goal");
+    for (const label of ["Return with Navi", "Bunny Hood effect"]) {
+      assert.equal(Math.round(choice(label).x), Math.round(goal.x), `${label}: its arrows under the others`);
+      assert.equal(end(choice(label)), end(goal));
+    }
+    assert.equal(Math.round(choice("PvP").x), Math.round(choice("Night Gold Skulltulas expect Sun's Song").x));
+    const long = game.ui.look(game.ui.find("Faster running and longer jumps")).fontSize;
+    assert.ok(long < game.ui.look(game.ui.find("Dungeons and overworld")).fontSize, "a long value in the small text");
+    assert.equal(game.ui.look(game.ui.find("Echo Gem (Stone of Agony)")).fontSize, long, "25 characters: small too");
+  },
+
   // fix-bugreport-page-look-0152: the game showed through the rows, the right side was cut, "Squadala: Squadala"
   "the window has a back, one title, and the same margin left and right": async (game, assert) => {
     const fake = await connected(game);
@@ -193,7 +275,7 @@ export default {
     const h0 = w.height;
     const rows = game.ui.layout(game.ui.find({ kind: "Scroll" }));
     const left = rows.x - w.x, right = w.x + w.width - (rows.x + rows.width);
-    assert.ok(right >= 16 && Math.abs(left - right) < 1, `margins ${left} and ${right}`);
+    assert.ok(right >= 12 && Math.abs(left - right) < 1, `margins ${left} and ${right}`);   // (16, less the frame's 4 px inside the Scroll)
     fake.send({ ...PAGE, rev: 2, rows: PAGE.rows.slice(0, 1) });   // (a shorter page: the window does not move)
     await game.frames(4);
     const w2 = game.ui.windows()[0];
@@ -217,9 +299,9 @@ export default {
     assert.equal(inputs(fake, "back").length, 1, "the key closes the window: the module's Back");
     assert.ok(!game.ui.text().includes("Host a game"), "closed");
     await opened(game, fake);   // (opened another way: Open Squadala's key closes it again)
-    game.input.tapKey("F2");
+    game.input.tapKey("F5");
     await game.frames(6);
-    assert.equal(inputs(fake, "back").length, 2, "F2 closes it");
+    assert.equal(inputs(fake, "back").length, 2, "F5 closes it");
   },
 
   "the report key opens the page again after the module closed it": async (game, assert) => {
@@ -302,7 +384,7 @@ export default {
 
   "no module answering: the window says co-op is not running in this game, then connects when one comes": async (game, assert) => {
     game.ipc.platform = "windows";
-    game.input.tapKey("F2");
+    game.input.tapKey("F5");
     await game.frames(2);
     assert.ok(game.ui.text().includes("Connecting to co-op..."), "connecting at first");
     await game.frames(80, { dt: 1 });   // (10 rounds of endpoints, one every 2 s or more)

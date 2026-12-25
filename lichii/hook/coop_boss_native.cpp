@@ -741,7 +741,9 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                 e.hold_rechoices = 0;
                 e.stall_rechoices = 0;  // (another game's turn since: judged anew)
                 // build-sync-enemies-0144 P1: a plain enemy is watched for a stall for a while after it became ours.
-                e.made_ours_at = b.role == Role::owner && e.role == Role::copy ? steps_ : 0;
+                // fix-darklink-takeover-restart-0152: not a mirror boss: only its life judge moved, its own AI ran its
+                // body all along, so there is no old owner's move to be stuck in (it waits on a Link who stands still).
+                e.made_ours_at = b.role == Role::owner && e.role == Role::copy && !e.mirror ? steps_ : 0;
                 if (e.made_ours_at != 0) {
                     // design-boss-takeover-stuck-0153 P0: the hand-over as the 'take-over stuck' line says it.
                     e.takeover_late = from_hit ? e.own_late.size() : 0;
@@ -966,10 +968,11 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                 }
                 // (fix-twinrova-takeover-wait-idle-0144 R3: a sister whose AI flies while her body holds the animation she
                 // was made ours in is judged by CopiedMoveWatch, whose re-choice puts her after-attack verb in first.)
-                if (takeover_watch_ && !e.rechoose && !(e.copied_fly && e.fly_wait_asked && !e.copied_move.empty())) {
+                // (fix-darklink-takeover-restart-0152: a mirror boss is never judged still: its own Link's fight.)
+                if (takeover_watch_ && !e.mirror && !e.rechoose && !(e.copied_fly && e.fly_wait_asked && !e.copied_move.empty())) {
                     StillWatch(e, b, member_waits(b));  // design-boss-owner-model-0144 P1c
                 }
-                if (takeover_watch_) {
+                if (takeover_watch_ && !e.mirror) {
                     CopiedMoveWatch(e, b);  // build-twinrova-midbeam-0144 (also while `rechoose`: it waits there)
                 }
             }
@@ -1381,7 +1384,8 @@ void Table::Hold(Entry& e, const Boss& b, bool member_waits, std::uint64_t stall
         e.hit = e.hit || (e.top_life && *b.life < *e.top_life);
         e.top_life = std::max(e.top_life.value_or(*b.life), *b.life);
     }
-    if (!same || travels || (b.position && !e.hold_at) || e.event_held || e.dying || (NotBegun(b.name) && !e.hit) ||
+    // (fix-darklink-takeover-restart-0152: nor a mirror boss's: its own AI never took another game's move.)
+    if (!same || travels || e.mirror || (b.position && !e.hold_at) || e.event_held || e.dying || (NotBegun(b.name) && !e.hit) ||
         !StallJudged(b.animation, b.life, permission_wait ? std::optional<bool>(true) : b.own_attack) || member_waits) {
         e.hold_at = b.position;  // (the stretch's place: none read, none judged by it)
         // A new move, or none to judge (our event's, its death's, a cutscene's, its wait before the fight, nothing

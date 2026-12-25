@@ -111,6 +111,8 @@ $script:ProblemContext = 'coop: link ended: |coop: rejoin try \d+ failed: |coop:
     'coop: dungeon: our game started the event \S+: not sent \(reconnecting\): kept until we are back\s*$|coop: dungeon: our event \S+ begun while not connected: not sent \(its event is over\)\s*$|' +
     # quiet-cutscene-theirs-0152: the designed keep of a cutscene another player started here first (row 176)
     'coop: cutscene: our game started the story cutscene \S+, which player \d+ started here earlier \(held for us\): theirs, not sent\s*$|' +
+    # fix-darklink-takeover-restart-0152 (row 2471): our Dark Link's body ended with no session up: nobody to tell
+    'coop: dark link bodies: our Dark Link''s body ended \(no session or switched off\): off said \(epoch \d+\) \(no session: not sent\)\s*$|' +
     # tooling-problem-filter-steam-lobby-0152 (row 2224): a refused Steam lobby join is shown to the player
     'coop: (?:host|multiplayer tab): Steam: Steam did not let this game into that lobby \(a wrong code, the host left, or not friends\)\s*$|' +
     # tooling-problem-filter-denied-liveuse-0152 (row 2233): a puppet's designed fallback to its donor's live use

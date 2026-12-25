@@ -8516,6 +8516,48 @@ TEST_CASE("native boss: design-150: a mirror copy's hand-overs take no made-ours
     CHECK(Has(t.CopiesRunningOwn(), kActor));  // a copy again: still its own
 }
 
+TEST_CASE("fix-darklink-takeover-restart-0152: a Dark Link made ours is never restarted while he waits") {
+    // Both games of one session: "take-over stuck: restarted ('DarkWait' 180 frames in one place with no hit, 3 s after
+    // it was made ours)": his own AI had run all along and waited on a Link who stood still.
+    const auto wait_for = [](bool mirror, std::uint64_t steps, bool attacks) {
+        FakeGuest g;
+        const std::int32_t brain = 2;
+        g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+        Table t;
+        t.SetOn(true, true);
+        t.SetMirror(mirror);
+        Boss b = DarkLink(Role::copy);
+        b.animation = "DarkWait";
+        b.life = 20;
+        b.position = coop::protocol::Vec3{1.0f, 0.0f, 2.0f};
+        b.own_attack = attacks;
+        t.Publish({b});
+        t.Receive(kActor, BossBsa{1, 2, std::nullopt, {}});
+        (void)t.Step(g, false, 0, kMain);
+        b.role = Role::owner;
+        b.owner = 1;
+        int calls = 0;
+        for (std::uint64_t i = 0; i < steps; ++i) {
+            t.Publish({b});
+            (void)t.OnActionVerb(kBsa, GameRequest(9, kNode), true, false);  // (its AI asks its wait again)
+            if (t.Step(g, false, 0, kMain)) {  // (a brain verb put in: made, so the next one can come)
+                ++calls;
+                (void)t.OnBrainVerb(kBsa, brain, true, true);
+                (void)t.Step(g, true, 0, kMain);
+            }
+        }
+        const Counts c = t.Totals();
+        return std::array<std::uint64_t, 4>{c.takeover_stuck, c.idle_stuck, c.owner_stalls,
+                                            static_cast<std::uint64_t>(calls)};
+    };
+    const std::array<std::uint64_t, 4> none{0, 0, 0, 0};
+    CHECK(wait_for(true, Table::kTakeoverStillSteps * 3, false) == none);
+    // Nor by the idle watch (20 s) or row 149's stall check (25 s), whatever his move's attribute reads.
+    CHECK(wait_for(true, Table::kStallSteps * 2, true) == none);
+    // LICHII_COOP_DARKLINK_MIRROR=0: he played the owner's mirror as a copy: watched as any boss.
+    CHECK(wait_for(false, Table::kTakeoverStillSteps * 3, false)[0] >= 1);
+}
+
 TEST_CASE("native boss: design-150: a mirror copy's early asks are not learnt") {
     Table t;
     t.SetOn(true, true);

@@ -2888,6 +2888,14 @@ class CctWriterLine(unittest.TestCase):
         self.assertIsNone(pr.PROBLEM_ROUTINE.search(said + "not wrapped in this hookshot.exe: its own asks run (put back each frame)"))
 
 
+class DarkLinkBodyEndedLine(unittest.TestCase):
+    def test_ended_with_no_session_is_routine_near_misses_count(self):
+        said = "[hos host] coop: dark link bodies: our Dark Link's body ended ("
+        self.assertFalse(pr.is_problem(said + "no session or switched off): off said (epoch 3) (no session: not sent)"))
+        self.assertTrue(pr.is_problem(said + "no session or switched off): off said (epoch 3) (not sent)"))
+        self.assertTrue(pr.is_problem(said + "dead): off said (epoch 3) (no session: not sent)"))
+
+
 class CutsceneTheirsLine(unittest.TestCase):
     def test_held_start_is_routine_near_misses_count(self):
         said = "[hos host] coop: cutscene: our game started the story cutscene spot00_demo01"

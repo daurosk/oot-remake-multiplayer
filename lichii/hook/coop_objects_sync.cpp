@@ -2877,6 +2877,7 @@ std::vector<CoopBossWatch::Read> Sync::BossWatchReads(std::uint64_t now_us) cons
         r.copy = r.owner != 0 && r.owner != self_;
         r.event = o.event_until > now_us || o.own_event_until > now_us || o.owner_event_until > now_us;
         r.dead = o.owner_life_zero || o.dead_at != 0;
+        r.mirror = mirror_boss_ && CoopBossMirror::MirrorsOwnLink(o.name);
         if (o.animation) {
             r.anim_ours = std::string(AnimationBase(o.animation->name));
         }

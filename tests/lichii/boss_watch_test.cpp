@@ -679,3 +679,25 @@ TEST_CASE("boss watch: fix-owner-bounce-guard-0144, SlotZeroActor reads slot 0's
     mem.erase(actor + A::kActorComponents);
     CHECK_FALSE(CoopBossWatch::SlotZeroActor(actor, read).has_value());
 }
+
+TEST_CASE("fix-darklink-takeover-restart-0152: a mirror boss's own animation, verb and parts are no drift, its life is") {
+    for (const bool mirror : {true, false}) {
+        Watch w{true};
+        Read r = Same();
+        r.actor = "Enemy_MiddleBoss_DarkLink";
+        r.mirror = mirror;
+        r.anim_ours = "LockOnMove";
+        r.anim_owner = "ChargeWait";
+        r.verb_ours = 5;
+        r.parts_ours = 1;
+        const auto lines = Run(w, kStart, kWatching + 10'000'000, r);
+        CHECK(lines.empty() == mirror);
+        r.life_ours = 10;
+        const auto life = Run(w, kWatching + 10'000'000, kWatching + 20'000'000, r);
+        CHECK(Count(life, "drift life ours=10 owner=40") == 1);
+        const auto end = w.Step(kWatching + 20'000'000, false, {});
+        REQUIRE(end.size() == 1);
+        CHECK(Count(end, mirror ? "end left: drifts anim=0 verb=0 life=1 parts=0 worst=life "
+                                : "end left: drifts anim=1 verb=1 life=1 parts=1 ") == 1);
+    }
+}

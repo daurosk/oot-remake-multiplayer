@@ -250,6 +250,11 @@ Check ((Get-ProblemFingerprint $camEye) -ne (Get-ProblemFingerprint $camOff)) 'a
 $gear = '[hos host] coop: puppet: P2 wears ocarina holder ''ItemOcarina'' (returned 0): refused, its slot holds nothing; not worn, '
 Check (-not (Test-ProblemLine ($gear + 'asked again in 500 ms (try 1 of 3)'))) 'gear retry is routine'
 Check (Test-ProblemLine ($gear + 'given up after 3 tries (asked anew after a park or when their gear changes)')) 'gear given up stays a problem'
+# fix-darklink-takeover-restart-0152 (row 2471)
+$dlBody = '[hos host] coop: dark link bodies: our Dark Link''s body ended ('
+Check (-not (Test-ProblemLine ($dlBody + 'no session or switched off): off said (epoch 3) (no session: not sent)'))) 'dark link body ended with no session is routine'
+Check (Test-ProblemLine ($dlBody + 'no session or switched off): off said (epoch 3) (not sent)')) 'dark link body off not sent in a session stays a problem'
+Check (Test-ProblemLine ($dlBody + 'dead): off said (epoch 3) (no session: not sent)')) 'dark link body: another reason stays a problem'
 # quiet-cutscene-theirs-0152
 Check (-not (Test-ProblemLine '[hos host] coop: cutscene: our game started the story cutscene spot00_demo01, which player 2 started here earlier (held for us): theirs, not sent')) 'cutscene theirs: the designed keep is routine'
 Check (Test-ProblemLine '[hos host] coop: cutscene: our game started the story cutscene spot00_demo01, which player 2 started here earlier (held for us): could not be sent') 'cutscene theirs: near miss stays a problem'

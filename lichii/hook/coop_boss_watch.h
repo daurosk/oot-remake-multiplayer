@@ -53,6 +53,9 @@ struct Read {
     bool copy = false;       // another player's (its owner is not us)
     bool event = false;      // bound to an event here or in its owner's game
     bool dead = false;       // its death is said (the owner's life 0, or its owner's remove "dead")
+    // fix-darklink-takeover-restart-0152: the mirror boss (coop_boss_mirror.h, its switch on): every game runs its own AI
+    // and body, so only its life, the one thing shared, can drift.
+    bool mirror = false;
     std::optional<std::string> anim_ours, anim_owner;
     std::optional<std::int32_t> verb_ours, verb_owner;
     // rca-lizalfos-end-died-verb-drift-0144: every time the native table put this copy's brain verb back to its

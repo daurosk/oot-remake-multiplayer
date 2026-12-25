@@ -922,13 +922,24 @@ The sisters' node uses index 3 or 4 (main+0x2727bd0). Now all are read, those th
 look` line. The reader took bit 1 of the slot's flags (+0x34) for "on". Activate sets bits 0 and 1, the component's update
 (main+0x804760) clears bits 1 and 2 of every slot each frame and aims by bit 0, and only deactivate clears bit 0. Our walk
 reads after the update, so every look read as ended and no copy made a call. Now bit 0 is read (found by Geno).
+**The third put the look on, and the broom still did not turn (fix-twinrova-beam-guest-r3-0152).** The guest's log has
+every look and its end, yet 0.8 and 1.6 s into a beam the broom's tip was at 147.1, as with no look at all (the owner's
+149.2). Not a late look: the owner's shot and look come in one sample, and the look is on before the shot is made. The
+calls only fill the component's slots; its update (main+0x804760) puts them into the look controllers the solver
+(main+0x2edf60) reads, and the actor's calc leaves that update out while the model set's warp bits are set (+0x228 bits
+0-1, main+0x2c1ea74). Our place setter for a copy (main+0x4c6580) sets them every frame. Now the copy also writes the
+controller's entry each frame, as the update does, for the controllers its owner sent and no other. The deactivate call
+clears that entry itself. A stop of the class the update drops each frame is dropped once, by the game's own call.
+The same holds for any look-IK of any copy we place: its own AI's look turns nothing either (not changed here).
 
 **Fix (module, OBJECT_SAMPLE component 45, no version change).** The owner sends a sister's look-IK slots that an AI
 node gave a place. The copy makes the node's own calls on its look-IK component: activate (main+0xc71a20), the place
-each frame (main+0x767dc0, eased over 100 ms), deactivate with the owner's own mode (main+0x890ef0). An owner whose
+each frame (main+0x767dc0, eased over 100 ms) and into the controller's entry, deactivate with the owner's own mode (main+0x890ef0). An owner whose
 component stops, or a boss made ours, lets go, and its own AI aims again. Nothing is asked with co-op idle.
 Code `coop_boss_look.{h,cpp}`; `LICHII_COOP_BOSS_LOOK=0` turns it off. Log: `coop: boss look: ...` per start and end, `our
-<boss>` in the owner's game and `copy` in the others' (`copy ... hears its owner's look` when it arrives).
+<boss>` in the owner's game and `copy` in the others' (`copy ... hears its owner's look` when it arrives), and once per look, 20 frames in, `copy ... turned by the game to X Y Z
+(stops N), asked at X Y Z`: the place the solver last took. The same place twice: the broom turns. Stops over 0: an
+animation holds it.
 Tests: boss_look_test, codec_test (component 45).
 
 | Case | Covered |

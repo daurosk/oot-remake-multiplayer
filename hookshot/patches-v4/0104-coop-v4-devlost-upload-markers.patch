@@ -13,7 +13,7 @@ the uploads' end.
   finished, and an upload's size, layers, levels and format.
 - gpu/vk/vk_texture.cpp: markers for a GPU ASTC decode (a), a group's BC encodes and copies (q) and the uploads' end (z, two steps; U is 0101's).
 - Longshot's own checks: gpu/vk/tests/rt (a new case for the order), gpu/vk/tests/texture (stand-ins; astc_upload_chunking also gets
-  those it lacked since 0085, 0086 and 0094, which kept it from compiling).
+  those it lacked since 0085, 0086 and 0094, which kept it from compiling; texture_staging_publication still lacks its own).
 Nothing is recorded or logged while the markers are off. No change to what is uploaded, when, or how it is split.
 Renderer only: rebuilds the exe, no game site. Solo and co-op alike.
 
@@ -116,6 +116,18 @@ index f266d70..9528654 100644
  #include "cut/tex_upload_state.inc"
  #include "cut/tex_upload_hooks.inc"
  // (#1843's small scratch: not made here, every level through the first; RX_VK_PASS_TIMING's spans off)
+diff --git a/gpu/vk/tests/texture/texture_staging_publication.cpp b/gpu/vk/tests/texture/texture_staging_publication.cpp
+index f67a832..2c266eb 100644
+--- a/gpu/vk/tests/texture/texture_staging_publication.cpp
++++ b/gpu/vk/tests/texture/texture_staging_publication.cpp
+@@ -66,6 +66,7 @@ struct Texture {
+     uint32_t layers = 2; struct { uint64_t layer_size = 1536; } L;
+     uint64_t gpu = 0;
+ };
++void upload_checkpoint(VkCommandBuffer, const Texture&, char) {}   // (Squadala, patch 0104: the device-lost markers: none here)
+ struct { uint64_t offset = 0; } geo;
+ auto level_geo(const Texture&, int) { return geo; }
+ bool astc_ready() { return true; }
 diff --git a/gpu/vk/tests/texture/upload_all_zero.cpp b/gpu/vk/tests/texture/upload_all_zero.cpp
 index 4e40d4b..e2419a8 100644
 --- a/gpu/vk/tests/texture/upload_all_zero.cpp

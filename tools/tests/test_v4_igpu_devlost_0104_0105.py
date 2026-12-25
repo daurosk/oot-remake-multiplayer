@@ -38,7 +38,8 @@ class UploadMarkers(unittest.TestCase):
     def test_files_and_base(self):
         self.assertEqual(re.findall(r"^diff --git a/(\S+)", self.diff, re.M),
                          ["gpu/vk/tests/rt/cuts.toml", "gpu/vk/tests/rt/rt_checkpoints.cpp",
-                          "gpu/vk/tests/texture/astc_upload_chunking.cpp", "gpu/vk/tests/texture/upload_all_zero.cpp",
+                          "gpu/vk/tests/texture/astc_upload_chunking.cpp",
+                          "gpu/vk/tests/texture/texture_staging_publication.cpp", "gpu/vk/tests/texture/upload_all_zero.cpp",
                           "gpu/vk/vk_draw.cpp", "gpu/vk/vk_internal.h",
                           "gpu/vk/vk_texture.cpp"])
         self.assertIn("patches-v4 0001-0102", self.head)

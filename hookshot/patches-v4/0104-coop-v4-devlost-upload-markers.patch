@@ -1,0 +1,310 @@
+coop: v4 a lost device's report tells which markers really finished, and the uploads' work has markers
+
+Base: Longshot v4.3.1 (d5018a967) + patches-v4 0001-0099. Apply with: git apply hookshot/patches-v4/0104-coop-v4-devlost-upload-markers.patch
+
+fix-devlost-amd-760m-0152 (rows 1777 and 2529, integrated AMD 1002:15bf, device lost): log lines only, 0105 is the change of behaviour.
+The AMD marker report listed every number below the last finished marker as 'finished before' without reading its word. Markers are
+numbered as recorded, but a recording's uploads run before its draws, also before those numbered earlier. In row 2529 the last
+finished marker (39155) is an upload's and 34 lower ones were never reached (row 1777: 79), so the GPU stood in the uploads or right
+after them, not in the draws listed as running. What runs there without a marker: the GPU's ASTC decode, its BC encodes and copies,
+the uploads' end.
+- gpu/vk/vk_draw.cpp: buffer_markers_report says 'NOT finished, a lower number' for those; buffer_markers_order (new) says whether the
+  last finished marker ends its command buffer, how many lower ones had not finished, and an upload's size, layers, levels and format.
+- gpu/vk/vk_texture.cpp: markers for a GPU ASTC decode (a), a group's BC encodes and copies (q) and the uploads' end (U, two steps).
+- Longshot's own checks: gpu/vk/tests/rt (a new case for the order), gpu/vk/tests/texture/astc_upload_chunking.cpp (a stand-in).
+Nothing is recorded or logged while the markers are off. No change to what is uploaded, when, or how it is split.
+Renderer only: rebuilds the exe, no game site. Solo and co-op alike.
+
+diff --git a/gpu/vk/tests/rt/cuts.toml b/gpu/vk/tests/rt/cuts.toml
+index 3fe0158..7705271 100644
+--- a/gpu/vk/tests/rt/cuts.toml
++++ b/gpu/vk/tests/rt/cuts.toml
+@@ -42,7 +42,7 @@ parts = [{block = "void checkpoint_mark(VkCommandBuffer cmd, uint64_t key, char
+ 
+ [rcp_report]
+ source = "gpu/vk/vk_draw.cpp"
+-block = "void buffer_markers_report() {"
++parts = [{block = "void buffer_markers_report() {"}, {block = "void buffer_markers_order() {"}]
+ 
+ # (batch 21) the static casters let go past a loading screen
+ [rt_statics_orphaned]
+diff --git a/gpu/vk/tests/rt/rt_checkpoints.cpp b/gpu/vk/tests/rt/rt_checkpoints.cpp
+index ab42241..4250f67 100644
+--- a/gpu/vk/tests/rt/rt_checkpoints.cpp
++++ b/gpu/vk/tests/rt/rt_checkpoints.cpp
+@@ -56,6 +56,38 @@ template <class F> static std::string running_after(F mark, int torn = 0) {
+     return "";
+ }
+ 
++// (Squadala, patch 0104) a recording's uploads run before its draws, also before those numbered earlier
++TEST_CASE("the lost device's report tells an upload's place from the draws numbered around it") {
++    VkCommandBuffer const UP = reinterpret_cast<VkCommandBuffer>(uintptr_t{0x2000});
++    std::memset(words, 0, sizeof words);
++    marker_words = words;
++    checkpoint_n = 0, set.clear(), lines.clear();
++    const auto finish = [](uint32_t s) { words[2 * (s - 1)] = words[2 * (s - 1) + 1] = s; };
++    const auto has = [](const char* what) { return std::any_of(lines.begin(), lines.end(), [&](const std::string& l) { return src_has(l, what); }); };
++    checkpoint_mark(CMD, 0x11, 'd');   // 1, 2: drawn before the upload was recorded, run after it
++    checkpoint_mark(CMD, 0x22, 'd');
++    checkpoint_mark(UP, 0x33, 'a');    // 3
++    checkpoint_mark(CMD, 0x44, 'd');   // 4
++    checkpoint_mark(UP, 2, 'U');       // 5
++    finish(3);
++    buffer_markers_report(), buffer_markers_order();
++    CHECK(has("NOT finished, a lower number: marker 2 "));
++    CHECK_FALSE(has("finished before: marker"));
++    CHECK(has("the next marker is 5 (uploads' end"));
++    CHECK(has("2 lower markers had not finished; the first of its frame or the one before: 1 (draw of program"));
++    lines.clear();
++    finish(5);
++    buffer_markers_report(), buffer_markers_order();
++    CHECK(has("finished before: marker 3 (ASTC decode of texture"));
++    CHECK(has("it is the last marker of its command buffer"));
++    CHECK(has("3 lower markers had not finished"));
++    lines.clear();
++    finish(1), finish(2), finish(4);
++    buffer_markers_report(), buffer_markers_order();
++    CHECK_FALSE(has("had not finished"));
++    CHECK_FALSE(has("NOT finished"));
++}
++
+ // ---- the sources: comments blanked in `code`, literals' insides blanked too in `bare`, both of the same length ----
+ static void blank(const std::string& t, std::string& code, std::string& bare) {
+     code = bare = t;
+diff --git a/gpu/vk/tests/texture/astc_upload_chunking.cpp b/gpu/vk/tests/texture/astc_upload_chunking.cpp
+index f266d70..8925826 100644
+--- a/gpu/vk/tests/texture/astc_upload_chunking.cpp
++++ b/gpu/vk/tests/texture/astc_upload_chunking.cpp
+@@ -174,6 +174,7 @@ static bool bc3t_ready() { return false; }   // (the texel route: off here, the
+ static bool is_bc5(const Texture&) { return false; }   // (BC5 goes by the texel route only)
+ template<class... A> static bool upload_texel_route(A&&...) { return false; }
+ void bc3_group_flush() {}
++static void upload_checkpoint(VkCommandBuffer, const Texture&, char) {}   // (Squadala, patch 0104: the device-lost markers: none here)
+ static bool bc_scratch_layout(VkCommandBuffer cmd, bool) {
+     if (cmd != active_cb) fail("bc_scratch_layout on inactive command buffer");
+     return true;
+diff --git a/gpu/vk/vk_draw.cpp b/gpu/vk/vk_draw.cpp
+index a484370..d010f4c 100644
+--- a/gpu/vk/vk_draw.cpp
++++ b/gpu/vk/vk_draw.cpp
+@@ -8797,7 +8797,8 @@ bool bind_descriptors_ubo_delta(VkCommandBuffer cmd, VkPipelineBindPoint bp, con
+ // dispatch of the run, for the device-lost report; zero for every other marker: the aggregate inits below leave them so)
+ // (Squadala, patch 0095: a draw's marker keeps its size in grid too (count, instances, the target's width | height << 16) and what
+ // it is in draw, checkpoint_draw's bits)
+-struct Checkpoint { uint64_t prog; uint64_t frame; uint32_t seq; char kind; bool first = false; uint32_t grid[3] = {}; uint8_t draw = 0; };
++struct Checkpoint { uint64_t prog; uint64_t frame; uint32_t seq; char kind; bool first = false; uint32_t grid[3] = {}; uint8_t draw = 0;
++                    const void* cmd = nullptr; };   // (Squadala, patch 0104: the command buffer it is in, for buffer_markers_order)
+ Checkpoint checkpoints[1 << 16];
+ thread_local uint32_t checkpoint_last_seq = 0;   // (Squadala: the last marker checkpoint() set on this thread, checkpoint_grid)
+ std::atomic<uint32_t> checkpoint_n{0};
+@@ -8832,6 +8833,7 @@ void checkpoint(VkCommandBuffer cmd, const Program& p, char kind) {
+     if (!checkpoints_on()) return;
+     const uint32_t seq = ++checkpoint_n, i = (seq - 1) & 0xFFFF;
+     checkpoints[i] = {p.key, texture_frame_no(), seq, kind};
++    checkpoints[i].cmd = cmd;
+     checkpoint_last_seq = seq;   // (Squadala: checkpoint_grid)
+     set_checkpoint(cmd, i, seq);
+ }
+@@ -8908,6 +8910,9 @@ const char* checkpoint_kind(char c) {
+          : c == 'E' ? "recording end, part" : c == 'k' ? "mirror make fill of pool"
+          // (Squadala, fix-devlost-steamdeck-0144: the present copy into the swapchain image; P's key is its step's name, as R's)
+          : c == 'P' ? "present"
++         // (Squadala, patch 0104: the uploads' work that had no marker)
++         : c == 'a' ? "ASTC decode of texture" : c == 'q' ? "ASTC group's BC encodes and copies, textures"
++         : c == 'U' ? "uploads' end, step (1 textures done, 2 all done)"
+          : "?";
+ }
+ // (the rt passes' names (kind R, rt_mark in vk_rt.h): string literals, each kept once, at the index its markers' key holds.
+@@ -9005,6 +9010,17 @@ void checkpoint_mark(VkCommandBuffer cmd, uint64_t key, char kind) {
+     if (!checkpoints_on()) return;
+     const uint32_t seq = ++checkpoint_n, i = (seq - 1) & 0xFFFF;
+     checkpoints[i] = {key, texture_frame_no(), seq, kind};
++    checkpoints[i].cmd = cmd;
++    set_checkpoint(cmd, i, seq);
++}
++
++/// (Squadala, patch 0104) An upload's marker with what the texture is, for the loss report: its size, layers, levels and NVN format
++void checkpoint_upload_mark(VkCommandBuffer cmd, uint64_t key, char kind, uint32_t w, uint32_t h, uint32_t layers, uint32_t levels, uint32_t nvn) {
++    if (!checkpoints_on()) return;
++    const uint32_t seq = ++checkpoint_n, i = (seq - 1) & 0xFFFF;
++    checkpoints[i] = {key, texture_frame_no(), seq, kind};
++    checkpoints[i].cmd = cmd;
++    checkpoints[i].grid[0] = (w & 0xFFFF) | h << 16, checkpoints[i].grid[1] = (layers & 0xFFFF) | levels << 16, checkpoints[i].grid[2] = nvn;
+     set_checkpoint(cmd, i, seq);
+ }
+ 
+@@ -9156,13 +9172,44 @@ void buffer_markers_report() {
+         const Checkpoint& k = checkpoints[(s - 1) & 0xFFFF];
+         logf("vk:   %s: marker %u (%s, frame %llu)", what, s, checkpoint_what(k.kind, k.prog).c_str(), (unsigned long long)k.frame);
+     };
+-    for (uint32_t s = last_done > 6 ? last_done - 6 : 1; last_done && s < last_done; s++) line("finished before", s);
++    for (uint32_t s = last_done > 6 ? last_done - 6 : 1; last_done && s < last_done; s++)
++        line(marker_words[2 * ((s - 1) & 0xFFFF) + 1] == s ? "finished before" : "NOT finished, a lower number", s);   // (Squadala, patch 0104)
+     // (from the last finished marker to the first reached one whose earlier work did not finish: what the GPU was running)
+     const uint32_t start = last_done ? last_done : first;
+     const uint32_t end = std::max(start, stuck.empty() ? start + 8 : std::min(stuck.front(), start + 16));
+     for (uint32_t s = start; s && s <= end && s <= n; s++) line(s == last_done ? "RUNNING after" : "running", s);
+     for (size_t j = 0; j < stuck.size() && j < 12; j++) line("reached, earlier work unfinished", stuck[j]);
+ }
++/// (Squadala, patch 0104, fix-devlost-amd-760m-0152: rows 1777 and 2529, a Radeon 760M/780M.) Markers are numbered as they are
++/// recorded, but a recording's uploads run before its draws, also before those recorded (and numbered) earlier. With the last
++/// finished marker an upload's, the draws numbered after it are not what the GPU was running. Says whether that marker ends its
++/// command buffer, and which lower numbers had not finished: the first of those is where the draws' command buffer begins
++void buffer_markers_order() {
++    const uint32_t n = checkpoint_n.load(), first = n > 0xFFFF ? n - 0xFFFF : 1;
++    const auto entry = [](uint32_t s) -> const Checkpoint& { return checkpoints[(s - 1) & 0xFFFF]; };
++    const auto finished = [](uint32_t s) { return marker_words[2 * ((s - 1) & 0xFFFF) + 1] == s; };
++    uint32_t last = 0, next = 0, low = 0, low_first = 0;
++    for (uint32_t s = n; s && s >= first && !last; s--)
++        if (finished(s)) last = s;
++    if (!last) return;
++    const Checkpoint& k = entry(last);
++    for (uint32_t s = last + 1; s <= n && !next; s++)
++        if (entry(s).cmd == k.cmd) next = s;
++    for (uint32_t s = first; s < last; s++)
++        if (!finished(s)) {
++            low++;
++            if (!low_first && entry(s).frame + 1 >= k.frame) low_first = s;
++        }
++    if (next)
++        logf("vk:   in its command buffer the next marker is %u (%s): the GPU stood between the two", next,
++             checkpoint_what(entry(next).kind, entry(next).prog).c_str());
++    else logf("vk:   it is the last marker of its command buffer: the GPU stood after it there, or before the next one's first marker");
++    if (low)
++        logf("vk:   %u lower markers had not finished; the first of its frame or the one before: %u (%s)", low, low_first,
++             low_first ? checkpoint_what(entry(low_first).kind, entry(low_first).prog).c_str() : "none");
++    if ((k.kind == 'u' || k.kind == 'a' || k.kind == 'g') && k.grid[0])
++        logf("vk:   its texture: %ux%u x%u, levels %u, NVN %#x", k.grid[0] & 0xFFFF, k.grid[0] >> 16, k.grid[1] & 0xFFFF, k.grid[1] >> 16, k.grid[2]);
++}
+ } // namespace
+ 
+ void draw_records_log(uint64_t lo, uint64_t hi);
+@@ -9206,6 +9253,7 @@ void checkpoints_report() {
+     };
+     if (marker_words) {
+         buffer_markers_report();
++        buffer_markers_order();   // (Squadala, patch 0104)
+         watched();
+         return;
+     }
+diff --git a/gpu/vk/vk_internal.h b/gpu/vk/vk_internal.h
+index 0638774..8a4e602 100644
+--- a/gpu/vk/vk_internal.h
++++ b/gpu/vk/vk_internal.h
+@@ -642,6 +642,10 @@ void checkpoint_name_mark(VkCommandBuffer cmd, const char* name);
+ /// (Squadala, fix-devlost-steamdeck-0144) RX_VK_CHECKPOINTS: a marker in the present copy (kind 'P', "present <name>"); `name`
+ /// a string literal, as rt_mark's. Nothing is recorded while the checkpoints are off
+ void checkpoint_present_mark(VkCommandBuffer cmd, const char* name);
++/// (Squadala, patch 0104) RX_VK_CHECKPOINTS: a texture upload's marker (kind u, g, or a: GPU ASTC decode; key: the texture), with its
++/// size, layers, levels and NVN format for the report. checkpoint_mark's new kinds: q (a group's BC encodes and copies, key their
++/// count) and U (the end of a recording's uploads, key the step)
++void checkpoint_upload_mark(VkCommandBuffer cmd, uint64_t key, char kind, uint32_t w, uint32_t h, uint32_t layers, uint32_t levels, uint32_t nvn);
+ 
+ void memory_pool_created(uint64_t gpu, uint64_t size);
+ /// Whether guest memory in [lo, hi) is in an imported pool, live or retired (the GPU may read or write it)
+diff --git a/gpu/vk/vk_texture.cpp b/gpu/vk/vk_texture.cpp
+index 0657888..f4c4bfc 100644
+--- a/gpu/vk/vk_texture.cpp
++++ b/gpu/vk/vk_texture.cpp
+@@ -814,6 +814,11 @@ uint32_t epoch = 0;
+ int64_t st_uploads, st_astc, st_bytes;
+ 
+ void bc3_group_flush();   // (the texel route's pending BC3 encodes and copies: below)
++/// (Squadala, patch 0104) A texture upload's marker, its size and format with it for the device-lost report
++void upload_checkpoint(VkCommandBuffer cmd, const Texture& tex, char kind) {
++    checkpoint_upload_mark(cmd, tex.gpu, kind, (uint32_t)tex.width, (uint32_t)tex.height, (uint32_t)tex.layers, (uint32_t)tex.levels,
++                           (uint32_t)tex.nvn_format);
++}
+ thread_local bool bc3_group_inside = false;   // (upload_astc_gpu is recording: its own upload_cmd() leaves the group pending)
+ /// The recording's upload command buffer. Any upload but a texel-route BC3 one records after the group's pending encodes and copies
+ VkCommandBuffer upload_cmd() {
+@@ -2098,6 +2103,7 @@ void bc3_group_flush() {
+     Bc3Group& g = bc3_group;
+     if (!g.cmd) return;
+     const VkCommandBuffer cmd = g.cmd;
++    checkpoint_mark(cmd, g.copies.size(), 'q');   // (Squadala, patch 0104)
+     GprofSpan span(cmd, "astc BC3 encodes + copies (a group of textures)");
+     if (!g.encodes.empty()) {
+         full_barrier(cmd);   // (the decodes' texels before the encoder reads them)
+@@ -2213,6 +2219,7 @@ bool upload_texel_route(Texture& tex, VkCommandBuffer& cmd, const Staging& s, ui
+                     up_cmd = cmd;   // (replay_flush_upload may advance to a fresh CB in upload_pool)
+                     last_barrier_cmd = VK_NULL_HANDLE;   // (new or reset CB: emit initial full barrier)
+                     full_barrier(cmd);
++                    upload_checkpoint(cmd, tex, 'a');   // (Squadala, patch 0104: the same texture, in the next submission)
+                 }
+                 if (flush_t0) {
+                     const int64_t d = step_now() - flush_t0;
+@@ -2325,6 +2332,7 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty, uint64_t
+     bc3_group_inside = true;   // (this upload's own upload_cmd() leaves the texel route's group pending: it may join it)
+     struct GroupInside { ~GroupInside() { bc3_group_inside = false; } } group_inside;
+     VkCommandBuffer cmd = upload_cmd();
++    upload_checkpoint(cmd, tex, 'a');   // (Squadala, patch 0104: the decode had no marker)
+     const uint64_t limit = dev.props.limits.maxStorageBufferRange;
+     const uint64_t chunk_texels = astc_chunk_texels();
+     // (RX_VK_PASS_TIMING=1: the GPU's decode, and its re-encode, one span a texture, named by whether the upload budget could
+@@ -2488,6 +2496,7 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty, uint64_t
+                     up_cmd = cmd;   // (replay_flush_upload may advance to a fresh CB in upload_pool)
+                     last_barrier_cmd = VK_NULL_HANDLE;   // (new or reset CB: emit initial full barrier)
+                     full_barrier(cmd);
++                    upload_checkpoint(cmd, tex, 'a');   // (Squadala, patch 0104: the same texture, in the next submission)
+                 }
+                 if (flush_t0) {
+                     const int64_t d = step_now() - flush_t0;
+@@ -2884,7 +2893,7 @@ bool upload_unswizzle_gpu(Texture& tex, uint64_t total, const Ranges* dirty, uin
+         w[1].dstBinding = 1, w[1].descriptorCount = 1, w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+         w[1].pImageInfo = &ii;
+         vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, unsw_layout, 0, 2, w);
+-        checkpoint_mark(cmd, tex.gpu, 'g');
++        upload_checkpoint(cmd, tex, 'g');
+         unswizzle_windows(g, tex.L.layer_size, tex.layers, tex.bpb, dirty,
+                           [&](uint32_t first, uint32_t rows, uint32_t layer, uint32_t count) {
+             unswizzle_window(pc, first, rows, layer);
+@@ -4232,7 +4241,7 @@ bool upload_all_zero(Texture& tex, uint64_t total, const Ranges* dirty, bool wid
+         return false;
+     }
+     texture_resident_flush(&tex);
+-    checkpoint_mark(upload_cmd(), tex.gpu, 'u');
++    upload_checkpoint(upload_cmd(), tex, 'u');
+     const VkImageSubresourceRange range{tex.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
+     if (tex.aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) {
+         UploadLayoutGuard lg(upload_cmd(), &tex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, true);
+@@ -4363,7 +4372,7 @@ bool upload_inner(Texture& tex, const Ranges* dirty, uint64_t* moved) {
+                 zero = !acc;
+             }
+             if (zero) {
+-                checkpoint_mark(upload_cmd(), tex.gpu, 'u');
++                upload_checkpoint(upload_cmd(), tex, 'u');
+                 UploadLayoutGuard lg(upload_cmd(), &tex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, true);
+                 const VkImageSubresourceRange range{tex.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
+                 const VkClearDepthStencilValue z{0.0f, 0};
+@@ -4419,7 +4428,7 @@ bool upload_inner(Texture& tex, const Ranges* dirty, uint64_t* moved) {
+                 }
+                 if (buffer && st.buffer != buffer && !copies.empty()) {   // (a new arena: copy what the last one holds)
+                     texture_resident_flush(&tex);
+-                    checkpoint_mark(upload_cmd(), tex.gpu, 'u');
++                    upload_checkpoint(upload_cmd(), tex, 'u');
+                     const VkImageLayout up_layout =
+                         is_depth_texture(&tex) ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
+                     up_guard.begin(upload_cmd(), &tex, up_layout, !dirty);
+@@ -4605,7 +4614,7 @@ bool upload_inner(Texture& tex, const Ranges* dirty, uint64_t* moved) {
+     if (astc_bad_blocks) astc_error_blocks_told(tex, astc_bad_blocks);
+     if (!copies.empty()) {
+         texture_resident_flush(&tex);
+-        checkpoint_mark(upload_cmd(), tex.gpu, 'u');
++        upload_checkpoint(upload_cmd(), tex, 'u');
+         const VkImageLayout up_layout =
+             is_depth_texture(&tex) ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
+         up_guard.begin(upload_cmd(), &tex, up_layout, !dirty);
+@@ -5544,10 +5553,12 @@ void texture_upload_chunk_ending() {
+ }
+ bool texture_uploads_recorded() {
+     bc3_group_flush();   // (the texel route's pending encodes and copies, before the closing barrier)
++    if (up_used) checkpoint_mark(up_cmd, 1, 'U');   // (Squadala, patch 0104)
+     if (memory_rb_refresh(up_cmd)) up_used = true;   // (readback pages from guest memory, last of the uploads)
+     memory_table_flush();   // (vk_memory.cpp: the page table's changes, after this recording's mirror copies)
+     if (up_used) {
+         full_barrier(up_cmd);   // (before the recording that reads them)
++        checkpoint_mark(up_cmd, 2, 'U');   // (Squadala, patch 0104: the draws' command buffer runs next)
+         const uint64_t mark = rec::ring_mark();
+         for (Arena& a : arenas)
+             if (a.value == rec_value) a.ring = mark;

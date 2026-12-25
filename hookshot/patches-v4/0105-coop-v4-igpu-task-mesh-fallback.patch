@@ -1,0 +1,57 @@
+coop: v4 the Radeon 760M and 780M draw task + mesh programs through the compute path on Windows
+
+Base: Longshot v4.3.1 (d5018a967) + patches-v4 0001-0099 and 0104. Apply with: git apply hookshot/patches-v4/0105-coop-v4-igpu-task-mesh-fallback.patch
+
+fix-devlost-amd-760m-0152 (rows 1777, 1782, 2529, 2530 and more; 1002:15bf, two PCs, drivers 26.10.1 and 26.12.1): 'device lost' within
+minutes. In rows 1782 and 2530 the GPU stopped in the first draw of 507e946d64f2d55e, a task + mesh program: the marker before it
+finished, the next one was never reached, no submission finished for 6.9 s (row 2530) and the driver named no address. Longshot has a rule
+for this timeout of AMD's Windows driver (mesh_mode.h, its #996 and #1747): Navi 21 to 23 draw those programs through the compute
+path. It did not name the integrated RDNA 3 chips. NOT proven on such a PC: nobody has run this there.
+- gpu/vk/mesh_mode.h task_mesh_fallback_default: 0x15BF (Phoenix) and 0x1900 (Hawk Point 1, the same chip).
+- gpu/vk/tests/mesh/task_mesh_fallback_devices.cpp: both in the list; Phoenix 2, Hawk Point 2 and Strix are not.
+RX_VK_TASK_MESH_FALLBACK=0 (the task_mesh_fallback setting) gives the old path back. The first start after it makes the shaders again.
+Renderer only: rebuilds the exe, no game site. Solo and co-op alike.
+
+diff --git a/gpu/vk/mesh_mode.h b/gpu/vk/mesh_mode.h
+index f6d0396..13c4f42 100644
+--- a/gpu/vk/mesh_mode.h
++++ b/gpu/vk/mesh_mode.h
+@@ -57,6 +57,11 @@ inline const char* device_note(bool offered, bool used, int mode, bool radv) {
+ /// (https://git.magicbean.dev/MagicBeanDev/Longshot/issues/130); the fallback costs VRAM of its own (fallback_buffers_of,
+ /// vk_draw.cpp). Navi 24 (0x743f: RX 6400, 6500 XT; 0x7421 to 0x7424: RX 6300, Pro W6300 to W6500M) is not on by default: no
+ /// report, 4 GB cards. RX_VK_TASK_MESH_FALLBACK=1 to try.
++/// (Squadala, patch 0105, fix-devlost-amd-760m-0152) Phoenix (0x15BF: Radeon 760M, 780M; RDNA 3) and Hawk Point 1, the same chip under a
++/// newer name (0x1900): two players' 760M/780M PCs lost the device again and again on 26.10.1 and 26.12.1. In rows 1782 and
++/// 2530, one from each, the last marker reached is the first draw of 507e946d64f2d55e (task + mesh) after 499dbfd0721d2858 and the next
++/// one is never reached, with no submission finished for 6.9 s in the second and no faulting address: the timeout seen on Navi 21 to 23.
++/// Not the other RDNA 3 chips: no report
+ /// Which IDs a chip brings: all its IDs that the PCI ID database (pci-ids.ucw.cz) or libdrm's amdgpu.ids name a card for,
+ /// consumer, mobile and Pro alike, as they share the chip and the driver's mesh path; not its USB or audio functions, nor
+ /// IDs neither list names a card for (Navi 22's 0x73c3, its SR-IOV function 0x73ce). Untested ones go in with their chip
+@@ -77,6 +82,8 @@ inline bool task_mesh_fallback_default(uint32_t vendor, uint32_t device) {
+     case 0x73e3:   // Navi 23: Radeon Pro W6600
+     case 0x73ef:   // Navi 23: RX 6650 XT, 6650M, 6650M XT, 6700S, 6800S
+     case 0x73ff:   // Navi 23: RX 6600, 6600 XT, 6600 LE, 6600M, 6600S
++    case 0x15bf:   // (Squadala, patch 0105) Phoenix: Radeon 760M, 780M (Ryzen 7040, 8000G)
++    case 0x1900:   // (Squadala, patch 0105) Hawk Point 1: Radeon 760M, 780M (Ryzen 8040, 200)
+         return true;
+     default:
+         return false;
+diff --git a/gpu/vk/tests/mesh/task_mesh_fallback_devices.cpp b/gpu/vk/tests/mesh/task_mesh_fallback_devices.cpp
+index f5febe0..f286f83 100644
+--- a/gpu/vk/tests/mesh/task_mesh_fallback_devices.cpp
++++ b/gpu/vk/tests/mesh/task_mesh_fallback_devices.cpp
+@@ -8,10 +8,11 @@
+ 
+ TEST_CASE("the fallback's default devices") {
+   // (device IDs: pci-ids.ucw.cz and libdrm's amdgpu.ids; every named card of Navi 21, 22 and 23)
+-  const unsigned in[] = {0x73A1, 0x73A2, 0x73A3, 0x73AB, 0x73AE, 0x73BF, 0x73AF, 0x73A5, 0x73DF, 0x73E0, 0x73E1, 0x73E3, 0x73EF, 0x73FF};
++  const unsigned in[] = {0x73A1, 0x73A2, 0x73A3, 0x73AB, 0x73AE, 0x73BF, 0x73AF, 0x73A5, 0x73DF, 0x73E0, 0x73E1, 0x73E3, 0x73EF, 0x73FF,
++                         0x15BF, 0x1900};   // (Squadala, patch 0105: Phoenix and Hawk Point 1, the Radeon 760M and 780M)
+   // (RDNA 1; their chips' unnamed or USB IDs; Navi 24, held until a Windows run; RDNA 3)
+   const unsigned out[] = {0x1114, 0x731F, 0x7340, 0x73A4, 0x73C3, 0x73C4, 0x73CE, 0x73DA, 0x73E4, 0x743F, 0x7421, 0x7422, 0x7423, 0x7424,
+-                          0x73F0, 0x744C, 0x7480};
++                          0x73F0, 0x744C, 0x7480, 0x15C8, 0x1901, 0x150E, 0x1586};
+   for (unsigned d : in) {
+     CAPTURE(d);
+     CHECK(mesh_rule::task_mesh_fallback_default(0x1002, d));

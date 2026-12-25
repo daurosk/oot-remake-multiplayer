@@ -1,0 +1,229 @@
+coop: v4 the log says whether an AMD GCN card's Windows driver turns the menus' pictures into BC3 right
+
+Base: Longshot v4.3.1 (d5018a967) + patches-v4 0001-0101 (0102 touches other files). Apply with: git apply hookshot/patches-v4/0103-coop-v4-picture-check.patch
+
+fix-rx580-menus-0152 (a player's report, no log: Radeon RX 580 8 GB, every menu's background see-through and the letters
+shown, since 0.15 the Characters tab's roster empty). Cause not proven. Of the ways the renderer can lose those pictures, a
+program that is not made and an upload that fails are in the log already; one is not: they are ASTC, decoded and encoded
+again as BC3 by two compute programs, and nothing reads what came out. Zeros are see-through in BC3.
+- gpu/vk/coop_picture_check.h (new, no Vulkan): a known input for both programs, the judge of their output, the log's line.
+- gpu/vk/vk_texture.cpp: on AMD's Windows driver on GCN cards only (dev.policy.bc_array_no_cube: RX 400 and 500 and older), once,
+  three dispatches of those two programs on a 20 KB buffer of its own, recorded after the first group of real pictures; read
+  240 frames later and logged as one "vk: pictures check:" line.
+What the next log says: "right" = the conversion is fine, look at the mods' textures ("Textures: ... are missing") or at how the
+picture is sampled; "WRONG" = the driver's compute output is the cause, and which of the two programs it is.
+No submission, wait, lock or switch added, nothing drawn differently, no other card does anything. Not run on such a card.
+Renderer only: rebuilds the exe, no game site. Solo and co-op alike.
+
+diff --git a/gpu/vk/coop_picture_check.h b/gpu/vk/coop_picture_check.h
+new file mode 100644
+index 0000000..343d118
+--- /dev/null
++++ b/gpu/vk/coop_picture_check.h
+@@ -0,0 +1,101 @@
++// Squadala: one line in the log that says whether this card's driver turns the menus' pictures into BC3 right.
++//
++// The game's menu pictures (backgrounds, icons, portraits) are ASTC. Where the card does not sample ASTC they are decoded and
++// encoded again as BC3 by two compute programs (vk_texture.cpp, the texel route), and nothing reads what came out: a program
++// that writes nothing leaves blocks of zeros, which BC3 draws as fully see-through, with no failure in the log. Letters are not
++// ASTC and still show. Asked for by a player's report of see-through menus on a Radeon RX 580, with no log.
++//
++// Here: the known input of both programs and the judge of their output, with no Vulkan (tests: Squadala's
++// tools/hookshot/tests/test_picture_check_v4.py). vk_texture.cpp records it once, beside the first real pictures.
++#pragma once
++
++#include <cstddef>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++
++namespace coop_picture_check {
++
++constexpr uint32_t kSide = 32;                      // (texels a side: 8 x 8 blocks, one whole workgroup of either program)
++constexpr uint32_t kBlocks = (kSide / 4) * (kSide / 4);
++// The parts of the one buffer, in bytes, each at a multiple of 4096 (no device asks more of a storage buffer's offset)
++constexpr uint64_t kAstcAt = 0, kDecodedAt = 4096, kRampAt = 8192, kFlatBlocksAt = 12288, kRampBlocksAt = 16384, kBytes = 20480;
++constexpr uint32_t kFlatTexel = 0xFFC08040u;        // (R 64, G 128, B 192, opaque)
++constexpr uint32_t kUnwritten = 0xA5A5A5A5u;        // (what the outputs hold before: "not written" and "zeros" read apart)
++
++/// The ramp's texel: alpha up from left to right, gray down from top to bottom (the encoder's path for blocks of many values)
++constexpr uint32_t ramp_texel(uint32_t x, uint32_t y) {
++    const uint32_t g = 255u - 8u * y;
++    return g | g << 8 | g << 16 | (8u * x) << 24;
++}
++
++/// The input: every ASTC block the same void-extent block of kFlatTexel (so the tiling does not matter), and the ramp's texels
++inline void fill(uint32_t* w) {
++    for (uint64_t i = 0; i < kBytes / 4; i++) w[i] = kUnwritten;
++    for (uint32_t b = 0; b < kBlocks; b++) {
++        uint32_t* a = w + kAstcAt / 4 + b * 4;
++        a[0] = 0xFFFFFDFCu, a[1] = 0xFFFFFFFFu, a[2] = 0x80804040u, a[3] = 0xFFFFC0C0u;
++    }
++    for (uint32_t y = 0; y < kSide; y++)
++        for (uint32_t x = 0; x < kSide; x++) w[kRampAt / 4 + y * kSide + x] = ramp_texel(x, y);
++}
++
++/// Texel i (0 to 15) of a BC3 block, as a card samples it
++inline uint32_t bc3_texel(const uint32_t* b, uint32_t i) {
++    const uint64_t bits = (uint64_t)b[0] | (uint64_t)b[1] << 32;
++    const uint32_t a0 = b[0] & 255u, a1 = b[0] >> 8 & 255u, ac = (uint32_t)(bits >> (16 + 3 * i)) & 7u;
++    uint32_t a = 0;
++    if (ac == 0) a = a0;
++    else if (ac == 1) a = a1;
++    else if (a0 > a1) a = ((8 - ac) * a0 + (ac - 1) * a1) / 7;
++    else a = ac == 6 ? 0u : ac == 7 ? 255u : ((6 - ac) * a0 + (ac - 1) * a1) / 5;
++    const uint32_t c0 = b[2] & 0xFFFFu, c1 = b[2] >> 16, cc = b[3] >> (2 * i) & 3u;
++    const auto channel = [&](uint32_t shift, uint32_t n) {
++        const auto wide = [&](uint32_t c) {
++            const uint32_t q = c >> shift & ((1u << n) - 1u);
++            return q << (8 - n) | q >> (2 * n - 8);
++        };
++        const uint32_t e0 = wide(c0), e1 = wide(c1);
++        return cc == 0 ? e0 : cc == 1 ? e1 : cc == 2 ? (2 * e0 + e1) / 3 : (e0 + 2 * e1) / 3;
++    };
++    return channel(11, 5) | channel(5, 6) << 8 | channel(0, 5) << 16 | a << 24;
++}
++
++inline bool near_texel(uint32_t got, uint32_t want) {   // (16 of 255: BC3's own error on these blocks is well under it)
++    for (int s = 0; s < 32; s += 8)
++        if (std::abs((int)(got >> s & 255u) - (int)(want >> s & 255u)) > 16) return false;
++    return true;
++}
++
++struct Result {
++    uint32_t decoded = 0, flat = 0, ramp = 0;   // (texels right, of kSide * kSide each)
++    bool ok() const { return decoded == kSide * kSide && flat == kSide * kSide && ramp == kSide * kSide; }
++};
++inline Result judge(const uint32_t* w) {
++    Result r;
++    for (uint32_t y = 0; y < kSide; y++)
++        for (uint32_t x = 0; x < kSide; x++) {
++            const uint32_t block = (y / 4) * (kSide / 4) + x / 4, i = (y & 3) * 4 + (x & 3);
++            r.decoded += w[kDecodedAt / 4 + y * kSide + x] == kFlatTexel ? 1 : 0;
++            r.flat += near_texel(bc3_texel(w + kFlatBlocksAt / 4 + block * 4, i), kFlatTexel) ? 1 : 0;
++            r.ramp += near_texel(bc3_texel(w + kRampBlocksAt / 4 + block * 4, i), ramp_texel(x, y)) ? 1 : 0;
++        }
++    return r;
++}
++
++/// The log's line, with the first words of each part where one is wrong
++inline void line(const uint32_t* w, char* out, size_t n) {
++    const Result r = judge(w);
++    if (r.ok()) {
++        std::snprintf(out, n, "vk: pictures check: this driver turns ASTC into BC3 right (the menus' pictures)");
++        return;
++    }
++    const uint32_t *d = w + kDecodedAt / 4, *f = w + kFlatBlocksAt / 4, *p = w + kRampBlocksAt / 4;
++    std::snprintf(out, n,
++                  "vk: pictures check: WRONG on this driver: the menus' pictures can be see-through or garbled. Right texels of %u: "
++                  "decoder %u, encoder %u (one colour) and %u (a ramp); first words %08x | %08x %08x %08x %08x | %08x %08x %08x %08x "
++                  "(%08x: not written)",
++                  kSide * kSide, r.decoded, r.flat, r.ramp, d[0], f[0], f[1], f[2], f[3], p[0], p[1], p[2], p[3], kUnwritten);
++}
++
++}  // namespace coop_picture_check
+diff --git a/gpu/vk/vk_texture.cpp b/gpu/vk/vk_texture.cpp
+index 0657888..560f0df 100644
+--- a/gpu/vk/vk_texture.cpp
++++ b/gpu/vk/vk_texture.cpp
+@@ -42,6 +42,7 @@
+ #include "setting_text.h"   // (target_reuse_memory and target_pool_idle_presents as their old switches' text, for target_pool's rules)
+ #include "vk_new.h"
+ #include "cube_compat.h"
++#include "coop_picture_check.h"   // (Squadala, patches-v4 0103)
+ #ifdef TRACY_ENABLE
+ #include "../../host/hos_tracy.h"   // (LONGSHOT_TRACY: the profiler's zones; nothing in any other build)
+ #endif
+@@ -2089,6 +2090,76 @@ struct Bc3Group {
+ };
+ thread_local Bc3Group bc3_group;
+ 
++// (Squadala, patches-v4 0103) The pictures check (coop_picture_check.h), on AMD's Windows driver on GCN cards only: its known
++// input through the texel route's own two programs, once, recorded beside the first real pictures. No submission, lock or wait of
++// its own: the CPU reads the buffer kPictureCheckFrames later, when that recording is long done, and only logs. Nothing is
++// drawn differently
++constexpr uint64_t kPictureCheckFrames = 240;
++VkBuffer picture_check_buf = VK_NULL_HANDLE;
++VmaAllocation picture_check_alloc = nullptr;
++void* picture_check_map = nullptr;
++std::atomic<bool> picture_check_asked{false};
++std::atomic<uint64_t> picture_check_frame{0};   // (the frame it is read at; 0: nothing to read)
++
++/// Recorded into cmd after a group's last barrier (bc3_group_flush)
++void picture_check_record(VkCommandBuffer cmd) {
++    using namespace coop_picture_check;
++    if (!dev.policy.bc_array_no_cube || picture_check_asked.load(std::memory_order_relaxed) || !bc3t_texels) return;
++    if (picture_check_asked.exchange(true)) return;
++    if (!create_buffer(kBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, picture_check_buf, picture_check_alloc, &picture_check_map) ||
++        !picture_check_map) {
++        logf("vk: pictures check: not made (no memory for its buffer)");
++        return;
++    }
++    fill((uint32_t*)picture_check_map);
++    flush_mapped_range(picture_check_alloc, 0, kBytes);
++    const auto run = [&](VkPipeline pipe, uint64_t in, uint64_t in_bytes, uint64_t out, uint64_t out_bytes, const void* push,
++                         uint32_t push_bytes, uint32_t groups_y) {
++        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
++        const VkDescriptorBufferInfo bufs[2] = {{picture_check_buf, in, in_bytes}, {picture_check_buf, out, out_bytes}};
++        VkWriteDescriptorSet w[2]{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
++        for (uint32_t i = 0; i < 2; i++)
++            w[i].dstBinding = i, w[i].descriptorCount = 1, w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, w[i].pBufferInfo = &bufs[i];
++        vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, bc3t_layout, 0, 2, w);
++        vkCmdPushConstants(cmd, bc3t_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_bytes, push);
++        vkCmdDispatch(cmd, 1, groups_y, 1);
++    };
++    constexpr uint64_t block_bytes = kBlocks * 16, texel_bytes = (uint64_t)kSide * kSide * 4;
++    Bc3TexelsPush tp{};
++    tp.astc.block_dims[0] = tp.astc.block_dims[1] = 4;
++    tp.astc.layer_stride = (uint32_t)block_bytes;
++    tp.astc.blocks_x = tp.astc.blocks_y = kSide / 4;
++    tp.astc.x_shift = 9;
++    tp.astc.block_size = ((kSide / 4 * 16 + 63) >> 6) << 9;   // (one GOB high: block_height and its mask 0)
++    tp.astc.native_tiling = 1;
++    tp.level_w = tp.level_h = kSide;
++    run(bc3t_dec_for(4, 4), kAstcAt, block_bytes, kDecodedAt, texel_bytes, &tp, sizeof tp, 1);
++    full_barrier(cmd);   // (the decoded texels before the encoder reads them)
++    const Bc3EncodePush ep{0, kSide, kSide, 0, 0};
++    const uint32_t rows = (kSide / 4 + bc3t_rows() - 1) / bc3t_rows();
++    run(bc3t_enc, kDecodedAt, texel_bytes, kFlatBlocksAt, block_bytes, &ep, sizeof ep, rows);
++    run(bc3t_enc, kRampAt, texel_bytes, kRampBlocksAt, block_bytes, &ep, sizeof ep, rows);
++    VkMemoryBarrier2 b{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
++    b.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, b.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
++    b.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT, b.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
++    VkDependencyInfo d{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
++    d.memoryBarrierCount = 1, d.pMemoryBarriers = &b;
++    vkCmdPipelineBarrier2(cmd, &d);
++    descriptors_disturbed();   // (the draw path pushes its own again)
++    picture_check_frame.store(frame_no + kPictureCheckFrames, std::memory_order_release);
++}
++
++/// Each frame (texture_frame): the check's line, once its frame has come. The buffer (20 KB) stays to the exit
++void picture_check_read() {
++    const uint64_t at = picture_check_frame.load(std::memory_order_acquire);
++    if (!at || frame_no < at) return;
++    picture_check_frame.store(0, std::memory_order_relaxed);
++    invalidate_mapped(picture_check_alloc, coop_picture_check::kBytes);
++    char text[400];
++    coop_picture_check::line((const uint32_t*)picture_check_map, text, sizeof text);
++    logf("%s", text);
++}
++
+ bool bc3_group_on() {
+     static const bool on = [] { const char* e = getenv("RX_VK_ASTC_BC_GROUP"); return !(e && env_value_off(e)); }();
+     return on;
+@@ -2121,6 +2192,7 @@ void bc3_group_flush() {
+     }
+     // (both buffers written again only after everything above read them, a failed texture's decodes too; the images before what reads them)
+     full_barrier(cmd);
++    picture_check_record(cmd);   // (Squadala: once, on AMD's Windows driver on GCN; its own buffer)
+     g.encodes.clear(), g.copies.clear();
+     g.texels_at = g.blocks_at = 0;
+     g.cmd = VK_NULL_HANDLE;
+@@ -9285,6 +9357,7 @@ void texture_frame(uint64_t completed) {
+     completed_value = completed;
+     texture_complete_writes(completed);
+     frame_no++;
++    picture_check_read();   // (Squadala: the pictures check's line)
+     drawn_writeback_frame();
+     retire_finish();   // (before any pass: what retired is off the budget's count)
+     rewrites_frame();   // (RX_VK_LOG_REWRITES)

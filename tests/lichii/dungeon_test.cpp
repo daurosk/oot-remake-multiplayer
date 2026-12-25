@@ -289,7 +289,7 @@ TEST_CASE("dungeon: Merge adds to the list, makes one when there is none, or doe
         CoopDungeon::Keys().size() + CoopDungeon::WorldKeys().size();
     const std::size_t n = CoopDungeon::Merge(none, true);
     REQUIRE(none.has_value());
-    CHECK(n == all);
+    CHECK(n == all - 2);  // Ganondorf's two door Bools are each player's own (NotShared)
     CHECK(none->contains(host::FlagKey::key64_flag(CoopDungeon::Keys()[0].key)));
     CHECK(none->contains(host::FlagKey(host::flag_hash("WaterTemple_Room00_WaterLevel"), 0)));
 
@@ -297,9 +297,9 @@ TEST_CASE("dungeon: Merge adds to the list, makes one when there is none, or doe
     const auto mine = host::FlagKey(0x12345678, 0);
     const auto dup = host::FlagKey(CoopDungeon::Flags()[0].hash, 0);
     std::optional<host::SharedFlags> some = host::SharedFlags({mine, dup});
-    CHECK(CoopDungeon::Merge(some, true) == all - 1);
+    CHECK(CoopDungeon::Merge(some, true) == all - 3);
     CHECK(some->contains(mine));
-    CHECK(some->size() == all + 1);
+    CHECK(some->size() == all - 1);
 }
 
 namespace {
@@ -1360,7 +1360,7 @@ TEST_CASE("dungeon: a player's place in a boss fight is never shared, the group'
     // it back from the group (the join snapshot). Those flags are left out.
     std::set<std::uint32_t> listed;
     for (const auto& f : CoopDungeon::Flags()) listed.insert(f.hash);
-    REQUIRE(CoopDungeon::NotShared().size() == 6);  // with Dodongo's and the Fire Temple's arena floors
+    REQUIRE(CoopDungeon::NotShared().size() == 8);  // with two arena floors and Ganondorf's two door locks
     for (const auto name : CoopDungeon::NotShared()) {
         CHECK_FALSE(listed.contains(host::flag_hash(std::string(name))));
     }
@@ -1370,6 +1370,19 @@ TEST_CASE("dungeon: a player's place in a boss fight is never shared, the group'
     // What the group did stays shared: the boss beaten, a boss lock opened with the key.
     CHECK(list->contains(host::FlagKey(host::flag_hash("InsideTheDekuTree_Heart_Container_Obtained"), 0)));
     CHECK(list->contains(host::FlagKey(host::flag_hash("ForestTemple_BossRoom_LockOpne"), 0)));
+}
+
+TEST_CASE("dungeon: a boss made by its own appear event is never made by another player's flag (Phantom Ganon's intro)") {
+    // The room makes the boss from this flag. Shared, the second player's room made Phantom Ganon before that
+    // player's own appear event, and the intro ran with no rider at the title.
+    std::set<std::uint32_t> listed;
+    for (const auto& f : CoopDungeon::Flags()) listed.insert(f.hash);
+    for (const char* name : {"ForestTemple_SageOfForest_BossAppearance", "Enemy_DungeonBoss_Dodongo_BossAppear",
+                             "Enemy_DungeonBoss_Volvagia_BossAppear", "SageOfSpirit_BossIn"}) {
+        CAPTURE(name);
+        CHECK_FALSE(listed.contains(host::flag_hash(name)));
+    }
+    CHECK(listed.contains(host::flag_hash("ForestTemple_BossRoom_LockOpne")));  // the boss door's lock stays shared
 }
 
 TEST_CASE("dungeon: a player still behind the boss door does not shut it for one who reloads (issue 148)") {
@@ -1412,7 +1425,21 @@ TEST_CASE("dungeon: a player still behind the boss door does not shut it for one
     CHECK(b.values[beaten].value == 1);
 }
 
-TEST_CASE("dungeon: every locked door's saved open bool is shared, one per door (row 73 / #237)") {
+TEST_CASE("dungeon: a lock is each player's own exactly when its door's open bool is not shared") {
+    std::optional<host::SharedFlags> list;
+    CoopDungeon::Merge(list, true);
+    REQUIRE(list);
+    std::size_t own = 0;
+    for (const auto& l : CoopDungeon::LockDoors()) {
+        CAPTURE(l.lock);
+        CHECK(CoopDungeon::IsOwnLock(l.lock) == !list->contains(host::FlagKey(l.flag, std::uint16_t{0})));
+        own += CoopDungeon::IsOwnLock(l.lock) ? 1 : 0;
+    }
+    CHECK(own == 2);  // Ganondorf's, in his castle and in the boss rush
+    CHECK_FALSE(CoopDungeon::IsOwnLock(0));
+}
+
+TEST_CASE("dungeon: every locked door's saved open bool but Ganondorf's is shared, one per door (row 73 / #237)") {
     std::optional<host::SharedFlags> list;
     CoopDungeon::Merge(list, true);
     REQUIRE(list);
@@ -1425,7 +1452,12 @@ TEST_CASE("dungeon: every locked door's saved open bool is shared, one per door 
     for (const auto& f : CoopDungeon::LockDoorFlags()) {
         CHECK(doors.insert(f.hash).second);
         CHECK_FALSE(other.contains(f.hash));  // in no other list of Merge
-        CHECK(list->contains(host::FlagKey(f.hash, std::uint16_t{0})));
+        // Ganondorf's chain event is the way in and his intro in one: with the chain gone the door lets nobody in, so
+        // each player opens their own.
+        const bool own = f.hash == host::flag_hash("IsChainLockDoorOpen.4569037702968299446") ||
+                         f.hash == host::flag_hash("IsChainLockDoorOpen.14259177240930796551");  // the boss rush's
+        CHECK(own == (f.door == 4569037702968299446ull || f.door == 14259177240930796551ull));
+        CHECK(list->contains(host::FlagKey(f.hash, std::uint16_t{0})) == !own);
         CHECK_FALSE(CoopDungeon::HeldIn(f.hash).has_value());  // written at once: the lock reads it at its room's load
         CHECK(CoopDungeon::LocksOfDoorFlag(f.hash).size() >= 1);
         CHECK(CoopDungeon::LocksOfDoorFlag(f.hash).size() <= 2);

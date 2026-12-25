@@ -162,6 +162,8 @@ TEST_CASE("row 176: a start we were too far from is held and joined when we come
     far.dungeon = true;
     far.room = 1;
     j.Started(1, "Dm_ForestTemple_0015", "ForestTemple", kMeg, 900'000, 2);
+    CHECK(j.WaitsIn("Dm_ForestTemple_0015", "ForestTemple"));  // CoopStory::MegStartMend leaves it alone
+    CHECK_FALSE(j.WaitsIn("Dm_ForestTemple_0015", "HyruleField"));
     CHECK_FALSE(j.Next(far, kNotPlayed));
     CHECK(j.Waiting() == 1);
     CHECK(j.TakeNotes().at(0).find("too far") != std::string::npos);
@@ -1275,4 +1277,93 @@ TEST_CASE("a sister who comes by a shared flag, and Amy's puzzle, are over with 
             CHECK(j.Waiting() == 0);
         }
     }
+}
+
+// boss-story-leavers: the starter of a fight left the scene; the fight is still on.
+TEST_CASE("said on: a game that joined a fight's start says it once its starter is silent, one game only") {
+    using CoopSharedScenes::kStayUs;
+    using CoopSharedScenes::Sayer;
+    for (const auto& fight : CoopSharedScenes::StoryFights()) {
+        const std::string name(fight.name);
+        CAPTURE(name);
+        Sayer two, three;
+        std::uint8_t number = 2;
+        for (Sayer* s : {&two, &three}) {
+            s->Visit(kTemple);
+            s->Self(number++);
+            s->Joined(name, 1, kMegRoom, 0);
+        }
+        unsigned said_two = 0, said_three = 0;
+        const auto run = [&](std::uint64_t from, std::uint64_t to, bool starter_here, bool two_here) {
+            for (std::uint64_t t = from; t < to; t += kSec / 10) {
+                if (starter_here && t % kStayUs == 0) {
+                    two.Heard(name, kTemple, t);
+                    three.Heard(name, kTemple, t);
+                }
+                const bool running = t < 20 * kSec;
+                if (two_here) {
+                    if (const auto say = two.Tick(running, kMegRoom, true, t, kFightOn)) {
+                        ++said_two;
+                        CHECK(say->name == name);
+                        CHECK(say->place == kMegRoom);
+                        three.Heard(name, kTemple, t);
+                    }
+                }
+                if (const auto say = three.Tick(running, kMegRoom, true, t, kFightOn)) {
+                    ++said_three;
+                    two.Heard(name, kTemple, t);
+                }
+            }
+        };
+        run(0, 60 * kSec, true, true);
+        CHECK(said_two == 0);
+        CHECK(said_three == 0);
+        run(60 * kSec, 120 * kSec, false, true);  // player 1 left: player 2 says it, player 3 hears that
+        CHECK(said_two >= 8);
+        CHECK(said_three == 0);
+        run(120 * kSec, 150 * kSec, false, false);  // player 2 left too
+        CHECK(said_three >= 3);
+        CHECK_FALSE(three.Tick(false, kMegRoom, true, 200 * kSec, kFightOver));
+        CHECK(three.Idle());
+    }
+}
+
+TEST_CASE("said on: not a start that is over with its event, not our own, none after a scene change") {
+    CoopSharedScenes::Sayer s;
+    s.Visit(kTemple);
+    s.Self(2);
+    s.Joined("Dm_ForestTemple_0016", 1, kMegRoom, 0);
+    s.Joined("Dm_SacredForest_0000", 1, kMegRoom, 0);  // its end is not proven
+    CHECK(s.Idle());
+    // Our own start is never made silent by another game's word.
+    s.Sent(kMegStart, kMegRoom, 0);
+    s.Joined(kMegStart, 1, kMegRoom, 0);
+    s.Heard(kMegStart, kTemple, 1);
+    CHECK(s.Tick(true, kMegRoom, true, CoopSharedScenes::kRepeatUs, kFightOn));
+    s.Visit("SacredForestMeadow");
+    CHECK(s.Idle());
+}
+
+TEST_CASE("said on: whose start runs here is known, joined or held and then ours, a new sayer keeps it held") {
+    Joiner j;
+    CHECK_FALSE(j.JoinedFrom(kMegStart));
+    j.Started(1, kMegStart, kTemple, kMegRoom, 0, 2);
+    CHECK(j.Next(InTemple(0, kMegRoom), kNotPlayed));
+    CHECK(j.JoinedFrom(kMegStart) == std::optional<std::uint8_t>(1));
+
+    Joiner k;
+    CHECK_FALSE(k.Next(InTemple(0, kEntrance), kNotPlayed));
+    k.Heard(1, kMegStart, kTemple, kMegRoom, 0, 2);
+    CHECK_FALSE(k.Next(InTemple(1, kEntrance), kNotPlayed));
+    k.Heard(3, kMegStart, kTemple, kMegRoom, 10 * kSec, 2);  // player 1 left, player 3 says it on
+    Here far = InTemple(CoopSharedScenes::kHoldUs + kSec, kEntrance);
+    far.in_scene = {3};
+    CHECK_FALSE(k.Next(far, kNotPlayed));
+    CHECK(k.Waiting() == 1);
+    CHECK_FALSE(k.Ours(kMegStart, kTemple));
+    CHECK(k.JoinedFrom(kMegStart) == std::optional<std::uint8_t>(3));
+
+    Joiner own;
+    CHECK(own.Ours(kMegStart, kTemple));
+    CHECK_FALSE(own.JoinedFrom(kMegStart));
 }

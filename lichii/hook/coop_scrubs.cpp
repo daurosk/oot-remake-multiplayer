@@ -48,6 +48,10 @@ std::string Label(const Brother& b) {
     return "brother " + std::string(b.name) + " " + Hex(b.hash);
 }
 
+std::string HitBy(std::uint8_t player) {  // (0: our Link's, on another player's copy)
+    return player == 0 ? std::string("our own hit") : "P" + std::to_string(player) + "'s hit";
+}
+
 } // namespace
 
 std::span<const Brother> Brothers() {
@@ -165,12 +169,34 @@ void Puzzle::Look(const std::string& scene, const std::vector<Seen>& seen,
         brothers = true;
         const auto it = animation_.find(s.address);
         const std::string before = it != animation_.end() ? it->second : std::string();
+        const auto send_hit = [&] {
+            given_[b->hash] = now_us;  // our own hit: our manager took it itself (a copy's: given below)
+            proto::WorldHit h;
+            h.scene = scene;
+            h.hash = b->hash;
+            h.at = s.position;
+            h.from = player.value_or(s.position);
+            out.send.push_back(std::move(h));
+            out.notes.push_back("scrubs: " + Label(*b) + " hit here (order " + std::to_string(b->order) +
+                                "): sending");
+        };
+        // fix-shield-nut-r2-0152: our Link's hit on a copy goes out at the hit (Seen::our_hit), once per try.
+        if (s.copy && s.our_hit && it != animation_.end() && !IsHitAnimation(before, hit_animations_) &&
+            !given_.contains(b->hash) && !solved_.contains(b->manager)) {
+            send_hit();
+            // Our manager too, as another player's hit: a copy's own hit move is refused (enemy-sync phase 6), and that
+            // move's AI is what tells the manager. Untold, our order is wrong if the brothers become ours, and a
+            // Kokiri Forest grotto's chest does not open here.
+            pending_.push_back(Want{b->hash, 0, now_us});
+        }
         if (!s.animation.empty() && s.animation != before) {
             // Issue 144: the last right hit (here or given) on the last brother in
             // order: the manager is solved. A SmallHit on another brother (a wrong
-            // order, not seen yet) does not count.
+            // order, not seen yet) does not count. A given last hit has no SmallHit (that is the hit body's own
+            // reaction): he goes straight to his run, 'Escape' (fix-brothers-guest-hit-lost-0152).
             if (it != animation_.end() && b->order == kLastOrder &&
-                s.animation.find("SmallHit") != std::string::npos &&
+                (s.animation.find("SmallHit") != std::string::npos ||
+                 s.animation.find("Escape") != std::string::npos) &&
                 solved_.insert(b->manager).second) {
                 out.notes.push_back("scrubs: " + Label(*b) + " took the last hit: its manager is solved here");
                 if (!SolveFlags(b->manager).empty()) {
@@ -191,20 +217,14 @@ void Puzzle::Look(const std::string& scene, const std::vector<Seen>& seen,
                 if (echo != echo_until_.end() && now_us < echo->second) {
                     out.notes.push_back("scrubs: " + Label(*b) +
                                         " hit by another game's hit given here: not sent back");
+                } else if (s.copy && given_.contains(b->hash)) {
+                    out.notes.push_back("scrubs: " + Label(*b) + " stunned by our own hit: sent already");
                 } else if (s.copy && !s.own_hit) {
                     // design-deku-scrubs-231-0144: its owner's stun shown on our copy; the owner's game sends it.
                     out.notes.push_back("scrubs: " + Label(*b) + " stunned in its owner P" + std::to_string(s.owner) +
                                         "'s game: shown here, not sent");
                 } else {
-                    given_[b->hash] = now_us;  // our own hit: our manager took it itself
-                    proto::WorldHit h;
-                    h.scene = scene;
-                    h.hash = b->hash;
-                    h.at = s.position;
-                    h.from = player.value_or(s.position);
-                    out.send.push_back(std::move(h));
-                    out.notes.push_back("scrubs: " + Label(*b) + " hit here (order " + std::to_string(b->order) +
-                                        "): sending");
+                    send_hit();
                 }
             }
         }
@@ -308,8 +328,9 @@ std::optional<CoopPuppet::Call> Puzzle::Step(CoopPuppet::Guest& guest, bool afte
             }
             block_ = result;
         } else if (done == Next::send) {
+            given_actors_.push_back(current_actor_);
             if (const Brother* b = FindBrother(current_.hash)) {
-                notes_.push_back("scrubs: P" + std::to_string(current_.player) + "'s hit on " + Label(*b) +
+                notes_.push_back("scrubs: " + HitBy(current_.player) + " on " + Label(*b) +
                                  " given to our manager (order " + std::to_string(b->order) + ", send gave " +
                                  std::to_string(static_cast<std::int32_t>(result)) + ")");
             }
@@ -336,7 +357,7 @@ std::optional<CoopPuppet::Call> Puzzle::Step(CoopPuppet::Guest& guest, bool afte
         if (b == nullptr) {
             continue;
         }
-        const std::string what = "scrubs: P" + std::to_string(w.player) + "'s hit on " + Label(*b);
+        const std::string what = "scrubs: " + HitBy(w.player) + " on " + Label(*b);
         if (solved_.contains(b->manager)) {
             notes_.push_back(what + " dropped: solved here already (issue 144)");
             continue;
@@ -376,6 +397,7 @@ std::optional<CoopPuppet::Call> Puzzle::Step(CoopPuppet::Guest& guest, bool afte
         c.x[3] = block_ + addr::kPayload;
         next_ = Next::send;
         current_ = w;
+        current_actor_ = brother->second.address;
         return c;
     }
     return std::nullopt;

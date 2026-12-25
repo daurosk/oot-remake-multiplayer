@@ -20,6 +20,8 @@
 #   bash start-squadala.sh --local 2|3|4       local co-op on this PC: a game window and a controller per player, game 1
 #                                              hosts, the others join it (start-squadala-local-coop.sh; Longshot 4 kits)
 #   bash start-squadala.sh --logs              collect the logs for a bug report, start nothing
+#   bash start-squadala.sh --report            report a problem to the Squadala team (a small window; the applications menu's
+#                                              "Squadala - Report a problem" too), start nothing
 #   bash start-squadala.sh --pack              make the puppet pack again (how you see the others), start nothing
 #   bash start-squadala.sh --problem-reports send|nosend|on|off|note-on|note-off   send problem reports after games
 #                                              (or not); local ones at each start; off: both; note-off: no "What happened?"
@@ -44,7 +46,7 @@ for a in "$@"; do
     if ((skip_next)); then skip_next=0; continue; fi
     case $a in
         --game | --exefs | --problem-reports) skip_next=1 ;;
-        --rebuild | --pack | --logs | --check-only | --no-update | --choose-game) ;;
+        --rebuild | --pack | --logs | --logs-window | --report | --check-only | --no-update | --choose-game) ;;
         *) restart_args+=("$a") ;;
     esac
 done
@@ -52,6 +54,9 @@ while (($#)); do
     case $1 in
         --no-update) no_update=1 ;;
         --logs) exec bash "$KIT/scripts/collect-logs.sh" ;;
+        --logs-window)   # (the menu entry's "Make a full log zip": a terminal of its own, what it says stays readable)
+            kit_open_terminal "$KIT/scripts/collect-logs.sh" && exit 0
+            fail 'No terminal program found here: open a terminal in the kit folder and type:  bash collect-logs.sh' ;;
         --pack) pack_only=1 ;;
         --game | --exefs | --jobs) build_args+=("$1" "${2-}"); shift ;;
         --rebuild | --check-only | --dlss | --no-dlss | --fsr4 | --no-fsr4) build_args+=("$1") ;;
@@ -59,11 +64,12 @@ while (($#)); do
         --local)   # (start-squadala-local-coop.sh sets OOT_COOP_LOCAL_PLAYERS itself; exported, so an update's restart keeps it)
             case ${2-} in 2 | 3 | 4) export OOT_COOP_LOCAL_PLAYERS=$2 ;; *) fail 'Use: --local 2, 3 or 4' ;; esac
             shift ;;
-        --problem-reports)
+        --problem-reports | --report)
             pr_py=$(squadala_home)/python/usr/python/bin/python3   # (longshot-install.sh squadala_builder_python's)
             [[ -x $pr_py ]] || pr_py=$DATA/builder/image/usr/python/bin/python3   # (a 0.13 kit's)
             [[ -x $pr_py ]] && squadala_python_fit "$pr_py" || pr_py=$(command -v python3 || true)
             [[ -n $pr_py ]] || fail 'Problem reports need Python 3 (python3), which this PC does not have.'
+            [[ $1 != --report ]] || exec "$pr_py" -I -B "$KIT/scripts/problem_report.py" --kit "$KIT" player-form
             case ${2-} in send | nosend | on | off | note-on | note-off) ;; *) fail 'Use: --problem-reports send, nosend, on, off, note-on or note-off' ;; esac
             exec "$pr_py" -I -B "$KIT/scripts/problem_report.py" --kit "$KIT" "$2" ;;
         -h | --help) awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"; exit 0 ;;   # (the whole header)
@@ -275,6 +281,31 @@ kit_menu_entry() {
         } >"$entry"
         say "A menu entry 'Squadala Local Co-op' was added (Steam Deck: in Desktop Mode; start Steam first so the controllers work)."
     fi
+    # Report a problem (the Windows kit's Squadala.exe button): the form; its right-click action makes the full log zip.
+    entry=$apps/oot-coop-report.desktop
+    if [[ -d $(dirname "$apps") && -z ${OOT_COOP_NO_SHORTCUT-} ]] &&
+        { ! grep -qF -- "$KIT_TOP/start-squadala.sh" "$entry" 2>/dev/null ||
+            { [[ -n $pre ]] && ! grep -qF -- "Exec=$pre" "$entry" 2>/dev/null; }; }; then
+        mkdir -p "$apps"
+        q=${KIT_TOP//\\/\\\\}; q=${q//\"/\\\"}; q=${q//\`/\\\`}; q=${q//\$/\\\$}
+        {
+            echo '[Desktop Entry]'
+            echo 'Type=Application'
+            echo 'Name=Squadala - Report a problem'
+            echo 'Comment=Tell the Squadala team what went wrong; nothing is sent before you say so'
+            echo "Exec=${pre}bash \"$q/start-squadala.sh\" --report"
+            echo "Path=$KIT_TOP"
+            [[ -f $1 ]] && echo "Icon=$1"
+            echo 'Terminal=false'
+            echo 'Categories=Game;'
+            echo 'Actions=logs;'
+            echo
+            echo '[Desktop Action logs]'
+            echo 'Name=Make a full log zip'
+            echo "Exec=${pre}bash \"$q/start-squadala.sh\" --logs-window"
+        } >"$entry"
+        say "A menu entry 'Squadala - Report a problem' was added."
+    fi
 }
 
 # (as Longshot's own builder/linux/longshot-launch: nothing of a launcher's environment goes in; its
@@ -304,6 +335,14 @@ kit_window_env() {
 # after-game-bg starts it on its own and returns at once; nothing waits for the upload).
 # 9>&-: the game and everything after it get no copy of the start lock's file (fd 9): a background report still running
 # after a restart from the game's menu would hold the lock, and the start after it would say "starting already".
+# kit_player_watch: beside the game (this script's process, the same through a restart from the game's menu) what the player
+# reports from the game's Report page is sent, whatever the automatic reports' answer is (problem_report.py player-watch,
+# docs/problem-reports.md "A report from the game"). A second one ends at once; it never stops the start.
+kit_player_watch() {
+    [[ -n ${py-} && -f $KIT/scripts/problem_report.py ]] || return 0
+    "$py" -I -B "$KIT/scripts/problem_report.py" --kit "$KIT" player-watch-bg "$$" >/dev/null 2>&1 9>&- || true
+}
+
 # kit_run_game COMMAND...: runs the game and ends this script with it.
 kit_run_game() {
     local code
@@ -428,6 +467,7 @@ kit_run_game() {
                 code=0 LOCAL_COOP_SOLO=
                 kit_memory_warn "$local_n"
                 memory_said=1
+                kit_player_watch
                 local_coop_start "$local_n" || code=$?
                 if [[ -z $LOCAL_COOP_SOLO ]]; then   # (LOCAL_COOP_SOLO=1: it said why it could not start; the solo game below)
                     if [[ -n $py && -f $KIT/scripts/problem_report.py ]] && grep -qs '"send": "on"' "$LOGS/problem-send.json"; then
@@ -439,6 +479,7 @@ kit_run_game() {
         fi
     fi
     [[ -n ${memory_said-} ]] || kit_memory_warn 1
+    kit_player_watch
     export OOT_COOP_RESTART_LOOP=1
     cd "${SQUADALA_PROGRAM%/*}"
     kit_run_game "$SQUADALA_PROGRAM" play --profile "$SQUADALA_PROFILE" --output user

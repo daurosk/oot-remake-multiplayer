@@ -68,6 +68,13 @@ constexpr bool TakesDue(std::uint64_t main) { return main != 0; }
 // The cause a hit of ours sends in its DAMAGE: a shot its own cause, a held sword 1, the hammer 11; a stick or an
 // unknown piece none (0: DamageCause has no stick; its rows act on our own enemies only).
 std::uint8_t WireCause(const CoopRogueItems::Hit& h, CoopRogueItems::Item item);
+// fix-trial-powers-0152: a cond the HITTER's game rolls and starts in a session, since no cause of it goes out: the
+// stick's (no DamageCause: Ember Stick and Frostwood Stick did nothing in a session), and an effect row's (Frost Bloom,
+// Fire Bloom) on an enemy another player owns ('anothers'; on ours its Due names the row). Another player's enemy is
+// asked of its owner as an area's (AskAreaCond), whose AreaCondRow takes these rows.
+constexpr bool HitterStarts(CoopRogueItems::Item item, bool anothers) {
+    return item == CoopRogueItems::Item::stick || (item == CoopRogueItems::Item::effect && anothers);
+}
 // Whether 'owned' has a cond row (not on_attacker: P4) covering 'item' held as 'weapon' (an effect hit: of 'of'): only
 // then is a cause sent.
 bool HasCond(std::span<const CoopRogueItems::Owned> owned, CoopRogueItems::Item item, std::uint32_t weapon,
@@ -78,7 +85,8 @@ std::vector<CoopRogueItems::Owned> OwnedOf(const CoopRogueLevel::Picks& picks);
 // Every arsenal row a player's picks own (weapons and combos too), live rows only, each level clamped to its row.
 std::vector<CoopRogueItems::Owned> AllOwnedOf(const CoopRogueLevel::Picks& picks);
 // The first row of 'owned' whose area starts condition 'type' (a weapon's or combo's CoopRogueCombos::Areas, an item
-// row's on-hit make through CoopRogueArsenal::CarrierOf); nullptr: none, so an area ask of that player is refused.
+// row's on-hit make through CoopRogueArsenal::CarrierOf, a stick's or an effect row's own condition: HitterStarts);
+// nullptr: none, so an area ask of that player is refused.
 const CoopRogueArsenal::Row* AreaCondRow(std::span<const CoopRogueItems::Owned> owned, int type);
 // The cond rows of 'owned' a hit of 'cause' starts (Plan's roll by 'seed'; 'of' set: a made actor of that weapon row,
 // its effect rows); never an on_attacker row (P4).

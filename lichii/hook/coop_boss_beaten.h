@@ -123,16 +123,52 @@ struct AliveBits {
     std::uint16_t alive = 0;
 };
 AliveBits AliveInSave(const std::function<std::optional<std::uint32_t>(std::uint32_t)>& read);
+// fix-gohma-guest-pulled-0152: whether boss `room`'s quest reads past its death in our game now (Local::beaten).
+// Nothing: no such set, unread, or no step of that quest (a value read in the middle of a load).
+std::optional<bool> BeatenInGame(std::uint8_t room,
+                                 const std::function<std::optional<std::uint32_t>(std::uint32_t)>& read_enum);
 
 // Row 1949 ("Cannot exit right now." at every continue): a save whose shared dungeon quest is at one of its own
 // (fight) steps (CoopQuests::OutOfFight), which the game never saves itself (a boss fight's GameSafety section has
 // saving off) but an older co-op build shared into every game's GameData and the host's autosave kept. Loaded, the
 // game's ChallengeMgr has a fight with our Link outside its room, and GameSafetyMgr warps him into the boss room
 // (OutOfNoEscapeArea) each time. The step to put it at: the one the boss's death sets when its death or outro was
-// played in this save (a HavePlayedEvent Bool of its set, not the intro), else the step before the fight. Nothing for
-// any other step or an unread quest. `read`: an Enum's value (the quest) or a Bool's 0/1, by hash.
+// played in this save (a HavePlayedEvent Bool of its set, not the intro), else the step before the fight. A256: also the
+// steps on the way to a boss at which the game refuses to save (GoToBossRoom, Step07), with the same look at the boss's
+// death: no beaten boss comes back. Nothing for any other step or an unread quest. `read`: an Enum's value (the quest) or a Bool's 0/1, by hash.
 std::optional<std::uint32_t> SavedFightStep(std::uint32_t quest,
                                             const std::function<std::optional<std::uint32_t>(std::uint32_t)>& read);
+
+// A256: the flags (hashes) to set to 0 as `quest` is put at `step`, with its boss alive there: Gohma's door trap (the
+// only setter of GoToBossRoom) is asked only while InsideTheDekuTree_BossArea_ShutIn is 0; its event's played flag goes
+// with it, as in a save made before her room. Nothing for a boss with no such flag (CoopBoss::ShutInFlag), a step past
+// the boss, or a flag that is 0 or unread.
+std::vector<std::uint32_t> TrapFlagsToClear(std::uint32_t quest, std::uint32_t step,
+                                            const std::function<std::optional<std::uint32_t>(std::uint32_t)>& read);
+
+// fix-boss-retry-cannot-exit-0152 ("Cannot exit right now." after Try Again at a boss): the save that came in holds
+// `saved` for `quest`, a step out of the fight (the autosave at the boss door), while the game's
+// ChallengeMgr still sits at `live`, one of the quest's own (fight) steps (CoopQuests::OutOfFight): the fight our Link
+// died in. Its GameSafety section stays armed, our Link restarts outside its box (Gohma: the door's autosave is 0.7 m
+// before the box) and GameSafetyMgr asks OutOfNoEscapeArea. The step to move the manager to: the save's. Nothing when
+// the manager is at no fight step, the save holds a fight step too (SavedFightStep's case), they agree, or one is
+// unread.
+std::optional<std::uint32_t> KeptFightStep(std::uint32_t quest, std::optional<std::uint32_t> saved,
+                                           std::optional<std::uint32_t> live);
+
+// The same fix: from our save load until its quests were read once and a kept fight was moved out (SavedFights,
+// coop_saved_fights.h), the game's OutOfNoEscapeArea request is refused (the event request wrap): GameSafetyMgr asks
+// again every frame it is not taken (design-fix-509 1a), so a real one passes as soon as the check is over. Never
+// longer than kLoadCheckUs after the load, or after the read when a fight was kept. Any thread.
+inline constexpr std::uint64_t kLoadCheckUs = 15'000'000;
+void ArmLoadCheck(std::uint64_t now_us);
+void EndLoadCheck();
+bool LoadCheckOpen(std::uint64_t now_us);
+bool RefuseNoEscape(std::string_view event, std::uint64_t now_us);
+// An event of our Link's after the quests were read ends the check and its asks (a boss's intro: a real fight), but
+// not while the check is open and the manager `still` sits at the kept fight: that event is the load's own
+// (DefaultBootEvent comes after the first frames our Link stands, and the no-escape ask on the frame after it).
+bool EventEndsCheck(bool still, std::uint64_t now_us);
 
 // Row 669 (fix-boss-alive-send-lost-0141): the host's BOSS_ALIVE is due from its own save load until a send is
 // taken. A refused one (the connection dropped: Client::send while not connected) is asked again on later frames

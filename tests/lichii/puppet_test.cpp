@@ -20,8 +20,10 @@
 
 #include "coop/host/player_reader.hpp"
 #include "coop/presence/presence.hpp"
+#include "coop_fresh.h"
 #include "coop_show_delay.h"
 #include "coop_char_colours.h"
+#include "coop_colors.h"
 #include "coop_look_share.h"
 #include "coop/net/client.hpp"
 #include "coop_elink_heap.h"
@@ -41,6 +43,7 @@
 #include "coop_pvp_native.h"
 #include "coop_sites.h"
 #include "coop_svc.h"
+#include "coop_torch_flame.h"
 
 namespace {
 
@@ -3447,6 +3450,35 @@ TEST_CASE("puppet gear (gear-refused-0130): a copy our save's piece replaced is 
     CHECK(count("worn again") == 1);
 }
 
+TEST_CASE("copy gear before the take: a copy of ours is known by its name before the Director lists it") {
+    // The game's setup equips a new actor from OUR save as soon as it is ready, on its own thread: before the Director
+    // has taken the actor. Another player with no shield then wore ours on the back, and nothing took it off.
+    Game g;
+    Director d;
+    constexpr std::uint64_t kNew = 0x60001000, kName = 0x60003000;
+    g.guest.Map(kNew, 0x1000);
+    g.guest.Map(kName, 0x100);
+    const auto named = [&](const char* name) {
+        g.guest.Write(kName, name, std::strlen(name) + 1);
+        g.guest.Set<std::uint64_t>(kNew + addr::kActorName, kName);
+        return d.DressedByUsOrNew(g.guest, kNew);
+    };
+    REQUIRE_FALSE(d.DressedByUs(kNew));   // (never taken in this test)
+    CHECK(named("CoopNative_Adult_Pvp"));         // another player's real Player
+    CHECK(named("CoopNative_Child"));
+    CHECK(named("CoopPuppet_Adult_Red_Pvp"));     // a look donor or puppet
+    CHECK(named("CoopPuppet_Child"));
+    CHECK_FALSE(named("Player_Adult"));           // our own Link, a local co-op seat's: the game's equip runs
+    CHECK_FALSE(named("Player_Child"));
+    CHECK_FALSE(named("PouchPlayer_Adult"));      // the stand-in: never dressed by us
+    CHECK_FALSE(named("CoopForm_Stalfos"));       // an enemy form: its own gear
+    CHECK_FALSE(named("Coop"));
+    CHECK_FALSE(d.DressedByUsOrNew(g.guest, 0));
+    CHECK_FALSE(d.DressedByUsOrNew(g.guest, 0x70000000));   // no name readable
+    MakeLive(d, g);
+    CHECK(d.DressedByUsOrNew(g.guest, kActor));   // a listed one, as before
+}
+
 TEST_CASE("puppet gear (gear-refused-0130, patch 0058): the actors we dress are published for the equip skip") {
     Game g;
     Director d;
@@ -4392,6 +4424,159 @@ TEST_CASE("native player G4: a failed character's real Player is its puppet only
     CHECK(CoopPuppet::NativeFailWhy(1).empty());
 }
 
+// fix-character-puppet-refused-0152 (auto-257f00b5: CoopPuppet_Child_C004 with the packs' colours working).
+namespace {
+// The spawned fake actor gets a model object (parts + 0x260), as a tunic puppet whose copy the engine loaded.
+void GiveModel(Game& g, std::uint64_t actor) {
+    constexpr std::uint64_t kParts = 0x6A000000, kModel = 0x6A010000;
+    g.guest.Map(kParts, 0x1000);
+    g.guest.Map(kModel, 0x1000);
+    g.guest.Set(actor + CoopColors::addr::kActorParts, kParts);
+    g.guest.Set(kParts + CoopColors::addr::kPartsModel, kModel);
+}
+// P2's red puppet spawns and its model is found: tunic_proven_. Returns the time after it.
+std::uint64_t ProveTunics(Director& d, Game& g) {
+    d.SetInput(Wants({At(2, 0, 0, 0, "CoopPuppet_Child_Red")}));
+    const auto calls = Frame(d, g, 0);
+    REQUIRE(calls.size() == 2);
+    g.Spawn(calls[1].x[3]);
+    Frame(d, g, 10);
+    Frame(d, g, 15);
+    REQUIRE(d.Slots()[0].phase == Phase::live);
+    GiveModel(g, d.Slots()[0].actor);
+    std::uint64_t t = 15 + Director::kTunicModelCheckMs + 10;
+    Frame(d, g, t);
+    REQUIRE(d.FailedTunics().empty());
+    return t + 10;
+}
+// Frames until 'actor' is on the failed list or 'for_ms' went by.
+bool FailsWithin(Director& d, Game& g, std::uint64_t& t, std::uint64_t for_ms, const std::string& actor) {
+    for (const std::uint64_t end = t + for_ms; t < end; t += 250) {
+        Frame(d, g, t);
+        const auto failed = d.FailedTunics();
+        if (std::find(failed.begin(), failed.end(), actor) != failed.end()) return true;
+    }
+    return false;
+}
+}  // namespace
+
+TEST_CASE("puppet: a refused character or custom model falls back though a tunic puppet was proven") {
+    for (const std::string actor : {"CoopPuppet_Child_C004", "CoopPuppet_ChildQuiet_C004", "CoopPuppet_Child_C004_Pvp",
+                                    "CoopPuppet_Child_C004_NoLift", "CoopPuppet_Child_Skin_abc"}) {
+        CAPTURE(actor);
+        Game g;
+        Director d;
+        std::uint64_t t = ProveTunics(d, g);
+        g.create_result = 0;
+        d.SetInput(Wants({At(2, 0, 0, 0, "CoopPuppet_Child_Red"), At(1, 0, 0, 0, actor)}));
+        CHECK(FailsWithin(d, g, t, 30000, actor));
+        // The next body down is asked for at once and made.
+        g.create_result = 1;
+        d.SetInput(Wants({At(2, 0, 0, 0, "CoopPuppet_Child_Red"), At(1, 0, 0, 0, "CoopPuppet_Child")}));
+        std::size_t creates = 0;
+        for (int i = 0; i < 8; ++i, t += 250) {
+            for (const auto& c : Frame(d, g, t)) creates += c.function == kBase + addr::kCreate ? 1 : 0;
+        }
+        CHECK(creates == 1);
+    }
+}
+
+TEST_CASE("puppet: a proven pack's colour is still never failed by refusals or timeouts") {
+    for (const std::uint64_t result : {std::uint64_t{0}, std::uint64_t{1}}) {
+        Game g;
+        Director d;
+        std::uint64_t t = ProveTunics(d, g);
+        g.create_result = result;
+        d.SetInput(Wants({At(2, 0, 0, 0, "CoopPuppet_Child_Red"), At(1, 0, 0, 0, "CoopPuppet_Child_Blue")}));
+        CHECK_FALSE(FailsWithin(d, g, t, 60000, "CoopPuppet_Child_Blue"));
+    }
+}
+
+TEST_CASE("puppet: a character never made falls back after two timeouts though a tunic puppet was proven") {
+    Game g;
+    Director d;
+    std::uint64_t t = ProveTunics(d, g);
+    d.SetInput(Wants({At(2, 0, 0, 0, "CoopPuppet_Child_Red"), At(1, 0, 0, 0, "CoopPuppet_Child_C004")}));
+    CHECK_FALSE(FailsWithin(d, g, t, Director::kCreateTimeoutMs + 3000, "CoopPuppet_Child_C004"));  // one: a slow load
+    CHECK(FailsWithin(d, g, t, Director::kCreateTimeoutMs + 7000, "CoopPuppet_Child_C004"));
+}
+
+TEST_CASE("puppet: a failed character's puppet is tried again at our zone load, three failures a session") {
+    NativeReset reset;
+    Game g;
+    g.create_result = 0;
+    Director d;
+    const std::string actor = "CoopPuppet_Child_C004";
+    d.SetInput(Wants({At(1, 0, 0, 0, actor)}));
+    std::uint64_t t = 0;
+    REQUIRE(FailsWithin(d, g, t, 30000, actor));
+    for (int fails = 2; fails <= CoopPuppet::kNativeStrikes; ++fails) {
+        CoopPuppet::NativeLookSceneLoaded();
+        Frame(d, g, t += 250);
+        CHECK(d.FailedTunics().empty());                 // tried again
+        CHECK(FailsWithin(d, g, t, 10000, actor));       // (known: given up after kRefusedFast refusals)
+    }
+    CHECK(CoopPuppet::NativeStrikes(1) == 0);            // the real Player's strikes are its own
+    CoopPuppet::NativeLookSceneLoaded();
+    Frame(d, g, t += 250);
+    CHECK(d.FailedTunics() == std::vector<std::string>{actor});  // for the session
+}
+
+TEST_CASE("puppet: a character the game made this session is tried again at every zone load") {
+    NativeReset reset;
+    Game g;
+    Director d;
+    const std::string actor = "CoopPuppet_Child_C004";
+    d.SetInput(Wants({At(1, 0, 0, 0, actor)}));
+    const auto calls = Frame(d, g, 0);
+    REQUIRE(calls.size() == 2);
+    g.Spawn(calls[1].x[3]);
+    Frame(d, g, 10);
+    Frame(d, g, 15);
+    REQUIRE(d.Slots()[0].phase == Phase::live);
+    // Gone, and refused from now on (no memory in a heavy scene).
+    g.guest.Set(kActor + addr::kActorState, std::uint32_t{9});
+    g.create_result = 0;
+    std::uint64_t t = 250;
+    for (int fails = 1; fails <= CoopPuppet::kNativeStrikes + 2; ++fails) {
+        CAPTURE(fails);
+        CHECK(FailsWithin(d, g, t, 30000, actor));
+        CoopPuppet::NativeLookSceneLoaded();
+        Frame(d, g, t += 250);
+        CHECK(d.FailedTunics().empty());
+    }
+}
+
+TEST_CASE("puppet planner: a failed character's puppet shows as the colour's, its failed twins as the next body") {
+    CoopPuppet::PlannerSettings s;
+    s.tunics = true;
+    s.character_files = {{7, 4}};
+    s.character_actors = {"CoopPuppet_Child_C004"};
+    s.carry_actors = {"CoopPuppet_Child_C004_Carry"};
+    CoopPuppet::Planner p(s);
+    std::vector<CoopPuppet::Remote> remotes(1);
+    remotes[0].number = 2;
+    remotes[0].scene = "Kokiri";
+    remotes[0].color = 0xFF3030u;
+    remotes[0].character = 7;
+    std::uint64_t t = 1000;
+    const auto shown = [&] {
+        const auto in = p.Plan(kBase, std::string("Kokiri"), CoopPuppet::Vec3{0, 0, 0}, false, remotes, t += 100);
+        REQUIRE(in.targets.size() == 1);
+        return in.targets[0].actor;
+    };
+    CHECK(shown() == "CoopPuppet_Child_C004_Carry");
+    p.SetFailedTunics({"CoopPuppet_Child_C004_Carry"});
+    CHECK(shown() == "CoopPuppet_Child_C004");
+    p.SetFailedTunics({"CoopPuppet_Child_C004", "CoopPuppet_Child_C004_Carry"});
+    CHECK(shown() == "CoopPuppet_Child_Red");
+    p.SetFailedLifts({"CoopPuppet_Child_C004"});
+    p.SetFailedTunics({});
+    CHECK(shown() == "CoopPuppet_Child_C004_NoLift");
+    p.SetFailedTunics({"CoopPuppet_Child_C004_NoLift"});
+    CHECK(shown() == "CoopPuppet_Child_Red");
+}
+
 TEST_CASE("native player: a real Player without its components ends the session's real Players") {
     NativeReset reset;
     g_native_fails.clear();
@@ -5022,6 +5207,71 @@ TEST_CASE("native look G3: another player's real Player wears their gear, with t
 
 // design-native-copies-default-0144 P3: equipment in hand on another player's real Player (Hold + the lit flame, as on a
 // puppet), counted for the Planner only once the game's slot took it, and not while its own Player code fights it.
+// fix-trial-torch-burns-shield-0153: a Deku Shield on another player's body burned up at a Trial torch in our game and
+// told our player "Your Deku Shield burned up".
+TEST_CASE("another player's shield takes no fire in our game, a local co-op player's real one does") {
+    NativeReset reset;
+    CoopPuppet::SetNativeAllowed(0xffffu);
+    namespace f = CoopTorchFlame::addr;
+    constexpr std::uint64_t kParts = 0x500000000;  // (GiveComponents' table)
+    constexpr std::uint64_t kEu = 0x510000000, kHolder = 0x520000000, kShield = 0x521000000;
+    constexpr std::uint64_t kShieldParts = 0x522000000, kChem = 0x523000000, kElement = 0x524000000;
+    bool native = true;
+    std::uint8_t number = 1;
+    bool asked = true;
+    SUBCASE("their real Player") {}
+    SUBCASE("their puppet") { native = false; }
+    SUBCASE("a local co-op player's real Player") {
+        number = static_cast<std::uint8_t>(coop::protocol::kMaxPlayers + 1);
+        asked = false;
+    }
+    Game g;
+    std::vector<std::string> log;
+    Director d([&](const std::string& line) { log.push_back(line); });
+    const Target t = native ? At(number, 0, 0, 0, "Player_Child") : At(number, 0, 0, 0);
+    if (native) {
+        MakeNativeLive(d, g, t, kBase + addr::kActorVtable, true);
+    } else {
+        d.SetInput(Wants({t}));
+        auto calls = Frame(d, g, 100);
+        REQUIRE(calls.size() == 2);
+        g.Spawn(calls[1].x[3]);
+        GiveComponents(g);
+        Frame(d, g, 200);
+        Frame(d, g, 205);
+        REQUIRE(d.Slots()[0].phase == Phase::live);
+    }
+    g.guest.Map(kEu, 0x3000);
+    for (const std::uint64_t page : {kHolder, kShield, kShieldParts, kChem, kElement}) g.guest.Map(page, 0x1000);
+    g.guest.Set(kParts + addr::kPartsEquipmentUser, kEu);
+    for (std::uint32_t s = 0; s < 8; ++s) {
+        g.guest.Set(kEu + addr::kEquipSlots + addr::kEquipSlotStride * s + addr::kEquipSlotId,
+                    std::uint32_t{s == 4 ? 7u : 0xFFFFFFFFu});
+    }
+    g.guest.Set(kEu + addr::kEquipSlots + addr::kEquipSlotStride * 4 + addr::kEquipSlotHolder, kHolder);
+    g.guest.Set(kHolder + addr::kHolderId, std::uint32_t{7});
+    g.guest.Set(kHolder + addr::kHolderActor, kShield);
+    g.guest.Set(kShield + addr::kActorState, std::uint32_t{4});
+    g.guest.Set(kShield + f::kActorParts, kShieldParts);
+    g.guest.Set(kShieldParts + f::kPartsChemistry, kChem);
+    g.guest.Set(kChem + f::kChemActor, kShield);
+    // One element, its node at the start of its holder (place 0).
+    constexpr std::uint64_t kNode = kChem + 0x100;
+    g.guest.Set(kChem + f::kChemHead + f::kNodeNext, kNode);
+    g.guest.Set(kChem + f::kChemNodeOffset, std::int32_t{0});
+    g.guest.Set(kNode + f::kNodeNext, kChem + f::kChemHead);
+    g.guest.Set(kNode + f::kHolderElement, kElement);
+    g.guest.Set(kElement + f::kElementStateWord, f::kElementInUse);
+    for (std::uint64_t now = 300; now < 500; now += 33) {
+        g.guest.Set(kElement + f::kElementExtinguish, std::uint8_t{0xff});  // (the element's update forgets it)
+        Frame(d, g, now);
+        CHECK(g.guest.Get<std::uint8_t>(kElement + f::kElementExtinguish) == (asked ? 0 : 0xff));
+    }
+    CHECK(std::count_if(log.begin(), log.end(), [](const std::string& l) {
+              return l.find("takes no fire in our game") != std::string::npos;
+          }) == (asked ? 1 : 0));
+}
+
 TEST_CASE("native copies P3: their drawn pieces go into their real Player's hand, counted once taken, not while fought") {
     NativeReset reset;
     g_native_fails.clear();
@@ -11190,6 +11440,10 @@ TEST_CASE("fight keep T1: an action in a boss fight keeps their real Player at t
     CHECK_FALSE(CoopPuppet::FightKeep(false, 10.0f, 6.0f));
     CHECK_FALSE(CoopPuppet::FightKeep(true, 41.0f, 6.0f));
     CHECK_FALSE(CoopPuppet::FightKeep(true, 10.0f, 2.5f));
+    // fix-meg-height-0152: held by a boss's own search: near our Link and far from the boss too.
+    CHECK(CoopPuppet::FightKeep(true, 10.0f, 2.5f, true));
+    CHECK(CoopPuppet::FightKeep(true, 500.0f, 6.0f, true));
+    CHECK_FALSE(CoopPuppet::FightKeep(false, 10.0f, 6.0f, true));
     const CoopPuppet::Vec3 place{10.0f, 3.0f, 10.0f};
     CHECK(CoopPuppet::ParkSpot(place, true, CoopPuppet::Director::kNativeParkLift) == place);
     CHECK(CoopPuppet::ParkSpot(place, false, CoopPuppet::Director::kNativeParkLift)[1] == 503.0f);
@@ -11199,6 +11453,7 @@ TEST_CASE("fight keep T1: an action in a boss fight keeps their real Player at t
         CoopPuppet::PlannerSettings s;
         s.native_player = true;
         s.fight_keep = on;
+        s.no_lift_actors = {"Npc_Player_NoLift"};  // (a pack that lifts)
         Planner p(s);
         std::vector<CoopPuppet::Remote> remotes(1);
         remotes[0].number = 2;
@@ -11237,14 +11492,74 @@ TEST_CASE("fight keep T1: an action in a boss fight keeps their real Player at t
         CHECK(t.fight_keep == on);
         plan(now += 20);
         CHECK(CoopPuppet::FightCandidatePlace(2).has_value() == on);
+        // larvae-targets-2-5: 2.5 m from our Link: parked away (N1), but kept while small enemies are in the fight, as their
+        // target only.
+        ours = {12.5f, 0.0f, 10.0f};
+        CHECK_FALSE(plan(now += 20).fight_keep);
+        plan(now += 20);
+        CHECK_FALSE(CoopPuppet::FightCandidatePlace(2, true).has_value());
+        CoopPuppet::SetFightPlaces({CoopPuppet::Vec3{20.0f, 0.0f, 10.0f}}, 0, true);
+        CHECK(plan(now += 20).fight_keep == on);
+        plan(now += 20);
+        CHECK(CoopPuppet::FightCandidatePlace(2, true).has_value() == on);
+        CHECK_FALSE(CoopPuppet::FightCandidatePlace(2).has_value());
+        // In lift reach the same; carried by our Link: their hidden body is not put on our Link.
+        CoopPuppet::WatchGamePlaces(true);
+        ours = {11.0f, 0.0f, 10.0f};
+        CHECK(plan(now += 20).fight_keep == on);
+        CoopPuppet::SetGameHolds(2);
+        CHECK_FALSE(plan(now += 20).fight_keep);
+        CoopPuppet::SetGameHolds(0);
+        CoopPuppet::WatchGamePlaces(false);
+        ours = {60.0f, 0.0f, 10.0f};
+        CoopPuppet::SetFightPlaces({CoopPuppet::Vec3{20.0f, 0.0f, 10.0f}});
+        plan(now += 20);
+        if (on) {
+            // The game stood still for over a second (run NEXT268): no presents, still the same fight, still a candidate.
+            std::this_thread::sleep_for(std::chrono::milliseconds(1050));
+            CHECK(plan(now += 20).fight_keep);
+            // Presents went on without a word of a fight (a load): over.
+            for (std::uint64_t i = 0; i < CoopFresh::kWalkPresents; ++i) CoopFresh::Present();
+            CHECK_FALSE(plan(now += 20).fight_keep);
+            CoopPuppet::SetFightPlaces({CoopPuppet::Vec3{20.0f, 0.0f, 10.0f}});
+        }
         // N1: our Link within 3 m of them: parked as today (our Link's place stands for theirs).
         ours = {11.0f, 0.0f, 11.0f};
         CHECK_FALSE(plan(now += 20).fight_keep);
+        // fix-meg-height-0152 (o1-1416, retry 1): Meg holds their copy by her own search and stands where it stands: it
+        // stays at their place beside our Link too, also once she is up there; no new candidate for a steered boss.
+        for (const float boss_y : {0.0f, 500.0f}) {
+            CoopPuppet::SetFightPlaces({CoopPuppet::Vec3{20.0f, boss_y, 10.0f}}, 1u << 2);
+            CHECK(plan(now += 20).fight_keep == on);
+            plan(now += 20);
+            CHECK_FALSE(CoopPuppet::FightCandidatePlace(2).has_value());
+        }
+        // Another player's copy held: theirs parks as before. Formed: their hidden copy stays only while held.
+        CoopPuppet::SetFightPlaces({CoopPuppet::Vec3{20.0f, 0.0f, 10.0f}}, 1u << 3);
+        CHECK_FALSE(plan(now += 20).fight_keep);
+        for (const bool held : {false, true}) {
+            CoopPuppet::SetFightPlaces({CoopPuppet::Vec3{20.0f, 0.0f, 10.0f}}, held ? 1u << 2 : 0u);
+            CoopPuppet::Input formed;
+            formed.targets.push_back(plan(now += 20));
+            CoopPuppet::HideFormed(formed, {2});
+            CHECK(formed.targets[0].native_parked);
+            CHECK(formed.targets[0].fight_keep == (held && on));
+        }
+        CoopPuppet::SetFightPlaces({CoopPuppet::Vec3{20.0f, 0.0f, 10.0f}});
         ours = {60.0f, 0.0f, 10.0f};
         // The boss 50 m away (out of its area): parked as today.
         CoopPuppet::SetFightPlaces({CoopPuppet::Vec3{60.0f, 0.0f, 10.0f}});
         CHECK_FALSE(plan(now += 20).fight_keep);
         CoopPuppet::SetFightPlaces({});
+        // NEXT2-274 case 1: no boss here, but an enemy of ours (an Iron Knuckle) goes at their real Player.
+        CoopPuppet::SetAimedPlayers(1u << 3);
+        CHECK_FALSE(plan(now += 20).fight_keep);  // (at another player)
+        CoopPuppet::SetAimedPlayers(1u << 2);
+        CHECK(plan(now += 20).fight_keep == on);
+        ours = {11.0f, 0.0f, 11.0f};
+        CHECK_FALSE(plan(now += 20).fight_keep);  // (N1, as in a boss fight)
+        ours = {60.0f, 0.0f, 10.0f};
+        CoopPuppet::SetAimedPlayers(0);
         remotes[0].anim = CoopPuppet::Anim{"Move"};
         plan(now += 20);
     }

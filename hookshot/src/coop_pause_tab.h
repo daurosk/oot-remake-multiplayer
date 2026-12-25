@@ -607,6 +607,8 @@ struct ListLine {
     // A note of co-op's menu (RowKind::kNote): words only, drawn as CoopTabLayout's kNote (no strip, no arrow). Before,
     // it took the button's look, its right arrow too, on a line no pad or mouse could pick (0.14.1, a player's shot).
     bool plain = false;
+    // A row of co-op's menu that cannot be used now (CoopPauseMenu::Row::fixed): drawn dim, the only dim rows.
+    bool unusable = false;
 };
 
 // Row 339b: the line of `lines` that is an empty list's note (ListLine::note) when it is the only line shown besides
@@ -1028,8 +1030,8 @@ std::string HelpText(const std::string& utf8, std::size_t width_max = kHelpWidth
 // A help longer than the caption, shown whole a page at a time instead of cut with "...": the pages the Mods tab's
 // About text uses (CoopModsTab::HelpPages: each fits kHelpWidth x kHelpLines, ending at a stop or a space), the next
 // one every kHelpPageMs, round again after the last; a new help starts at its first page. Any language: the words
-// stay as they are. Co-op's own helps all fit one page (fix-menu-help-fit-0141, i18n_test "help pages"): what still
-// pages is a mod's About (its author's words) and the title's one-line hint.
+// stay as they are. The helps of co-op's first pages fit one page (fix-menu-help-fit-0141, i18n_test "help pages"); a
+// longer one, and a mod's About (its author's words), turns its pages at a sentence's or a clause's end.
 inline constexpr std::uint64_t kHelpPageMs = 6000;
 // A help as one-line pages (the title's hint line): each at most `letters` letters of width and `bytes` bytes
 // (CoopTextFit's measure), ending at a space where one is in its second half; line ends read as spaces.
@@ -1184,13 +1186,13 @@ bool SnailCodeBuiltIn(std::string_view exefs_list);
 // listed under the pack's folder (".../coop-puppet"). Either fills slot 3 and makes his Customize screen (the same
 // layout CharacterCustomize_00 in both) the one home of Link's look. The kit puts in one or the other, never both.
 bool CharselCodeBuiltIn(std::string_view exefs_list);
-// The - strip's tabs as one compact row (charsel-tab-0119; the owner, 0.11.9 kit: "It's extremely spread out"): before,
-// every tab sat one game step apart, a step the game sized for three or four tabs, so seven ran across the whole bar.
-// Now each two neighbours are as far apart as their words' half widths and the tightest gap the game itself leaves
-// between two of its shown words (at least a tenth of a step, at most a step); a pair with a word not drawn yet (<= 1)
-// keeps one step. The row is centred where the game's shown tabs were. `first`: the game's first tab's x; `step`: its
-// tabs' step; `game`: how many of `widths` (each tab's word width, left to right) are the game's. Each tab's x.
-std::vector<float> TabRowX(float first, float step, int game, const std::vector<float>& widths);
+// The - strip's tabs as one row: every tab one game step from the next, centred where the game's shown tabs were. The lit
+// tab's box is one step wide and the game sizes its step for its words, so no word runs under a neighbour's lit box.
+// (Until 2026-12-23 the row was packed by the words' drawn widths, +0x13c. The game does not write those for the - menu's
+// words: they read 0, or still the + menu's words' widths, so Map sat 114 px from Threads of Time, whose word needs 153,
+// and its lit box covered the word's end.) `first`: the game's first tab's x; `step`: its tabs' step; `game`: how many
+// of the `n` tabs are the game's. Each tab's x, left to right.
+std::vector<float> TabRowX(float first, float step, int game, int n);
 // Character Select's Customize screen while its own state reads open (1, 2): whether co-op takes it as open. Lane 062917
 // (0.11.9): his layout reads open again for about a second while the - menu closes (the strip at 3, closing), and an
 // opening taken there kept his rows' keys from the field. So an opening is taken only with the menu up, and only once the
@@ -1699,22 +1701,24 @@ struct PageCursor {
     int frame_row = -1;    // the row (0..kRows-1) whose focus frame shows; -1 none
     int frame_line = -1;   // the list's pane (0..kCursorLines-1) whose focus frame shows; -1 none
     bool list = false;     // the list (or a field's keys) has the pad: the rows dimmed, no frame on them
+    int open_row = -1;     // the rows' cursor, the section open in the list: bright also while the list has the pad
     bool operator==(const PageCursor&) const = default;
 };
 // `row` the rows' cursor, `rows_shown` the rows with words (bit r), `list` whether the list has the pad, `line` the
 // list's pane lit there (-1 none). The frame is on exactly the one thing shown lit, or on nothing.
 PageCursor CursorAt(int row, std::uint32_t rows_shown, bool list, int line);
-// A row's alpha on the - menu's page: the framed one bright, the others a little dim, all dimmed while the list has the
-// pad.
+// A row's alpha on the - menu's page: the framed one and the open section's bright, the others a little dim (dimmer
+// while the list has the pad).
 float MinusRowAlpha(const PageCursor& c, int r);
 // Whether the - page's words are read again at the next update (MinusWords): the Lobby tab's presses run on the game's
 // main thread a frame site later (CoopLobbyTab::NativeTick), so words read from a snapshot that does not hold every
 // queued press yet (fresh false) are stale; read again until it does. Every other tab's presses run at once.
 bool MinusWordsAgain(bool lobby, bool fresh);
 // A list pane's alpha on the - menu's page: `pickable` the panes that can be picked (bit i), `picked` the pane lit (co-op's
-// menu's own selection even while the rows have the pad): the heading (0) a little dim when it cannot be picked, a line of
-// text dim, and while the list has the pad the picked one bright and the others dimmed.
-float MinusLineAlpha(int i, std::uint32_t pickable, int picked, bool list);
+// menu's own selection even while the rows have the pad): the heading (0) a little dim when it cannot be picked, the
+// others readable, the picked one bright. `unusable` the rows that cannot be used now (bit i): the only really dim ones
+// (the one picked less so: it is there to be read).
+float MinusLineAlpha(int i, std::uint32_t pickable, int picked, bool list, std::uint32_t unusable = 0);
 
 // The frame the game's cursor is on (its focused button's name: Pa_Button_NN a row, Pa_List_NN a line of the list;
 // "" or any other none), for the frames a page gives back to the game.

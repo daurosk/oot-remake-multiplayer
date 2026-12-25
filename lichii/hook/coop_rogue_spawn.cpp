@@ -222,8 +222,14 @@ std::optional<Point> PickSpot(std::span<const Marker> candidates, std::span<cons
 }
 
 namespace {
-// A body the scene has not placed yet stands still at 0 0 0 (our Link's while an arena loads): no floor.
+// A body the scene has not placed yet stands still at 0 0 0 (our Link's while an arena loads), or at a place that is no
+// number of this world: no floor. fix-trial-powers-0152: a body whose height read 2.5e20 "held" it, so it was learned as
+// a floor point, and as the farthest one from everyone it got the shrine: its torch was never there.
+constexpr float kWorldMostM = 10'000.0f;  // CHOICE: beyond any scene's own places
 bool Unplaced(const Point& at) {
+    for (const float v : at) {
+        if (!(std::fabs(v) < kWorldMostM)) return true;  // (not a number too)
+    }
     return std::fabs(at[0]) < 0.01f && std::fabs(at[1]) < 0.01f && std::fabs(at[2]) < 0.01f;
 }
 }  // namespace

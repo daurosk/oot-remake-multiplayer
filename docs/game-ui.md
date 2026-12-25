@@ -216,8 +216,17 @@ All vtables (checked); a full list of the 58 is in the names file.
 The HUD's hearts and magic are `PlayerStatus_00`. The pack adds hidden copies of its two heart part layouts and one line
 of its text (`PaEnemyLocation_00`) under `N_ScaleL_00` (`tools/puppet_pack/party_hud.py`): three player slots
 `Pa_CoopHeart_*`, `Pa_CoopGauge_*`, `Pa_CoopName_*`, the lines `Pa_CoopMore_0` and `Pa_CoopSelf_0`, and the enemy
-hearts' own set `Pa_CoopFoeName_0`, `Pa_CoopFoeHeart_00..19`, `Pa_CoopFoeGauge_0` (Settings > Game > Enemy hearts,
+hearts' own set `Pa_CoopFoeName_0`, `Pa_CoopFoeHeart_00..19`, `Pa_CoopFoeGauge_0` (Settings > Map > Enemy hearts,
 the top middle; `hookshot/src/coop_party_hud.h`). A pack without the enemy set shows no enemy hearts.
+Two more, `Pa_CoopBack_0` (drawn under the players' set) and `Pa_CoopFoeBack_0` (under the enemy's line), are the game's
+black band behind a menu's message, `PaMenuMessage_00` with its picture `P_MessageBase_00`: `PaEnemyLocation_00` is light
+text with nothing dark behind it, lost on bright snow and grass. The module gives the picture the size of what shows
+(`BackingFor`) and full alpha (stored at 0.5), and hides the part's own text (`T_Message_00`). The picture
+(`MenuMessageBase_00`, 1467 x 240, black) stretches as one: its alpha goes from 0 at each side to 0.73 at 14% and is
+even from a quarter in; its top 33 and bottom 31 rows are clear. So it is larger than what it covers. An older pack has
+no band. Not usable for this: `PaImportantInfo_00`'s window `W_Bg_00` (`CtrlGuideBG_00`: full dark in its middle alone;
+sized to a list it showed as a dark block about 90 px wide), and the dialogue log's `PaMessageLogSplitBg_00` (a cream
+tint that darkens nothing).
 Three more copies, `Pa_CoopBar_0..2`, show `PaCoopBar_00`, the pack's copy of the game's magic gauge layout
 `PaMpGauge_00` made red: the players' health as a bar (Settings > Map > Party health). The gauge's pictures are green
 themselves, so the copy's materials get a red white colour and a red black colour (a multiply would only darken them);
@@ -267,8 +276,10 @@ them keeps the hearts.
   position, scale and rotation and its parent's matrix. `f_8154cab0` is an entry inside `f_8154caa0`, not a function
   start of its own. (code, `hos_wide_ui.c`, `oot_wide.py`)
 - `f_8154ac30` gives a pane's size as drawn (s0, s1). (code, `hos_wide_ui.c`)
-- `f_8154b220` sets a pane's size (`+0x58` / `+0x5c`, at least 0) and marks it dirty (`f_8154b260`); the title uses it
-  on its button texts (notes). It does not scale text. (checked)
+- `f_8154b220` (pane, s0 width, s1 height) sets a pane's size (`+0x58` / `+0x5c`, at least 0) and marks it dirty
+  (`f_8154b260`, pane alone); the title uses it on its button texts (notes). It does not scale text. (checked) The
+  bridge's call gives s0 but not s1, so our code writes the size and calls `f_8154b260` (`SetSize` in
+  `coop_native_ui.cpp`).
 - Moving and showing a pane, as the balloons do: `f_80229650(part+0x40)` gives a balloon's root pane; it is moved as
   `f_8022a3e0` does (x, y at `+0x6c`; `f_815457d0` and `f_8154d540` tell the layout) and shown with `f_8022aea0`. A
   part's in and out animations: `f_802f0f00`, `f_802f0fe0`. (notes, never run)
@@ -641,9 +652,11 @@ keyboard of its own. These layouts of `Common` can frame one (pane names, kind 1
   (`+0x13c`) still counted it there, so slot 3 now counts when it is visible and the game holds a mod's code:
   `GameTabsShown`, `ModCodeBuiltIn`. Not yet seen in a run with his code built in. (inferred, from the files and the
   owner's report)
-- The - strip's row (ours after the game's) is packed by the words' drawn widths with the tightest gap the game leaves
-  between two of its own words, centred where the game's tabs were (`TabRowX`): one game step apart, seven tabs ran
-  over the whole bar. (code; not yet seen in a run)
+- The - strip's row (ours after the game's) keeps the game's step between every two tabs, centred where the game's tabs
+  were (`TabRowX`). It was packed by the words' drawn widths until 2026-12-23, but the game does not write `+0x13c` for
+  the - menu's words: they read 0, or still the + menu's (295, 313, 159, 201), which put the lit Map's box over the end
+  of Threads of Time. (the widths: from the logs and pictures of a run; the new row: seen by its author, DrHammer79, in a
+  solo game with all 7 tabs, PR 504)
 
 ### The tab highlight
 
@@ -775,6 +788,16 @@ keyboard of its own. These layouts of `Common` can frame one (pane names, kind 1
 - `SimpleInfo_00` (`UISimpleInfoScreen`, `0x84c0d7c8`): panes `C_Capture_00`, `T_Text_00`, `N_Pos_00`, `N_In_00`, the
   frame `W_Bg_00` and `P_Capture_00`, all shown (checked). Its set-up, slot 93 `f_80de2490`, finds its `Type`
   animation (`+0x2b0`).
+- The line is not drawn on the screen itself: `T_Text_00` (2100 at 0.8) is a child of the capture pane `C_Capture_00`
+  (1700 x 90), and the picture `P_Capture_00` (1700 x 90, under `N_In_00` with the frame) shows that texture. A line
+  wider than 1700 is cut at both ends however wide `T_Text_00` is (seen in the game 2026-12-23), so the pack stores both
+  panes 2606 wide (`tools/puppet_pack/banner_wide.py`) and the module widens the line only when both have the room.
+- `P_Capture_00`'s material has two masks, `SimpleInfoMask_00` and the same mirrored: a ramp from clear to full, 128
+  units long, laid from the pane's middle at its own size, **not** stretched over the pane. Their texture matrices' x (in tiles
+  of 128) moves them out: at 8 the line fades from 960 to 1088 from the middle, whatever the strip's width. (checked:
+  the layout, the texture, and pictures at 2606 and 3480 with the same fade.) The `In` animation holds that x at 8, `Out`
+  runs it from 7.5 to -0.5 while it closes `W_Bg_00` from 1880 to 480: the closing wipe. The pack stores 11 in the
+  material and in `In` (fade from 1344), and leaves `Out`.
 - `f_83419b10(screen, type, &str, flag)` shows one: `Type` to its end for type `0x1d`, else to its first frame; the
   text from `LayoutMsg/SimpleInfo_00` by type into `T_Text_00` (`f_80a87d30`); then slot 5 with mode 2 (flag bit 0
   set) or 3. Its slots 96 and 98 do nothing. (checked) Co-op's text: `Type` to its first frame, `T_Text_00` through
@@ -793,6 +816,13 @@ keyboard of its own. These layouts of `Common` can frame one (pane names, kind 1
   has no animations. A part whose root pane is only shown stays closed and is not seen (row 300, 0.12.0). The step
   also shows the screen's own root pane (`f_80229650(layout+0x40)`, layout at `screen+0x28`) only while one of its
   NPC balloons is in front of the camera, and leaves it as it was with none. (checked: disassembly of `f_8022b900`)
+- A balloon is not centred on its point. It starts about 20 units right of it and grows to the right with its text, 31
+  to 157 units above it: `N_Position_00` (-10, 78) > `N_Loop_00` (7, 16) > `W_CommonBase_00`, anchored left and middle,
+  256 x 176 with an empty rim round the 210 x 126 that shows; the text is 54 units an em. (checked: the layout, and
+  pictures of a 16-letter name). The tags' rules (`TagReach`, `Avoid`) keep all of that on the picture and off the co-op
+  panels, the minimap, the banner and the game's own HUD pieces while they show (`CoopMapPage::GameHudBoxes`: the item
+  box, the sub item buttons, hearts, magic, d-pad, Stone of Agony, rupees and the counter under them, the horse's
+  carrots, the mini-game timer). Not kept out of: the button prompts, which move. (ours)
 - Our name tags take parts from 15 down (`hookshot/src/coop_native_tags.h` `PlanParts`, at most 15: part 0 stays the
   game's). The code mods' labels (mod API version 5, [mods.md](mods.md) "Text over the world") share the same parts
   through the same one `Balloons::Step`: after the tags, on the parts left, at most 8, the nearest first, with the

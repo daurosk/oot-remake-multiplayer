@@ -141,6 +141,7 @@ inline constexpr std::uint64_t kBoardBoolBinds = 0xc8;
 inline constexpr std::uint64_t kBoardBindSize = 0x10;
 inline constexpr std::uint64_t kBoardShared = 0x118;
 inline constexpr std::uint64_t kVtS32Set = 0x70;
+inline constexpr std::uint64_t kVtBoolSet = 0x88;  // as ExecuteBlackboardSetBool calls it
 inline constexpr std::size_t kMaxGraphs = 32;   // the floor has a root, a post-calc root and a few modules
 inline constexpr std::uint32_t kMaxNodes = 4096;
 inline constexpr std::int32_t kMaxStateNodes = 256;

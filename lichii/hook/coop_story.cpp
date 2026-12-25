@@ -583,6 +583,10 @@ bool ZeldaMetMend(std::optional<bool> last_scene, std::optional<bool> met) {
     return last_scene == true && met == false;
 }
 
+bool NaviGuideMend(bool in_session, std::optional<bool> arrival, std::optional<bool> guide) {
+    return in_session && arrival == true && guide == false;
+}
+
 bool RutoMetMend(std::optional<bool> hole_open, std::optional<std::uint32_t> step, std::optional<bool> met) {
     // Get_StoneOfWater from the step the meeting sets: Step10, 11, 12, 13, 13_01, 14, Complete.
     constexpr std::array<std::uint32_t, 7> kFromMeeting{0x0be69809u, 0x02428c32u, 0xc25a29d8u,
@@ -590,6 +594,11 @@ bool RutoMetMend(std::optional<bool> hole_open, std::optional<std::uint32_t> ste
                                                         0x4c0a63f4u};
     return hole_open == true && met == false && step &&
            std::find(kFromMeeting.begin(), kFromMeeting.end(), *step) != kFromMeeting.end();
+}
+
+bool MegStartMend(std::string_view scene, std::optional<bool> started, std::optional<bool> beaten,
+                  std::optional<bool> played, bool start_waits) {
+    return scene == meg::kScene && started == true && beaten == false && played == false && !start_waits;
 }
 
 namespace {

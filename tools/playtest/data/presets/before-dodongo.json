@@ -18,6 +18,7 @@
     "flags": {
       "0x1002b466": "DungeonStart",
       "Enemy_DungeonBoss_Dodongo_BossAppear": 0,
+      "HavePlayedEvent.Get_StoneOfFire_AppearBoss": 0,
       "HavePlayedEvent.Get_StoneOfFire_DefeatBoss": 0,
       "HavePlayedEvent.Dm_DodongoCave_BossOut": 0,
       "HavePlayedEvent.Dm_DodongoCave_BossIn": 0

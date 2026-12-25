@@ -1111,6 +1111,13 @@ TEST_CASE("testinput: menu leave leaves the session as the Multiplayer page's Le
     CHECK(requests[0].name == "leave");
 }
 
+TEST_CASE("testinput: menu report is the window's report key, with no words after it") {
+    std::string error;
+    const auto script = Parse("menu report\n", error);
+    REQUIRE(script);
+    CHECK_FALSE(Parse("menu report now\n", error));
+}
+
 TEST_CASE("testinput: menu main opens the Multiplayer page and presses nothing (row 170's page shot)") {
     std::string error;
     CHECK_FALSE(Parse("menu main now\n", error));
@@ -1122,6 +1129,11 @@ TEST_CASE("testinput: menu main opens the Multiplayer page and presses nothing (
     REQUIRE(requests.size() == 1);
     CHECK(requests[0].kind == Kind::menu);
     CHECK(requests[0].name == "main");
+    Runner w(Must("menu window\n"));   // (the Squadala window, with no key and no focus)
+    w.Advance(0.0, std::nullopt, log);
+    const auto opened = w.TakeRequests();
+    REQUIRE(opened.size() == 1);
+    CHECK(opened[0].name == "window");
 }
 
 TEST_CASE("testinput: menu open PAGE opens any page of the tab, nothing pressed (B #138)") {
@@ -1189,4 +1201,41 @@ TEST_CASE("testinput: the bridge's act allows only the listed kinds and refuses 
     // every kind has a word and a word that Parse reads back as that kind is how the table is kept honest
     CHECK(std::string(KindWord(Kind::go)) == "goto");
     for (const Kind k : allowed) CHECK(std::string(KindWord(k)) != "?");
+}
+
+TEST_CASE("The bossvar act line reads actor, key, value and frames") {
+    using namespace CoopTestInput;
+    Runner r(Must("bossvar Enemy_DungeonBoss_Morpha Enemy_DungeonBoss_Morpha_NextTentacleAttack 2 600\n"
+                  "bossvar Boss Key true\n"));
+    const std::vector<Kind>& act = ActKinds();
+    CHECK(std::find(act.begin(), act.end(), Kind::bossvar) != act.end());
+    const auto long_hold = ReadBossVar("Key 2 600");
+    REQUIRE(long_hold);
+    CHECK(long_hold->key == "Key");
+    CHECK(long_hold->value == 2);
+    CHECK(long_hold->frames == 600);
+    CHECK(ReadBossVar("Key true 1")->value == 1);
+    CHECK(ReadBossVar("Key -3 1200")->value == -3);
+    for (const char* bad : {"Key 2 0", "Key 2 1201", "Key 2.5 1", "Key x 1", "Key 2", ""}) {
+        CHECK_FALSE(ReadBossVar(bad));
+    }
+    for (const char* bad : {"bossvar Boss Key\n", "bossvar Boss Key 2 0\n", "bossvar Boss Key two\n",
+                            "bossvar Boss Key 2 5 6\n"}) {
+        std::string error;
+        CHECK_FALSE(Parse(bad, error));
+    }
+}
+
+// carried-warp-269: asked in a Game Over, the reload wrote over the request and nothing asked or said a word again.
+TEST_CASE("test warp: asked again until its scene, never into a load, given up in the end") {
+    using CoopTestInput::WarpWait;
+    using Act = WarpWait::Act;
+    const std::optional<std::string> field = "HyruleField_Adult", forest = "KokiriForest_Adult";
+    WarpWait w("KokiriForest_Adult", 100.0);
+    CHECK(w.Tick(field, false, 100.4) == Act::none);
+    CHECK(w.Tick(field, false, 100.6) == Act::again);
+    CHECK(w.Tick(std::nullopt, true, 110.0) == Act::none);   // Try Again loads
+    CHECK(w.Tick(field, false, 115.0) == Act::again);        // written again after it
+    CHECK(w.Tick(forest, false, 116.0) == Act::done);
+    CHECK(w.Tick(field, false, 191.0) == Act::give_up);
 }

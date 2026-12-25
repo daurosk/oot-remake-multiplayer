@@ -389,7 +389,8 @@ _seeds_said = set()   # (say_seeds: said once a run)
 
 def is_seed(name, path):
     """A randomizer seed folder: ours (randomizer-<seed>), or one put in by hand (OOTRR's coop-seed.txt in it, or a
-    folder named Randomizer / OoT_Randomizer_<hash> / zz_OOTRR-CUSTOM as OOTRR's page and app name it). Not the randomizer's control folder."""
+    folder named Randomizer / OoT_Randomizer_<hash> / zz_OOTRR-CUSTOM / OOTRR-<seed> as OOTRR's page and app name it).
+    Not the randomizer's control folder."""
     folded = fold(name)
     if folded.split("/", 1)[0] == CONTROL:
         return False
@@ -397,7 +398,10 @@ def is_seed(name, path):
     # (review-0144-al: the names exactly, not any mod whose name starts with "randomizer" or holds "ootrr": a second
     # such mod is not a seed and must not be left out of the merge)
     return (os.path.isfile(os.path.join(path, SEED_FILE)) or leaf == "randomizer" or leaf.startswith("randomizer-")
-            or leaf.startswith("oot_randomizer_") or leaf.startswith("zz_ootrr"))
+            or leaf.startswith("oot_randomizer_") or leaf.startswith("zz_ootrr")
+            # (fix-hand-ootrr-seed-merge-0152, report 2350: OOTRR's own output folder, no coop-seed.txt in it, was merged
+            # as a second mod adding the seed's values; the module's rule, coop_rando.h IsOotrrFolder)
+            or (leaf.startswith("ootrr-") and len(leaf) > len("ootrr-")))
 
 
 def kept_seed(root):

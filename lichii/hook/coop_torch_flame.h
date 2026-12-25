@@ -63,6 +63,12 @@ inline constexpr std::uint64_t kHolderElement = 0x10;
 inline constexpr std::uint64_t kElementFlags = 0x268;
 inline constexpr std::uint64_t kElementStateWord = 0x44;
 inline constexpr std::uint64_t kElementState = 0x35;
+// Bit 0 of the state word: the element is in use (the request loops below skip one that is not). The extinguish
+// request itself is one byte, 0 = asked, 0xff = nothing asked: 0x8d7ab0 (kExtinguish's own call) writes it at
+// main+0x8d7ba0, the element's update reads it before it lets the element catch or go on burning (main+0x72c5ec,
+// 0x72dde4, 0x72dfa8) and sets it back to 0xff at its end (main+0x72c644, 0x72e004).
+inline constexpr std::uint16_t kElementInUse = 1;
+inline constexpr std::uint64_t kElementExtinguish = 0x3c;
 }  // namespace addr
 
 inline constexpr std::uint64_t kAskMs = 1000;      // a request not answered this long is given up
@@ -80,6 +86,12 @@ struct Torch {
 // Whether the actor's chemistry burns now, as the game reads it for the Burning plug; nothing when it has none (or the
 // component is not this actor's). Reads only.
 std::optional<bool> Burns(CoopPuppet::Guest& guest, std::uint64_t actor);
+
+// Asks the game's own extinguish of each element of the actor's chemistry for its next update, so none of them catches
+// fire in it. The update forgets the request, so it is asked every frame for as long as the actor may take no fire
+// (a request after the fire is too late for a thing that burns away in a frame, as the Deku Shield). The request byte
+// only: no call, nothing else of the actor written. Returns how many elements were asked; 0 when it has none.
+std::size_t RefuseFire(CoopPuppet::Guest& guest, std::uint64_t actor);
 
 class Flame {
 public:

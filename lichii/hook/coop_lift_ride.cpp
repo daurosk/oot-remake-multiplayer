@@ -80,6 +80,21 @@ void Rider::Clear() {
     std::lock_guard lock(mutex_);
     wanted_.clear();
     told_.clear();
+    set_.clear();
+}
+
+bool Rider::OthersOnly(std::uint64_t lift, bool plug_on, bool ours, std::uint64_t now_ms) {
+    std::lock_guard lock(mutex_);
+    const auto it = std::find(set_.begin(), set_.end(), lift);
+    if (it == set_.end()) return false;
+    // (A 0 while still wanted may be read just before our set lands: the mark stays.)
+    const bool wanted = std::any_of(wanted_.begin(), wanted_.end(),
+                                    [&](const auto& w) { return w.first == lift && w.second >= now_ms; });
+    if (ours || (!plug_on && !wanted)) {
+        set_.erase(it);
+        return false;
+    }
+    return true;
 }
 
 std::vector<std::string> Rider::TakeNotes() {
@@ -152,6 +167,7 @@ std::optional<CoopPuppet::Call> Rider::Next(CoopPuppet::Guest& guest, std::uint6
         }
         {
             std::lock_guard lock(mutex_);
+            if (std::find(set_.begin(), set_.end(), lift) == set_.end()) set_.push_back(lift);
             if (std::find(told_.begin(), told_.end(), lift) == told_.end()) {
                 told_.push_back(lift);
                 char line[200];

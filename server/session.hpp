@@ -645,6 +645,9 @@ using Action = std::variant<SendAction, DisconnectAction, EncryptAction>;
 // the games refuse the next with a notice, the server drops one that comes anyway: Stats::chat_limited).
 inline constexpr std::size_t kChatLines = 5;
 inline constexpr std::uint64_t kChatWindowUs = 5'000'000;
+// REPORT_OFFER, per player: one a minute. A game sends one report every 2 minutes at most, but the offer goes only once
+// the upload is through, so two may come closer together than that.
+inline constexpr std::uint64_t kReportOfferApartUs = 60'000'000;
 
 struct Stats {
   // Packets refused by decode or check_received, by error. unknown_type is
@@ -753,6 +756,7 @@ struct Stats {
   std::uint64_t join_answers_stray = 0;  // JOIN_ALLOW not from the host, or for no open knock
   std::uint64_t chat_muted = 0;      // CHAT or WHISPER from a player the host muted: dropped
   std::uint64_t chat_limited = 0;    // CHAT or WHISPER past kChatLines in kChatWindowUs: dropped
+  std::uint64_t report_offers_dropped = 0;  // REPORT_OFFER within kReportOfferApartUs of the last, or its sender's chat muted
   std::uint64_t whispers_relayed = 0;  // WHISPER handed to its target's game
   std::uint64_t whisper_dropped = 0;   // WHISPER muted, to nobody, to the sender, or to a seat of the sender's game
   std::uint64_t voice_muted = 0;     // VOICE_FRAME from a player the host muted: dropped
@@ -928,6 +932,7 @@ struct Stats {
   std::uint64_t handover_back_held = 0;    // not handed back so soon (handover_back_us)
   std::uint64_t fish_to_lure = 0;         // a fish asked over to the nearest lure (issue 151)
   std::uint64_t spawns_replayed = 0;      // OBJECT_SPAWN sent again to a player entering
+  std::uint64_t samples_replayed = 0;     // an object's newest OBJECT_SAMPLE given to a player who came to it (P6)
   std::uint64_t same_scene_reloads = 0;   // a load that ended in the scene it began in: spawns replayed (0152)
   std::uint64_t owners_refreshed = 0;     // OBJECT_OWNER repeated (owner_refresh_us)
   std::uint64_t owners_held = 0;          // objects given their first owner after owner_hold_us
@@ -1314,6 +1319,7 @@ class Session {
     protocol::spawn_guard::Budget spawn_budget;
     std::uint64_t spawn_refused_logged_us = 0;
     std::uint64_t spawn_refused_unlogged = 0;
+    std::uint64_t made_clash_logged_us = 0;  // its last 'made spawn refused:' line (note_made_clash)
     // Item 3: its DROP_SPAWNs' and its room events' (DUNGEON_EVENT, SWITCH_STATE, STORY_END, STORY_RUNS) rates, and every refusal
     // of the guard it took (spawns, drops, floods, unkept boss deaths), for moderation (guard_refusals).
     protocol::spawn_guard::Rate drop_rate;
@@ -1376,6 +1382,7 @@ class Session {
     std::deque<std::uint64_t> horse_hit_times;
     // CHAT and WHISPER: when its last lines came (the last kChatWindowUs).
     std::deque<std::uint64_t> chat_times;
+    std::optional<std::uint64_t> report_offer_us{};  // when its last REPORT_OFFER was relayed
     // As a victim: strikes relayed to it and not answered yet. A PVP_RESULT
     // is relayed only for one of these, once.
     struct PvpPending {
@@ -1405,6 +1412,9 @@ class Session {
     protocol::DbnoState dbno = protocol::DbnoState::up;
     // It entered a scene and has not been sent that scene's spawns yet.
     bool replay_due = false;
+    // design-sync-smoothness-0152 P6 (replay_sample): when its current window began (0: none) and the samples in it.
+    std::uint64_t replay_window_at = 0;
+    std::size_t replay_window_sent = 0;
     // fix-trial-down-adult-0152: the scene it was in when its PLAYER_STATUS loading began ("" while not loading). A
     // load that ends in that same scene (a reload: the Trial's Adult Link pick, Character Select, a save load) made
     // its game forget every copy, but no scene change tells the server: its spawns are replayed as for an entry.
@@ -1890,6 +1900,9 @@ class Session {
                  std::uint64_t now_us);
   // Sends a player who entered a scene the OBJECT_SPAWNs still alive in it.
   void replay_spawns(ConnectionId id, const Connection& c);
+  // Sends a player whose game just listed `oid` its owner's newest sample (design-sync-smoothness-0152 P6).
+  void replay_sample(ConnectionId id, Connection& c, const protocol::ObjectId& oid, const Object& o,
+                     std::uint64_t now_us);
   // The player no longer has the object loaded (unload, scene change, leave):
   // what it owns goes to another player who has it; a made object nobody
   // else has is removed, a placed one forgotten.
@@ -2128,6 +2141,7 @@ class Session {
   bool trial_run_on() const;
   void log_ngplus();   // (Navi) New Game+: a log line when ngplus_now() moved
   // fix-spawn-grief-0144: a made OBJECT_SPAWN's check (spawn_guard): false = refused, counted, logged once a minute.
+  void note_made_clash(Connection& c, const protocol::ObjectSpawn& spawn, const std::string& scene, std::uint64_t now_us);
   bool spawn_allowed(Connection& c, const protocol::ObjectSpawn& spawn, protocol::spawn_guard::Kind kind,
                      std::uint64_t now_us);
   // One refusal of the guard: counted on the player (guard_refusals) and logged once a minute per player.
@@ -2431,6 +2445,9 @@ class Session {
   // (drop_keep_us). At most kMaxDropKept: the one ending first goes.
   std::map<std::string, std::uint64_t> drop_kept_;
   static constexpr std::size_t kMaxDropKept = 32;
+  // P6: at most this many samples replayed to one player in a window (a full room is under 100 objects).
+  static constexpr std::size_t kSampleReplaysMax = 256;
+  static constexpr std::uint64_t kSampleReplayWindowUs = 1'000'000;
   static constexpr std::size_t kHeldHitsMax = 16;  // per object, through the owner hold
   WorldStore world_;
   std::vector<Action> actions_;

@@ -521,6 +521,16 @@ TEST_CASE("host sampler: status_bits, every away bit (issue 150, away-status)") 
     CHECK(status_bits(st::dead, r, false) == st::dead);
     CHECK(status_bits(0, r, false) == 0);
   }
+  SUBCASE("A253: the Game Over screen up is dead whatever Life reads, play again clears it") {
+    r.game_over = true;
+    r.dead = false;  // (Life above 0 under the screen)
+    CHECK(status_bits(0, r, false) == st::dead);
+    r.dead = std::nullopt;
+    CHECK(status_bits(0, r, false) == st::dead);
+    r.game_over = false;
+    r.dead = false;
+    CHECK(status_bits(st::dead, r, false) == 0);
+  }
 }
 
 TEST_CASE("host sampler: a world standing still with no menu named is paused (row 164 follow-up, quick switch)") {

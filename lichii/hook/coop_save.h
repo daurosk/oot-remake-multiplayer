@@ -218,6 +218,9 @@ GameSaveLoads TakeGameSaveLoads();
 std::optional<bool> LoadedSlotSamePlay();
 // True once after each save load (the solo map keeper drops its baseline; with or without a session).
 bool TakeKeeperSaveLoad();
+// Once after each save load: whether it was Game Over's Try Again (rows 1949, A256: the save's quest steps put right,
+// coop_saved_fights.h; with or without a session). Nothing: no load since.
+std::optional<bool> TakeMendSaveLoad();
 
 // (Navi) Solo or multiplayer saves: the Multiplayer tab's Settings page, "Saves". The multiplayer saves are their own
 // folder beside the solo ones (<account>-mp; a guest's copy of the host's save is then <account>-mp-coop), first made
@@ -269,8 +272,9 @@ std::string SaveDirectory(const std::string& path, bool account_save);
 // redirected one on a guest). Any thread.
 void NoteSaveDir(const std::string& real_path);
 
-// Network thread, under the session's lock: SAVE_ASK (host) and SAVE_PART
-// (guest), PLAYER_LEFT (a waiting ask goes), and a new connection (a guest asks).
+// Network thread, under the session's lock: SAVE_ASK (host), SAVE_PART, SAVE_OFFER (host) and its answer (guest),
+// PLAYER_LEFT (a waiting ask or offer goes), and the session's or the host's end. Only kept here, for the next OnFrame:
+// never g_mutex, whose holders do file work (fix-slow-handler-event5-0152).
 void OnEvent(const coop::net::Event& event, coop::net::Client& client);
 
 // Emulator thread, each frame, with the client under the session's lock:

@@ -292,6 +292,18 @@ TEST_CASE("rogue combos: mountain_roar is a tremor then six blasts round the rin
     CHECK(cut[2].order.delay_ms == 300);
 }
 
+TEST_CASE("rogue combos: a pot's Deku flash makes its nuts 1 m over the enemies in reach, so they fall and land") {
+    const ra::Row& flash = *ra::Find("power_flash");
+    const std::vector<re::Vec3> foes{{0.0f, 2.0f, 3.0f}, {20.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 40.0f}};
+    const auto nuts = rc::Orders(flash, {0.0f, 0.0f, 0.0f}, 0.0f, foes, 9);
+    REQUIRE(nuts.size() == 2);   // (the third is out of reach)
+    for (const auto& n : nuts) {
+        CHECK(n.thing == "Item_DekuNut");
+        CHECK_FALSE(n.set_off);
+        CHECK(n.order.at[1] == doctest::Approx(foes[static_cast<std::size_t>(n.order.target)][1] + 1.0f));
+    }
+}
+
 TEST_CASE("rogue combos: sunburst's dome follows its flash, forest_ambush's blasts land on the nuts' spots") {
     const re::Vec3 link{0.0f, 5.0f, 0.0f};
     const auto sun = rc::Orders(*ra::Find("sunburst"), link, 0.0f, {}, 99);

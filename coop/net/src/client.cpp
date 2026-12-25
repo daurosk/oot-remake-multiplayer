@@ -1400,6 +1400,7 @@ void Client::on_welcome(const proto::Welcome& welcome) {
   state_ = State::connected;
   welcomed_us_ = now;
   player_number_ = welcome.player_number;
+  welcome_server_us_ = welcome.server_time_us;
   const std::uint32_t tries_before = failed_attempts_;   // (the reconnected event's count)
   failed_attempts_ = 0;
   server_said_.clear();

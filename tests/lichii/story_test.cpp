@@ -289,6 +289,20 @@ TEST_CASE("story: a group that met Zelda before the meeting's flag was shared ge
     CHECK_FALSE(CoopStory::ZeldaMetMend(true, std::nullopt));
 }
 
+TEST_CASE("story: a joiner behind the group's arrival in the Deku Tree gets Navi's guide (the D-pad)") {
+    namespace n = CoopStory::navi;
+    CHECK(n::kArrival == host::flag_hash("HavePlayedEvent.Dm_Deku_0000"));
+    CHECK(n::kGuide == host::flag_hash("ActionGuide_IsEnd.Navi"));
+    CHECK(CoopStory::Find(n::kArrival) != nullptr);  // shared, so the door skips the arrival
+    CHECK(CoopStory::Find(n::kGuide) == nullptr);    // each player's own
+    CHECK(CoopStory::NaviGuideMend(true, true, false));
+    CHECK_FALSE(CoopStory::NaviGuideMend(false, true, false));  // alone: the game's own way
+    CHECK_FALSE(CoopStory::NaviGuideMend(true, true, true));
+    CHECK_FALSE(CoopStory::NaviGuideMend(true, false, false));  // not there yet: the arrival must still play
+    CHECK_FALSE(CoopStory::NaviGuideMend(true, std::nullopt, false));
+    CHECK_FALSE(CoopStory::NaviGuideMend(true, true, std::nullopt));
+}
+
 TEST_CASE("story: a scene one player saw counts as seen for the other (issue 173)") {
     std::optional<host::SharedFlags> list;
     CoopStory::Merge(list, true);
@@ -816,6 +830,22 @@ TEST_CASE("story: a group that met Ruto before the meeting's flag was shared get
     CHECK_FALSE(CoopStory::RutoMetMend(std::nullopt, host::flag_hash("Step10"), false));
     CHECK_FALSE(CoopStory::RutoMetMend(true, std::nullopt, false));
     CHECK_FALSE(CoopStory::RutoMetMend(true, host::flag_hash("Step10"), std::nullopt));
+}
+
+TEST_CASE("story: Meg starts again after a wipe, her fight started but her scene not played in the save (meg-wipe)") {
+    namespace m = CoopStory::meg;
+    CHECK(m::kStarted == host::flag_hash("ForestTemple_MegBattleStart"));
+    CHECK(m::kBeaten == host::flag_hash("ForestTemple_DefeatMeg"));
+    CHECK(m::kPlayedName == "HavePlayedEvent." + std::string(m::kStart));
+    CHECK(CoopStory::MegStartMend("ForestTemple", true, false, false, false));  // Try Again: the group's 1, our own 0
+    CHECK_FALSE(CoopStory::MegStartMend("ForestTemple", true, false, false, true));   // joined late instead
+    CHECK_FALSE(CoopStory::MegStartMend("ForestTemple", false, false, false, false));  // not started: the scene plays
+    CHECK_FALSE(CoopStory::MegStartMend("ForestTemple", true, true, false, false));    // beaten
+    CHECK_FALSE(CoopStory::MegStartMend("ForestTemple", true, false, true, false));    // nothing to mend
+    CHECK_FALSE(CoopStory::MegStartMend("HyruleField", true, false, false, false));    // may still join it late
+    CHECK_FALSE(CoopStory::MegStartMend("ForestTemple", std::nullopt, false, false, false));
+    CHECK_FALSE(CoopStory::MegStartMend("ForestTemple", true, std::nullopt, false, false));
+    CHECK_FALSE(CoopStory::MegStartMend("ForestTemple", true, false, std::nullopt, false));
 }
 
 TEST_CASE("story effects: the owl's HyruleField_ArriveEntrance, which starts the clock, is one (row 129)") {

@@ -1,6 +1,6 @@
 // Squadala.exe: the kit's launcher window (design-launcher-exe-0144). A plain Windows window with the kit's icon; every
 // button starts an EXISTING start file of the kit ("Start Squadala.bat", "Start Squadala Local Co-op.bat",
-// Tools\Update.bat, collect-logs.cmd) with cmd.exe in its own console window, exactly as a double-click does. The start's
+// Tools\Update.bat, collect-logs.cmd, scripts\player-report.cmd) with cmd.exe in its own console window, exactly as a double-click does. The start's
 // logic stays in the kit's scripts (start.ps1, play.ps1, update.ps1); this file only chooses which start file runs.
 // C# 5 (the in-box .NET Framework 4.x csc.exe builds it: tools/release/launcher/build-launcher.ps1). No string
 // interpolation, no ?. and no nameof here.
@@ -8,7 +8,7 @@
 // Command line (shortcuts, Steam, scripts; no window opens):
 //   Squadala.exe --play [args]          = "Start Squadala.bat" [args]
 //   Squadala.exe --local [2|3|4] [args] = "Start Squadala Local Co-op.bat" [2|3|4] [args]
-//   Squadala.exe --print <play|local|update|report|tools> [args]
+//   Squadala.exe --print <play|local|update|report|logs|tools> [args]
 //                                       prints the command a button runs and exits (tests only; nothing is started)
 //   Squadala.exe --desktop-shortcut     the "Desktop shortcut" button with no window: prints the .lnk it made
 //                                       (tests: OOT_COOP_DESKTOP names the desktop folder)
@@ -23,7 +23,9 @@
 // shows the start's last line and closes when the start ends (the game has started). A question or a stop shows the
 // console: the kit's scripts do it as they ask (console-mode.ps1 Show-KitConsole), and this window does it itself when
 // the start sits still (no new text, no CPU) for 8 s, so a question never waits hidden. "Show the start window" shows
-// it at once; closing this window while the start runs shows it too. Report a problem and Tools folder: as before.
+// it at once; closing this window while the start runs shows it too.
+// Report a problem (build-ingame-bug-report-2b-0152): the kit's own small form (player-report.ps1 -PlayerForm), its console
+// hidden; nothing is sent before its Send. "Make a full log zip" is collect-logs.cmd in its own window, as Report was before.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -46,7 +48,8 @@ namespace Squadala
         public const string StartBat = "Start Squadala.bat";
         public const string LocalBat = "Start Squadala Local Co-op.bat";
         public const string UpdateBat = "Tools\\Update.bat";
-        public const string ReportCmd = "collect-logs.cmd";
+        public const string ReportCmd = HomeName + "\\scripts\\player-report.cmd";
+        public const string LogsCmd = "collect-logs.cmd";
         public const string OkFile = "launcher-ok.txt";
 
         // The kit's top: the folder this exe is in.
@@ -96,6 +99,7 @@ namespace Squadala
                 case "local": file = LocalBat; break;
                 case "update": file = UpdateBat; break;
                 case "report": file = ReportCmd; break;
+                case "logs": file = LogsCmd; break;
                 case "tools":
                     return new string[] { Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
                         "\"" + Path.Combine(top, "Tools") + "\"" };
@@ -316,6 +320,8 @@ namespace Squadala
         private readonly string extra;
         private readonly Label status;
         private readonly Button showButton;
+        private readonly Button reportButton;
+        private Process report;
         private readonly List<Button> buttons = new List<Button>();
         private readonly Timer timer = new Timer();
         private Process start;
@@ -340,7 +346,7 @@ namespace Squadala
             StartPosition = FormStartPosition.CenterScreen;
             AutoScaleMode = AutoScaleMode.Font;
             Font = new Font("Segoe UI", 9F);
-            ClientSize = new Size(420, 360);
+            ClientSize = new Size(420, 402);
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch (Exception) { }
 
             PictureBox banner = new PictureBox();
@@ -367,11 +373,12 @@ namespace Squadala
             AcceptButton = play;
             AddButton("&Local co-op", 20, 182, 185, 34, "local");
             AddButton("&Update now", 215, 182, 185, 34, "update");
-            AddButton("&Report a problem", 20, 224, 120, 34, "report");
-            AddButton("&Tools folder", 150, 224, 120, 34, "tools");
+            reportButton = AddButton("&Report a problem", 20, 224, 185, 34, "report");
+            AddButton("&Make a full log zip", 215, 224, 185, 34, "logs");
+            AddButton("&Tools folder", 20, 266, 185, 34, "tools");
             Button desk = new Button();
             desk.Text = "&Desktop shortcut";
-            desk.SetBounds(280, 224, 120, 34);
+            desk.SetBounds(215, 266, 185, 34);
             desk.Click += delegate { MakeDesktopShortcut(); };
             Controls.Add(desk);
             buttons.Add(desk);
@@ -387,13 +394,13 @@ namespace Squadala
             status = new Label();
             status.AutoSize = false;
             status.AutoEllipsis = true;
-            status.SetBounds(20, 268, 380, 44);
+            status.SetBounds(20, 310, 380, 44);
             status.Text = "Play starts the game as \"Start Squadala.bat\" does. Host and Join are in the game's menu.";
             Controls.Add(status);
 
             showButton = new Button();
             showButton.Text = "&Show the start window";
-            showButton.SetBounds(20, 316, 380, 30);
+            showButton.SetBounds(20, 358, 380, 30);
             showButton.Visible = false;
             showButton.Click += delegate { ShowStart(); };
             Controls.Add(showButton);
@@ -430,7 +437,39 @@ namespace Squadala
 
         private void Press(string what)
         {
+            if (what == "report") { Report(); return; }
             Begin(what, what == "play" ? extra : "");
+        }
+
+        // The report form, one at a time. Its console is hidden, so a form that cannot open (a policy, an antivirus) is said here.
+        private void Report()
+        {
+            string zip = Kit.ZipProblem(top);
+            if (zip != null) { MessageBox.Show(this, zip, "Squadala", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+            const string instead = " Use \"Make a full log zip\" and /bugreport on Discord instead.";
+            try
+            {
+                report = Kit.Run(top, Kit.Command(top, "report", ""), true);
+                if (report == null) { status.Text = "The report window did not open." + instead; return; }
+                report.SynchronizingObject = this;
+                report.Exited += delegate
+                {
+                    int code = 0;
+                    try { code = report.ExitCode; } catch (Exception) { }
+                    report.Dispose();
+                    report = null;
+                    if (start != null) return;      // (a start runs: its own line stays, its buttons stay off)
+                    reportButton.Enabled = true;
+                    status.Text = code == 0 ? "" : "The report window did not open." + instead;
+                };
+                reportButton.Enabled = false;
+                status.Text = "The report window opens. Nothing is sent before you press Send in it.";
+                report.EnableRaisingEvents = true;
+            }
+            catch (Exception e)
+            {
+                status.Text = "The report window did not open: " + e.Message + instead;
+            }
         }
 
         private void Begin(string what, string args)

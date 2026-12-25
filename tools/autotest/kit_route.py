@@ -164,6 +164,9 @@ class Sampling:
             self.recorder.add(st["pos"], st.get("scene"))
         return r
 
+    def state(self, *a, **k):   # (a wait that lets the game run free reads only this)
+        return self._take(self.client.state(*a, **k))
+
     def move(self, *a, **k):
         return self._take(self.client.move(*a, **k))
 

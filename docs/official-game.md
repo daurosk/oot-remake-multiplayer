@@ -47,8 +47,8 @@ relay, room and version and is at most 5 minutes old by the kit's clock. So:
   player's save decides. Kept bans stay.
 - Public game rules (docs/play-online.md, "Public games"): no password, still encrypted, relay
   only (the server listens on 127.0.0.1 and never opens a port; no player sees another's address).
-- At most 16 players. A kit of another version sees the row as "Needs an update" or "Another
-  version" and cannot join.
+- At most 16 players. A kit of another version sees the row as "You need to update" or
+  "The host needs to update" and cannot join.
 
 ## Deploy (owner)
 

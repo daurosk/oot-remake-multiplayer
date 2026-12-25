@@ -117,7 +117,7 @@ std::span<const std::string_view> Bodies(const Room& room);
 // tools/autotest/scenarios/kd-roll.A.txt), nor did a place into his room (runs 070704-080820). Empty for Gohma: placed.
 std::span<const std::string_view> AppearBodies(const Room& room);
 // Whether our Link may be moved into the room (a pull or the area rules' move): never past the door of a boss
-// our game has not made yet (AppearBodies, `made`: CoopObjects::LastBossAlive of them; nothing when unread). Such
+// our game has not made yet (AppearBodies, `made`: CoopObjects::LastBossMade of them; nothing when unread). Such
 // a move skips the door's appear event, the only thing that makes the boss: an empty room for that player
 // (row 361: the third player's Barinade). That player walks in through the door, as the game has it.
 bool MayMoveIn(const Room& room, std::optional<bool> made);
@@ -227,6 +227,9 @@ struct Local {
     // ShutInFlag(room) of the scene's boss room as the game has it: nothing
     // when the room has no such flag or it cannot be read (issue 148).
     std::optional<bool> shut_in;
+    // fix-gohma-guest-pulled-0152: whether the room's boss is beaten in our game, by its quest (CoopBossBeaten::
+    // BeatenInGame); nothing when unread. Its room is then no fight (Sync::NoFight).
+    std::optional<bool> beaten;
     // Whether the boss has lost life: true once a body's life is below its
     // maximum, false while every body is at full life, nothing when unread.
     // An untouched boss is not dying, so a long event then is not its death
@@ -236,14 +239,18 @@ struct Local {
     // walk (CoopObjects::OurLinkLife), nothing when unread. A Game Over is a long
     // event in the boss room with the boss alive; it is never the boss's death.
     std::optional<bool> link_dead;
-    // Row 361: whether our game has made the room's boss (CoopObjects::LastBossAlive of AppearBodies: true while
-    // one is there with life left; nothing when unread). A pull goes only where MayMoveIn says so.
+    // Row 361: whether our game has made the room's boss (CoopObjects::LastBossMade of AppearBodies: true while
+    // one is on the walk with life left; nothing when unread). A pull goes only where MayMoveIn says so.
     std::optional<bool> boss_made;
     // fix-boss-entry-giveup-0143: whether our Link may be moved now as the hook read it: no menu in front and his main
     // action verb one of the ground's (MovableVerb: not swimming, in the air, climbing, on Epona, downed). Nothing:
     // unread (no reading against it). A pull round given up starts again only after kMovableUs of this with a scene,
     // a place and no event.
     std::optional<bool> movable;
+    // fix-held-intro-asker-0153: the area's rules (CoopBossScenes) decide what is skipped, not this class: it asks no
+    // skip of its own, and an intro counts as skipped only when they skip it (area_skip, Director::Skipping).
+    bool area_rules = false;
+    bool area_skip = false;
 };
 
 // fix-boss-entry-giveup-0143: whether our Link's main action verb (CoopPuppet::OurLinkMainVerb; nothing: unread) lets
@@ -253,6 +260,35 @@ struct Local {
 bool MovableVerb(std::optional<std::int32_t> main_verb);
 // The boss's name for the chat ("Morpha"), by room index.
 std::string_view BossName(const Room& room);
+
+// fix-gohma-guest-pulled-0152: our own save loads as the boss rooms see them (coop_boss_game.cpp's; pure).
+class OwnLoads {
+public:
+    static constexpr std::uint64_t kOutUs = 2'000'000;
+    // A save is in, whichever it is (Try Again, a save behind the group, a guest's): our Link is out of the room he
+    // was in, so a fight he stands in after it is this save's (also after a second load in one load window).
+    void Loaded() {
+        out_ = true;
+        out_at_ = 0;
+    }
+    // ... and it decides for the group: the fights before it are forgotten now, its FLAG_RESET comes later.
+    void Decides() { decides_ = true; }
+    // At a FLAG_RESET, once: whether the fight we stand in began since our last load, so it is kept. Not while that
+    // load is still to be taken (Out): the fight is the old save's.
+    bool Keeps(bool guest, bool in_room) { return std::exchange(decides_, false) && !guest && in_room && !out_; }
+    // Each tick, for Local::title: out of the room for one tick, and on while the old scene still reads (kOutUs at most).
+    bool Out(bool scene, std::uint64_t now_us) {
+        if (!out_) return false;
+        if (out_at_ == 0) out_at_ = now_us;
+        if (!scene || now_us - out_at_ >= kOutUs) out_ = false;
+        return true;
+    }
+
+private:
+    bool out_ = false;
+    bool decides_ = false;
+    std::uint64_t out_at_ = 0;
+};
 
 class Sync {
 public:
@@ -302,6 +338,7 @@ public:
     // For the debug overlay and tests.
     enum class Phase : std::uint8_t { none, waiting, intro, fight, outro, done };
     Phase phase() const { return phase_; }
+    bool InRoom() const { return here_ != nullptr; }  // our Link is in a boss room (as of the last Tick)
     // bsc-scenes-ledger: whether room `room`'s fight ended here while we were in its scene (its BOSS_ROOM defeated).
     bool Defeated(std::uint8_t room) const {
         return std::find(defeated_.begin(), defeated_.end(), room) != defeated_.end();
@@ -371,7 +408,11 @@ private:
     void Say(Actions& out, const Room& room, coop::protocol::BossState state);
     bool FightActive(const Room& room, std::uint64_t now_us) const;
     bool OtherFinishedIntro(const Room& room, std::uint64_t now_us) const;
-    void Commit(Actions& out, const char* why);  // we are past the door (issue 148)
+    void Commit(Actions& out, const char* why, bool event);  // we are past the door (issue 148)
+    // The boss of the room we are in is beaten in our game and nobody fights there: no fight, no intro, no pull. Never
+    // once a living boss was read in this visit, or with the boss unread its quest before the death: a death here sets
+    // the quest too.
+    bool NoFight(const Local& local, std::uint64_t now_us);
 
     // Our side.
     const Room* here_ = nullptr;
@@ -385,6 +426,9 @@ private:
     // Our Link died in this room (the Game Over, then a continue or a reload): until he is up
     // again with no event, no event of ours is taken for the intro or the boss's death.
     bool died_ = false;
+    bool boss_lived_ = false;   // this visit: the boss may have lived here (NoFight)
+    bool no_boss_ = false;      // this visit: beaten in our game and never read alive (NoFight), whoever else fights
+    bool empty_room_ = false;   // Phase::done by NoFight, not by a fight's end: taken back when it no longer holds
     std::optional<std::uint64_t> dead_unread_since_;  // our Link dead and no scene read since (kDeadLoadUs)
     std::uint64_t outro_at_ = 0;
     std::uint64_t fight_at_ = 0;  // when our fight phase began (kMinFightUs)
@@ -440,11 +484,16 @@ const char* PhaseName(Sync::Phase phase);
 // played flag back to 0, so the room's appear asker is there again and the door makes the boss: only where the
 // room's logic deletes its asker by that flag (IntroMends: Fire Temple room 26, Volvagia), the boss's own appear
 // flag 0 and its death not played (neither its death setting nor its death flow alone).
+// Also in a session: Phantom Ganon's appear flag got from another player (older builds shared it) in a save whose own
+// quest is still before the step his appearance sets (AppearMends; `read_quest`: a quest Enum's value in GameData by its
+// hash). Not read: nothing is put back.
 class StaleBossFlags {
 public:
+    using ReadQuest = std::function<std::optional<std::uint32_t>(std::uint32_t)>;
     std::vector<std::string_view> Check(const std::optional<std::string>& scene,
                                         const std::optional<Vec>& position,
-                                        const std::function<bool(std::string_view)>& is_set, bool session = false);
+                                        const std::function<bool(std::string_view)>& is_set, bool session = false,
+                                        const ReadQuest& read_quest = {});
     // Whether `name` (one Check gave) is an intro's played flag put back, not an old build's shared flag.
     static bool IsIntroMend(std::string_view name);
 
@@ -472,8 +521,13 @@ public:
     // waits at full life), so a late arrival's copy following it is ready too, also a boss with no pre-battle
     // animation known (every boss but Gohma): before, such a game stayed unready the whole fight and its stun never
     // took the boss.
+    // `appear_due` (fix-gohma-intro-twice-0152, Director::AppearDue): the boss asks her own Appear and our game has not
+    // taken it in this fight: not ready, whatever the flag or her animation says, until it is taken or she lost life. The
+    // door's cutscene (the flag) is only the first part, and a game ready after it took her in the middle of her
+    // owner's Appear. fix-gohma-one-starter-0152: that cutscene also walks her out of her wait ('Walk_Start'), which
+    // read as "her fight began" and handed her over before anybody had asked her Appear.
     bool Step(std::uint8_t room, std::optional<bool> intro_played, std::optional<bool> pre_battle,
-              bool in_intro = false, std::optional<bool> hurt = std::nullopt);
+              bool in_intro = false, std::optional<bool> hurt = std::nullopt, bool appear_due = false);
     void Reset();
     // fix-boss-gohma-intro-0151: `visit` is Sync::Visits(); a new one starts over (Reset). Before, only leaving the
     // boss's scene did: a game that fought Gohma once stayed ready through a warp back to the Deku Tree's entrance
@@ -496,11 +550,11 @@ private:
 //
 // Present thread, once per presented frame. `main_base` 0 when the game is
 // not up; `session` null when not connected.
-// `shut_in`: Local::shut_in, read by the hook from the game's flags. `in_menu`: a menu in front (PLAYER_STATUS's).
+// `shut_in`, `boss_beaten`: Local::shut_in and ::beaten, read by the hook from the game's flags. `in_menu`: a menu in front (PLAYER_STATUS's).
 void Frame(Core::System& system, std::uint64_t main_base, const std::optional<std::string>& scene,
            const std::optional<coop::protocol::Vec3>& position, bool event_running,
            std::optional<bool> shut_in, coop::host::Session* session, std::uint64_t server_now_us,
-           bool in_menu = false);
+           bool in_menu = false, std::optional<bool> boss_beaten = std::nullopt);
 
 // Network thread, from the session's on_event.
 void OnEvent(const coop::net::Event& event);
@@ -508,6 +562,11 @@ void OnEvent(const coop::net::Event& event);
 // container's answer and cap, an intro in progress) are forgotten, as on a disconnect.
 // guest: the host's FLAG_RESET taken as a guest (deaths told after it came in stay: Record::MarkReset).
 void ForgetFights(bool guest);
+// fix-gohma-guest-pulled-0152: the host's own save is in (before its room is). The fights of the game before it are
+// forgotten here; the FLAG_RESET, which comes only when the load window ends, then keeps a fight begun since.
+void OwnLoadIn();
+// Our game has a save in, whichever it is, host or guest: out of the boss room for everyone (OwnLoads::Loaded).
+void OwnSaveLoaded();
 
 // For /teleport (coop_teleport.h), present thread:
 // - our boss fight runs (its intro, fight or outro phase);
@@ -515,8 +574,8 @@ bool Fighting();
 // - design-unstuck-row-0143: the boss room of a fight (intro or fight phase, ours or a partner's) in that scene, or
 //   null (CoopBossScenes::Director::FightRoomIn);
 const Room* FightRoomIn(std::string_view scene);
-// design-boss-target-steer-0142 phase 0 (proof N1-N3): the calc thread, once a frame (coop_objects.cpp, beside the
-// _Pvp Life publish): reads Target slot 0 of every boss this game owns while another player's body is here, publishes
+// design-boss-target-steer-0142 phase 0 (proof N1-N3): the calc thread, once a frame (coop_objects.cpp, its
+// own caller in every session, PvP or not): reads Target slot 0 of every boss this game owns while another player's body is here, publishes
 // those bodies' Life components for the Life step's N2 note, and logs the aim watch's lines ("boss aim: ...").
 // Nothing while no shared walk names a boss of ours (solo: never). Phase 1 (coop_boss_aim.h): a steered boss's slot 0
 // is set to the player it goes at, on the owner and on each copy (the owner's pick): the one game call of this frame
@@ -570,6 +629,8 @@ std::vector<std::string> TakeRushEndAsks();
 // fix-ganon-p2-starter-0144 P1: (event, body) pairs for the requester's WantByBody: Ganon's settings, asked through
 // our own body's performer (CoopBossScenes::StarterBody), never by name alone. Present thread.
 std::vector<std::pair<std::string, std::string>> TakeBodyAsks();
+// fix-held-intro-asker-0153: appear settings to ask through the room's asker at the place given (Requester::WantByAsker).
+std::vector<std::pair<std::string, std::array<float, 3>>> TakeAskerAsks();
 // - test only (the autotest's `event NAME`, coop_testinput.cpp): one more event for that requester.
 void WantEvent(std::string name);
 // - lines for the chat box ("<name> entered the boss room of ...").

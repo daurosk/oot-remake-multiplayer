@@ -30,7 +30,7 @@ Full steps: **[docs/setup.md](docs/setup.md)**. A kit you already have offers ea
 ## What you need
 
 - Your own legally obtained copy of the game, game version 1.1.1 ([game-builds.md](docs/game-builds.md)).
-- 64-bit Windows (Linux and Steam Deck are experimental), 16 GB of RAM and a graphics card with mesh shaders (NVIDIA RTX 20 or newer, AMD RX 6000 or newer).
+- 64-bit Windows (Linux and Steam Deck are experimental), 16 GB of RAM and a graphics card with Vulkan 1.3, ideally with mesh shaders (NVIDIA GTX 16 or RTX 20 or newer, AMD RX 6000 or newer; older cards run slower and have more open problems).
 - The same Squadala! version as the other players: a game of another version is refused at join.
 
 The kit builds [Longshot](https://git.magicbean.dev/MagicBeanDev/Longshot) 4 (Team MagicBean), a native PC version of the game, from your own copy. Squadala! sits beside your own Longshot 4 in `%LOCALAPPDATA%\Squadala`; your Longshot, its launcher and its saves are not changed ([setup.md](docs/setup.md#from-0140-squadala-on-your-longshot-4)). Still on Longshot 3.2.0? Use [Squadala 0.13.7](https://github.com/daurosk/oot-remake-multiplayer/releases/tag/v0.13.7). The old emulator build is [v0.1.0-test10](https://github.com/daurosk/oot-remake-multiplayer/releases/tag/v0.1.0-test10) ([setup-emulator.md](docs/setup-emulator.md)); it cannot join a Longshot game.

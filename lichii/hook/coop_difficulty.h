@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "coop/protocol/difficulty.hpp"
+#include "coop_actor_live.h"
 
 namespace coop::host {
 class Session;
@@ -96,6 +97,10 @@ Choice WithSlider(const Choice& now, Slider slider, int steps);
 // "Normal (3 players): life 180%, damage 110%, enemies 150%; bosses: ...",
 // "Hard: life 200%, ...". `players` and the bosses are only shown when the level scales with players.
 std::string Describe(const Choice& choice, const Values& values, std::size_t players);
+// The same as chat notices, each whole on one line of the banner (A306: Describe's one line was two banner pages, the
+// first ending "damage 157%, ..."): "Difficulty: Hard, 2 players: life 300%, damage 157%, enemies 187%", then
+// "Bosses: life 320%, damage 157%" where Describe says the bosses.
+std::vector<std::string> Notices(const Choice& choice, const Values& values, std::size_t players);
 
 // The host's choice as kept between sessions (coop-difficulty.ini beside
 // coop.ini, written by Set): `key = value` lines. Nothing when the text is not one.
@@ -543,8 +548,14 @@ public:
         std::array<float, 3> position{};
         std::uint64_t asked_ms = 0;
         std::uint64_t address = 0;  // its actor, once the director made it
-        bool gone = false;          // that actor is no more (Keep): never bound again
+        bool gone = false;          // that actor is off the walk (Keep): no more, unless `asleep`
+        // fix-enemy-double-on-return-0152: which actor it is, and (with gone) that our game still has it off the list
+        // (asleep: our Link went far). Back on the walk, it is this extra again.
+        std::optional<CoopActorLive::Body> body{};
+        bool asleep = false;
     };
+    // The body of the live actor at an address (CoopActorLive::BodyOf); nullopt: none there.
+    using BodyAt = std::function<std::optional<CoopActorLive::Body>(std::uint64_t)>;
 
     // A walk's placed enemies that get extras (GetsExtras), in `scene`, at
     // `count_pct`. Nothing new while a boss is here. A new scene forgets the
@@ -573,8 +584,11 @@ public:
     void Bind(const std::map<std::uint64_t, std::uint64_t>& live);
     // A whole walk's actors: an extra whose actor is not among them is gone,
     // and its address (which the heap may give to another actor) is no
-    // extra's any more.
-    void Keep(const std::vector<std::uint64_t>& actors);
+    // extra's any more. But one our game only put to sleep (it left the list, our Link far away, and is still the live
+    // actor `body_at` read before) stays known, and is that extra again, by the same placement id, when it is back on
+    // the walk: taken for an enemy made during play, it was shared as a new one and stood double for a player who had
+    // stayed beside theirs (fix-enemy-double-on-return-0152).
+    void Keep(const std::vector<std::uint64_t>& actors, const BodyAt& body_at = nullptr);
     // The placement id of the extra whose actor is at `address`, when the
     // actor there is still named `name` (else another actor has that
     // address now).

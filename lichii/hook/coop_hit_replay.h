@@ -73,6 +73,10 @@ inline constexpr std::size_t kRecPresent = 3;
 inline constexpr std::size_t kRecKind = 0x250 / 4 - kHitRecord / 4;   // attack kind, two words (the header's too)
 inline constexpr std::size_t kRecPlace = 0x27c / 4 - kHitRecord / 4;  // the hit's place, 3 floats
 inline constexpr std::size_t kRecFrom = 0x2a0 / 4 - kHitRecord / 4;   // the attacker's place, 3 floats
+// design-boss-weak-points-0153: a unit vector in every logged record (27 of 27 counted ones of owner-rc0130-f2ec), read
+// as where the hit came along; the template's is its own old sword hit's. Gohma's weak bone check looks at a direction
+// (HeadshotDamageParameters CheckDirForAll), so a judged shot writes its own (Hit::way).
+inline constexpr std::size_t kRecWay = 0x288 / 4 - kHitRecord / 4;
 inline constexpr std::size_t kRecIdAgain = 0x2c4 / 4 - kHitRecord / 4;
 // The words taken from another game's record (review-pr-d crash guard): only its hit kind, +0x250 up to the
 // hit's place (+0x27c): attack kind and its parameters, plain values. Every other word (pointers, list
@@ -273,6 +277,8 @@ struct Hit {
     // (one game frame on: its Life step has run), so the step takes it through the invincibility. A bit the game
     // set itself is left alone.
     bool through_guard = false;
+    // design-boss-weak-points-0153: the way the shot flew (a unit vector, kRecWay); nullopt: the template's word.
+    std::optional<std::array<float, 3>> way = std::nullopt;
 };
 
 // Row 177 (every boss, every enemy): the actor a replayed hit names as its attacker (the record's +0x240). The
@@ -461,6 +467,9 @@ private:
         const std::array<float, 3> at{h.at[0], h.at[1] + (h.exact ? 0.0f : 1.0f), h.at[2]};
         std::memcpy(&rec[kRecPlace], at.data(), 12);
         std::memcpy(&rec[kRecFrom], h.from.data(), 12);
+        if (h.way) {
+            std::memcpy(&rec[kRecWay], h.way->data(), 12);
+        }
         rec[kRecPresent] = 0;  // present last, below
         // The attack header names the same attack kind as the record (the template's: a sword).
         const std::array<std::uint32_t, 4> header{rec[kRecKind], rec[kRecKind + 1], rec[kRecIdAgain], 2};

@@ -395,6 +395,25 @@ def switch_events(romfs, dicts=None, wiring=None, askers=None, world=None, perfo
                                 performers.setdefault((scene, event), set()).add((str(actor.get("Gyaml")),
                                                                                   _place(actor)))
 
+            def module_deletes(pre, depth=0):
+                """leaves() of the PrefabAllDelete input of every module call around the graph at `pre`: on, the game
+                deletes every actor of the module, our asker in it too, with no Logic_Delete wired on the asker itself
+                (Dodongo's Cavern room 19: Gimmick_FocusOnGimmick_Basic, deleted by Room19_EventFinish)."""
+                found = []
+                for mpre, mlogic, minst in mods:
+                    if mpre != pre or minst is None or depth > 12:
+                        continue
+                    mtype = os.path.basename(str(mlogic))[: -len(".ain")]
+                    for ppre, plogic, _ in mods:
+                        parent = graph(plogic) if plogic and ppre != pre and pre.startswith(ppre) else None
+                        for call in parent[0] if parent else []:
+                            if call["type"] == mtype and call["imm"].get("InstanceName") == minst:
+                                for name, a, b in call["in"]["bool"]:
+                                    if name == "PrefabAllDelete" and a != -1:
+                                        found += leaves(ppre, parent, a, b, 0, set())
+                                found += module_deletes(ppre, depth + 1)
+                return found
+
             for pre, logic, _ in mods:
                 g_ = graph(logic) if logic else None
                 if g_ is None:
@@ -429,6 +448,8 @@ def switch_events(romfs, dicts=None, wiring=None, askers=None, world=None, perfo
                             "results": sorted({r for v in per.values() for r in v}),
                             "doors": sorted(doors),
                             "delete": sorted({w for k, w, _, ng, _ in delete if k == "flag" and not ng}),
+                            "module_delete": sorted({w for k, w, _, ng, _ in module_deletes(pre)
+                                                     if k == "flag" and not ng}),
                             "trigger": sorted({_leaf(k, w, plug, ng, uo) for k, w, plug, ng, uo in trigger})}
                     switches = [t for t in trigger if t[0] == "actor" and SWITCH.match(str(t[1].get("Gyaml", ""))) and t[2]]
                     if not switches:
@@ -1016,7 +1037,7 @@ def main(argv=None):
     if args.results:
         plays = event_plays(args.romfs, {e for _, e in performers} & {e for e, _, _ in askers})
         print("// kResults (event, scene, asker place, the outputs to set: none for class live)")
-        guarded, all_plays, locks = [], set(), []
+        guarded, gone, all_plays, locks = [], [], set(), []
         for key in sorted(askers):
             event, scene, at = key
             if keep is not None and (event, scene) not in keep:
@@ -1029,6 +1050,9 @@ def main(argv=None):
                   f'// {cls} ({askers[key]["actor"]}): {why}')
             if cls == "asker":
                 guarded += [(f, scene, event) for f in askers[key]["delete"] if shared is None or f in shared]
+                # Its own result sets the flag that deletes its module: on, our room has that result and no asker.
+                gone += [(f, scene, event) for f in askers[key]["module_delete"]
+                         if (shared is None or f in shared) and ("flag", f, "set") in askers[key]["results"]]
                 if lock_only(key, askers[key], shared or set(), mine):
                     locks.append((event, scene))
         # An event of a live place with no asker actor (a shutter's or door's own field asks it): nothing of ours to
@@ -1049,6 +1073,9 @@ def main(argv=None):
             print(f'    {{"{event}", "{scene}", "{actor}", {{{place[0]}f, {place[1]}f, {place[2]}f}}, "{asname}"}},')
         print("// kResultGuards (a shared flag that deletes an asker of class asker: waits until our result is set)")
         for flag, scene, event in sorted(set(guarded)):
+            print(f'    {{"{flag}", "{scene}", "{event}"}},')
+        print("// kGone (a shared flag the asker's own result sets, which deletes the asker's whole module)")
+        for flag, scene, event in sorted(set(gone)):
             print(f'    {{"{flag}", "{scene}", "{event}"}},')
         dungeon = args.dungeon or ""
         objects = args.room_objects or os.path.join(os.path.dirname(dungeon), "coop_room_objects.cpp")

@@ -30,6 +30,15 @@ inline constexpr std::uint64_t kMoverSpeed = 0x1d8;            // mover+ wanted 
 inline constexpr std::array<std::uint64_t, 5> kChain{0x270, 0x50, 0x20, 0x10, 8};
 }  // namespace addr
 
+// scrub-owner-change-0152: an enemy copy that stood still when it became ours, and its controller is still told to
+// walk (mover+0x1d8): a speed our own AI set while the owner's places held the body (a Deku Scrub's Flee sets it each
+// frame and takes it back only within 0.2 m of its home; the owner's Dive came first, and no later action of the scrub
+// touches it). As a copy it did nothing; as ours it slides the body to the next wall. True: clear it once.
+inline constexpr float kLeftoverSpeed = 0.05f;  // m/s
+inline bool LeftoverSpeed(bool stood_still, std::optional<float> wanted_speed) {
+    return stood_still && wanted_speed && (*wanted_speed > kLeftoverSpeed || *wanted_speed < -kLeftoverSpeed);
+}
+
 // The most the head direction is turned from the body's facing in one frame (degrees). The kinds' walk modules turn
 // into Turn / QuickTurn when the place is outside their in-range angle (QueryCalcSubsTwoVecAngleXZ /
 // SelectorRangeAntiChattering, design-form-move-tools/walktree.txt:75, :147, :350); the range values are not printed

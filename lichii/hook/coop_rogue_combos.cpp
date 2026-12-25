@@ -68,6 +68,7 @@ void Carry(const Row& r, int level, const Vec3& link, std::optional<float> facin
                 }
                 CoopRogueEffects::MakeOrder o;
                 o.at = foes[static_cast<std::size_t>(t)];
+                o.at[1] += static_cast<float>(r.lift_dm) / 10.0f;
                 o.target = t;
                 o.delay_ms = delay_ms + ring * r.stagger_ms;
                 out.push_back(PartOrder{o, c.thing, c.set_off, c.fuse});

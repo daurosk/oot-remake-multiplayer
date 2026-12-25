@@ -1,0 +1,10 @@
+[hos host] run_id: 0123456789abcdef0123456789abcdef
+[hos host] coop: build v0.15.3, protocol 47
+[hos sead::MainThread] coop: on, server 192.168.1.20:27510, name 'Mido', join password set
+[hos sead::MainThread] fs: mounted romfs
+[hos host] coop: player 2 'Saria' joined
+[hos sead::MainThread] audio: 48000 Hz, 2 channels
+[hos Presentation Thread] coop: door: Door_Shutter_3 of Saria: shut, not opened after the fight
+[hos host] mem: commit of 65536 bytes failed (error 1455)
+[hos sead::MainThread] coop: player report 5f0c2a7be19d4c3f8a61d2e4b7093c15 sent to the kit
+[hos sead::MainThread] coop: door: a line after the report, never sent

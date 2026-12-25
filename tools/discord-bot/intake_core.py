@@ -4,7 +4,8 @@ The kit sends a masked problem report (docs/problem-reports.md, "Sending") after
 problem, when the player said yes at the start. This file decides whether one upload is taken: the request's
 headers, the size, the per-install and overall rate, the zip itself (only the kit's own file names, small, no
 zip bomb: every entry is really read back with a cap) and the text in it. What it takes is saved and filed like a
-/bugreport (report_core.save_report's layout) as a 'NEW (auto)' row.
+/bugreport (report_core.save_report's layout) as a 'NEW (auto)' row; a report the player sent from the game's Report
+page as a 'NEW (player)' row at the top.
 
 Standard library only, so the unit tests run without discord.py, aiohttp or a network.
 
@@ -18,8 +19,10 @@ import json
 import os
 import re
 import shutil
+import struct
 import time
 import zipfile
+import zlib
 from pathlib import Path
 
 import report_core as core
@@ -47,6 +50,20 @@ _TAG = re.compile(r"^[0-9a-f]{8}$")
 NOTE_HEADER = re.compile(r"^Squadala! problem report: player note for report ([0-9a-f]{32})$")
 NOTE_LIMIT = 500                               # characters of a note kept (as the kit caps it)
 NOTE_CELL_LIMIT = 300                          # of those, shown in the tracker's Report cell
+# A player report (docs/problem-reports.md, "A report from the game"): the player pressed Send on the Report page.
+# problem-report.txt with this first line, and picture.png when they left the picture on. Its limits are its own: a
+# detailed 640x360 picture alone zips to 400-550 KB, and automatic reports never use up a player's own.
+PLAYER_HEADER = re.compile(r"^Squadala! problem report: player report ([0-9a-f]{32})$")
+PLAYER_KINDS = ("enemy", "door", "item", "player", "boss", "menu", "crash", "other")
+PICTURE_NAME = "picture.png"
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+MAX_PICTURE_SIZE = (640, 360)
+MAX_PICTURE_BYTES = 800 * 1024
+MAX_PLAYER_UPLOAD_BYTES = 900 * 1024
+PLAYER_LIMIT, PLAYER_WINDOW = 3, 3600.0         # player reports per install per hour
+PLAYER_DAY_LIMIT, PLAYER_DAY = 10, 86400.0      # and per day
+PLAYER_JOIN_WINDOW = 1800                       # same install, scene and kind within this: joins the earlier row
+PLAYER_STATUS_NEW = "NEW (player)"
 
 
 class Refused(Exception):
@@ -101,8 +118,8 @@ def check_headers(method, path, content_type, content_length, install, report_id
         raise Refused(400, "bad Content-Length")
     if n <= 0:
         raise Refused(400, "empty upload")
-    if n > MAX_UPLOAD_BYTES:
-        raise Refused(413, f"too big (at most {MAX_UPLOAD_BYTES // 1024} KB)")
+    if n > MAX_PLAYER_UPLOAD_BYTES:   # (check_zip holds the other uploads to MAX_UPLOAD_BYTES: the kind is in the zip)
+        raise Refused(413, f"too big (at most {MAX_PLAYER_UPLOAD_BYTES // 1024} KB)")
     install = (install or "").strip().lower()
     report_id = (report_id or "").strip().lower()
     if not _HEX32.match(install):
@@ -131,10 +148,92 @@ def _clean_text(data):
     return text
 
 
+def _read_entry(zf, info, cap):
+    """One entry of the upload read back, never more than cap bytes whatever its header says."""
+    if info.flag_bits & 0x1:
+        raise Refused(422, "encrypted zip")
+    if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        raise Refused(422, "unsupported compression")
+    if info.file_size > cap:
+        raise Refused(422, "a file is too big")
+    got = bytearray()
+    try:
+        with zf.open(info) as f:
+            while True:
+                chunk = f.read(16384)
+                if not chunk:
+                    break
+                got += chunk
+                if len(got) > cap:
+                    raise Refused(422, "a file is too big")
+    except (zipfile.BadZipFile, OSError, EOFError, RuntimeError, ValueError, zlib.error):
+        raise Refused(422, "a file in the zip is damaged")
+    return bytes(got)
+
+
+def _check_ratio(info):
+    if info.file_size > max(1, info.compress_size) * MAX_RATIO and info.file_size > 4096:
+        raise Refused(422, "compression ratio too high")
+
+
+def check_picture(data):
+    """A player report's picture.png, as the module writes it: 8-bit RGB, at most 640x360, only IHDR, IDAT and IEND
+    chunks (so no text or other data rides along) and pixel data of exactly the size IHDR gives. Returns (w, h)."""
+    def bad(why):
+        return Refused(422, f"bad picture ({why})")
+
+    if len(data) > MAX_PICTURE_BYTES:
+        raise bad("too big")
+    if not data.startswith(PNG_SIGNATURE):
+        raise bad("not a PNG")
+    at, kinds, idat, size = len(PNG_SIGNATURE), [], [], None
+    while at < len(data):
+        if len(data) - at < 12:
+            raise bad("cut off")
+        n, kind = struct.unpack(">I4s", data[at:at + 8])
+        if n > len(data) - at - 12:
+            raise bad("cut off")
+        body = data[at + 8:at + 8 + n]
+        if struct.unpack(">I", data[at + 8 + n:at + 12 + n])[0] != zlib.crc32(kind + body):
+            raise bad("damaged")
+        at += 12 + n
+        # IHDR first and once, IEND last and empty, only IDAT between them.
+        if kind == b"IHDR" and not kinds and n == 13:
+            w, h, depth, colour, method, filt, interlace = struct.unpack(">IIBBBBB", body)
+            if not (1 <= w <= MAX_PICTURE_SIZE[0] and 1 <= h <= MAX_PICTURE_SIZE[1]):
+                raise bad("size")
+            if (depth, colour, method, filt, interlace) != (8, 2, 0, 0, 0):
+                raise bad("format")
+            size = (w, h)
+        elif kind == b"IDAT" and size:
+            idat.append(body)
+        elif kind == b"IEND" and idat and n == 0 and at == len(data):
+            pass
+        else:
+            raise bad("chunks")
+        kinds.append(kind)
+    if not kinds or kinds[-1] != b"IEND":
+        raise bad("cut off")
+    want = size[1] * (1 + 3 * size[0])
+    pixels = zlib.decompressobj()
+    try:
+        got = pixels.decompress(b"".join(idat), want + 1)
+    except zlib.error:
+        raise bad("damaged")
+    if len(got) != want or not pixels.eof or pixels.unused_data:
+        raise bad("damaged")
+    return size
+
+
 def check_zip(data):
     """The uploaded zip: real, small, only the kit's own names, every entry read back under a cap (so a zip bomb or a
-    lying header stops at the cap). Returns {name: text}, problem-report.txt first."""
-    problem = core.check_zip_bytes(data, MAX_UPLOAD_BYTES)
+    lying header stops at the cap). Returns {name: text}, problem-report.txt first; a player report's picture.png is
+    there as its bytes.
+
+    A player report (first line PLAYER_HEADER) holds problem-report.txt and at most picture.png; any other upload holds
+    no picture and keeps its smaller limits. No ratio check on a player report: a dark picture and a log that repeats a
+    line compress far better than ordinary text, and the read-back caps bound both."""
+    problem = core.check_zip_bytes(data, MAX_PLAYER_UPLOAD_BYTES)
     if problem:
         raise Refused(413 if "too big" in problem else 422, problem)
     try:
@@ -150,37 +249,72 @@ def check_zip(data):
             raise Refused(422, "a file name twice")
         if "problem-report.txt" not in names:
             raise Refused(422, "no problem-report.txt")
-        files = {}
-        total = 0
-        for info in infos:
-            if not ALLOWED_NAMES.match(info.filename) or info.is_dir():
+        infos.sort(key=lambda i: (i.filename != "problem-report.txt", i.filename))
+        report = infos[0]
+        raw = _read_entry(zf, report, MAX_ENTRY_BYTES)
+        first = _clean_text(raw)
+        player = PLAYER_HEADER.match(_first_line(first)) is not None
+        if not player:
+            if len(data) > MAX_UPLOAD_BYTES:
+                raise Refused(413, f"too big (at most {MAX_UPLOAD_BYTES // 1024} KB)")
+            _check_ratio(report)
+        files = {"problem-report.txt": first}
+        total = len(raw)
+        for info in infos[1:]:
+            if not (info.filename == PICTURE_NAME if player else ALLOWED_NAMES.match(info.filename)):
                 raise Refused(422, "unexpected file in the zip")
-            if info.flag_bits & 0x1:
-                raise Refused(422, "encrypted zip")
-            if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
-                raise Refused(422, "unsupported compression")
-            if info.file_size > MAX_ENTRY_BYTES:
-                raise Refused(422, "a file is too big")
-            if info.file_size > max(1, info.compress_size) * MAX_RATIO and info.file_size > 4096:
-                raise Refused(422, "compression ratio too high")
-            got = bytearray()
-            try:
-                with zf.open(info) as f:
-                    while True:
-                        chunk = f.read(16384)
-                        if not chunk:
-                            break
-                        got += chunk
-                        if len(got) > MAX_ENTRY_BYTES or total + len(got) > MAX_TOTAL_BYTES:
-                            raise Refused(422, "a file is too big")
-            except (zipfile.BadZipFile, OSError, EOFError, RuntimeError, ValueError):
-                raise Refused(422, "a file in the zip is damaged")
+            if player:
+                picture = _read_entry(zf, info, MAX_PICTURE_BYTES)
+                check_picture(picture)
+                files[PICTURE_NAME] = picture
+                continue
+            if info.file_size <= MAX_ENTRY_BYTES:
+                _check_ratio(info)
+            got = _read_entry(zf, info, min(MAX_ENTRY_BYTES, MAX_TOTAL_BYTES - total))
             total += len(got)
-            files[info.filename] = _clean_text(bytes(got))
-    first = files.pop("problem-report.txt")
+            files[info.filename] = _clean_text(got)
     if not first.startswith("Squadala! problem report"):
         raise Refused(422, "not a Squadala! problem report")
-    return {"problem-report.txt": first, **dict(sorted(files.items()))}
+    return files
+
+
+def _first_line(text):
+    return re.split(r"\r?\n", text, maxsplit=1)[0].strip()
+
+
+def parse_player(files):
+    """A player report (docs/problem-reports.md, "A report from the game") -> its fields, or None for any other upload:
+    id, about (the id of another player's report this one goes beside, or None), kind (one of PLAYER_KINDS), scene (for the
+    grouping), where, session, said, version (the module's).
+
+    Read from the lines above the log only. All but id, about and kind is the upload's own text: cleaned, still untrusted."""
+    lines = re.split(r"\r?\n", files["problem-report.txt"])
+    m = PLAYER_HEADER.match(lines[0].strip())
+    if not m:
+        return None
+    head, said = {}, []
+    for line in lines[1:]:
+        if line.startswith("Log:"):
+            break
+        if s := re.match(r"^Said: ?(.*)$", line):
+            said.append(s.group(1).strip())
+        elif not said and (f := re.match(r"^(Kind|Where|Session): *(.*)$", line)):
+            head.setdefault(f.group(1), f.group(2).strip())
+        if not said and (v := re.search(r"\bModule: *(\S+)", line)):
+            head.setdefault("Module", v.group(1))
+    kind = (head.get("Kind") or "").split(" ")[0].lower()
+    about = re.search(r"\bAbout: *([0-9a-f]{32})$", head.get("Kind") or "")
+    where = core.clean_description(head.get("Where"), 200)
+    return {
+        "id": m.group(1),
+        "about": about.group(1) if about else None,
+        "kind": kind if kind in PLAYER_KINDS else "other",
+        "scene": core.table_cell(where.split(", room ")[0], 60),
+        "where": where,
+        "session": core.clean_description(head.get("Session"), 100),
+        "said": core.clean_description(re.sub(r"\s+", " ", " ".join(said)), NOTE_LIMIT) or "(nothing typed)",
+        "version": core.clean_version(head.get("Module")) or report_version("\n".join(lines[:3])),
+    }
 
 
 def module_versions(text):
@@ -230,28 +364,45 @@ def sender_address(header, headers, peer):
 
 
 class Limits:
-    """The intake's rate limits: per install (hour and day), per address (memory only, never stored) and overall.
-    acquire() takes a slot in each or none; release() gives them back when a later check refuses the upload."""
+    """The intake's rate limits: per install (hour and day; player reports have their own), per address (memory only,
+    never stored) and overall. An upload's kind is only known once its zip is read, so slots are taken in two steps:
+    begin() before the body, count() after the zip's checks. Each takes all its slots or none; release() gives them
+    back when a later check refuses the upload."""
 
     def __init__(self, clock=time.monotonic):
-        self.install_hour = core.RateLimiter(INSTALL_LIMIT, INSTALL_WINDOW, clock)
-        self.install_day = core.RateLimiter(INSTALL_DAY_LIMIT, INSTALL_DAY, clock)
+        self.install = [core.RateLimiter(INSTALL_LIMIT, INSTALL_WINDOW, clock),
+                        core.RateLimiter(INSTALL_DAY_LIMIT, INSTALL_DAY, clock)]
+        self.player = [core.RateLimiter(PLAYER_LIMIT, PLAYER_WINDOW, clock),
+                       core.RateLimiter(PLAYER_DAY_LIMIT, PLAYER_DAY, clock)]
         self.address = core.RateLimiter(ADDRESS_LIMIT, ADDRESS_WINDOW, clock)
         self.all = core.RateLimiter(GLOBAL_LIMIT, GLOBAL_WINDOW, clock)
 
-    def acquire(self, install, address):
+    @staticmethod
+    def _refused(wait):
+        return Refused(429, "too many reports; the kit tries again later", retry_after=int(wait) + 1)
+
+    def begin(self, install, address):
+        """Before the body is read: the address and overall slots. An install with no slot left of either kind is
+        refused here, so its bodies are not even read. Returns the slots taken."""
+        wait = min(max(l.wait(install) for l in kind) for kind in (self.install, self.player))
+        if wait:
+            raise self._refused(wait)
         taken = []
-        pairs = [(self.all, "all"), (self.install_hour, install), (self.install_day, install)]
-        if address:
-            pairs.insert(0, (self.address, address))
+        self._take(taken, [(self.address, address)] * bool(address) + [(self.all, "all")])
+        return taken
+
+    def count(self, taken, install, player):
+        """After the zip's checks: the install's slots for this kind, added to taken (emptied again on a refusal)."""
+        self._take(taken, [(l, install) for l in (self.player if player else self.install)])
+
+    def _take(self, taken, pairs):
         for limiter, key in pairs:
             wait = limiter.acquire(key)
             if wait:
-                for l, k in taken:
-                    l.release(k)
-                raise Refused(429, "too many reports; the kit tries again later", retry_after=int(wait) + 1)
+                self.release(taken)
+                taken.clear()
+                raise self._refused(wait)
             taken.append((limiter, key))
-        return taken
 
     @staticmethod
     def release(taken):
@@ -265,13 +416,16 @@ class SeenIds:
 
     "rows" keeps, for each filed id still in "seen", its tracker row: [number, folder name, install tag], so a player
     note naming that id (parse_note) joins that row. "noted" keeps the ids that already got a note (one note per
-    report). Both are capped as "seen" is (SEEN_KEPT); a file written before 0.14.1 (only "seen") still loads."""
+    report). Both are capped as "seen" is (SEEN_KEPT); a file written before 0.14.1 (only "seen") still loads.
+    "players" keeps the player reports' rows of the last PLAYER_JOIN_WINDOW: [install tag, kind, scene, UTC seconds,
+    number, folder name], so one more of the same joins that row."""
 
     def __init__(self, path):
         self.path = Path(path)
         self.ids = []
         self.rows = {}
         self.noted = []
+        self.players = []
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
             self.ids = [i for i in raw.get("seen", []) if isinstance(i, str) and _HEX32.match(i)]
@@ -284,6 +438,9 @@ class SeenIds:
                             and _TAG.match(v[2])):
                         self.rows[k] = list(v)
             self.noted = [i for i in raw.get("noted", []) if isinstance(i, str) and _HEX32.match(i)][-SEEN_KEPT:]
+            self.players = [p for p in raw.get("players", [])
+                            if isinstance(p, list) and [type(v) for v in p] == [str, str, str, int, int, str]
+                            and _FOLDER.match(p[5])]
         except (OSError, ValueError, AttributeError, TypeError):
             pass
         self._set = set(self.ids)
@@ -299,6 +456,23 @@ class SeenIds:
 
     def has_note(self, report_id):
         return report_id in self._noted
+
+    def player_row(self, install, player, when):
+        """(number, folder name) of the row this install's player report of the same kind and scene made within
+        PLAYER_JOIN_WINDOW, or None."""
+        now = int(when.timestamp())
+        for tag, kind, scene, at, number, folder in reversed(self.players):
+            if ((tag, kind, scene) == (install_tag(install), player["kind"], player["scene"])
+                    and 0 <= now - at <= PLAYER_JOIN_WINDOW):
+                return number, folder
+        return None
+
+    def add_player(self, report_id, number, folder, install, player, when):
+        """Remember a player report that made a row (add() for one that joined a row)."""
+        now = int(when.timestamp())
+        self.players = [p for p in self.players if 0 <= now - p[3] <= PLAYER_JOIN_WINDOW]
+        self.players.append([install_tag(install), player["kind"], player["scene"], now, number, folder])
+        self.add(report_id, number, folder, install)
 
     def add(self, report_id, number=None, folder=None, install=None, note_for=None):
         """Remember an upload's id (and its row when it made one); note_for: the report id its note named."""
@@ -320,7 +494,8 @@ class SeenIds:
             return
         tmp = self.path.with_suffix(".tmp")
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_text(json.dumps({"seen": self.ids, "rows": self.rows, "noted": self.noted}), encoding="utf-8")
+        tmp.write_text(json.dumps({"seen": self.ids, "rows": self.rows, "noted": self.noted,
+                                   "players": self.players}), encoding="utf-8")
         os.replace(tmp, self.path)
 
 
@@ -344,6 +519,23 @@ def format_row(number, when, install, version, files, logs_rel):
     return "| " + " | ".join(cells) + " |"
 
 
+def _player_cell(player):
+    """What a player report says, for a tracker cell: its words and place, each quoted (no backticks, no pipes)."""
+    said, where, session = (core.table_cell(core.no_backticks(player[k]), NOTE_LIMIT) for k in ("said", "where", "session"))
+    return f"{core.UNTRUSTED_LABEL}: `{said}` at `{where}` (`{session}`)"
+
+
+def format_player_row(number, when, install, player, picture, logs_rel):
+    """A player report's row; the picture is only named (it can show anything on that screen)."""
+    report = f"Player report from the game ({player['kind']}). {_player_cell(player)}"
+    report += f" (picture: {PICTURE_NAME})" if picture else " (no picture)"
+    report += f" (logs: {logs_rel})"
+    reported = f"{when.astimezone(_dt.timezone.utc):%m-%d %H:%M} UTC (in-game report)"
+    cells = [str(number), reported, f"auto-{install_tag(install)}", player["version"] or "?", report,
+             PLAYER_STATUS_NEW, "-", "-"]
+    return "| " + " | ".join(cells) + " |"
+
+
 def description_file(number, when, install, report_id, version, files):
     """description.txt: our facts first, then each file the kit sent in a fenced block under the untrusted label."""
     out = [
@@ -357,23 +549,38 @@ def description_file(number, when, install, report_id, version, files):
         f"Kit version: {version or '?'}",
         "",
     ]
+    return "\n".join(out + _file_blocks(files))
+
+
+def _file_blocks(files):
+    out = []
     for name, text in files.items():
+        if name == PICTURE_NAME:
+            out += [f"{name}: {len(text)} bytes, saved beside this file (look at it before showing it to anyone).", ""]
+            continue
         out += [f"{core.UNTRUSTED_LABEL} ({name}):", "```text", core.no_backticks(text).rstrip("\n"), "```", ""]
-    return "\n".join(out)
+    return out
 
 
 def save_upload(logs_dir, tracker_path, when, install, report_id, data, files, note_about=None, note=None):
     """Saves one upload as report_core.save_report saves a /bugreport: the folder auto-<install>-<time>/ with
     problem-report.zip and description.txt first, then the tracker row (removed again on an error). Returns
-    (number, folder). With note (a player note that joins no row): the row is format_note_row's."""
-    version = report_version(files["problem-report.txt"])
+    (number, folder). With note (a player note that joins no row): the row is format_note_row's. A player report's
+    picture is saved beside them and its row goes to the top of the table."""
+    player = parse_player(files)
+    version = player["version"] if player else report_version(files["problem-report.txt"])
     folder = core.unique_dir(logs_dir, core.folder_name(f"auto-{install_tag(install)}", when))
     rel = f"player-logs/{folder.name}"
     desc = folder / "description.txt"
     try:
         (folder / "problem-report.zip").write_bytes(data)
         desc.write_text(description_file(None, when, install, report_id, version, files), encoding="utf-8")
-        if note is None:
+        if player:
+            if PICTURE_NAME in files:
+                (folder / PICTURE_NAME).write_bytes(files[PICTURE_NAME])
+            number = core.append_row(
+                tracker_path, lambda n: format_player_row(n, when, install, player, PICTURE_NAME in files, rel), first=True)
+        elif note is None:
             number = core.append_row(tracker_path, lambda n: format_row(n, when, install, version, files, rel))
         else:
             number = core.append_row(tracker_path,
@@ -401,6 +608,12 @@ def dev_post_text(files, limit=1500):
     if len(body) > limit:
         body = body[: limit - 3] + "..."
     return body
+
+
+def player_post_text(files):
+    """The dev channel's code block for a player report: what it is about, the place and the words, no backticks."""
+    p = parse_player(files)
+    return core.no_backticks(f"Kind: {p['kind']}\nWhere: {p['where']}\nSession: {p['session']}\nSaid: {p['said']}")
 
 
 def parse_note(files):
@@ -444,14 +657,76 @@ def format_note_row(number, when, install, version, about, note, logs_rel):
     return "| " + " | ".join(cells) + " |"
 
 
+def join_player(folder, tracker_path, number, when, report_id, player, data, files, other=None):
+    """One more player report (other: the install tag when it is another player's) for row `number`: its zip and picture saved in that row's folder as -2, -3 ..., its words
+    added to the row and to description.txt. False, with nothing left behind, when the folder or the row is gone."""
+    if not folder.is_dir():
+        return False
+    n = 2
+    while (folder / f"problem-report-{n}.zip").exists():
+        n += 1
+    saved = {folder / f"problem-report-{n}.zip": data}
+    if PICTURE_NAME in files:
+        saved[folder / f"picture-{n}.png"] = files[PICTURE_NAME]
+    joined = False
+    stamp = when.astimezone(_dt.timezone.utc)
+    more = f" (picture: picture-{n}.png)" if PICTURE_NAME in files else ""
+    by = f" from another player (auto-{other})" if other else ""
+    try:
+        for path, content in saved.items():
+            path.write_bytes(content)
+        joined = core.update_row(tracker_path, number,
+                                 lambda cell: f"{cell} +1{by} at {stamp:%m-%d %H:%M} UTC. {_player_cell(player)}{more}")
+    finally:
+        if not joined:
+            for path in saved:
+                path.unlink(missing_ok=True)
+    if not joined:
+        return False
+    try:
+        with open(folder / "description.txt", "a", encoding="utf-8") as f:
+            f.write("\n".join(["", f"One more from {'another player in that game, auto-' + other if other else 'the same player'} (UTC): {stamp:%Y-%m-%d %H:%M:%S} (report id {report_id},"
+                                   f" files numbered -{n})", ""] + _file_blocks(files)))
+    except OSError:
+        pass  # the zip has it all; description.txt is the copy
+    return True
+
+
+def file_player_report(logs_dir, tracker_path, seen, when, install, report_id, data, files, player):
+    """file_upload for a player report: "player" (a new row at the top) or "player-joined": the row of the report
+    it names in About (another player's of the same game, phase 2A), else the row that had one of the same kind and place
+    from this install in the last half hour."""
+    if player["id"] != report_id:
+        raise Refused(422, "the report id differs from the header's")
+    if core.over_budget(core.stored_size(logs_dir), len(data) + len(files.get(PICTURE_NAME, b""))):
+        raise Refused(503, "the report box is full; try again later", retry_after=3600)
+    tag = install_tag(install)
+    about = seen.row(player["about"]) if player["about"] else None
+    for row in (about, seen.player_row(install, player, when)):
+        if not row:
+            continue
+        number, folder = row[0], Path(logs_dir) / row[1]
+        other = tag if row is about and about[2] != tag else None
+        if join_player(folder, tracker_path, number, when, report_id, player, data, files, other):
+            seen.add(report_id, number, folder.name, install)
+            return {"kind": "player-joined", "number": number, "folder": folder, "note": None}
+    number, folder = save_upload(logs_dir, tracker_path, when, install, report_id, data, files)
+    seen.add_player(report_id, number, folder.name, install, player, when)
+    return {"kind": "player", "number": number, "folder": folder, "note": None}
+
+
 def file_upload(logs_dir, tracker_path, seen, when, install, report_id, data, files):
     """Files one checked upload; the bot calls it under its lock. Returns a dict:
     kind "duplicate" (id seen before, or a 2nd note for one report: nothing filed), "report" (a new row),
     "joined" (a note added to its report's row + description.txt: the caller gives the rate-limit slots back),
-    "note-row" (a note whose report this bot does not have, from another install, or whose row was moved: a new row);
+    "note-row" (a note whose report this bot does not have, from another install, or whose row was moved: a new row),
+    "player" / "player-joined" (file_player_report);
     with number, folder and note (the note text, or None)."""
     if report_id in seen:
         return {"kind": "duplicate", "number": None, "folder": None, "note": None}
+    player = parse_player(files)
+    if player:
+        return file_player_report(logs_dir, tracker_path, seen, when, install, report_id, data, files, player)
     parsed = parse_note(files)
     if parsed and seen.has_note(parsed[0]):
         seen.add(report_id)

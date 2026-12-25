@@ -49,6 +49,7 @@
 #include "coop/host/save_transfer.hpp"
 #include "coop/net/client.hpp"
 #include "coop/protocol/messages.hpp"
+#include "coop_background_scan.h"   // (its <condition_variable> before the clock below takes steady_clock's name)
 #include "coop_boss.h"
 #include "coop_boundary.h"
 #include "coop_core_switches.h"
@@ -509,6 +510,7 @@ struct World {
             g_title_up = g_suspended = false, g_decided_client = nullptr, g_decided_host = false, g_home_failed.clear();
             g_group_save = g_own_race = g_race_now = g_ended = g_live = g_over_now = g_use = false;
             g_set_read = g_set_applied = true, g_mp_saves = false, g_list_stale = g_restage_due = false;
+            g_heard.clear();
             g_race_dir.clear(), g_playthroughs.reset(), g_playthrough_slot.reset(), g_playthrough_new = false;
             g_tagged_now = false, g_held_tag.reset(), g_held_dir.clear(), g_own_walk = false;
             CoopOwnFile::TheHold().Hosting();
@@ -517,6 +519,7 @@ struct World {
         }
         {
             using namespace CoopRogueModule;
+            while (!StoryLooks().Idle()) std::this_thread::yield();   // (the menu's look at this world's folder)
             g_state = State{}, g_run = CoopRogue::Run{}, g_in_arena = false, g_said_state = RS::idle;
             g_busy = false, g_base = Base{}, g_run_kit = 0, g_run_kit_run = 0, g_problem_at = 0, g_done_run_id = 0, g_me_set = false, g_poll_at = 0;
             g_view_on = false, g_view.reset(), g_local_frames = 0, g_local_since = 0;
@@ -1106,6 +1109,60 @@ TEST_CASE("save folder: a guest left with a file loaded plays the co-op save unt
         w.Frames(10);
         CHECK_FALSE(CoopSave::PlaysCoopSave());
     }
+}
+
+TEST_CASE("fix-slow-handler-event5-0152: the network thread and the frame never wait for the save lock's file work") {
+    World w("coop_save_lock_busy");
+    Here here(w);
+    w.StartServer();
+    w.Join();
+    w.Frames(3);
+    REQUIRE(w.WeHost());
+    CoopSave::g_heard.clear();
+    net::Event pose;
+    pose.kind = net::EventKind::message;
+    pose.message = coop::protocol::PlayerPose{};
+    net::Event ask;
+    ask.kind = net::EventKind::message;
+    ask.message = coop::protocol::SaveAsk{.player_number = 2};
+    std::atomic<bool> through{false};
+    std::unique_lock held(CoopSave::g_mutex);   // (the title fixes the slots on disk, a folder is switched)
+    std::thread network([&] {
+        CoopSave::OnEvent(pose, *w.us);
+        CoopSave::OnEvent(ask, *w.us);
+        CoopSave::OnFrame(*w.us, false, false);
+        through = true;
+    });
+    for (int i = 0; i < 1000 && !through; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    const bool went_through = through;
+    const std::size_t kept = CoopSave::g_heard.size();
+    held.unlock();
+    network.join();
+    CHECK(went_through);
+    CHECK(kept == 1);   // the ask alone, still there: the frame came while the lock was busy
+    CHECK(CoopSave::g_planner.idle());
+    CoopSave::OnFrame(*w.us, false, false);
+    CHECK(CoopSave::g_heard.empty());
+
+    // An ask and a part no frame took before the session ended are not the next session's, also with a client at the
+    // same address; a leave stays.
+    net::Event part;
+    part.kind = net::EventKind::message;
+    part.message = coop::protocol::SavePart{};
+    net::Event left;
+    left.kind = net::EventKind::player_left;
+    left.player = 2;
+    CoopSave::OnEvent(ask, *w.us);
+    CoopSave::OnEvent(part, *w.us);
+    CoopSave::OnEvent(left, *w.us);
+    REQUIRE(CoopSave::g_heard.size() == 3);
+    net::Event welcomed;
+    welcomed.kind = net::EventKind::welcomed;
+    CoopSave::OnEvent(welcomed, *w.us);
+    REQUIRE(CoopSave::g_heard.size() == 2);
+    CHECK(std::holds_alternative<CoopSave::PlayerLeft>(CoopSave::g_heard.front().what));
+    CHECK(std::holds_alternative<CoopSave::RoleEnd>(CoopSave::g_heard.back().what));   // (the last session's end)
+    CoopSave::g_heard.clear();
 }
 
 TEST_CASE("trial trips: the run file cannot be mounted: the story is loaded again, nothing of it lost") {
@@ -3660,6 +3717,252 @@ TEST_CASE("rehost-newer-save p3: a guest offers its kept copy to a host that tak
     }
 }
 
+// port-save-queue-rc4-0152: the newer save's messages wait in the queue too, while a save is written.
+namespace {
+struct SaveLockHeld {   // (by another thread, as the title's file work holds it)
+    std::atomic<bool> held{false};
+    std::atomic<bool> done{false};
+    std::thread thread;
+    SaveLockHeld() : thread([this] {
+        std::lock_guard lock(CoopSave::g_mutex);
+        held = true;
+        while (!done) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }) {
+        while (!held) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ~SaveLockHeld() { Release(); }
+    void Release() {
+        done = true;
+        if (thread.joinable()) thread.join();
+    }
+};
+// The session's part of a frame: all that goes on while the lock is held.
+void BusyFrame(World& w) {
+    w.server->service(1);
+    for (auto& p : w.peers) p->Step();
+    w.us->service(0);
+    while (auto e = w.us->next_event()) CoopSave::OnEvent(*e, *w.us);
+    CoopSave::OnFrame(*w.us, false, false);
+}
+void BusyUntil(World& w, const std::function<bool()>& done) {
+    for (int i = 0; i < 4000 && !done(); ++i) BusyFrame(w);
+    REQUIRE(done());
+}
+template <typename T>
+std::size_t Queued() {
+    return static_cast<std::size_t>(std::count_if(CoopSave::g_heard.begin(), CoopSave::g_heard.end(), [](const auto& h) {
+        return std::holds_alternative<T>(h.what);
+    }));
+}
+void Tell(World& w, net::EventKind kind) {
+    net::Event e;
+    e.kind = kind;
+    CoopSave::OnEvent(e, *w.us);
+}
+}  // namespace
+
+TEST_CASE("port-save-queue-rc4-0152: the host: a guest's newer save while another save is written, and the session's end") {
+    World w("coop_queue_offer_host");
+    Here here(w);
+    OfferOn on;
+    Game& g = w.game;
+    g.stamp -= std::chrono::hours(3);
+    g.WriteSlotIn(g.own, "slot_00", 1);
+    g.WriteSlotIn(g.own, "slot_06", 50);
+    const std::string game = HostAndLoad(w);
+    Peer& zelda = w.AddPeer("Zelda");
+    w.Frames(5);
+    SaidNow();
+    const auto before = Tree(g.own);
+    const auto kept = [&] { return save::kept_saves(w.dir / "gold-race" / "group-saves", game); };
+    SaveLockHeld busy;
+    Offer(zelda, 700, 3600, true);
+    BusyUntil(w, [&] { return Queued<proto::SaveOffer>() == 1; });
+
+    SUBCASE("the offer is a row at the next free frame, its age counted from when it came") {
+        const std::int64_t came = CoopSave::g_heard.back().at_wall_ms;
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        busy.Release();
+        w.Frame();
+        CHECK(CoopSave::NewerSaveOffer().from == "Zelda");
+        REQUIRE(CoopSave::g_offers.size() == 1);
+        CHECK(CoopSave::g_offers[0].save.tag.saved_ms == came - 3600'000);
+    }
+    SUBCASE("its player left meanwhile: no row") {
+        w.peers.clear();
+        BusyUntil(w, [&] { return Queued<CoopSave::PlayerLeft>() == 1; });
+        busy.Release();
+        w.Frame();
+        CHECK(CoopSave::NewerSaveOffer().id.empty());
+        CHECK(CoopSave::g_book.rows({}, game, {}, "", 0).empty());
+    }
+    SUBCASE("the session ended before a frame: nothing of it is left for the next one") {
+        Tell(w, net::EventKind::disconnected);
+        SUBCASE("the same client is back in") { Tell(w, net::EventKind::reconnected); }
+        SUBCASE("a new session at the same address") { Tell(w, net::EventKind::welcomed); }
+        busy.Release();
+        w.Frame();
+        CHECK(CoopSave::NewerSaveOffer().id.empty());
+    }
+    SUBCASE("left, no session: the queue is empty") {
+        busy.Release();
+        w.us.reset();
+        w.Frame();
+        CHECK(CoopSave::g_heard.empty());
+        CHECK(CoopSave::NewerSaveOffer().id.empty());
+    }
+    SUBCASE("a queue that is full loses parts, never the offer") {
+        net::Event part;
+        part.kind = net::EventKind::message;
+        part.message = proto::SavePart{};
+        for (std::size_t i = 0; i < CoopSave::kMaxHeard + 5; ++i) CoopSave::OnEvent(part, *w.us);
+        CHECK(CoopSave::g_heard.size() == CoopSave::kMaxHeard);
+        CHECK(Queued<proto::SaveOffer>() == 1);
+        CoopSave::g_heard.clear();
+    }
+    SUBCASE("taken") {
+        busy.Release();
+        w.Frame();
+        CoopSave::AnswerNewerSave(CoopSave::NewerSaveOffer().id, true);
+        REQUIRE(w.Until([&] { return !zelda.answers.empty(); }));
+        SaidNow();
+        SaveLockHeld again;
+        SendOffered(zelda, 700);
+        const auto parts = save::split(save::pack(OfferedSlot(700)), 1, proto::SaveReason::offered, 1).size();
+        BusyUntil(w, [&] { return Queued<proto::SavePart>() == parts; });
+        CHECK(kept().empty());
+        SUBCASE("its parts are whole at the next free frame, and it is written on the title into a free slot") {
+            again.Release();
+            w.Frame();
+            REQUIRE(kept().size() == 1);
+            CHECK(Tree(g.own) == before);
+            g.GoTitle();
+            TitleStep(w, {50, 50});
+            CHECK(MarkOfSlot(g.own / "slot_07") == 700);
+            CHECK(MarkOfSlot(g.own / "slot_06") == 50);
+            CHECK(MarkOfSlot(g.own / "slot_00") == 1);
+        }
+        SUBCASE("we do not host any more when it is in: kept on this PC, not taken, no save of ours touched") {
+            Tell(w, net::EventKind::disconnected);
+            again.Release();
+            w.Frame();
+            CHECK(kept().size() == 1);
+            CHECK_FALSE(CoopSave::g_take);
+            CHECK_FALSE(CoopSave::ImportDue());
+            CHECK(Has(SaidNow(), "The newer save was not taken"));
+            CHECK(Tree(g.own) == before);
+        }
+        SUBCASE("left before a frame took them: nothing kept, nothing written, said") {
+            again.Release();
+            w.us.reset();
+            w.Frame();
+            CHECK(kept().empty());
+            CHECK(CoopSave::g_heard.empty());
+            CHECK(Has(SaidNow(), "The newer save was not taken"));
+            CHECK(Tree(g.own) == before);
+            w.server.reset();
+            w.StartServer();
+            w.Join();
+            w.Frames(5);
+            CHECK(kept().empty());
+            CHECK_FALSE(CoopSave::g_book.getting());
+            CHECK(Tree(g.own) == before);
+        }
+    }
+}
+
+TEST_CASE("port-save-queue-rc4-0152: a guest: the host takes its newer save while a save is written, and a host change") {
+    World w("coop_queue_offer_guest");
+    Here here(w);
+    OfferOn on;
+    KeepFor(w, kGroupGame, 700, std::chrono::minutes(-30));
+    w.StartServer();
+    Peer& host = w.AddPeer("host");
+    host.save_mark = 300;
+    w.game.GoTitle();
+    w.Join();
+    HostTakesSaves(kGroupGame);
+    REQUIRE(w.Until([&] { return !host.offers.empty(); }));
+    const auto offer = host.offers[0];
+    SaveLockHeld busy;
+    REQUIRE(host.client->send(proto::Message{proto::SaveOfferAnswer{offer.player_number, offer.offer_id, proto::SaveAnswer::take}}));
+    BusyUntil(w, [&] { return Queued<proto::SaveOfferAnswer>() == 1; });
+    SUBCASE("sent once the lock is free") {
+        busy.Release();
+        REQUIRE(w.Until([&] { return !host.offered_got.empty(); }));
+        CHECK(host.offered_got == std::vector<std::uint32_t>{700});
+    }
+    SUBCASE("our connection dropped and came back before a frame: that answer was the old one's, it is offered again") {
+        Tell(w, net::EventKind::disconnected);
+        Tell(w, net::EventKind::reconnected);
+        busy.Release();
+        REQUIRE(w.Until([&] { return host.offers.size() == 2; }));
+        w.Frames(10);
+        CHECK(host.offered_got.empty());
+    }
+    SUBCASE("the host left and we host now: nothing is sent, our copy stays") {
+        w.peers.clear();
+        BusyUntil(w, [&] { return w.us->is_host(); });
+        busy.Release();
+        w.Frame();
+        CHECK(CoopSave::g_offer_outbox.empty());
+        CHECK(CoopSave::g_offer_sent.empty());
+        CHECK(save::kept_saves(w.dir / "gold-race" / "group-saves", kGroupGame).size() == 1);
+    }
+}
+
+TEST_CASE("port-save-queue-rc4-0152: a guest: the host's next save comes while the save lock is busy: written once, or never") {
+    World w("coop_queue_host_save");
+    Here here(w);
+    Game& g = w.game;
+    const auto own_before = Tree(g.own);
+    w.StartServer();
+    Peer& host = w.AddPeer("host");
+    host.save_mark = 300;
+    g.GoTitle();
+    w.Join();
+    REQUIRE(w.Until([&] { return save::is_coop_dir(g.mounted); }));
+    const fs::path coop = g.mounted;
+    const auto mark = [&] {
+        const auto slot = save::newest_slot(coop);
+        return slot ? MarkOfSlot(*slot) : 0u;
+    };
+    REQUIRE(mark() == 300);
+    const auto coop_before = Tree(coop);
+    const auto coop_mounts = [&] { return std::count(g.mounts.begin(), g.mounts.end(), coop); };
+    const auto mounts = coop_mounts();
+    host.save_mark = 301;
+    const save::SaveSlot next{{{"progress.sav", SaveWith(301)}, {"caption.sav", Bytes(300, 1)}}};
+    const auto parts = save::split(save::pack(next), 1, proto::SaveReason::host_load, 0).size();
+    SaveLockHeld busy;
+    host.SendSave(proto::SaveReason::host_load, w.us->player_number());
+    BusyUntil(w, [&] { return Queued<proto::SavePart>() == parts; });
+    CHECK(Tree(coop) == coop_before);
+    SUBCASE("written and mounted once when the lock is free") {
+        busy.Release();
+        w.Frames(20);
+        CHECK(mark() == 301);
+        CHECK(g.mounted == coop);
+        CHECK(coop_mounts() == mounts + 1);
+    }
+    SUBCASE("a new session began before a frame: the last one's save is not written into it") {
+        Tell(w, net::EventKind::disconnected);
+        Tell(w, net::EventKind::welcomed);
+        busy.Release();
+        w.Frames(20);
+        CHECK(Tree(coop) == coop_before);
+        CHECK(coop_mounts() == mounts);
+    }
+    SUBCASE("we left before a frame: not written, back on our own saves") {
+        busy.Release();
+        w.us.reset();
+        w.Frames(20);
+        CHECK(Tree(coop) == coop_before);
+        CHECK(g.mounted == g.own);
+    }
+    CHECK(Tree(g.own) == own_before);
+}
+
 TEST_CASE("design-trial-six-merge-0153: solo, a feature hears the first wave and the run's end, and nothing is sent") {
     World w("coop_trial_trips_features_solo");
     Here here(w);
@@ -3717,6 +4020,25 @@ TEST_CASE("design-trial-six-merge-0153: the host's feature value is in the sessi
     CHECK(CoopRogueModule::MenuState().problem.empty());
     CHECK_FALSE(g.title);
     g_feature_body.clear();
+}
+
+TEST_CASE("fix-menu-step-stall-0152: the menu's Start row learns of a folder with no save from the worker's look") {
+    World w("coop_trial_trips_menu_look");
+    const auto problem = [] {   // (the page's refreshes: one asks, a later one has the answer)
+        for (int i = 0; i < 2; ++i) {
+            CoopRogueModule::g_problem_at = 0;
+            CoopRogueModule::MenuState();
+            while (!CoopRogueModule::StoryLooks().Idle()) std::this_thread::yield();
+        }
+        CoopRogueModule::g_problem_at = 0;
+        return CoopRogueModule::MenuState().problem;
+    };
+    const std::string with_file = problem();
+    fs::remove_all(w.game.own / "slot_00");
+    fs::remove_all(w.game.own / "slot_06");
+    const std::string none = problem();
+    CHECK(none != with_file);
+    CHECK_FALSE(none.empty());
 }
 
 TEST_CASE("design-trial-feats-0153: solo: the run's own kills by kind, its elites and its boss wave count") {

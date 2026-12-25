@@ -80,6 +80,7 @@ class Client:
         self.connects = 0
         self.next_id = 1
         self.last_frame = None
+        self.max_wait = None   # a call that says how many seconds a reply may still take (a tool with a time limit: shoot)
         self.held = False   # the game is held by this connection now (a `resume`, or a closed connection, lets it run)
 
     def close(self):
@@ -115,8 +116,12 @@ class Client:
                 return b""
             self._buf += data
 
+    def _limit(self, wait):
+        """`wait`, cut to what `max_wait` leaves."""
+        return wait if self.max_wait is None else min(wait, max(0.5, self.max_wait()))
+
     def _open(self):
-        self.sock = self._connect((self.host, self.port), self.timeout)
+        self.sock = self._connect((self.host, self.port), self._limit(self.timeout))
         self.rfile = self.sock.makefile("rb")
         self.connects += 1
 
@@ -143,7 +148,7 @@ class Client:
             reconnected = self.connects > 1
             if self.hold and cmd not in ("pause", "resume"):
                 try:
-                    held = self._send("pause", self.timeout, {})
+                    held = self._send("pause", self._limit(self.timeout), {})
                 except (OSError, ValueError):
                     self.close()
                     raise
@@ -152,7 +157,7 @@ class Client:
                     raise BridgeError(held)
                 self.held = True
         try:
-            reply = self._send(cmd, wait, args)
+            reply = self._send(cmd, self._limit(wait), args)
         except (OSError, ValueError):
             self.close()   # (the next request connects again and holds the game)
             raise
@@ -180,7 +185,8 @@ class Client:
         return self.request("state")
 
     def step(self, frames=1):
-        return self.request("step", frames=_frames(frames))
+        frames = _frames(frames)   # (3600 frames at 60 fps are longer than the plain 30 s)
+        return self.request("step", reply_timeout=self.timeout + frames / 20.0, frames=frames)
 
     def input(self, stick=None, buttons=(), frames=1, rstick=None):
         """Holds the pad for `frames` frames, then the game is held again. A stick is [angle, strength]: degrees
@@ -210,6 +216,11 @@ class Client:
         if entrance not in (None, ""):
             args["entrance"] = entrance
         return self.request("warp", reply_timeout=timeout + 15, **args)
+
+    def to_title(self, report=False):
+        """Start the game's own way back to its title screen (report: only say how it stands): {"on_title", "going",
+        "end"}."""
+        return self.request("to_title", report=True) if report else self.request("to_title")
 
     def flag(self, name, value=1):
         return self.request("flag", name=name, value=value)
@@ -244,19 +255,22 @@ class Client:
         return self.request("act", lines=line)
 
     def dump(self, tag):
-        return self.request("dump", tag=tag)
+        """Every game on one PC writes its dumps into ONE folder, so the file is named for this game's port too: two
+        games asked for one tag at once wrote one file over the other ("Extra data: line 2 column 1")."""
+        return self.request("dump", tag="%s_%d" % (tag[:58], self.port))
 
     def world(self):
         """The whole world list (up to 200 actors, `state` shows only the nearest 40 known kinds): the bridge's `dump`
-        under a fixed tag, read back from the game's own folder. Replies {"frame", "world"}; world is None when this
-        build of the module has no world member."""
+        under a fixed tag, read back from the game's own folder. Replies {"frame", "world", "state"}: `state` is
+        the dump's own state, read at the same frame. world is None when this build of the module has no world member."""
         r = self.dump(WORLD_TAG)
         try:
             with open(r["path"], encoding="utf-8") as f:
                 data = json.load(f)
         except (KeyError, OSError, ValueError) as e:
             raise ValueError("the world list could not be read back from the dump: %s" % e)
-        return {"frame": r.get("frame"), "world": (data.get("state") or {}).get("world")}
+        st = data.get("state") or {}
+        return {"frame": r.get("frame"), "world": st.get("world"), "state": st}
 
     def shot(self, name=None):
         """A screenshot; the game saves it under its own playtest/shots/<name>.png and the reply gives the path."""
@@ -276,6 +290,13 @@ FLAG_WORDS = re.compile(r"\b(fail(?:ed|ure|ures|s)?|error|errors|refus(?:ed|es|a
 # word is not what happened
 _ZERO_COUNT = re.compile(r"\(0 [^()]*\)|(?<![\w.])0 (?:[\w']+ ){0,2}(?:fail\w*|errors?|refus\w*|resync\w*)(?!\w)"
                          r"|\b(?:not|no|never|without) (?:fail\w*|errors?|refus\w*|resync\w*)(?!\w)", re.IGNORECASE)
+# The module says "refused" when it keeps a copy (another player's actor in our game) from doing something of its
+# own: its normal work, on every boss or switch room, not a fault. Those words are taken out before the line is read
+# (a warning or an error is still flagged by its level, and any other word on the line still counts).
+_BY_DESIGN = re.compile(r"copies' shots refused|own plays refused at the game's play|refused in the frame(?:s)? "
+                        r"(?:it|they) became ours|a copy enemy's own shot, refused|copy's shoot node is refused|"
+                        r"its own asks refused|coop: copy ctx: refuse (?:on|off)\b|"
+                        r"coop: copy ctx: .* wrote .* \(refused\)|coop: copy ctx: feel: .*\(refused: skipped[^)]*\)")
 MAX_FLAGGED = 40
 _IPV4 = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?(?!\.?\d)")
 # an IPv6 address has a `::` or a hex letter (a time such as 12:34:56 has neither)
@@ -368,7 +389,7 @@ def flag_reason(line):
     m = LEVEL.search(line)
     if m:
         return "level:" + m.group(1)
-    m = FLAG_WORDS.search(_ZERO_COUNT.sub(" ", line))
+    m = FLAG_WORDS.search(_BY_DESIGN.sub(" ", _ZERO_COUNT.sub(" ", line)))
     return "word:" + m.group(1).lower() if m else None
 
 
@@ -628,8 +649,11 @@ def walk_to(client, x, z, tolerance=0.5, max_frames=600, chunk=8, target_y=None)
     `blocked`), or after max_frames. Returns why, the frames used, the distance left, the last state and `trace`:
     [frames used, x, z, distance left, world yaw, strength, stick] before each push, the stick being the
     [angle, strength] the module made of the yaw. A walk that stopped short with no gain has `blocked`
-    (blocked_reason: water, ledge, door, fence, object, wall); `target_y` (optional) lets it name a ledge."""
+    (blocked_reason: water, ledge, door, fence, object, wall); `target_y` (optional) lets it name a ledge.
+    Water stops it at once when Link did not start in it (it reads no collision, so it cannot see a bank coming):
+    `dry` is the last place he stood out of the water, to `place` him back."""
     st = game_of(client.state())
+    wet_start, dry = st.get("swimming") is True, None
     scene = st.get("scene")
     steer = Steering()
     used = 0
@@ -650,6 +674,11 @@ def walk_to(client, x, z, tolerance=0.5, max_frames=600, chunk=8, target_y=None)
         start_dist = dist if start_dist is None else start_dist
         out = {"frames": used, "distance": round(dist, 3), "state": st, "trace": trace[-TRACE_KEEP:],
                "target": [x, z]}
+        if st.get("swimming") is True and not wet_start and st.get("scene") == scene:
+            return dict(out, arrived=False, dry=dry, reason="in the water: Link walked or fell in%s; `swim` goes on "
+                        "from here" % ("" if dry is None else " (`place` him back at %s)" % dry))
+        if st.get("swimming") is not True:
+            dry = [round(v, 2) for v in pos]
         if dist <= tolerance:
             return dict(out, arrived=True, reason="arrived")
         if st.get("scene") != scene:

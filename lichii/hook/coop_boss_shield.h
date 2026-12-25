@@ -20,6 +20,7 @@
 #include <optional>
 
 #include "coop/protocol/messages/base.hpp"
+#include "coop/protocol/messages/player.hpp"  // status::
 
 namespace CoopBossShield {
 
@@ -34,6 +35,7 @@ public:
     void Set(std::uint8_t number, std::optional<std::uint32_t> state) {
         if (number == 0 || number >= kNumbers) return;
         auto& e = entries_[number];
+        if (state.value_or(0) == 0) e.broken.store(false, std::memory_order_relaxed);
         e.state.store(state.value_or(0), std::memory_order_relaxed);
         e.has.store(state.has_value(), std::memory_order_release);
     }
@@ -41,16 +43,52 @@ public:
         if (number == 0 || number >= kNumbers) return std::nullopt;
         const auto& e = entries_[number];
         if (!e.has.load(std::memory_order_acquire)) return std::nullopt;
+        if (e.down.load(std::memory_order_relaxed) || e.away.load(std::memory_order_relaxed)) return std::nullopt;
+        if (e.broken.load(std::memory_order_relaxed)) return 0u;
         return e.state.load(std::memory_order_relaxed);
     }
+
+    // fix-twinrova-reenter-charge-0152: only a player who can finish a cycle is followed. The game's shield takes its
+    // state back to 0 when its own move ends (main+0x2732fb0); a player who goes down, dies or loads in the middle of
+    // one may never get there, and their last state then answered for the whole fight until they left the session: the
+    // sisters stayed in their charge. Get gives nothing for a player who is down or away (PLAYER_STATUS away bits, no
+    // shield moves in a game that stands still), and a cycle cut by a down, a death or a load stays 0 after it, until
+    // their shield has read 0 once. A menu or a cutscene only pauses it. No timer.
+    void SetStatus(std::uint8_t number, std::uint8_t flags) {
+        namespace st = coop::protocol::status;
+        if (number == 0 || number >= kNumbers) return;
+        auto& e = entries_[number];
+        if ((flags & (st::dead | st::loading)) != 0) e.broken.store(true, std::memory_order_relaxed);
+        e.away.store((flags & st::away) != 0, std::memory_order_relaxed);
+    }
+    // Their DBNO_STATE: anything but up (downed, spectating, out).
+    void SetDown(std::uint8_t number, bool down) {
+        if (number == 0 || number >= kNumbers) return;
+        auto& e = entries_[number];
+        if (down) e.broken.store(true, std::memory_order_relaxed);
+        e.down.store(down, std::memory_order_relaxed);
+    }
+    // That player left: the number may be another player's next.
+    void Forget(std::uint8_t number) {
+        if (number == 0 || number >= kNumbers) return;
+        auto& e = entries_[number];
+        e.has.store(false, std::memory_order_release);
+        e.state.store(0, std::memory_order_relaxed);
+        e.down.store(false, std::memory_order_relaxed);
+        e.away.store(false, std::memory_order_relaxed);
+        e.broken.store(false, std::memory_order_relaxed);
+    }
     void Clear() {
-        for (auto& e : entries_) e.has.store(false, std::memory_order_release);
+        for (std::size_t n = 1; n < kNumbers; ++n) Forget(static_cast<std::uint8_t>(n));
     }
 
 private:
     struct Entry {
         std::atomic<bool> has{false};
         std::atomic<std::uint32_t> state{0};
+        std::atomic<bool> down{false};    // not up (DBNO_STATE)
+        std::atomic<bool> away{false};    // dead, loading, paused, in a menu or a cutscene (PLAYER_STATUS)
+        std::atomic<bool> broken{false};  // the cycle was cut by a down, a death or a load: 0 until it reads 0 once
     };
     std::array<Entry, kNumbers> entries_{};
 };
@@ -58,6 +96,31 @@ private:
 inline Table& TheTable() {
     static Table table;
     return table;
+}
+
+// fix-twinrova-reenter-charge-0152: our own Link's live state by the same rule: 0 while down, and after it until it has
+// read 0 once. Never down (solo): the state as read.
+class Own {
+public:
+    // Once a frame (coop_boss_game.cpp Frame): our Link is down (DBNO), or dead in a session.
+    void SetDown(bool down) {
+        if (down) broken_.store(true, std::memory_order_relaxed);
+        down_.store(down, std::memory_order_relaxed);
+    }
+    std::uint32_t Of(std::uint32_t live) {
+        if (down_.load(std::memory_order_relaxed)) return 0;
+        if (live == 0) broken_.store(false, std::memory_order_relaxed);
+        return broken_.load(std::memory_order_relaxed) ? 0 : live;
+    }
+
+private:
+    std::atomic<bool> down_{false};
+    std::atomic<bool> broken_{false};
+};
+
+inline Own& TheOwn() {
+    static Own own;
+    return own;
 }
 
 // fix-twinrova-phase1-stuck-0141 (docs/dungeons-boss.md, "Mirror Shield state"): the query reads ONE actor's shield, the

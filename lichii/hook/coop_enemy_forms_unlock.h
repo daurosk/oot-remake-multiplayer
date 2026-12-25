@@ -105,7 +105,12 @@ bool CountGate();
 // `Enemy_DungeonBoss_` or `Enemy_MiddleBoss_`, its counter's row is `once` and not `endless`): every player in the
 // owner game's scene gets the kill when a player's hit killed it. Everything else (Stalchild, the mini-bosses that come
 // back, Enemy_Guay_Boss): the last hitter only, but for kSharedKills.
+// fix-seed-tracker-marks-0153: and every dungeon boss (its counter is an `Enemy_DungeonBoss_` one). Their rows are not
+// `once` (their placements are not marked NoRespawn), so only the last hitter's save had the boss beaten, though bosses
+// count for everyone in the area; OOTRR's tracker marks the boss and its heart by that counter.
 bool SharedKill(std::string_view actor);
+// The same by the counter: one of a shared kill's.
+bool SharedCounter(std::uint32_t hash);
 // design-forms-missing-kinds-0152 phase 4: enemies fought as a mini-boss whose name does not say so; their kill is shared
 // too. (An owner question, built on the design's recommendation: drop a name to give its kill to the last hitter only.)
 inline constexpr std::string_view kSharedKills[] = {"Enemy_DeadHand"};
@@ -201,6 +206,8 @@ public:
     // fails keeps them for the next call (the game's queue was full). Returns the counters written.
     std::vector<Added> Apply(const ReadInt& read, const WriteInt& write, bool gate);
     std::size_t Waiting() const { return waiting_.size(); }
+    // Drops the waiting credits that are no shared kill's (SharedCounter): the forms are off. Returns how many.
+    std::size_t KeepShared();
     // The save left (title, load): its waiting credits are dropped, never written into the next save.
     void Clear() { waiting_.clear(); }
 
@@ -212,7 +219,9 @@ private:
 inline constexpr std::uint64_t kReadMs = 500;
 
 // The module frame (present thread), every frame. `switch_on`: forms on (LICHII_COOP_ENEMY_FORMS, CoopEnemyForms::
-// SwitchOn); off: nothing read, nothing written, nothing unlocked. `in_play`: a save is loaded and the game runs
+// SwitchOn); off: nothing unlocked, and only a shared kill's credit is written (fix-seed-tracker-marks-0153: a boss
+// another player's hit killed is beaten in our save too; the count gate is off then, so a copy's own death here may
+// have counted: a counter at 0 becomes 1, one above 0 stays). `in_play`: a save is loaded and the game runs
 // (main_base != 0 and the flags are readable); not: nothing unlocked, waiting credits dropped. `kinds`: the form kinds.
 // `all_unlocked` (CoopEnemyFormsGame::AllUnlocked: Unlock forms, live): in play, every one of `kinds` is unlocked
 // (Book::Read `all`); credits are still written as without it. When it differs from the last in-play frame's, the
@@ -233,6 +242,8 @@ std::optional<Progress> ProgressOf(std::string_view kind);
 bool Credit(std::uint32_t counter_hash);
 // (any thread) The last Frame had the forms on and a save in play: a credit now is written, not dropped.
 bool InPlay();
+// (any thread) The last Frame had a save in play, forms on or off: a shared kill's credit now is written.
+bool SaveInPlay();
 
 // design-form-unlock-banner (any thread): a frame with no player reading (a reload, a death, a load): Book::Rebase.
 void Loading();

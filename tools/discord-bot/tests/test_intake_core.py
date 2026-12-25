@@ -3,10 +3,13 @@
 import datetime as dt
 import io
 import json
+import random
+import struct
 import sys
 import tempfile
 import unittest
 import zipfile
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -29,6 +32,29 @@ def make_zip(files, method=zipfile.ZIP_DEFLATED):
         for name, text in files.items():
             z.writestr(name, text if isinstance(text, bytes) else text.encode("utf-8"))
     return buf.getvalue()
+
+
+FIXTURES = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "player-report"
+PLAYER = (FIXTURES / "upload-v1.txt").read_text(encoding="utf-8").replace("\n", "\r\n")
+PICTURE = (FIXTURES / "request-v1" / "picture.png").read_bytes()
+PLAYER_ID = "5f0c2a7be19d4c3f8a61d2e4b7093c15"
+
+
+def png(w, h, chunks=None, ihdr=(8, 2, 0, 0, 0), pixels=None):
+    """A PNG of w x h; chunks replaces the list between IHDR and IEND."""
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    if chunks is None:
+        chunks = [(b"IDAT", zlib.compress(bytes(h * (1 + 3 * w)) if pixels is None else pixels, 0))]
+    return (intake.PNG_SIGNATURE + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, *ihdr))
+            + b"".join(chunk(k, c) for k, c in chunks) + chunk(b"IEND", b""))
+
+
+def player_zip(rid=PLAYER_ID, picture=PICTURE, text=PLAYER, **more):
+    files = {"problem-report.txt": text.replace(PLAYER_ID, rid)}
+    if picture is not None:
+        files["picture.png"] = picture
+    return make_zip({**files, **more})
 
 
 class HealthCheck(unittest.TestCase):
@@ -66,7 +92,7 @@ class Headers(unittest.TestCase):
         self.assertEqual(self.status(content_length=None), 411)
         self.assertEqual(self.status(content_length="x"), 400)
         self.assertEqual(self.status(content_length="0"), 400)
-        self.assertEqual(self.status(content_length=str(intake.MAX_UPLOAD_BYTES + 1)), 413)
+        self.assertEqual(self.status(content_length=str(intake.MAX_PLAYER_UPLOAD_BYTES + 1)), 413)
         self.assertEqual(self.status(install="not-hex"), 400)
         self.assertEqual(self.status(install=INSTALL + "0"), 400)
         self.assertEqual(self.status(report_id=""), 400)
@@ -142,38 +168,85 @@ class Zip(unittest.TestCase):
         self.assertTrue(lines[0].startswith("3x "))
 
 
+def take(lim, install, address, player=False):
+    """Both steps of one upload's rate check, as bot.py's handler takes them."""
+    taken = lim.begin(install, address)
+    lim.count(taken, install, player)
+    return taken
+
+
 class Rates(unittest.TestCase):
     def test_per_install_and_release(self):
         now = [0.0]
         lim = intake.Limits(clock=lambda: now[0])
         for i in range(intake.INSTALL_LIMIT):
-            lim.acquire(INSTALL, f"addr{i}")
+            take(lim, INSTALL, f"addr{i}")
         with self.assertRaises(intake.Refused) as c:
-            lim.acquire(INSTALL, "addr-x")
+            take(lim, INSTALL, "addr-x")
         self.assertEqual(c.exception.status, 429)
         self.assertGreater(c.exception.retry_after, 0)
         # The refusal took nothing: another install from the same address still passes.
-        lim.acquire(RID, "addr-x")
+        take(lim, RID, "addr-x")
         now[0] += intake.INSTALL_WINDOW + 1
-        taken = lim.acquire(INSTALL, "addr-y")
+        taken = take(lim, INSTALL, "addr-y")
         intake.Limits.release(taken)
-        lim.acquire(INSTALL, "addr-y")
+        take(lim, INSTALL, "addr-y")
 
     def test_per_address(self):
         lim = intake.Limits(clock=lambda: 0.0)
         for i in range(intake.ADDRESS_LIMIT):
-            lim.acquire(f"{i:032x}", "one-address")
+            take(lim, f"{i:032x}", "one-address")
         with self.assertRaises(intake.Refused):
-            lim.acquire("f" * 32, "one-address")
+            take(lim, "f" * 32, "one-address")
 
     def test_per_day(self):
         now = [0.0]
         lim = intake.Limits(clock=lambda: now[0])
         for i in range(intake.INSTALL_DAY_LIMIT):
-            lim.acquire(INSTALL, f"a{i}")
+            take(lim, INSTALL, f"a{i}")
             now[0] += intake.INSTALL_WINDOW  # an hour apart: the hourly limit never bites
         with self.assertRaises(intake.Refused):
-            lim.acquire(INSTALL, "a-x")
+            take(lim, INSTALL, "a-x")
+
+
+    def test_player_reports_have_their_own(self):
+        now = [0.0]
+        lim = intake.Limits(clock=lambda: now[0])
+        for i in range(intake.INSTALL_LIMIT):
+            take(lim, INSTALL, None)
+        for i in range(intake.PLAYER_LIMIT):         # the automatic ones used none of these
+            take(lim, INSTALL, None, player=True)
+        with self.assertRaises(intake.Refused) as c:
+            lim.begin(INSTALL, None)                 # nothing left of either kind: refused before the body
+        self.assertEqual(c.exception.status, 429)
+        now[0] += intake.PLAYER_WINDOW + 1
+        for i in range(intake.PLAYER_DAY_LIMIT - intake.PLAYER_LIMIT):
+            take(lim, INSTALL, None, player=True)
+            now[0] += intake.PLAYER_WINDOW
+        with self.assertRaises(intake.Refused):
+            take(lim, INSTALL, None, player=True)
+        take(lim, INSTALL, None)
+
+    def test_made_up_installs_are_not_kept(self):
+        lim = intake.Limits(clock=lambda: 0.0)
+        for i in range(intake.ADDRESS_LIMIT):
+            take(lim, INSTALL if i < 3 else f"{i:032x}", "a")
+        kept = [len(l._hits) for l in lim.install + lim.player]
+        for i in range(100):
+            with self.assertRaises(intake.Refused):
+                lim.begin(f"{i + 1000:032x}", "a")
+        self.assertEqual([len(l._hits) for l in lim.install + lim.player], kept)
+
+    def test_a_refused_count_gives_the_sender_slots_back(self):
+        lim = intake.Limits(clock=lambda: 0.0)
+        for i in range(intake.PLAYER_LIMIT):
+            take(lim, INSTALL, "a", player=True)
+        for i in range(intake.GLOBAL_LIMIT):
+            taken = lim.begin(INSTALL, "a")
+            with self.assertRaises(intake.Refused):
+                lim.count(taken, INSTALL, True)
+            self.assertEqual(taken, [])
+        take(lim, RID, "a")
 
 
 class Address(unittest.TestCase):
@@ -189,7 +262,7 @@ class Address(unittest.TestCase):
     def test_no_address_skips_that_limit(self):
         lim = intake.Limits(clock=lambda: 0.0)
         for i in range(intake.ADDRESS_LIMIT + 5):
-            lim.acquire(f"{i:032x}", None)
+            take(lim, f"{i:032x}", None)
 
 
 class Config(unittest.TestCase):
@@ -449,6 +522,177 @@ class Notes(unittest.TestCase):
         self.assertEqual(intake.SeenIds(p).row(f"{4:032x}"), (4, "auto-01234567-20261121-180504", "01234567"))
 
 
+class PlayerZip(unittest.TestCase):
+    def refused(self, data):
+        with self.assertRaises(intake.Refused) as c:
+            intake.check_zip(data)
+        return c.exception.reason
+
+    def test_golden(self):
+        files = intake.check_zip(player_zip())
+        self.assertEqual(list(files), ["problem-report.txt", "picture.png"])
+        self.assertEqual(files["picture.png"], PICTURE)
+        p = intake.parse_player(files)
+        self.assertEqual((p["id"], p["kind"], p["scene"], p["version"]), (PLAYER_ID, "door", "Deku Tree", "0.15.3"))
+        self.assertTrue(p["said"].startswith("I was in the boss hall with <name>."))
+        self.assertEqual(p["session"], "guest, 2 players, slot 1, seed no")
+        self.assertEqual(list(intake.check_zip(player_zip(picture=None))), ["problem-report.txt"])
+
+    def test_picture_only_with_the_player_header(self):
+        self.assertIn("unexpected", self.refused(make_zip({"problem-report.txt": REPORT, "picture.png": PICTURE})))
+        self.assertIn("unexpected", self.refused(player_zip(**{"crash-record-1.txt": "x"})))
+
+    def test_big_and_dark_pictures_pass(self):
+        noise = random.Random(1).randbytes(360 * 1921)
+        rows = b"".join(b"\0" + noise[i * 1921 + 1:(i + 1) * 1921] for i in range(360))
+        for picture in (png(640, 360), png(640, 360, pixels=rows)):   # (all black: 1000x smaller; noise: not at all)
+            data = player_zip(picture=picture)
+            self.assertLessEqual(len(data), intake.MAX_PLAYER_UPLOAD_BYTES)
+            self.assertIn("picture.png", intake.check_zip(data))
+
+    def test_a_repeated_log_line_passes(self):
+        intake.check_zip(player_zip(text=PLAYER + "[hos host] coop: the same line\r\n" * 2500))
+
+    def test_bad_pictures(self):
+        good = zlib.compress(bytes(2 * 7), 0)
+        for why, data in {
+                "not a PNG": b"GIF89a" + PICTURE, "size": png(641, 1), "format": png(2, 2, ihdr=(8, 6, 0, 0, 0)),
+                "chunks": png(2, 2, [(b"tEXt", b"a"), (b"IDAT", good)]), "cut off": PICTURE[:-3],
+                "damaged": PICTURE[:-20] + bytes([PICTURE[-20] ^ 1]) + PICTURE[-19:]}.items():
+            self.assertIn(why, self.refused(player_zip(picture=data)), why)
+        self.assertIn("size", self.refused(player_zip(picture=png(1, 361))))
+        self.assertIn("chunks", self.refused(player_zip(picture=png(2, 2, []))))              # no IDAT
+        self.assertIn("damaged", self.refused(player_zip(picture=png(2, 2, pixels=bytes(15)))))  # a byte too many
+        self.assertIn("damaged", self.refused(player_zip(picture=png(2, 2, pixels=bytes(13)))))
+        self.assertIn("damaged", self.refused(player_zip(picture=png(2, 2, [(b"IDAT", good + b"hidden")]))))
+        self.assertIn("damaged", self.refused(player_zip(picture=png(2, 2, pixels=bytes(790 * 1024)))))
+        self.assertIn("too big", self.refused(player_zip(picture=png(2, 2, pixels=bytes(801 * 1024)))))
+        self.assertIn("bad picture", self.refused(player_zip(picture=PICTURE + b"more")))
+
+    def test_other_uploads_keep_256_kb(self):
+        big = make_zip({"problem-report.txt": REPORT, **{f"crash-record-{i}.txt": "x" * 100000 for i in (1, 2, 3)}},
+                       zipfile.ZIP_STORED)
+        self.assertLess(len(big), intake.MAX_PLAYER_UPLOAD_BYTES)
+        with self.assertRaises(intake.Refused) as c:
+            intake.check_zip(big)
+        self.assertEqual(c.exception.status, 413)
+
+    def test_fields_from_a_stranger(self):
+        head = f"Squadala! problem report: player report {PLAYER_ID}\n"
+        p = intake.parse_player({"problem-report.txt": head})
+        self.assertEqual((p["kind"], p["said"], p["version"], p["scene"]), ("other", "(nothing typed)", None, "-"))
+        p = intake.parse_player({"problem-report.txt": head + "Kind: <b>x\nSaid: a\nKind: boss\nSaid: b\nLog: 1\nSaid: c\n"})
+        self.assertEqual((p["kind"], p["said"]), ("other", "a b"))
+        p = intake.parse_player({"problem-report.txt": head + "Kit at send: kit: x (release v0.15.3)      Module: ?\n"})
+        self.assertEqual(p["version"], "v0.15.3")
+        self.assertIsNone(intake.parse_player({"problem-report.txt": REPORT}))
+        self.assertIsNone(intake.parse_player({"problem-report.txt": REPORT + head}))   # only the first line counts
+
+
+class PlayerReports(unittest.TestCase):
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.dir = Path(self._td.name)
+        self.logs = self.dir / "player-logs"
+        self.tracker = self.dir / "player-reports.md"
+        self.tracker.write_text(TRACKER_HEAD, encoding="utf-8")
+        self.seen = intake.SeenIds(self.logs / "auto-intake.json")
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def file(self, data, rid, minutes=0, install=INSTALL):
+        return intake.file_upload(self.logs, self.tracker, self.seen, WHEN + dt.timedelta(minutes=minutes), install, rid,
+                                  data, intake.check_zip(data))
+
+    def rows(self):
+        return [l for l in self.tracker.read_text(encoding="utf-8").splitlines() if core._ROW_RE.match(l)]
+
+    def test_filed_first_with_the_picture_beside(self):
+        auto = make_zip({"problem-report.txt": REPORT})
+        self.file(auto, RID)
+        got = self.file(player_zip(), PLAYER_ID, 1)
+        self.file(auto, "a" * 32, 2)
+        self.assertEqual((got["kind"], got["number"]), ("player", 211))
+        rows = self.rows()
+        self.assertTrue(rows[0].startswith("| 211 |"))
+        self.assertIn("| NEW (player) |", rows[0])
+        self.assertIn("Player report from the game (door). " + core.UNTRUSTED_LABEL + ": `I was in the boss hall", rows[0])
+        self.assertIn("`Deku Tree, room 3, at 120 -40 2210", rows[0])
+        self.assertIn(f"(picture: picture.png) (logs: player-logs/{got['folder'].name})", rows[0])
+        self.assertEqual(rows[0].count("|"), 9)
+        self.assertTrue(rows[-1].startswith("| 212 |"))          # the automatic ones still go to the end
+        self.assertEqual((got["folder"] / "picture.png").read_bytes(), PICTURE)
+        desc = (got["folder"] / "description.txt").read_text(encoding="utf-8")
+        self.assertIn("Report #211", desc)
+        self.assertIn("picture.png: 218 bytes, saved beside", desc)
+        self.assertEqual(self.file(player_zip(), PLAYER_ID, 3)["kind"], "duplicate")
+
+    def test_another_players_report_joins_the_one_it_names(self):
+        first = self.file(player_zip(), PLAYER_ID)
+        self.seen = intake.SeenIds(self.seen.path)                # (a bot restart between them)
+        beside = PLAYER.replace("About: -", "About: " + PLAYER_ID)
+        self.assertNotEqual(beside, PLAYER)
+        # player_zip would put the new id in About too, so the header alone is changed here
+        def upload(rid, text, kind="boss"):
+            text = text.replace("player report " + PLAYER_ID, "player report " + rid).replace("Kind: door", "Kind: " + kind)
+            return make_zip({"problem-report.txt": text, "picture.png": PICTURE})
+        other = "9" * 32
+        got = self.file(upload("b" * 32, beside), "b" * 32, 60, install=other)   # (another kind, an hour later)
+        self.assertEqual((got["kind"], got["number"], got["folder"]), ("player-joined", first["number"], first["folder"]))
+        self.assertEqual(len(self.rows()), 2)
+        self.assertIn(f"+1 from another player (auto-{intake.install_tag(other)}) at ", self.rows()[0])
+        self.assertIn("(picture: picture-2.png)", self.rows()[0])
+        self.assertEqual(self.rows()[0].count("|"), 9)
+        self.assertIn("One more from another player in that game", (first["folder"] / "description.txt").read_text(encoding="utf-8"))
+        # one that names the second's id is in the same row too
+        third = self.file(upload("c" * 32, PLAYER.replace("About: -", "About: " + "b" * 32)), "c" * 32, 61, install="8" * 32)
+        self.assertEqual(third["number"], first["number"])
+        # a report the bot does not have, or no id at all: a row of its own
+        for rid, about in (("d" * 32, "e" * 32), ("f" * 32, "../x")):
+            new = self.file(upload(rid, PLAYER.replace("About: -", "About: " + about)), rid, 62, install=rid)
+            self.assertEqual(new["kind"], "player")
+
+    def test_same_place_and_kind_joins(self):
+        first = self.file(player_zip(), PLAYER_ID)
+        self.seen = intake.SeenIds(self.seen.path)                # (a bot restart between them)
+        again = self.file(player_zip("b" * 32, text=PLAYER.replace("I was in", "Again | `in`")), "b" * 32, 10)
+        self.assertEqual((again["kind"], again["number"], again["folder"]), ("player-joined", first["number"], first["folder"]))
+        self.assertEqual(len(self.rows()), 2)
+        self.assertIn("+1 at 11-21 18:15 UTC. " + core.UNTRUSTED_LABEL + ": `Again / 'in' the boss hall", self.rows()[0])
+        self.assertIn("(picture: picture-2.png)", self.rows()[0])
+        self.assertEqual(self.rows()[0].count("|"), 9)
+        self.assertEqual(sorted(p.name for p in first["folder"].iterdir()),
+                         ["description.txt", "picture-2.png", "picture.png", "problem-report-2.zip", "problem-report.zip"])
+        self.assertIn("(report id " + "b" * 32, (first["folder"] / "description.txt").read_text(encoding="utf-8"))
+        self.assertEqual(self.seen.row("b" * 32)[0], first["number"])
+
+    def test_what_does_not_join(self):
+        self.file(player_zip(), PLAYER_ID)
+        for i, (data, minutes, install) in enumerate([
+                (PLAYER.replace("Kind: door", "Kind: enemy"), 1, INSTALL),
+                (PLAYER.replace("Where: Deku Tree", "Where: Kokiri Forest"), 2, INSTALL),
+                (PLAYER, 3, RID),
+                (PLAYER, 31, INSTALL)]):
+            rid = f"{i + 1:032x}"
+            self.assertEqual(self.file(player_zip(rid, text=data), rid, minutes, install)["kind"], "player", i)
+
+    def test_a_moved_row_gets_a_new_one(self):
+        first = self.file(player_zip(), PLAYER_ID)
+        self.tracker.write_text(TRACKER_HEAD, encoding="utf-8")
+        got = self.file(player_zip("b" * 32), "b" * 32, 1)
+        self.assertEqual(got["kind"], "player")
+        self.assertEqual(sorted(p.name for p in first["folder"].iterdir()),
+                         ["description.txt", "picture.png", "problem-report.zip"])
+
+    def test_wrong_id_and_post(self):
+        with self.assertRaises(intake.Refused):
+            self.file(player_zip(), RID)
+        text = intake.player_post_text(intake.check_zip(player_zip(text=PLAYER.replace("I was", "```I was"))))
+        self.assertNotIn("`", text)
+        self.assertTrue(text.startswith("Kind: door\nWhere: Deku Tree"))
+
+
 try:
     import aiohttp  # noqa: F401
     import discord  # noqa: F401
@@ -480,9 +724,12 @@ class HandlerOnLoopback(unittest.IsolatedAsyncioTestCase):
 
         async def post_note(title, *a):
             self.posts.append(("note", title))
-        fake.post_auto_to_dev, fake.post_note_to_dev = post_auto, post_note
+
+        async def post_player(title, *a):
+            self.posts.append(("player", title))
+        fake.post_auto_to_dev, fake.post_note_to_dev, fake.post_player_to_dev = post_auto, post_note, post_player
         self.fake, self.dir = fake, d
-        app = web.Application(client_max_size=intake.MAX_UPLOAD_BYTES + 1024)
+        app = web.Application(client_max_size=intake.MAX_PLAYER_UPLOAD_BYTES + 1024)
 
         async def handler(req):
             return await bot.ReportBot.handle_intake(fake, req)
@@ -520,6 +767,39 @@ class HandlerOnLoopback(unittest.IsolatedAsyncioTestCase):
         rows = [l for l in self.fake.tracker.read_text(encoding="utf-8").splitlines() if l.startswith("| 2")]
         self.assertIn("Player note (untrusted): `it froze`", rows[1])
         self.assertEqual(len(rows), 1 + intake.INSTALL_LIMIT)
+
+    async def test_player_reports(self):
+        import aiohttp
+        async with aiohttp.ClientSession() as s:
+            auto = make_zip({"problem-report.txt": REPORT})
+            for i in range(intake.INSTALL_LIMIT):
+                self.assertEqual((await self.send(s, auto, f"{i:032x}"))[0], 200)
+            self.assertEqual((await self.send(s, auto, "e" * 32))[0], 429)
+            first = 210 + intake.INSTALL_LIMIT
+            noise = random.Random(1).randbytes(360 * 1920)
+            big = png(640, 360, pixels=b"".join(b"\0" + noise[i * 1920:(i + 1) * 1920] for i in range(360)))
+            self.assertEqual(await self.send(s, player_zip(picture=big), PLAYER_ID), (200, {"ok": True, "report": first}))
+            self.assertEqual(await self.send(s, player_zip("b" * 32), "b" * 32), (200, {"ok": True, "report": first}))
+            self.assertEqual((await self.send(s, player_zip("c" * 32, picture=b"x"), "c" * 32))[0], 422)   # (slot given back)
+            self.assertEqual((await self.send(s, player_zip("c" * 32), "c" * 32))[0], 200)
+            status, body = await self.send(s, player_zip("d" * 32), "d" * 32)
+            self.assertEqual(status, 429)
+            self.assertGreater(body["retry_after"], 0)
+        self.assertEqual(self.posts[-3:], [("player", f"Player report #{first}")] + [("player", f"Player report #{first} (+1)")] * 2)
+
+    async def test_the_dev_post_holds_no_picture(self):
+        import types
+        import bot
+        sent = []
+
+        class Channel:
+            async def send(self, **kw):
+                sent.append(kw)
+        fake = types.SimpleNamespace(cfg={"dev_channel_id": 1}, get_channel=lambda _id: Channel())
+        await bot.ReportBot.post_player_to_dev(fake, "Player report #1", WHEN, INSTALL, intake.check_zip(player_zip()), "player-logs/x")
+        self.assertEqual([f.filename for f in sent[0]["files"]], ["problem-report.txt"])
+        self.assertNotIn(b"PNG", sent[0]["files"][0].fp.read())
+        self.assertIn("Said: I was in the boss hall", sent[0]["embed"].description)
 
 
 if __name__ == "__main__":

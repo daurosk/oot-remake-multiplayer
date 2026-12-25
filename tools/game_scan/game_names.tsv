@@ -103,7 +103,7 @@ address	name	kind	status	note
 0x8152e220	TextBox::GetColor1	function	checked	returns s0..s3
 0x815457d0	Pane::NotifyLayout (a)	function	notes	tells the layout a pane changed; also the set-texture call's tail
 0x8154ac30	Pane::GetDrawnSize	function	code	a pane's size as drawn (s0, s1); Longshot's hos_wide_ui.c
-0x8154b220	Pane::SetSize	function	checked	sets a pane's +0x58 / +0x5c (minimum 0) and marks it dirty (0x8154b260)
+0x8154b220	Pane::SetSize	function	checked	(pane, s0 width, s1 height) sets a pane's +0x58 / +0x5c (minimum 0) and marks it dirty (0x8154b260)
 0x8154b260	Pane::MarkSizeDirty	function	checked	called by 0x8154b220
 0x8154caa0	Pane::UpdateMatrix	function	code	tests the pane's dirty bit 6 and falls into 0x8154cab0; Longshot's hos_wide_ui.c
 0x8154cab0	Pane::CalcGlobalMatrix	function	code	an entry inside 0x8154caa0, not a function start: makes a pane's 3x4 matrix (+0x28) from its own and its parent's; Longshot's hos_wide_ui.c, oot_wide.py

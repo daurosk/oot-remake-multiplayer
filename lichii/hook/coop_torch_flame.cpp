@@ -24,36 +24,59 @@ bool RoomDrives(CoopPuppet::Guest& guest, std::uint64_t actor) {
 }
 
 bool BurnsAway(const CoopRoomObjects::SwitchPlug& line) { return line.plug == "isBurning"; }
-}  // namespace
 
-std::optional<bool> Burns(CoopPuppet::Guest& guest, std::uint64_t actor) {
+// The elements of the actor's chemistry: false when it has none, the component is not this actor's, a read fails or
+// `each` says stop (false).
+template <typename Each>
+bool ForElements(CoopPuppet::Guest& guest, std::uint64_t actor, Each&& each) {
     std::uint64_t parts = 0, chem = 0, owner = 0, node = 0;
     std::int32_t offset = 0;
-    if (!Get(guest, actor + addr::kActorParts, parts) || parts == 0) return std::nullopt;
-    if (!Get(guest, parts + addr::kPartsChemistry, chem) || chem == 0) return std::nullopt;
-    if (!Get(guest, chem + addr::kChemActor, owner) || owner != actor) return std::nullopt;
+    if (!Get(guest, actor + addr::kActorParts, parts) || parts == 0) return false;
+    if (!Get(guest, parts + addr::kPartsChemistry, chem) || chem == 0) return false;
+    if (!Get(guest, chem + addr::kChemActor, owner) || owner != actor) return false;
     const std::uint64_t head = chem + addr::kChemHead;
-    if (!Get(guest, head + addr::kNodeNext, node) || !Get(guest, chem + addr::kChemNodeOffset, offset)) {
-        return std::nullopt;
-    }
+    if (!Get(guest, head + addr::kNodeNext, node) || !Get(guest, chem + addr::kChemNodeOffset, offset)) return false;
     for (std::size_t i = 0; i < kMaxElements && node != head; ++i) {
         std::uint64_t element = 0;
         if (node == 0 ||
             !Get(guest, node - static_cast<std::uint64_t>(static_cast<std::int64_t>(offset)) + addr::kHolderElement,
                  element) ||
-            element == 0) {
-            return std::nullopt;
+            element == 0 || !each(element)) {
+            return false;
         }
+        if (!Get(guest, node + addr::kNodeNext, node)) return false;
+    }
+    return true;
+}
+}  // namespace
+
+std::optional<bool> Burns(CoopPuppet::Guest& guest, std::uint64_t actor) {
+    bool burns = false;
+    const bool read = ForElements(guest, actor, [&](std::uint64_t element) {
         std::uint8_t flags = 0, state = 0;
         std::uint16_t word = 0;
         if (!Get(guest, element + addr::kElementFlags, flags) || !Get(guest, element + addr::kElementStateWord, word) ||
             !Get(guest, element + addr::kElementState, state)) {
-            return std::nullopt;
+            return false;
         }
-        if ((flags & 4) != 0 && (word & 0x14) == 0 && state == 1) return true;
-        if (!Get(guest, node + addr::kNodeNext, node)) return std::nullopt;
-    }
-    return false;
+        burns = (flags & 4) != 0 && (word & 0x14) == 0 && state == 1;
+        return !burns;  // (the first that burns ends the walk)
+    });
+    if (burns) return true;
+    return read ? std::optional<bool>(false) : std::nullopt;
+}
+
+std::size_t RefuseFire(CoopPuppet::Guest& guest, std::uint64_t actor) {
+    std::size_t asked = 0;
+    ForElements(guest, actor, [&](std::uint64_t element) {
+        std::uint16_t word = 0;
+        if (!Get(guest, element + addr::kElementStateWord, word)) return false;
+        if ((word & addr::kElementInUse) == 0) return true;
+        const std::uint8_t now = 0;
+        if (guest.Write(element + addr::kElementExtinguish, &now, sizeof now)) ++asked;
+        return true;
+    });
+    return asked;
 }
 
 void Flame::Want(const std::vector<Torch>& held, std::uint64_t main, std::uint64_t now_ms) {

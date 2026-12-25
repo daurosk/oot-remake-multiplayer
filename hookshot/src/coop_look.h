@@ -284,6 +284,8 @@ void Frame();
 // look for) agree with what the game draws (colour-agree).
 void AgreeStartTunic();
 void StartModule();
+// The process ends: the look worker stopped and joined, nothing repainted or freed (the game's threads still run). No
+// StartModule after it.
 void StopModule();
 
 // The one way your own Link's parts get their colours (coop_look_live.cpp):

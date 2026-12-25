@@ -68,12 +68,19 @@ export interface Picture {
   tab: number; rev: number; live: number; shapes: number[][];
 }
 
+/** The report's small picture beside a tab's page (design-ingame-bug-report-0153): w * h * 3 bytes of RGB in base64; w 0:
+ *  none (the page went, or its Picture row is Off) */
+export interface Preview {
+  tab: number; w: number; h: number; rgb: string;
+}
+
 /** What the module sends */
 export type FromModule =
   | { t: "hello_r"; v: number; module: string; tabs: string[]; title: string }
   | { t: "tabs"; tabs: string[] }
   | ({ t: "page" } & Page)
   | ({ t: "picture" } & Picture)
+  | ({ t: "preview" } & Preview)
   | { t: "want"; what: "open" | "close" | "longshot" | "restart"; tab?: number; text?: string; how?: "kit" | "longshot" }
   | { t: "input_r"; seq: number; taken: number }
   | { t: "pong"; n: number }
@@ -212,7 +219,7 @@ export function shapePoints(shape: number[], size: number): number[][] | null {
   return pts;
 }
 
-/** The live picture's place (`rect`, row 0019): the game's picture right of a window docked at the start edge,
+/** The live picture's place (`rect`, row 0019): the game's picture right of the window at the start edge,
  *  `windowWidth` virtual px wide, on a screen `screenWidth` x `screenHeight` px with `scale` px a virtual px. Fractions
  *  of the picture (y down) and its width over its height; null before the screen is known. */
 export function liveRect(windowWidth: number, screen: { width: number; height: number; scale: number } | null):
@@ -220,4 +227,50 @@ export function liveRect(windowWidth: number, screen: { width: number; height: n
   if (!screen || screen.width <= 0 || screen.height <= 0 || screen.scale <= 0 || !(windowWidth > 0)) return null;
   const x0 = Math.min(0.9, (windowWidth * screen.scale) / screen.width);
   return { x0: Math.round(x0 * 10000) / 10000, y0: 0, x1: 1, y1: 1, aspect: screen.width / screen.height };
+}
+
+/** Base64 as bytes; null when it is not base64 (the script has no atob to count on) */
+export function base64(s: string): Uint8Array | null {
+  const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const body = s.replace(/=+$/, "");
+  if (s.length % 4 !== 0 || body.length % 4 === 1) return null;
+  const out = new Uint8Array(Math.floor((body.length * 3) / 4));
+  let bits = 0, held = 0, at = 0;
+  for (let i = 0; i < body.length; i++) {
+    const v = letters.indexOf(body[i]);
+    if (v < 0) return null;
+    held = ((held << 6) | v) & 0xffffff;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out[at++] = (held >> bits) & 0xff;
+    }
+  }
+  return out;
+}
+
+/** A strip of the preview: `n` cells from (x, y) in one colour */
+export interface Strip { x: number; y: number; n: number; color: string }
+
+/** The preview as strips of cells: neighbours in a row whose colours are close share one, so the Canvas draws far fewer
+ *  shapes than w * h. [] for a preview that is none (or not whole). */
+export function previewStrips(p: Preview | null | undefined): Strip[] {
+  if (!p || !(p.w > 0 && p.w <= 96) || !(p.h > 0 && p.h <= 54)) return [];
+  const px = base64(p.rgb);
+  if (!px || px.length !== p.w * p.h * 3) return [];
+  const out: Strip[] = [];
+  const hex = (v: number) => (v < 16 ? "0" : "") + v.toString(16);
+  for (let y = 0; y < p.h; y++) {
+    let start = 0;
+    const at = (x: number) => (y * p.w + x) * 3;
+    const close = (a: number, b: number) =>
+      Math.abs(px[a] - px[b]) <= 6 && Math.abs(px[a + 1] - px[b + 1]) <= 6 && Math.abs(px[a + 2] - px[b + 2]) <= 6;
+    for (let x = 1; x <= p.w; x++) {
+      if (x < p.w && close(at(start), at(x))) continue;
+      const a = at(start);
+      out.push({ x: start, y, n: x - start, color: `#${hex(px[a])}${hex(px[a + 1])}${hex(px[a + 2])}` });
+      start = x;
+    }
+  }
+  return out;
 }

@@ -42,6 +42,7 @@ struct Heap {
     bool ok = false;   // false: a failed read, another class, or a list that changed under the walk
     std::uint64_t heap = 0, size = 0, free = 0, largest = 0;
     std::uint32_t inside = 0;
+    std::uint32_t blocks = 0;   // the free blocks counted
 };
 struct Reading {
     Heap scene, parent;
@@ -57,6 +58,7 @@ inline Heap ReadHeap(const ReadFn& read, std::uint64_t main_base, std::uint64_t 
         return r;
     }
     std::uint64_t free = 0, largest = 0;
+    std::uint32_t blocks = 0;
     if (vtable == main_base + kFrameVtable) {
         std::uint64_t head = 0, tail = 0;
         if (!read(heap + kFreeList, &head, 8) || !read(heap + kFreeList + 8, &tail, 8) || tail < head ||
@@ -80,6 +82,7 @@ inline Heap ReadHeap(const ReadFn& read, std::uint64_t main_base, std::uint64_t 
                 return r;
             }
             free += bytes;
+            ++blocks;
             largest = bytes > largest ? bytes : largest;
         }
     } else {
@@ -91,6 +94,7 @@ inline Heap ReadHeap(const ReadFn& read, std::uint64_t main_base, std::uint64_t 
     r.free = free;
     r.largest = largest;
     r.inside = inside;
+    r.blocks = blocks;
     return r;
 }
 

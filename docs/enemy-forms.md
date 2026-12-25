@@ -479,7 +479,7 @@ run with the forms on, whether the gate is on or not.
   ours: that game sends KILL_CREDIT (forms-sync-342) and `CoopEnemyFormsUnlock::Credit` writes it here through the
   Int's queued set. With the count gate (Hookshot patch 0070, `coop_kill_gate.h`) each credit adds 1, and neither a
   copy's death here nor the owner game's own count of a kill credited away counts, so a credit is the only count of
-  that death; a boss or mini-boss the game keeps dead, and Dead Hand (`kSharedKills`, fought like one), is credited to
+  that death; a dungeon boss, a mini-boss the game keeps dead, and Dead Hand (`kSharedKills`, fought like one), is credited to
   every player in the scene, and no kill counts in the Boss Rush hall. Without the gate (the Lichii emulator, an older Hookshot) a credit writes 1 only while the counter is 0. That is the only save change of
   ours. Credits still waiting when the save leaves (title, load) are dropped.
   A credit lost with a link is not lost for good (fix-kill-credit-sent-once-0153, `coop_kill_owed.h`): the enemy's
@@ -488,7 +488,9 @@ run with the forms on, whether the gate is on or not.
   kept while that game runs and stays in the same session (a kill that can be made again: about 6 minutes with that
   player there and no answer, as for a split-screen player). With the forms off no kill is owed. Who gets a kill is as before: a player whose link was
   already gone (no place heard for 5 s) when a shared boss died was not in the scene and gets none.
-- With the forms off (Mods > Enemy forms, or `LICHII_COOP_ENEMY_FORMS=0`) nothing is read or written.
+- With the forms off (Mods > Enemy forms, or `LICHII_COOP_ENEMY_FORMS=0`) nothing is read or written, but for a shared
+  kill (`SharedKill`: every dungeon boss, a mini-boss the game keeps dead) another player's hit made: a counter still at 0 becomes 1, so the boss
+  is beaten in every save of the room (fix-seed-tracker-marks-0153). It goes once (no `KILL_OWED`) and unlocks nothing.
 - Owner kits, every form unlocked in the save itself: `tools/autotest/forms_unlock_saves.py ROOT [ROOT ...]` (games
   closed) raises each kind's counter in every `slot_NN/progress.sav` under ROOT to its kind's number (never lowers
   one; a second run changes nothing) after a copy to `ROOT/forms-unlock-backup/<time>/`. ROOT is a Longshot 4 kit

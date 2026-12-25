@@ -814,11 +814,13 @@ check 'Character Select tool: a failing tool (exit 1) -> not installed, its last
     bash -c '[ $CODE -eq 0 ] && [ ! -e "$2" ] && grep -q "Character Select was not installed: making its files from your game failed (2287 files could not be made" "$1" && grep -q "refused file by file" "$1"' _ "$tmp/build-t3.txt" "$CS"
 # A tool that hangs (writes nothing, a worker of its own): stopped at the idle limit with its process group, not installed,
 # the reason says it stopped answering, the start goes on.
+# (A worker that is ended but not yet collected, state Z, counts as gone: in a container whose first process collects nobody
+# it stays like that, and kill -0 still finds it.)
 rm -rf "$CS"; cs2_zip
 t0=$SECONDS
 FAKE_TOOL_HANG="$tmp/hang-child.pid" CHARSEL_TOOL_IDLE=3 OOT_COOP_OFFLINE=1 bash "$kit/scripts/build.sh" </dev/null >"$tmp/build-t3h.txt" 2>&1; export CODE=$?
 export TOOK=$((SECONDS - t0))
-check 'Character Select tool: a hanging tool -> stopped at the idle limit with its worker, not installed, the reason says so, the start goes on'     bash -c '[ $CODE -eq 0 ] && [ ! -e "$2" ] && [ $TOOK -lt 120 ] && [ -s "$3" ] && ! kill -0 "$(cat "$3")" 2>/dev/null &&
+check 'Character Select tool: a hanging tool -> stopped at the idle limit with its worker, not installed, the reason says so, the start goes on'     bash -c '[ $CODE -eq 0 ] && [ ! -e "$2" ] && [ $TOOK -lt 120 ] && [ -s "$3" ] && { ! kill -0 "$(cat "$3")" 2>/dev/null || grep -q "^State:[[:space:]]*Z" "/proc/$(cat "$3")/status" 2>/dev/null; } &&
         grep -q "Character Select was not installed: making its files from your game was stopped (it wrote nothing for 3 s): its tool stopped answering" "$1"' _ "$tmp/build-t3h.txt" "$CS" "$tmp/hang-child.pid"
 [ -s "$tmp/hang-child.pid" ] && kill "$(cat "$tmp/hang-child.pid")" 2>/dev/null || true
 # The RomFS there from the start (every start after the first): made while the mod goes in, full part with a yes (no --exclude).
@@ -1146,14 +1148,15 @@ if [[ $(uname -s) == Linux ]]; then
         eval "$(sed -n "/^kit_menu_entry() {/,/^}/p" "$1/scripts/start.sh")"; say() { :; }
         KIT_TOP=$2 kit_menu_entry /none && grep -qx "Name=Squadala" "$3" && grep -q "^Categories=Game;" "$3" && grep -qF "Exec=bash \"$2/start-squadala.sh\"" "$3"' \
         _ "$kit" "$kit" "$XDG_DATA_HOME/applications/oot-coop.desktop"
-    # SQUADALA_LAUNCH_PREFIX (flake.nix): both entries start through it, an entry without it is written again (once), and
+    # SQUADALA_LAUNCH_PREFIX (flake.nix): all entries start through it, an entry without it is written again (once), and
     # a start without it leaves the entry alone; without it from the first start: the lines as ever.
     check 'start: kit_menu_entry with SQUADALA_LAUNCH_PREFIX (the Nix flake), and without' bash -c '
         eval "$(sed -n "/^kit_menu_entry() {/,/^}/p" "$1/scripts/start.sh")"; say() { :; }
         top=$2/top; export XDG_DATA_HOME=$2/share; a=$2/share/applications; mkdir -p "$top" "$2/share"
         KIT_TOP=$top; : >"$top/start-squadala-local-coop.sh"
         one="bash \"$top/start-squadala.sh\""; two="sh \"$top/start-squadala-local-coop.sh\""
-        entries() { grep -qxF "Exec=$1$one" "$a/oot-coop.desktop" && grep -qxF "Exec=$1$two" "$a/oot-coop-local.desktop"; }
+        entries() { grep -qxF "Exec=$1$one" "$a/oot-coop.desktop" && grep -qxF "Exec=$1$two" "$a/oot-coop-local.desktop" &&
+            grep -qxF "Exec=$1$one --report" "$a/oot-coop-report.desktop" && grep -qxF "Exec=$1$one --logs-window" "$a/oot-coop-report.desktop"; }
         old() { touch -d 2000-01-01 "$a"/*.desktop; }
         kept() { [ "$(stat -c %Y "$a"/*.desktop | sort -u)" = "$(date -d 2000-01-01 +%s)" ]; }
         p="nix run \"github:x/y#squadala-env\" --"

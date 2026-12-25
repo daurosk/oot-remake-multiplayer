@@ -597,6 +597,7 @@ class HookshotGamesTest(unittest.TestCase):
         self.packed = []   # (row 265: the kit's start of the pack, before each game start)
         hk.pack_start = lambda g, env, say: self.packed.append((g, env.get("X"))) or []
         self.restored = restored
+        hk.server_port_free = lambda port, sargs: None
         self.g = hs.HookshotGames(hk, self.games, self.out, None, 27560, "coop-test", ["X=1"], 30,
                                   {"switches": [], "start": None, "timeout": None, "server": []}, say=said.append)
 
@@ -746,6 +747,15 @@ class HookshotGamesTest(unittest.TestCase):
         self.assertEqual(started[0], ["coop_server.exe", "--port", "27560", "--password-env", "OOT_COOP_TEST_PASSWORD",
                                       "--bind", "127.0.0.1"])   # (test listeners bind 127.0.0.1: no firewall prompt)
         self.assertNotIn("zelda", " ".join(started[0]))   # the password never on the command line
+
+    def test_held_port_is_a_setup_fail_and_starts_no_server(self):
+        from unittest import mock
+        def held(port, sargs):
+            raise RuntimeError("SETUP-FAIL server: port %d is already held by pid 1" % port)
+        self.g.server_exe, self.g.hk.server_port_free = "coop_server.exe", held
+        with mock.patch.object(hs.lanes.hs, "popen_quiet", side_effect=AssertionError("a server started")):
+            with self.assertRaisesRegex(hs.SetupFail, "port 27560 is already held"):
+                self.g.server_start()
 
     def test_server_bind_keeps_its_own(self):
         # (hs.py server_bind: 127.0.0.1 added once; a LAN test's own --bind wins)

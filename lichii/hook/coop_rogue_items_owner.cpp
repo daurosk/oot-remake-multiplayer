@@ -129,6 +129,10 @@ const ra::Row* AreaCondRow(std::span<const ri::Owned> owned, int type) {
         if (o.row->kind == ra::Kind::item) {
             const ra::OnHit& h = o.row->on_hit;
             if (h.block == ra::HitBlock::make && ra::CarrierOf(h.thing, h.set_off).cond == type) return o.row;
+            if (h.block == ra::HitBlock::cond && !h.on_attacker && h.cond_type == type &&
+                HitterStarts(o.row->item, true)) {
+                return o.row;
+            }
             continue;
         }
         if (o.row->touch_dm != 0 && o.row->area_cond == type) return o.row;   // (what boomerang_orbit's copies or a roll touch)

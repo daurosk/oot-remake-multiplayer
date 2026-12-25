@@ -191,6 +191,16 @@ $srv = Join-Path $BuildDir 'server\coop_server.exe'
 if (-not $refuse -and -not ((Test-Path -LiteralPath $dll) -and (Test-Path -LiteralPath $srv))) {
     $refuse = "$BuildDir has no hookshot\hookshot_coop.dll + server\coop_server.exe: tools\dev\dev-build.ps1 -Ref $sha8 -Targets hookshot_coop,coop_server,squadala-steam-link"
 }
+if (-not $refuse) {   # what really linked them, from the files themselves (CMakeCache can name another linker)
+    . (Join-Path $PSScriptRoot 'linker.ps1')
+    foreach ($bin in $dll, $srv) {
+        $lv = Get-PeLinker $bin
+        if (-not (Test-MsvcLinker $lv)) {
+            $refuse = "$bin was linked by $(if ($lv) { "linker $lv" } else { 'no readable linker (not a PE file)' }), not link.exe 14.x (lld-link writes 14.0; a kit takes link.exe output only): tools\dev\dev-build.ps1 -Worktree $Worktree -BuildDir $BuildDir -Linker link -Targets hookshot_coop,coop_server,squadala-steam-link, then run this again"
+            break
+        }
+    }
+}
 if (-not $refuse) {   # another build folder's binaries, or a panels build, must not go into a kit
     $cc = @(Get-Content -LiteralPath (Join-Path $BuildDir 'CMakeCache.txt') -ErrorAction SilentlyContinue)
     $of = ($cc -match '^CMAKE_HOME_DIRECTORY:' | Select-Object -First 1) -replace '^[^=]*=', ''

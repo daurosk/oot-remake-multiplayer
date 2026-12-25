@@ -38,6 +38,7 @@ Copy Tektite(std::uint64_t address = 0x1000, float metres = 35.0f) {
     c.requests = 0x2e241u;  // (the tester's 'gated (requests 0x2e241)')
     c.in_view = true;
     c.metres = metres;
+    c.near_metres = metres;
     return c;
 }
 
@@ -159,7 +160,9 @@ TEST_CASE("copy awake (d): 9 candidates: 6 held, form first, life next, nearest 
         v.push_back(Fought(at, 0x200, 45.0f));
         v.push_back(Fought(at, 0x201, 48.0f));
         for (std::uint64_t i = 0; i < 6; ++i) {
-            v.push_back(moving(Tektite(0x300 + i, 10.0f + static_cast<float>(i))));
+            Copy near = moving(Tektite(0x300 + i, 10.0f + static_cast<float>(i)));
+            near.requests = 0;  // (near our Link: not far-skipped, so no seat is taken for it)
+            v.push_back(near);
         }
         return v;
     };
@@ -177,6 +180,7 @@ TEST_CASE("copy awake (d): 9 candidates: 6 held, form first, life next, nearest 
     const auto more = [&make](std::uint64_t at) {
         auto v = make(at);
         v.push_back(Fought(at, 0x400, 5.0f));
+        v.back().requests = 0;
         return v;
     };
     const std::uint64_t until = t + 2'000'000;
@@ -413,6 +417,25 @@ TEST_CASE("copy awake p2: linked only once Hookshot looked the word up (an older
     CHECK_FALSE(table.Linked());  // (publishing is not a link: an unpatched game never reads the word)
     table.MarkLinked();
     CHECK(table.Linked());
+}
+
+TEST_CASE("copy awake: NEXT2-222: a switch just told is kept awake beside the held copies") {
+    Table table;
+    table.PublishLooks({0x5000});
+    CHECK(*table.Word() == 1u);  // (asked with no copy held too)
+    CHECK(table.Ask(0x5000, kSiteCalc));
+    CHECK(table.Ask(0x5000, kSiteLevel));
+    table.Publish({0x1000});
+    CHECK(table.Count() == 2);
+    table.Publish({});
+    CHECK(table.Ask(0x5000, kSiteCalc));
+    CHECK_FALSE(table.Ask(0x1000, kSiteCalc));
+    table.PublishLooks({});
+    CHECK(*table.Word() == 0u);
+    CHECK_FALSE(table.Ask(0x5000, kSiteCalc));
+    table.PublishLooks({0x5000});
+    table.Clear();
+    CHECK(table.Count() == 0);
 }
 
 TEST_CASE("copy awake p2: a release answers 0 on the next ask, a copy still held keeps its slot") {
@@ -676,4 +699,205 @@ TEST_CASE("fix-copy-lod-area-0144: Hookshot's hold answer asks Near first, the w
     const std::size_t lods = walk.find("awake_table.PublishLods(lods);", pub);
     REQUIRE(lods != std::string::npos);
     CHECK(walk.substr(pub, lods - pub).find("CoopCopyLook::kHolderLod") != std::string::npos);
+}
+
+// fix-copy-near-stays-awake-0153: player 2's enemy beside us, or the one our Navi targets, is not left unshown.
+namespace {
+Copy Still(std::uint64_t address, float metres, std::uint32_t requests = 0x2e241u) {
+    Copy c = Tektite(address, metres);  // (never fought: life and move stay)
+    c.requests = requests;
+    return c;
+}
+}  // namespace
+
+TEST_CASE("fix-copy-near-stays-awake-0153: near and fight over, out of view, owner rests, no owner place: kept") {
+    for (int how = 0; how < 4; ++how) {
+        CAPTURE(how);
+        Rule r;
+        std::uint64_t t = HoldOne(r);
+        const auto near = [how](std::uint64_t) {
+            Copy c = Still(0x1000, 9.6f, 0x20000u);  // (held: its game runs it)
+            if (how == 1) c.in_view = false;
+            if (how == 2) c.owner_rests = true;
+            if (how == 3) {
+                c.owner_place.reset();
+                c.metres = kHoldFarM + 1.0f;
+            }
+            return std::vector<Copy>{c};
+        };
+        const auto lines = Walks(r, t, t + 20'000'000, near);
+        CHECK_FALSE(std::any_of(lines.begin(), lines.end(),
+                                [](const Line& l) { return l.kind == Line::Kind::let_go; }));
+        CHECK(r.Held(0x1000));
+        // Our Link goes 16 m away: let go as before.
+        const auto gone = Walks(r, t, t + kHoldOutUs + kWalkUs,
+                                [](std::uint64_t) { return std::vector<Copy>{Still(0x1000, 16.0f, 0x20000u)}; });
+        CHECK(Has(gone, Line::Kind::let_go, Why::fight_over));
+        CHECK_FALSE(r.Held(0x1000));
+    }
+}
+
+TEST_CASE("fix-copy-near-stays-awake-0153: the one we target is kept to 60 m, let go when we target it no more") {
+    Rule r;
+    std::uint64_t t = HoldOne(r);
+    const auto at = [](float metres, bool targeted) {
+        return [metres, targeted](std::uint64_t) {
+            Copy c = Still(0x1000, metres, 0x20000u);
+            c.targeted = targeted;
+            return std::vector<Copy>{c};
+        };
+    };
+    Walks(r, t, t + 10'000'000, at(28.0f, true));
+    CHECK(r.Held(0x1000));
+    Walks(r, t, t + kHoldOutUs + kWalkUs, at(28.0f, false));
+    CHECK_FALSE(r.Held(0x1000));
+    Walks(r, t, t + 2'000'000, at(kHoldFarM + 0.5f, true));
+    CHECK_FALSE(r.Held(0x1000));
+}
+
+TEST_CASE("fix-copy-near-stays-awake-0153: never fought: held near only when our game far-skips it") {
+    Rule r;
+    r.SetReal(true);
+    std::uint64_t t = 1'000'000;
+    CHECK(Walks(r, t, t + 2'000'000, [](std::uint64_t) {
+              return std::vector<Copy>{Still(0x1, 8.0f, 0x28000u), Still(0x2, 20.0f)};
+          }).empty());  // near but run; far-skipped but not near
+    CHECK(r.HeldCount() == 0);
+    const auto lines =
+        Walks(r, t, t + kHoldInUs, [](std::uint64_t) { return std::vector<Copy>{Still(0x1, 8.0f), Still(0x2, 20.0f)}; });
+    REQUIRE(lines.size() == 1);
+    CHECK(Text(lines[0]) == "coop: awake: hold 'Enemy_Tektite_Blue' of player 2 (near, 8 m, requests 0x2e241)");
+    CHECK(r.Held(0x1));
+    CHECK_FALSE(r.Held(0x2));
+    // Never what the game itself put to sleep, deletes, or our event refuses; nor a boss.
+    for (int how = 0; how < 5; ++how) {
+        CAPTURE(how);
+        Rule n;
+        t = 1'000'000;
+        Walks(n, t, t + 2'000'000, [how](std::uint64_t) {
+            Copy c = Still(0x1, 8.0f);
+            c.targeted = true;
+            if (how == 0) c.state = kStateAsleep;
+            if (how == 1) c.mask = 1u << kRangeReason;
+            if (how == 2) c.mask = kDeleteAsked;
+            if (how == 3) c.refused = true;
+            if (how == 4) c.boss = true;
+            return std::vector<Copy>{c};
+        });
+        CHECK(n.HeldCount() == 0);
+    }
+}
+
+TEST_CASE("fix-copy-near-stays-awake-0153: at the cap a near far-skipped copy takes the farthest's seat") {
+    Rule r;
+    std::uint64_t t = 1'000'000;
+    const auto six = [](std::uint64_t at) {
+        std::vector<Copy> v;
+        for (std::uint64_t i = 0; i < 5; ++i) v.push_back(Fought(at, 0x100 + i, 20.0f + 5.0f * static_cast<float>(i)));
+        Copy form = Fought(at, 0x200, 55.0f);  // the farthest, but a player's form body
+        form.plain = false;
+        form.form = true;
+        v.push_back(form);
+        return v;
+    };
+    Walks(r, t, t + 1'000'000, six);
+    REQUIRE(r.HeldCount() == kHoldCap);
+    const auto lines = Walks(r, t, t + 5'000'000, [&](std::uint64_t at) {
+        auto v = six(at);
+        v.push_back(Still(0x300, 9.0f));
+        return v;
+    });
+    CHECK(std::count_if(lines.begin(), lines.end(), [](const Line& l) { return l.kind == Line::Kind::let_go; }) == 1);
+    CHECK(Has(lines, Line::Kind::let_go, Why::cap));
+    CHECK(r.Held(0x300));
+    CHECK_FALSE(r.Held(0x104));  // 40 m: the farthest plain one
+    CHECK(r.Held(0x200));
+    CHECK(r.HeldCount() == kHoldCap);
+
+    // All near: the seat changes only for one 3 m nearer, never the targeted one's, and never back and forth.
+    Rule all;
+    t = 1'000'000;
+    const auto near = [](std::uint64_t) {
+        std::vector<Copy> v;
+        for (std::uint64_t i = 0; i < 6; ++i) v.push_back(Still(0x100 + i, 9.0f + static_cast<float>(i)));
+        v[5].targeted = true;  // 14 m
+        return v;
+    };
+    Walks(all, t, t + 1'000'000, near);
+    REQUIRE(all.HeldCount() == kHoldCap);
+    const auto with = [&near](float metres) {
+        return [&near, metres](std::uint64_t at) {
+            auto v = near(at);
+            v.push_back(Still(0x300, metres));
+            return v;
+        };
+    };
+    CHECK_FALSE(Has(Walks(all, t, t + 3'000'000, with(11.0f)), Line::Kind::let_go, Why::cap));
+    const auto swap = Walks(all, t, t + 5'000'000, with(5.0f));
+    CHECK(std::count_if(swap.begin(), swap.end(), [](const Line& l) { return l.kind == Line::Kind::let_go; }) == 1);
+    CHECK(all.Held(0x300));
+    CHECK_FALSE(all.Held(0x104));
+    CHECK(all.Held(0x105));
+    CHECK(all.HeldCount() == kHoldCap);
+}
+
+TEST_CASE("fix-copy-near-stays-awake-0153: our target gets a seat past six near ones, and nothing goes back and forth") {
+    Rule r;
+    std::uint64_t t = 1'000'000;
+    const auto crowd = [](float target_metres, bool targeted) {
+        return [=](std::uint64_t) {
+            std::vector<Copy> v;
+            for (std::uint64_t i = 0; i < 8; ++i) v.push_back(Still(0x100 + i, 5.0f + static_cast<float>(i)));
+            v.push_back(Still(0x300, target_metres));
+            v.back().targeted = targeted;
+            return v;
+        };
+    };
+    Walks(r, t, t + 1'000'000, crowd(28.0f, false));
+    REQUIRE(r.HeldCount() == kHoldCap);
+    CHECK_FALSE(r.Held(0x300));
+    const auto lines = Walks(r, t, t + 20'000'000, crowd(28.0f, true));
+    CHECK(std::count_if(lines.begin(), lines.end(), [](const Line& l) { return l.kind == Line::Kind::let_go; }) == 1);
+    CHECK(r.Held(0x300));
+    CHECK_FALSE(r.Held(0x105));  // 10 m: the farthest of the six
+    CHECK(r.HeldCount() == kHoldCap);
+    // Targeted no more: the near one has its seat back, once.
+    const auto back = Walks(r, t, t + 20'000'000, crowd(28.0f, false));
+    CHECK(std::count_if(back.begin(), back.end(), [](const Line& l) { return l.kind == Line::Kind::let_go; }) == 1);
+    CHECK_FALSE(r.Held(0x300));
+    CHECK(r.Held(0x105));
+    // All gone from the walk: nothing stays held.
+    Walks(r, t, t + kWalkUs, [](std::uint64_t) { return std::vector<Copy>{}; });
+    CHECK(r.HeldCount() == 0);
+    CHECK(r.Tracked() == 0);
+}
+
+TEST_CASE("fix-copy-near-stays-awake-0153: a target our game does not run is said once") {
+    Rule r;
+    TargetWatch w;
+    Copy c = Still(0x1000, 9.6f);
+    std::uint64_t t = 1'000'000;
+    CHECK_FALSE(w.Step({}, r, t));
+    CHECK_FALSE(w.Step({c}, r, t));  // not targeted
+    c.targeted = true;
+    CHECK_FALSE(w.Step({c}, r, t));  // not yet kTargetSayUs
+    t += kTargetSayUs;
+    const auto said = w.Step({c}, r, t);
+    REQUIRE(said);
+    CHECK(*said == "coop: awake: we target 'Enemy_Tektite_Blue' of player 2 but our game has it as a far model (9.6 m, "
+                   "requests 0x2e241, state 4, sleep mask 0x0, held no, ours 0.0 m from its owner's place)");
+    CHECK_FALSE(w.Step({c}, r, t + 10'000'000));  // once
+    t += 10'000'000;
+    c.state = kStateAsleep;
+    c.mask = 1u << kRangeReason;
+    c.owner_place.reset();
+    CHECK_FALSE(w.Step({c}, r, t));
+    const auto asleep = w.Step({c}, r, t + kTargetSayUs);
+    REQUIRE(asleep);
+    CHECK(asleep->find("asleep (9.6 m, requests 0x2e241, state 6, sleep mask 0x8, held no, its owner's place not known)") !=
+          std::string::npos);
+    c.state = kStateAwake;
+    c.requests = 0x28000u;  // our game runs it: nothing
+    CHECK_FALSE(w.Step({c}, r, t + 20'000'000));
+    CHECK_FALSE(w.Step({c}, r, t + 21'000'000));
 }

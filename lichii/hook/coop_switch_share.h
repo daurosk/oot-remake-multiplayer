@@ -41,6 +41,10 @@
 // began under a hold is never our player's: until the plug has read 0 once it is neither sent nor counted as a torch of
 // ours (State::lit_for_other), else two games would light each other's torch for ever.
 //
+// switch-look: a held switch also looks pressed (coop_switch_look.h; TakeLooks). A kind that then stays on by itself
+// (CoopSwitchLook::Latches) is lit_for_other too: its plug on is the other player's press, never sent as ours. A timed
+// or weight switch not held ("waiting for") is given too, as Look::look_only.
+//
 // sync-holes p2 (phase 2): and the Spirit Temple's big mirror (LightHit), which raises no asker: held like a timed
 // switch, so the beam it throws (Obj_SpiritTemple_RayShaft_A_06) is there in every game while one game's light falls on
 // it. Log: "sync: light from P<n>: ...".
@@ -48,6 +52,10 @@
 // census-families-rest p10: and the four eyes of the Gerudo Training Ground's statue (IsOn_*), with the guard "own"
 // as a room's torches: two players who each hit some of them finish it in both games. The statue's AI writes each plug
 // every frame from its own eye state, so a hold that is let go reads 0 again. Log: "sync: eye from P<n>: ...".
+//
+// The switch stander (coop_lift_ride.h) sets OnState too while another player stands on our copy, mostly before their
+// SWITCH_STATE is here. That is not our player's press (Seen::others_weight): sent back, it held the plate down in the
+// presser's game for seconds after they stepped off, and a plate that stays on would have counted as ours.
 //
 // Solo: no other player in the scene, nothing is sent; no SWITCH_STATE received, nothing is held. Reads only.
 // LICHII_COOP_SWITCH_SHARE=0 turns it off; =probe sends and logs but never sets. No emulator code
@@ -66,6 +74,7 @@
 #include "coop/protocol/messages/world.hpp"
 #include "coop_puppet.h"
 #include "coop_room_objects.h"
+#include "coop_switch_look.h"
 #include "coop_torch_flame.h"
 
 namespace CoopSwitchShare {
@@ -94,6 +103,8 @@ struct Seen {
     // Issue 194: an asker of the line's events (SwitchPlug::asks) is in our room now; nullopt not read (no load guard,
     // or no asks). Seen once this visit and gone later: our asker was deleted (its event's flow), the load latch opens.
     std::optional<bool> asker_here;
+    // The plug is on only by another player's weight on our copy (CoopLiftRide::Rider::OthersOnly): no press of ours.
+    bool others_weight = false;
 };
 
 // A plug to set this frame (another player's switch is on, ours is not). `value` 0: a line's opposite plug
@@ -138,6 +149,8 @@ public:
     void SetsPlugs(bool on);
     // Present thread, after Tick: the fire lines it holds, whatever their plug reads (sync-holes p6).
     std::vector<CoopTorchFlame::Torch> TakeFlames();
+    // The same for the switches it holds, or only waits for, that can look pressed (coop_switch_look.h).
+    std::vector<CoopSwitchLook::Look> TakeLooks();
 
     void Clear();
 
@@ -178,6 +191,7 @@ private:
     std::map<const CoopRoomObjects::SwitchPlug*, State> states_;
     std::vector<Repulse> repulses_;
     std::vector<CoopTorchFlame::Torch> flames_;
+    std::vector<CoopSwitchLook::Look> looks_;
     bool sets_plugs_ = true;
 };
 

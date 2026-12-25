@@ -10,6 +10,9 @@ enemy: an arena's enemies are ours), in a stable order, one of any two closer th
 MOST_LEAST markers (N5); below that it is still written and the run uses its learned points too (design 6 P1
 fallback), and the tool exits 1 so the shortfall is seen. No pack rebuild: the table is compiled into the module.
 
+fix-trial-torch-burns-shield-0153: BarinadeStage's fight room has only three such markers, so it also takes points of
+the scene's own walk mesh (navmesh.py: the floor the game lets its enemies walk on): mesh_points.
+
 design-rogue-field-arena F1: the Hyrule Field circle (coop_rogue_arena.h kRows "HyruleField": middle FIELD_CENTRE,
 radius FIELD_R) gets its own rows by scene (HyruleField_Child / _Adult): the floor markers inside the circle only (the
 N5 "16 markers" count is for sealed rooms), and every exit actor of the scene (its loading zones, EXIT_ACTORS) as a
@@ -24,6 +27,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     __package__ = "puppet_pack"  # noqa: A001
 
+from . import navmesh  # noqa: E402
 from .extra_spots import at, f, facing, is_ground  # noqa: E402
 
 ARENAS = ("BarinadeStage", "GanondorfStage", "StalfosWeakStage")  # coop_rogue_run.h kArenas, by id
@@ -45,6 +49,13 @@ FLOOR_PREFIX = ("Obj_InsideGanonCastle_BrokenFloor_",)
 FLOOR_ENEMIES = ("Enemy_Stalfos_Weak", "Enemy_Stalfos", "Enemy_Tektite_Blue", "Enemy_Tektite_Red", "Enemy_Moblin",
                  "Enemy_Wolfos", "Enemy_BabyDodongo", "Enemy_Dodongo", "Enemy_Stalchild", "Enemy_Gibdo",
                  "Enemy_ReDead", "Enemy_Dinolfos", "Enemy_LikeLike")
+# The arenas that take walk mesh points too: a grid MESH_STEP_M apart, each with mesh MESH_EDGE_M around it at its own
+# height (MESH_FLAT_M), so off the walls and the door's steps. StalfosWeakStage is short too, but no run has shown that
+# its mesh is all good ground, so it keeps its markers only.
+MESH_ARENAS = ("BarinadeStage",)
+MESH_STEP_M = 5.0
+MESH_EDGE_M = 1.5
+MESH_FLAT_M = 0.3
 FIELD_SCENES = ("HyruleField_Child", "HyruleField_Adult")  # coop_rogue_arena.h kRows "HyruleField", by age
 FIELD_CENTRE = (100.0, 100.0)  # (x, z): coop_rogue_arena.h kRows' centre_x, centre_z
 FIELD_R = 60.0                 # coop_rogue_arena.h kFieldR
@@ -67,9 +78,32 @@ def arena_points(actors, floor=is_ground):
     return kept
 
 
-def room_points(actors):
+def mesh_points(faces, start, kept, in_room):
+    """[(at, facing)]: walk mesh points of the fight room, on a grid about the start, none within APART_M of 'kept'."""
+    if not faces:
+        return []
+    ring = [(MESH_EDGE_M * math.cos(k * math.pi / 4), MESH_EDGE_M * math.sin(k * math.pi / 4)) for k in range(8)]
+    corners = [p for face in faces for p in face]
+    out = []
+    for i in range(math.ceil((min(p[0] for p in corners) - start[0]) / MESH_STEP_M),
+                   math.floor((max(p[0] for p in corners) - start[0]) / MESH_STEP_M) + 1):
+        for j in range(math.ceil((min(p[2] for p in corners) - start[2]) / MESH_STEP_M),
+                       math.floor((max(p[2] for p in corners) - start[2]) / MESH_STEP_M) + 1):
+            x, z = start[0] + i * MESH_STEP_M, start[2] + j * MESH_STEP_M
+            y = navmesh.height(faces, x, z, start[1])
+            if y is None or not in_room((x, y, z)):
+                continue
+            around = [navmesh.height(faces, x + dx, z + dz, y) for dx, dz in ring]
+            if any(h is None or abs(h - y) > MESH_FLAT_M for h in around):
+                continue
+            if all(math.dist((x, y, z), q) >= APART_M for q, _ in kept):
+                out.append(((x, y, z), (0.0, 0.0)))
+    return out
+
+
+def room_points(actors, faces=()):
     """A sealed arena's floor markers on its start's side of every door and within HEIGHT_M of its start's height: a
-    run never leaves the fight room.
+    run never leaves the fight room. Then the points of its walk mesh ('faces'), under the same rules.
 
     A door is a pair of DestinationAnchors that face away from each other within DOOR_M, one landing on each side."""
     starts = sorted(at(a) for a in actors if str(a.get("Gyaml", "")) == "StartPos")
@@ -87,20 +121,22 @@ def room_points(actors):
             if (starts[0][0] - middle[0]) * fp[0] + (starts[0][2] - middle[1]) * fp[1] > 0.0:
                 doors.append((*middle, *fp))
 
-    def in_room(a):
-        x, y, z = at(a)
+    def in_room(p):
+        x, y, z = p
         if abs(y - starts[0][1]) > HEIGHT_M:
             return False
         return all((x - mx) * fx + (z - mz) * fz > 0.0 for mx, mz, fx, fz in doors)
 
-    return arena_points([a for a in actors if in_room(a)], is_floor)
+    kept = arena_points([a for a in actors if in_room(at(a))], is_floor)
+    return kept + mesh_points(faces, starts[0], kept, in_room)
 
 
-def arenas(scenes):
+def arenas(scenes, meshes=None):
     """[(arena, [(at, facing)])] in kArenas order, then the field scenes' circle points (missing: no points).
+    'meshes': {arena: walk mesh faces}.
 
     One Banc holds both ages' field (coop_rogue_arena.h kRows): an age with no marker of its own takes the other's."""
-    sealed = [(name, room_points(scenes.get(name, []))) for name in ARENAS]
+    sealed = [(name, room_points(scenes.get(name, []), (meshes or {}).get(name, ()))) for name in ARENAS]
     field = {name: field_points(scenes.get(name, [])) for name in FIELD_SCENES}
     either = next((points for points in field.values() if points), [])
     return sealed + [(name, field[name] or either) for name in FIELD_SCENES]
@@ -126,8 +162,8 @@ def field_exits(scenes):
 
 def render(found, exits=()):
     lines = [
-        "// Generated by tools/puppet_pack/rogue_spots.py from the game's Banc placements; do not edit.",
-        "// The Trial of Courage arenas' floor markers (x, y, z, door facing x, z), at least 4 m apart, and each",
+        "// Generated by tools/puppet_pack/rogue_spots.py from the game's Banc placements and walk meshes; do not edit.",
+        "// The Trial of Courage arenas' floor points (x, y, z, door facing x, z), at least 4 m apart, and each",
         "// arena's range (coop_rogue_spawn.cpp ArenaSpots; design-rogue-hordes appendix C).",
         "constexpr CoopDifficulty::Marker kRogueSpots[] = {",
     ]
@@ -189,12 +225,12 @@ def main(argv=None):
     ap.add_argument("--out", required=True)
     args = ap.parse_args(argv)
     scenes = scene_actors(args.romfs)
-    found = arenas(scenes)
+    found = arenas(scenes, {name: navmesh.load(args.romfs, name) for name in MESH_ARENAS})
     exits = field_exits(scenes)
     with open(args.out, "w", newline="\n") as fh:
         fh.write(render(found, exits))
     for name, points in found:
-        print(f"{name}: {len(points)} floor markers")
+        print(f"{name}: {len(points)} floor points")
     print(f"field exits: {len(exits)}")
     for name, count in short(found):
         print(f"N5: {name} has {count} markers, fewer than {MOST_LEAST}: the run adds learned points", file=sys.stderr)

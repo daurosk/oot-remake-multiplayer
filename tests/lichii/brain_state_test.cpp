@@ -386,6 +386,23 @@ TEST_CASE("row 149: the owner's game reads its boss's move state for its samples
     CHECK(t.GetCounts().handed == 0);
 }
 
+// fix-shield-nut-r3-0152
+TEST_CASE("brain state: an enemy made ours while its own AI answers our hit keeps its own state") {
+    Table t;
+    FakeGuest g;
+    King(g, 0, false);
+    Publish(t, Theirs());
+    t.Receive(kDodongo, State({C(2), R(1), S(0)}));
+    (void)Frame(t, g);
+    Member ours = Ours();
+    ours.keeps_own = true;
+    Publish(t, ours);
+    (void)Frame(t, g);
+    (void)Frame(t, g);
+    CHECK(g.sets.empty());
+    CHECK(g.S32(kBoard, 2) == 0);
+}
+
 TEST_CASE("row 149: King Dodongo made ours rolls on from his old owner's corner, not our stale one") {
     Table t;
     FakeGuest g;
@@ -2290,4 +2307,77 @@ TEST_CASE("design-boss-rally-0151 P-B: a downed copy's own asks are refused: one
     CHECK(fall_on == 0);
     CHECK(off >= 20);       // (the old path: a put after nearly every own ask)
     CHECK(fall_off >= 200); // (and the body met the frame in the fall state)
+}
+
+TEST_CASE("fix-gohma-retry-freeze-0152: a body that waits for its fight takes no old owner's move state") {
+    // gohma-4313-dieretry1 A22288-22588: both died; our game loaded first, its new Gohma was player 2's copy while
+    // their old fight still ran, then ours: the old fight's rows went into the new boss asleep on the ceiling.
+    Table t;
+    FakeGuest g;
+    King(g, 0, false);
+    Publish(t, Theirs());
+    t.Receive(kDodongo, State({C(2), R(1), S(0)}));
+    (void)Frame(t, g);
+    (void)Frame(t, g);
+    t.SetWaiting({kDodongo});
+    Publish(t, Ours());
+    (void)Frame(t, g);
+    CHECK(g.sets.empty());
+    CHECK(g.S32(kBoard, 2) == 0);
+    CHECK(t.GetCounts().handed == 0);
+    CHECK(t.OwnerBoard(kDodongo) == State({C(0), R(0), S(0)}));  // our own, as read: what our copies get
+    // The server's hand-over state after the news (A22525): the same fight's, left out too.
+    t.Receive(kDodongo, State({C(3), R(1), S(0)}));
+    Publish(t, Ours());
+    (void)Frame(t, g);
+    CHECK(g.sets.empty());
+    CHECK(g.S32(kBoard, 2) == 0);
+    CHECK(t.OwnerBoard(kDodongo) == State({C(0), R(0), S(0)}));
+    // Its fight begins: nothing of the old one goes in afterwards.
+    t.SetWaiting({});
+    Publish(t, Ours());
+    (void)Frame(t, g);
+    CHECK(g.sets.empty());
+    CHECK(g.S32(kBoard, 2) == 0);
+    // A boss in its fight made ours takes its old owner's state, as before.
+    Table u;
+    FakeGuest h;
+    King(h, 0, false);
+    Publish(u, Theirs());
+    u.Receive(kDodongo, State({C(2), R(1), S(0)}));
+    (void)Frame(u, h);
+    (void)Frame(u, h);
+    Publish(u, Ours());
+    (void)Frame(u, h);
+    CHECK(h.S32(kBoard, 2) == 2);
+}
+
+TEST_CASE("bossvar: ForceVar holds our boss's next attack for its frames through the game's setter, else says why") {
+    constexpr std::uint64_t kBoss = 0x1100000, kBoard = 0x2100000;
+    constexpr char kName[] = "Enemy_DungeonBoss_Morpha";
+    constexpr char kNext[] = "Enemy_DungeonBoss_Morpha_NextTentacleAttack";
+    constexpr char kNow[] = "Enemy_DungeonBoss_Morpha_NowTentacleAttack";
+    FakeGuest g;
+    g.Blackboard(kBoss, kBoard, {{kNext, 0}, {kNow, 0}}, {});
+    Table t;
+    t.Publish(std::vector<Member>{{kBoss, Role::owner, 1, kName, false}});
+    Frame(t, g);
+    t.TakeNotes();
+    CHECK(TestVarProblem(kName, kNext, 2).empty());
+    CHECK_FALSE(TestVarProblem(kName, "NoSuchKey", 2).empty());
+    CHECK_FALSE(TestVarProblem(kName, "Enemy_DungeonBoss_Morpha_IsHalfPhase", 2).empty());
+    CHECK_FALSE(t.ForceVar("Enemy_DungeonBoss_Koume", kNext, 2, 3).empty());
+    CHECK(t.ForceVar(kName, kNext, 2, 3).empty());
+    Frame(t, g);
+    CHECK(g.S32(kBoard, 0) == 2);
+    CHECK(g.sets == std::vector<std::string>{kNext});
+    for (int i = 0; i < 5; ++i) Frame(t, g);
+    CHECK(g.sets.size() == 1);  // it already reads 2: not written again
+    std::string said;
+    for (const auto& n : t.TakeNotes()) said += n + "\n";
+    CHECK(said.find("written, held 3 frames: reads 2") != std::string::npos);
+    CHECK(said.find("hold ended after 3 frames: reads 2") != std::string::npos);
+    // A copy is its owner's: refused.
+    t.Publish(std::vector<Member>{{kBoss, Role::copy, 2, kName, false}});
+    CHECK_FALSE(t.ForceVar(kName, kNext, 2, 3).empty());
 }

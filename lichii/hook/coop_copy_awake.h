@@ -41,6 +41,16 @@ inline constexpr std::uint64_t kHoldInUs = 300'000;        // a candidate this l
 inline constexpr std::uint64_t kHoldOutUs = 2'000'000;     // a held copy not a candidate this long is let go
 inline constexpr float kHoldFarM = 60.0f;                  // the owner's place of it within this (WatchMetres)
 inline constexpr std::size_t kHoldCap = 6;                 // held at once in one game
+inline constexpr std::size_t kLookCap = 8;                 // switches kept awake at once (Table::PublishLooks)
+// fix-copy-near-stays-awake-0153: a copy this near our Link (or one Navi targets) that our game far-skips stands
+// unshown or in an old pose while it can still be targeted and hit. Near, a held copy is not let go because the fight
+// is over, it is out of view, its owner rests or its owner's place is old; and one our game far-skips now is held with
+// no fight evidence, ahead of the far ones (at the cap the farthest goes).
+inline constexpr float kNearM = 15.0f;
+inline constexpr float kSeatGapM = 3.0f;                   // a near copy takes a near one's seat only this much nearer
+inline constexpr std::uint32_t kFarSkipBits = 0x3u | 0xc4u;  // +0x464: the calc skip, the BSA update's gate
+inline constexpr std::uint64_t kTargetSayUs = 200'000;     // a target not updated this long is said
+inline constexpr std::uint64_t kTargetEveryUs = 3'000'000;  // ... at most once in this long
 inline constexpr float kViewMargin = 0.15f;                // in view: |ndc x|, |ndc y| <= 1 + this, in front
 inline constexpr float kFallM = 3.0f;                      // fall guard: our read place this far under the owner's
 inline constexpr int kFallWalks = 10;                      // ... on this many walks in a row
@@ -69,8 +79,8 @@ inline constexpr std::uint64_t kTierRequestBuild = 0x12c2b8;  // main+: ldrh w8,
 inline constexpr std::uint64_t kAnimTierReader = 0x3ad318c;   // main+: ldr w10,[x20,#0x464]; tbnz w10,#17: slots' bit 3
 
 // ---- The game's places this design names (phase 3: docs/objects.md "States seen" and "Why a present actor stands
-// still"; design-enemy-copy-awake-0145 section 2). Named for the docs only: the module calls NONE of them and writes
-// none of the words; patch 0101 / patches-v4 0087 sit at the two far tests. ----
+// still"; design-enemy-copy-awake-0145 section 2). Named for the docs only: the module calls NONE of them (but
+// kRequestSleep, reason 0, for a maker's own child: Sync::HolderSleeps) and writes none of the words; patch 0101 / patches-v4 0087 sit at the two far tests. ----
 
 // main+: RequestSleep (actor, reason): sets bit reason of +0x30 (cas), state 6
 inline constexpr std::uint64_t kRequestSleep = 0x99230;
@@ -152,7 +162,18 @@ struct Copy {
     float metres = 0.0f;             // owner_place to where we watch from (WatchMetres)
     bool refused = false;            // the event gate refuses it now
     std::optional<std::uint32_t> requests;  // actor +0x464 as the walk read it (phase 2's held line)
+    // fix-copy-near-stays-awake-0153: the nearer of its owner's place and our own place of it to where we watch from
+    // (WatchMetres), and whether our Navi or lock-on targets it.
+    float near_metres = kHoldFarM + 1.0f;
+    bool targeted = false;
 };
+
+// Near enough that we would see it missing: within kNearM, or the one we target.
+inline bool Near(const Copy& c) {
+    return c.near_metres <= kNearM || (c.targeted && c.near_metres <= kHoldFarM);
+}
+// Whether our game far-skips it now (present, but its calc or its BSA update does not run).
+inline bool FarSkipped(const Copy& c) { return (c.requests.value_or(0) & kFarSkipBits) != 0; }
 
 // Why a copy is not (or no longer) a candidate; none: it is one.
 enum class Why : std::uint8_t {
@@ -174,7 +195,7 @@ enum class Why : std::uint8_t {
     deleted,        // the game's delete request (+0x30 bit 16)
     fell,           // the fall guard
     scene,          // scene change
-    cap,            // (no seat: counted, never a release)
+    cap,            // no seat: counted; held: its seat went to a near copy our game far-skips
 };
 std::string_view WhyName(Why why);
 
@@ -188,6 +209,7 @@ struct Line {
     bool life_evidence = false;     // hold: its evidence was a life change (else a move change)
     std::uint64_t evidence_age_us = 0;
     float metres = 0.0f;
+    bool near = false;              // hold: near, with no fight evidence
     std::uint64_t held_us = 0;      // let go: how long it was held
     std::size_t held_now = 0;       // count
     std::size_t holds = 0;          // count: holds since the last count
@@ -260,6 +282,10 @@ private:
         std::uint64_t banned_until = 0;
         bool cap_skipped = false;
         float metres = 0.0f;
+        float near_metres = 0.0f;
+        bool near = false;               // Near(copy) on the last walk
+        bool targeted = false;
+        bool needs = false;              // near and far-skipped by our game: goes before the far ones
         std::uint64_t seen_serial = 0;
         std::optional<std::uint32_t> requests;         // +0x464 on the last walk
         std::optional<std::uint32_t> requests_before;  // ... when held (the held line)
@@ -267,6 +293,10 @@ private:
     };
     Why Reason(const Copy& c, const State& st, std::uint64_t now_us) const;
     void Release(std::uint64_t address, State& st, Why why, std::uint64_t now_us, std::vector<Line>& out);
+    // Makes room for `in` (near, far-skipped): the farthest held copy that is not near goes, a form body last; all
+    // near: the farthest plain one we do not target, when `in` is kSeatGapM nearer or is our target. False: every seat
+    // stays.
+    bool GiveSeat(const State& in, std::uint64_t now_us, std::vector<Line>& out);
 
     std::unordered_map<std::uint64_t, State> state_;
     std::string scene_;
@@ -280,6 +310,24 @@ private:
 // The walk's one rule (coop_objects.cpp).
 Rule& TheRule();
 
+// fix-copy-near-stays-awake-0153: the line that proves an unseen target: the copy we target is asleep or a far model in
+// our game for kTargetSayUs. Once per target and kind of stop, at most every kTargetEveryUs. Nothing targeted, or a
+// copy our game runs: nothing. `held`: the rule holds it.
+// "coop: awake: we target 'Enemy_Skulltula' of player 2 but our game has it as a far model (9.6 m, requests 0x2e241,
+// state 4, sleep mask 0x0, held no, ours 0.1 m from its owner's place)"
+class TargetWatch {
+public:
+    std::optional<std::string> Step(const std::vector<Copy>& walk, const Rule& rule, std::uint64_t now_us);
+    void Clear() { *this = TargetWatch{}; }
+
+private:
+    std::uint64_t address_ = 0;
+    bool asleep_ = false;
+    bool said_ = false;
+    std::uint64_t since_ = 0;
+    std::uint64_t said_at_ = 0;  // (0: never)
+};
+
 // Phase 2: the table the far-skip ask reads (Hookshot patch 0101 / patches-v4 0087 through the world events
 // CALC_SKIP_ASK and LEVEL_SKIP_ASK). One writer, the walk (Publish, Clear, SetOn); Ask from any game thread (the
 // actors' pre-calcs run on the game's workers): atomics only, no lock, no game call. Ask answers true only for an actor
@@ -289,8 +337,11 @@ class Table {
 public:
     // The held set now (at most kHoldCap are kept). Off: nothing held (count 0).
     void Publish(const std::vector<std::uint64_t>& held);
+    // switch-look (coop_switch_look.h): the switches just told of another player's press, beside the held copies: their
+    // far-skip is refused too, or their AI never reads what it was told. The walk's, each time; at most kLookCap.
+    void PublishLooks(const std::vector<std::uint64_t>& looks);
     void Clear();  // nothing held (a scene change, the session's end)
-    // LICHII_COOP_COPY_AWAKE (on unless "0"): off empties the table and keeps it empty.
+    // LICHII_COOP_COPY_AWAKE (on unless "0"): off empties the table and keeps it empty (the told switches' too).
     void SetOn(bool on);
     bool On() const { return on_.load(std::memory_order_relaxed); }
     // The far-skip ask at `site` (kSiteCalc, kSiteLevel) for `actor`: true = refuse the skip (counted).
@@ -315,6 +366,8 @@ public:
 
 private:
     std::array<std::atomic<std::uint64_t>, kHoldCap> slots_{};
+    void Counted();  // count_ from the slots (the writer's thread)
+    std::array<std::atomic<std::uint64_t>, kLookCap> looks_{};
     std::array<std::atomic<std::uint64_t>, kHoldCap> lods_{};  // (fix-copy-lod-area-0144)
     alignas(4) mutable std::uint32_t count_ = 0;  // a plain word (Hookshot's C loads it); written via std::atomic_ref
     std::atomic<bool> on_{true};

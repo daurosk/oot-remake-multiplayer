@@ -589,6 +589,10 @@ std::vector<Key> ReadKeysOf(std::string_view boss);
 inline constexpr std::int32_t kBongoClapState = 3;  // the hand's BasicAttack:Clap
 bool TwoHandOrderOut(std::string_view actor, const BrainState& carried, const BrainState& read);
 
+// One bool of an actor's blackboard by its key's name, read now (none: no blackboard, no such key, not readable). It
+// walks the names each time: for a question asked for a few frames, not for one of every frame.
+std::optional<bool> ActorBool(CoopPuppet::Guest& guest, std::uint64_t actor, std::string_view key);
+
 // The planner, without game memory (tested): which of the old owner's values a game made the owner puts in, in
 // order. Only keys of this boss, each once; a value our game already has is left alone (`ours`: what our blackboard
 // holds now, by key id; a key not in it could not be read and is passed over). A bool goes in as 0 or 1. The CCT
@@ -606,6 +610,9 @@ struct Member {
     // A copy running its own changes now (CoopBossNative::Table::CopiesRunningOwn: our event, its reaction to our
     // own hit, a new mid-boss's start, its death): its own blackboard writes are its own then, none is put back.
     bool runs_own = false;
+    // fix-shield-nut-r3-0152: made ours while its own AI answers our hit (AnswersOurReturn): its state is newer than its
+    // old owner's last values, which are not put in.
+    bool keeps_own = false;
 };
 
 // design-boss-sync-adult1 r8/r9 (L4): a copy's put-backs of one carried key. back: put back (N); refused: the game's
@@ -696,6 +703,12 @@ std::string FightLine(const Member& m, std::span<const Key> keys, const BrainSta
                       std::span<const Key> watch, const BrainState& watched,
                       const std::map<std::uint32_t, std::uint64_t>& back);
 
+// Test only (the bridge's act line `bossvar`): a key is held at most this many frames.
+inline constexpr std::uint32_t kTestVarMaxFrames = 1200;
+// Why KEY cannot be forced to VALUE on ACTOR ("": it can): KEY is an s32 or bool key of that actor in kKeys, and a
+// bool takes 0 or 1.
+std::string TestVarProblem(std::string_view actor, std::string_view key, std::int32_t value);
+
 class Table {
 public:
     static constexpr int kCallerOrder = CoopCallerOrders::kBrainState;
@@ -703,6 +716,12 @@ public:
     // The walk's bosses this round. One no longer listed is forgotten. A copy made ours: the old owner's last
     // values are put in first (Step).
     void Publish(std::span<const Member> members);
+    // fix-gohma-retry-freeze-0152: the boss bodies that still wait for their fight in our game (a pre-battle animation
+    // and no life lost: Gohma on the ceiling after a load), told before Publish. An old owner's move state is another
+    // fight's then (both players died, one game loaded first and was her copy while the other's old fight still ran:
+    // gohma-4313-dieretry1 A22525-22588, 'put in: DungeonBossGohma_GroundModeEnterLife=21,
+    // DungeonBossGohma_IsFinishClimb=1' into the new Gohma asleep on the ceiling): made ours, our own stays.
+    void SetWaiting(std::vector<std::uint64_t> actors);
 
     // The owner's values from its samples or the hand-over state (coop_objects_sync.cpp BrainStateIn). For a copy
     // they are kept, and its own writes are put back to them (CopyPlan); for one of ours (a hand-over state that came
@@ -749,6 +768,10 @@ public:
     // table's caller sets her brain verb (kBrainState < kBossTable). Already false, or no such key: no call, one note.
     // False: not listed, or an actor with no lock key.
     bool ClearLock(std::uint64_t actor);
+    // Test only: OUR listed boss `name` has its key held at `value` for `frames` Step frames (1 to kTestVarMaxFrames),
+    // written through the game's own setter whenever it differs, at most once a frame. Its notes start "test bossvar".
+    // Returns why not ("": taken). A second one for the same boss replaces the first.
+    std::string ForceVar(std::string_view name, std::string_view key, std::int32_t value, std::uint32_t frames);
     // ... and the flag as the last Step read it (nothing: not read).
     std::optional<bool> LockRead(std::uint64_t actor) const;
     // build-twinrova-idle-2-0144 B2: "main=1 pre=0 interval=? start-anime=0 lock=1" as the last Step read them (?: not
@@ -766,13 +789,25 @@ private:
         std::uint64_t name_at = 0;  // where the group's names array holds this key's name pointer (0: not found)
         std::uint32_t index = 0;
     };
+    struct TestVar {             // ForceVar's hold
+        Key key;
+        std::int32_t value = 0;
+        std::uint32_t frames = 1;
+        std::uint64_t start = 0;  // the frame of its first write
+        std::uint64_t wrote = 0;  // the frame of its last write call
+        bool written = false;     // the first call was made
+        bool now_said = false;    // its _Now key took the value (noted once)
+    };
     struct Entry {
+        std::optional<TestVar> var;
         Member member;
         std::vector<Slot> slots;         // its keys (KeysOf), found in `blackboard`
         std::uint64_t blackboard = 0;    // the one the slots were found in (0: not yet)
         bool unread_said = false;
         BrainState in;                    // the owner's last values (a copy's; kept when made ours)
         bool due = false;                // ours: `in` is still to put in
+        bool waits = false;              // fix-gohma-retry-freeze-0152: SetWaiting named it at the last Publish
+        bool waits_said = false;         // ... and a late state left out was said (once)
         std::vector<BrainValue> todo;  // the plan being put in, front first
         bool planned = false;
         std::optional<BrainState> mine;   // ours: as last read
@@ -843,6 +878,9 @@ private:
     void Note(std::string text);
     // r8 (L4): one summary note per key of the entry with any count (mutex_ held).
     void SayCounts(const Entry& e);
+    // ForceVar's hold for this entry: its write call, its end (mutex_ held).
+    std::optional<CoopPuppet::Call> HoldVar(CoopPuppet::Guest& guest, std::uint64_t actor, Entry& e,
+                                            std::uint64_t main_base);
     void DropGame();  // (mutex_ held)
     // Finds what the entry carries: its blackboard and its keys in it, and its CCT (false: neither now). Reads only.
     bool Find(CoopPuppet::Guest& guest, Entry& e);
@@ -869,6 +907,7 @@ private:
 
     mutable std::mutex mutex_;
     std::map<std::uint64_t, Entry> entries_;  // by actor
+    std::vector<std::uint64_t> waiting_;  // SetWaiting (actors)
     Counts counts_{};
     std::vector<std::string> notes_;
     std::vector<std::string> fight_lines_;           // (TakeFightLines)
@@ -883,7 +922,7 @@ private:
     std::uint64_t block_ = 0;
     bool allocating_ = false;
     bool malloc_failed_ = false;
-    enum class Pending : std::uint8_t { none, malloc, set, ask, merge, lock } pending_ = Pending::none;  // ask: ForceAsk's
+    enum class Pending : std::uint8_t { none, malloc, set, ask, merge, lock, var } pending_ = Pending::none;  // ask: ForceAsk's
     std::uint64_t pending_actor_ = 0;
     std::uint64_t frame_ = 0;  // Step's frames (a call of Step with after_call false), for CopyPlan
     // boss-copy-sync: the game's setter call for one s32 or bool value (the block written first). Nothing: no slot of

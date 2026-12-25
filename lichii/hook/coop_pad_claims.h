@@ -19,6 +19,14 @@ constexpr bool OpenerArmed(bool armed, bool reviving) {
     return armed && !reviving;
 }
 
+// fix-trial-swap-opens-picks-0152: the swap strip is not armed while a card of the Trial of Courage is open. The card
+// holds the whole pad, so an open strip (a pick that came in the read it opened) would read the forms button as let go
+// and take the slot under its cursor; unarmed it closes with no pick. (The other way round, no pick opens while the
+// strip is up: CoopRogueLevels Step's `held`.)
+constexpr bool StripArmed(bool armed, bool card_open) {
+    return armed && !card_open;
+}
+
 // R4: a form gets no input while a nut's stun holds it OR while its player's revive hold counts: ONE no-input path
 // (CoopEnemyFormsGame::OnPad's stun branch), so the camera, ZL (and its lead-in) and the pause buttons stay.
 constexpr bool FormFrozen(bool stun, bool revive_held) {
@@ -82,6 +90,10 @@ inline Claim& ReviveHeldClaim() {
     static Claim c;
     return c;
 }
+inline Claim& CardOpenClaim() {
+    static Claim c;
+    return c;
+}
 
 // Pad thread (forms): the strip shows / does not, each read. Any thread reads.
 inline void SetStripOpen(bool open) { StripOpenClaim().Set(open, NowMs()); }
@@ -89,5 +101,9 @@ inline bool StripOpen() { return StripOpenClaim().On(NowMs()); }
 // Game frame (down but not out): our revive hold counts / does not, each frame. Any thread reads.
 inline void SetReviveHeld(bool held) { ReviveHeldClaim().Set(held, NowMs()); }
 inline bool ReviveHeld() { return ReviveHeldClaim().On(NowMs()); }
+// Pad thread, right before the forms' OnPad of the same read: a card of the Trial of Courage (the power pick or the
+// result) is open. Read by that OnPad only, so never a read late.
+inline void SetCardOpen(bool open) { CardOpenClaim().Set(open, NowMs()); }
+inline bool CardOpen() { return CardOpenClaim().On(NowMs()); }
 
 }  // namespace CoopPadClaims

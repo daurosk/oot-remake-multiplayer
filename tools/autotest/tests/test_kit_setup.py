@@ -36,6 +36,53 @@ class Fake:
         return self._do("step", frames)
 
 
+class Placed(Fake):
+    """A game that says where Link is; he falls after the first `falls` places."""
+    def __init__(self, scene="ForestTemple", falls=0):
+        super().__init__()
+        self.scene, self.falls, self.places, self.pos = scene, falls, 0, [0, 0, 0]
+
+    def state(self):
+        return {"max_life": 40, "scene": self.scene, "pos": self.pos}
+
+    def act(self, line):
+        self.places += 1
+        self.pos = [float(v) for v in line.split()[1:]]
+        return super().act(line)
+
+    def step(self, frames=1):
+        if self.places <= self.falls:
+            self.pos = [self.pos[0], self.pos[1] - 80, self.pos[2]]
+        return super().step(frames)
+
+
+class PlaceHolds(unittest.TestCase):
+    SPEC = {"warp": {"scene": "ForestTemple"}, "place": {"x": 1, "y": 59, "z": 3}}
+
+    def test_he_is_placed_again_until_the_floor_is_there(self):
+        g = Placed(falls=2)
+        self.assertNotIn("warning", ks.apply(g, self.SPEC, strict=True)[-1]["reply"])
+        self.assertEqual((g.places, g.pos), (3, [1, 59, 3]))
+
+    def test_an_endless_fall_is_an_error_in_a_preset_and_a_warning_in_a_setup(self):
+        with self.assertRaisesRegex(RuntimeError, "does not stay.*no floor there"):
+            ks.apply(Placed(falls=99), self.SPEC, strict=True)
+        self.assertIn("no floor there", ks.apply(Placed(falls=99), self.SPEC)[-1]["reply"]["warning"])
+
+    def test_the_wrong_scene_is_said_and_nobody_is_placed(self):
+        g = Placed(scene="ShadowTemple")
+        with self.assertRaisesRegex(RuntimeError, "Link is in ShadowTemple, not in ForestTemple"):
+            ks.apply(g, self.SPEC)
+        self.assertEqual(g.places, 0)
+
+    def test_which_presets_start_their_boss(self):
+        self.assertEqual(ks.preset_boss("before-ganondorf"), ("Enemy_DungeonBoss_Ganondorf", False))
+        self.assertEqual(ks.preset_boss("before-ganon"), ("Enemy_DungeonBoss_Ganon", False))
+        self.assertEqual(ks.preset_boss("deku-before-gohma"), (None, True))
+        self.assertEqual(ks.preset_boss("deku-start"), (None, False))
+        self.assertEqual(ks.preset_boss("no-such"), (None, False))
+
+
 class Plan(unittest.TestCase):
     def test_life_is_quarter_hearts_and_the_warp_comes_last(self):
         calls = ks.plan({"warp": {"scene": "GohmaStage", "entrance": "GohmaStage"}, "hearts": 5, "max_hearts": 5})
@@ -114,7 +161,7 @@ class Apply(unittest.TestCase):
         c = Fake()
         ks.apply(c, {"items": ["Weapon_Sword_Kokiri"], "warp": {"scene": "S"}})
         self.assertEqual(c.log, [("give", "Weapon_Sword_Kokiri"), ("warp", "S", None),
-                                 ("act", "wear weapon Weapon_Sword_Kokiri")])
+                                 ("act", "wear weapon Weapon_Sword_Kokiri"), ("act", "dress all")])
 
     def test_a_warp_with_an_event_on_writes_nothing_and_says_why(self):
         # NEXT86: a talk left at its choices keeps `event` true and the next preset's warp failed after 60 s
@@ -173,7 +220,7 @@ class Presets(unittest.TestCase):
             calls = ks.plan(ks.load_preset(name))
             kinds = [c[0] for c in calls]
             self.assertEqual(kinds.count("warp"), 1, name)
-            self.assertTrue(all(k in ("wear", "place", "settime") for k in kinds[kinds.index("warp") + 1:]), name)   # a wear, a place
+            self.assertTrue(all(k in ("wear", "dress", "place", "settime") for k in kinds[kinds.index("warp") + 1:]), name)   # a wear, a place
             scene, start = calls[kinds.index("warp")][1], calls[kinds.index("warp")][2]
             self.assertIn('{"%s", "%s"' % (scene, start), starts, name)
             for c in calls:
@@ -211,7 +258,7 @@ class Presets(unittest.TestCase):
                      "InsideTheDekuTree_BossArea_ShutIn", "InsideTheDekuTree_BossArea_ChangeENVForBoss",
                      "Gohma_IsLightingForBattle", "Gohma_DefeatBoss", "HavePlayedEvent.InsideTheDekuTree_BossDie"):
             self.assertEqual(flags.get(name), 0, name)
-        self.assertEqual(flags.get("0x7d776b61"), "GoToBossRoom")   # fix-boss-gohma-intro-0151: before her fight's step
+        self.assertEqual(flags.get("0x7d776b61"), "MeetBoss")   # fix-boss-gohma-intro-0151, A256: before her room's steps
 
     def test_time_is_the_last_call_and_the_field_night_presets_open_on_the_grass(self):
         # field-night: the time is set after the warp and the place; the field presets name the open-grass start
@@ -253,14 +300,14 @@ class Presets(unittest.TestCase):
 
     def test_the_adult_boss_presets_set_the_age_and_go_through_their_dungeon(self):
         # name: (scene, start, the intro played flag, the place: before the boss door for an event-appear boss (BossDoorPlace
-        # below), the arrival point for the two Ganon stages, which have no boss door row)
+        # below); Ganondorf: the area that makes him; Ganon: the arrival point)
         want = {
             "before-phantom-ganon": ("ForestTemple", "ForestTemple", "HavePlayedEvent.Dm_ForestTemple_BossIn", (0.0, 59.5, -39.4)),
             "before-volvagia": ("FireTemple", "FireTemple", "HavePlayedEvent.Dm_FireTemple_BossIn", (-37.5, 105.0, 0.0)),
             "before-morpha": ("WaterTemple", "WaterTemple_FromLakeHylia", "HavePlayedEvent.Dm_WaterTemple_BossIn", (-4.5, 131.4, -69.7)),
             "before-bongo-bongo": ("ShadowTemple", "Entrance", "HavePlayedEvent.Dm_ShadowTemple_BossIn", (-138.5, 42.0, 17.6)),
             "before-twinrova": ("SpiritTemple", "SpiritTemple_Entrance", "HavePlayedEvent.Dm_SpiritTemple_BossIn", (0.0, 135.0, -117.8)),
-            "before-ganondorf": ("InsideGanonCastle", "Entrance", "HavePlayedEvent.Dm_InsideGanonCastle_BossIn", (0.01, 171.05, -11.31)),
+            "before-ganondorf": ("InsideGanonCastle", "Entrance", "HavePlayedEvent.Dm_InsideGanonCastle_BossIn", (0.02, 171.05, -9.23)),
             "before-ganon": ("FinalBattleField", "FinalBattleField_Entrance", "HavePlayedEvent.Dm_FinalBattle_BossIn", (11.79, 100.05, -1.07)),
         }
         for name, (scene, start, intro, xyz) in want.items():
@@ -279,13 +326,13 @@ class Presets(unittest.TestCase):
         # step ForestTemple_SageOfForest_PhantomGanonAppearance moves it TO; at Step08 the room's asker never asks and
         # Phantom Ganon never came (set to Step07 by hand in both games: his intro at once). Each event-appear boss's
         # appearance (romfs RSDB EventSetting, its flow's EventExecuteProgressChallengeStep) and its quest's steps (RSDB
-        # Challenge) give the step a preset must hold: the one just before. Its Bools the appearance sets: before values.
+        # Challenge) give the step a preset must hold: the last one before it at which the game saves (A256). Its Bools the appearance sets: before values.
         # preset: (quest enum, the appearance's step, the step before it, {Bool: before value})
         want = {
-            "deku-before-gohma": ("0x7d776b61", "DefeatBoss", "GoToBossRoom", {"Gohma_IsLightingForBattle": 0}),
+            "deku-before-gohma": ("0x7d776b61", "DefeatBoss", "MeetBoss", {"Gohma_IsLightingForBattle": 0}),
             "before-dodongo": ("0x1002b466", "BossBattle", "DungeonStart", {"Enemy_DungeonBoss_Dodongo_BossAppear": 0}),
             "before-barinade": ("0x5bca02a6", "Step13_01", "Step13", {"Barrinade_ChageEnvPallet": 0}),
-            "before-phantom-ganon": ("0xa9632cca", "Step08", "Step07", {"ForestTemple_SageOfForest_BossAppearance": 0,
+            "before-phantom-ganon": ("0xa9632cca", "Step08", "Step06_2", {"ForestTemple_SageOfForest_BossAppearance": 0,
                                                                          "SageOfForest_IsBefore_Step08": 1}),
             "before-morpha": ("0x560a64af", "Step07_2", "Step07_1_Safety", {}),
             "before-bongo-bongo": ("0x7a91dbd5", "DefeatBoss", "BeforeBossRoom", {"ShadowTemple_Level_StartBossBattle": 0}),
@@ -342,10 +389,10 @@ class Presets(unittest.TestCase):
         import re
         src = open(os.path.join(REPO, "lichii/hook/coop_quests.cpp"), encoding="utf-8").read()
         own = {}
-        for m in re.finditer(r'\{0x([0-9a-f]{8})u, "(\w+)",\s*\{([^}]*)\}([^{}]*)(?:\{([^}]*)\})?\}', src):
+        for m in re.finditer(r'\{0x([0-9a-f]{8})u, "(\w+)",\s*\{([^}]*)\}([^{}]*)(?:\{([^}]*)\}(?:, \{[^}]*\})?)?\}', src):
             own[int(m.group(1), 16)] = (m.group(2), re.findall(r'"(\w+)"', m.group(5) or ""))
         self.assertIn(0x7d776b61, own)
-        self.assertEqual(own[0x7d776b61], ("Get_StoneOfForest", ["DefeatBoss"]))
+        self.assertEqual(own[0x7d776b61], ("Get_StoneOfForest", ["GoToBossRoom", "DefeatBoss"]))
         # Row 1949's NoEscape steps (its comment in coop_quests.cpp): the five older dungeon quests' fights. The other
         # own steps (SageOfShadow, SageOfWater, SageOfSpirit) are kept from sharing, no box named: not this rule.
         boxed = {"Get_StoneOfFire", "Get_StoneOfForest", "Get_StoneOfWater", "SageOfFire", "SageOfForest"}
@@ -363,7 +410,7 @@ class Presets(unittest.TestCase):
                 self.assertNotIn(c[2], quest[1], (name, quest[0], c[2]))
         self.assertGreaterEqual(seen, 5)
         flags = {c[1]: c[2] for c in ks.plan(ks.load_preset("deku-before-gohma")) if c[0] == "flag"}
-        self.assertEqual(flags.get("0x7d776b61"), "GoToBossRoom")
+        self.assertEqual(flags.get("0x7d776b61"), "MeetBoss")
 
     def test_a_bad_preset_name_is_refused_with_the_list(self):
         for bad in ("nope", "../x", "", None, "A"):

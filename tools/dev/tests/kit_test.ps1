@@ -19,6 +19,8 @@ function Slot([string]$text) {   # a fake binary with a co-op version slot (coop
     $b = New-Object byte[] 600
     $s = [Text.Encoding]::ASCII.GetBytes('@@COOP-VERSION-SLOT@@' + $text)
     [Array]::Copy($s, 0, $b, 200, $s.Length)
+    # a PE header, linked by link.exe 14.44 (kit.ps1 reads it): MZ, e_lfanew = 64, PE, major, minor
+    $b[0] = 0x4D; $b[1] = 0x5A; $b[60] = 64; $b[64] = 0x50; $b[65] = 0x45; $b[90] = 14; $b[91] = 44
     return , $b
 }
 function Write-Cmd([string]$path, [string[]]$lines) { [IO.File]::WriteAllText($path, ((@('@echo off') + $lines) -join $CRLF) + $CRLF) }
@@ -80,6 +82,18 @@ try {
         Check "$($case[2]) refused (exit 2)" ($r.code -eq 2 -and $r.out -match $case[1]) $r.out
     }
     [IO.File]::WriteAllText((Join-Path $build 'CMakeCache.txt'), 'CMAKE_HOME_DIRECTORY:INTERNAL=' + ($repo -replace '\\', '/') + $CRLF)
+
+    # the built file itself says who linked it, whatever CMakeCache names (a tree first built with lld)
+    $dllPath = Join-Path $build 'hookshot\hookshot_coop.dll'; $srvPath = Join-Path $build 'server\coop_server.exe'
+    $lldBin = Slot 'v1.0.0-1-gabc'; $lldBin[91] = 0
+    foreach ($case in @(@($dllPath, $lldBin, 'linker 14\.0', 'a module linked by lld-link'),
+                        @($srvPath, $lldBin, 'linker 14\.0', 'a server linked by lld-link'),
+                        @($dllPath, (New-Object byte[] 600), 'not a PE file', 'a module that is no PE file'))) {
+        [IO.File]::WriteAllBytes($case[0], $case[1])
+        $r = Run-Kit @('-Candidate', $a, '-Ninja', $nOk, '-Gh', $ghNone, '-NoLinux', '-WhatIf')
+        Check "$($case[3]) refused (exit 2)" ($r.code -eq 2 -and $r.out -match $case[2]) $r.out
+        [IO.File]::WriteAllBytes($case[0], (Slot 'v1.0.0-1-gabc'))
+    }
 
     $r = Run-Kit @('-Candidate', $a, '-Ninja', $nOk, '-Gh', $ghNone, '-WhatIf', '-LinuxFrom', 'artifact')
     Check '-WhatIf prints the plan, exit as the run would (3)' ($r.code -eq 3 -and $r.out -match 'program: ' -and $r.out -match 'PLAN kit dev-' -and $r.out -match 'KIT PLAN' -and $r.out -match 'compiles: none' -and -not (Test-Path $out)) $r.out
@@ -155,7 +169,8 @@ try {
     Check 'an out folder without kit.json is not touched (exit 1)' ($r.code -eq 1 -and $r.out -match 'not touching it' -and (Test-Path $staged)) $r.out
     Remove-Item -LiteralPath $out -Recurse -Force
 
-    [IO.File]::WriteAllBytes((Join-Path $build 'server\coop_server.exe'), (New-Object byte[] 300))
+    $noSlot = Slot ''; [Array]::Clear($noSlot, 200, 100)
+    [IO.File]::WriteAllBytes((Join-Path $build 'server\coop_server.exe'), $noSlot)
     $r = Run-Kit @('-Candidate', $a, '-Ninja', $nOk, '-Gh', $ghNone, '-NoLinux', '-Tag', 'v1.2.3')
     Check '-Tag on outputs without a version slot refused (exit 2)' ($r.code -eq 2 -and $r.out -match 'no co-op version slot') $r.out
 

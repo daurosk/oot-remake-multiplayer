@@ -37,6 +37,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "coop/protocol/messages/world.hpp"
@@ -92,6 +93,9 @@ struct Seen {
     // its own reaction here is ours, and sent).
     bool copy = false;
     bool own_hit = false;
+    // fix-shield-nut-r2-0152: that hit was made by our Link, his shot or a nut he sent back. A copy shows its owner's
+    // animations only (enemy-sync phase 6), so its own hit animation never comes: this says the hit instead.
+    bool our_hit = false;
     std::uint8_t owner = 0;
 };
 
@@ -172,6 +176,9 @@ public:
     std::optional<CoopPuppet::Call> Step(CoopPuppet::Guest& guest, bool after_call, std::uint64_t result,
                                          std::uint64_t main, std::uint64_t now_us);
     std::vector<std::string> TakeNotes();
+    // fix-brothers-guest-hit-lost-0152: the brothers whose hit was given to our manager since the last call (actors),
+    // for CoopBossNative::Table::NoteGivenHit.
+    std::vector<std::uint64_t> TakeGiven() { return std::exchange(given_actors_, {}); }
     void Reset();
 
     // design-deku-scrubs-231-0144 phase 2: a brother whose owner's game shows it stunned ('Paralysis*') that our
@@ -214,6 +221,8 @@ private:
     std::uint64_t block_ = 0;
     Next next_ = Next::none;
     Want current_;
+    std::uint64_t current_actor_ = 0;
+    std::vector<std::uint64_t> given_actors_{};
     bool malloc_failed_ = false;
     int anim_lines_ = 0;
     std::vector<std::string> notes_;

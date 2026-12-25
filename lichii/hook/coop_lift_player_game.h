@@ -63,6 +63,10 @@ bool Carried();
 
 // Any thread: our Link holds another player now (Lifter::Held). Off: false.
 bool Lifting();
+// warp-held-softlock, any thread: a map change of ours waits: the next lift frame ends the lift our Link is in, outside
+// any event. Held: freed, as by a struggle (the carrier is told). Holding another player: the lift ends as when we go
+// down (Lifter::EndOurDown). Thrown: nothing, the flight ends by its own landing. No lift: nothing.
+void LetGo();
 
 // fix-carry-hookshot-pull, game thread (coop_objects.cpp HookStateCaller): our held Link's hook state as the game's own
 // query answered it this frame (CoopLiftPlayer::hook_state), or none (not read, not carried, not the shot). The lift

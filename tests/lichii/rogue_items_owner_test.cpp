@@ -254,6 +254,16 @@ TEST_CASE("rogue items owner-request: the asking player's picks must hold a live
     CHECK(row({"quake_hammer"}, 6) == "quake_hammer");
     CHECK(row({"bomb_bloom", "might", "nayrus_ward", "spin_burst"}, 0).empty());
     CHECK(row({"flame_blade"}, 0).empty());         // (its cond comes with a hit, never as an area)
+    // fix-trial-powers-0152: the rows whose hit sends no cause are asked as an area
+    CHECK(row({"ember_stick"}, 0) == "ember_stick");
+    CHECK(row({"frost_stick"}, 1) == "frost_stick");
+    CHECK(row({"frost_bloom"}, 1) == "frost_bloom");
+    CHECK(row({"flame_bloom"}, 0) == "flame_bloom");
+    CHECK(row({"frost_bloom"}, 0).empty());
+    CHECK(ro::HitterStarts(CoopRogueItems::Item::stick, false));
+    CHECK(ro::HitterStarts(CoopRogueItems::Item::effect, true));
+    CHECK_FALSE(ro::HitterStarts(CoopRogueItems::Item::effect, false));   // (ours: its Due names the row)
+    CHECK_FALSE(ro::HitterStarts(CoopRogueItems::Item::sword, true));     // (its cause goes with the hit)
     // design-trial-cool-abilities-0152 P2: the area rows, and the orbit's touch (a make row with its own condition)
     CHECK(row({"storm_call"}, 6) == "storm_call");
     CHECK(row({"frost_nova"}, 1) == "frost_nova");

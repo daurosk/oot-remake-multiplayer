@@ -19,7 +19,8 @@ namespace {
 struct FakeGame {
     std::map<std::uint64_t, std::uint8_t> mem;
     static constexpr std::uint64_t kActor = 0x10000, kComps = 0x11000, kEquipment = 0x12000, kCell = 0x20000;
-    static constexpr std::uint64_t kFnCount = 0xF1, kFnByName = 0xF2, kFnParam = 0xF3, kFnSet = 0xF4;
+    static constexpr std::uint64_t kMain = 0x80020000, kFnCount = kMain + 0xF10, kFnByName = kMain + 0xF20,
+                                   kFnParam = kMain + 0xF30, kFnSet = kMain + 0xF40;
     struct Mat {
         std::string name;
         std::vector<std::string> params;
@@ -106,6 +107,7 @@ struct FakeGame {
 
     CC::Game AsGame() {
         CC::Game g;
+        g.main_base = kMain;
         g.read = [this](std::uint64_t a, void* out, std::size_t n) {
             for (std::size_t i = 0; i < n; i++) {
                 auto it = mem.find(a + i);

@@ -11,7 +11,7 @@ license = "GPL-3.0-or-later"
 api = "0.1"
 runtime = "js"
 entry = "src/main.tsx"
-permissions = ["ipc", "ui.window", "input.read", "settings.host", "mods.host"]
+permissions = ["ipc", "ui.window", "input.read", "settings.host", "mods.host", "gfx.capture"]
 requires = ["input.action"]
 # One endpoint per game process: the module's pid in two 16-bit parts (coop_ui_ipc_codec.h EndpointName).
 ipc = [
@@ -29,5 +29,14 @@ builds = ["*"]
 id = "open"
 type = "keybind"
 label = "Open Squadala"
-default = "F2"
+default = "F5"
 help = "Opens the Squadala window (Host, Join, co-op settings); pressed again while it has the focus, it closes it."
+
+# design-ingame-bug-report-0153: no pad chord by default (every chord tried has a button the game uses in play); the player
+# can set one on the mod's page. The - menu's Report a problem row needs no key.
+[[settings]]
+id = "report"
+type = "keybind"
+label = "Report a problem"
+default = "F7"
+help = "Takes a picture of the game and opens the Report a problem page. Nothing is sent until you press Send there."

@@ -45,6 +45,9 @@ TEST_CASE("enemy forms: a Heroes vs Villains possession's form runs with Enemy f
     CHECK(FormRuns(true, false, true));                          // the player's own forms: the switch
     CHECK_FALSE(FormRuns(false, false, true));                   // off and no possession: nothing runs
     CHECK_FALSE(FormRuns(true, true, false));                    // not built: never
+    // The session is over: neither a possession nor a form of the player's own goes on in solo.
+    CHECK_FALSE(FormRuns(false, true, true, true));
+    CHECK_FALSE(FormRuns(true, false, true, true));
 }
 
 TEST_CASE("enemy forms: when built, OFF by default, the Mods tab's Enemy forms turns them on (forms-default-off-0140)") {

@@ -153,6 +153,9 @@ public:
     // already there with it (the caller makes the missing ones), cut only to kCapAll.
     std::optional<Fire> Step(std::uint64_t now_ms, const Hold& hold, std::size_t live, std::size_t cap,
                              std::size_t orbit = 0);
+    // fix-trial-powers-0152: the fire just given reached nobody (Waits): not spent, asked again kRetryMs later.
+    static constexpr std::uint64_t kRetryMs = 200;   // CHOICE: the enemies are walked at most this often for it
+    void Retry(std::string_view id, std::uint64_t now_ms);
 
 private:
     struct Entry {
@@ -168,6 +171,15 @@ private:
     std::uint32_t extra_ = 0;
     std::uint32_t burst_ = 0;
 };
+
+// fix-trial-powers-0152: whether a due fire of 'row' waits for an enemy: one that would make nothing ('orders' 0) and
+// whose area holds nobody ('in_area' 0) was spent on air (Frost Nova: 3.5 m, once in 10 s; 2 of the owner's 3 fires).
+// Not a moving_only row (its look is the trail, twice a second), a ward's answer (its hit is now) or a circle (none
+// missing).
+constexpr bool Waits(const Row& row, std::size_t orders, std::size_t in_area) {
+    return orders == 0 && in_area == 0 && !row.moving_only && !row.on_ward_hit &&
+           row.aim != CoopRogueArsenal::Aim::orbit;
+}
 
 // Where `count` actors of a fire go (see above). `foes`: living enemies' places (any order); `facing_yaw`: Link's
 // forward as atan2(x, z) (none: +z).

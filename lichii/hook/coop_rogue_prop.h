@@ -112,6 +112,11 @@ struct Prop {
     bool deleting = false;  // Delete was called
     bool extra = false;     // the dev command's or the probe's: outside the cap
     bool lit = false;       // a torch: wanted lit
+    // A shared one: the others may be told of it. A pot not before it lies still (List::Rested).
+    bool told = false;
+    Point rest{};                  // where it was last seen to move to
+    std::uint64_t rest_ms = 0;     // ... and since when it has not moved (0: not looked at yet)
+    std::uint64_t moving_ms = 0;   // the first look
 };
 
 struct Event {
@@ -132,9 +137,20 @@ public:
     // the game's list for a moment when a Link lifts it.
     static constexpr std::uint8_t kMissedWalks = 2;
     static constexpr std::uint64_t kDeleteAgainMs = 2500;  // a delete the game did not take is asked again
+    // fix-trial-guest-pot-breaks-landing-0152: the arena's floor points are up to 0.3 m over its floor and the game breaks
+    // a pot that falls from 0.35 m, so about one landing in twenty broke it. Each game's own copy was made where ours was
+    // made and fell for itself: one broke in one game only. So the others hear of a pot once it lies on the floor, and
+    // make theirs there. One that never lies still is told after kRestMaxMs.
+    static constexpr std::uint64_t kRestMs = 300;
+    static constexpr std::uint64_t kRestMaxMs = 3000;
+    static constexpr float kRestM = 0.01f;
     // Asks for one; 0: refused (the cap, no name). The key says which one from here on.
     std::uint64_t Make(Kind kind, Mode mode, std::string_view actor, const Point& at, std::uint64_t now_ms,
                        bool extra = false);
+    // The shared ones the others may be told of from now on, once each. place: where an actor is (nothing: not read).
+    // hurry: our Link's hand or hit is on it, it is told as it is. held: the world waits, nothing falls.
+    std::vector<Prop> Rested(const std::function<std::optional<Point>(std::uint64_t)>& place,
+                             const std::function<bool(std::uint64_t)>& hurry, bool held, std::uint64_t now_ms);
     bool Delete(std::uint64_t key);
     void DeleteAll();
     // Another scene than the list's: its unload took the actors, the list is forgotten. True then.

@@ -6,6 +6,7 @@
 // Wait each frame until a slot written since is there and whole, or the wait gives up.
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <map>
@@ -189,5 +190,68 @@ private:
     std::optional<std::filesystem::file_time_type> new_save_;   // a slot written since, its write time
     std::uint64_t new_save_at_ = 0;                             // ... and when that time was first seen
 };
+
+// ---- a Join after one whose save was refused (fix-rejoin-from-boss-room-0152) ----
+// In a boss room the game's gate refuses for as long as the fight lasts (a player state it does not save in), so asking
+// the save again at every Join never got the player back to their friends. The player's next Join asks them instead.
+
+// Why the last Join's save was refused, as the next one takes it. passing: the menu stayed open, an enemy form (the
+// player was told how to end that); place: the game does not save where Link is; off: the game's autosave is off.
+enum class Refused { passing, place, off };
+constexpr Refused RefusedBy(Wait::What what, bool formed) {
+    if (what == Wait::What::refused_off) return Refused::off;
+    return formed || what == Wait::What::refused_menu ? Refused::passing : Refused::place;
+}
+
+inline constexpr std::uint64_t kHandSaveMs = 120000;   // a save made by hand this lately is the one the player was told to make
+
+// A refusal because of the place stands this long: later the fight may be won in the same room with no save since, so
+// the save is tried again before the player is asked to go without it.
+inline constexpr std::uint64_t kRefusalKeptMs = 120000;
+
+// save: ask our autosave (again); saved: join, the player saved by hand; ask: the question page, Join without saving?
+enum class NextJoin { save, saved, ask };
+// `by_itself`: a join the player did not press never asks and never goes without. `new_save_ms`: how long ago a slot was
+// written since that refusal (none: no slot was). `refused_ms`: how long ago the refusal was.
+constexpr NextJoin AfterRefusal(Refused why, bool by_itself, std::optional<std::uint64_t> new_save_ms,
+                                std::uint64_t refused_ms) {
+    if (by_itself || why == Refused::passing) return NextJoin::save;
+    if (why == Refused::off) return new_save_ms && *new_save_ms <= kHandSaveMs ? NextJoin::saved : NextJoin::ask;
+    // (the game saved since: it saves again where Link is now)
+    return new_save_ms || refused_ms > kRefusalKeptMs ? NextJoin::save : NextJoin::ask;
+}
+
+// How long ago the folder's newest slot was written (none: no slot, or dated ahead of the PC's clock).
+struct LastSave {
+    bool any = false;
+    std::optional<std::uint64_t> age_ms = std::nullopt;
+};
+inline std::optional<std::uint64_t> AgeMs(std::filesystem::file_time_type t, std::filesystem::file_time_type now) {
+    if (t > now) return std::nullopt;
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(now - t).count());
+}
+inline LastSave LastSaveOf(const SlotTimes& slots, std::filesystem::file_time_type now) {
+    LastSave out;
+    std::optional<std::filesystem::file_time_type> newest;
+    for (const auto& [name, t] : slots) {
+        if (!newest || t > *newest) newest = t;
+    }
+    out.any = newest.has_value();
+    if (newest) out.age_ms = AgeMs(*newest, now);
+    return out;
+}
+
+// The question's line about it ("" its age is not known).
+inline std::string LastSaveWords(const LastSave& s) {
+    if (!s.any) return "You have no save to go back to.";
+    if (!s.age_ms) return {};
+    const std::uint64_t min = *s.age_ms / 60000;
+    if (min == 0) return "Your last save is under a minute old.";
+    const auto old = [](std::uint64_t n, const char* unit) {
+        return "Your last save is " + std::to_string(n) + " " + unit + (n == 1 ? "" : "s") + " old.";
+    };
+    if (min < 120) return old(min, "minute");
+    return min < 48 * 60 ? old(min / 60, "hour") : old(min / (24 * 60), "day");
+}
 
 }  // namespace CoopSaveFirst

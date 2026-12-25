@@ -52,6 +52,8 @@ is the update's own (`update.ps1` Copy-KitFile stamps it now; before 0.14.2 it k
 before the install, so games of the old kit played in between were read as the new kit's). The report also takes the time of
 the newest `previous\<version>\` folder when that is later: every updater stamps it at the update.
 
+On Linux, when the C library stopped the game (`free(): invalid pointer`, `double free or corruption (...)`, `malloc(): ...`, `corrupted ...`), that line is a problem line, and the crashed run's part also has it with the 5 lines before it (at most 3 such lines), masked as every other line. It is read from the run's `longshot_log.txt`, or else from the same run (by its `run_id`) in the start scripts' `game-output*.log`.
+
 A crash at boot (the crash record's `uptime_s` under 60, or a `sead::MainThread` `hos_fatal` in the boot's model scene)
 also puts in `problem-report.txt` what a mod that failed its load needs: the Mods tab's folders (name, on or off, which
 serve `romfs/System/GameGraphics` or `Model/Player_*`) and the crashed run's `Size tables:` lines, masked as every line.
@@ -101,11 +103,11 @@ Filter-22 (0143) makes these context (the text of a report sent for other lines 
 
 Filter-24 (0143) makes two more UPnP router answers context: `could not forward UDP port <n>: the router already forwards it to another device` (the Host page already says so) and `could not renew the forward; trying again in 60 seconds` (one missed renew, asked again).
 
-Filter-23 (0143) makes the two map change events the module refuses on purpose context: `pause world: the map change event ... is refused while the world runs under a menu` (asked again once the menu shuts) and `scene flow: the map change event ... is refused: the way back to the title has pressed Title Screen`. So is `cutscene: our game started <name>: not sent (<reason>)` for the reasons a story scene is never shared by rule (a part of a gift scene, no event setting of that name, it turns a room of each game's own; since filter-28 `it changes the player's own things` is routine); any other reason still counts.
+Filter-23 (0143) makes the two map change events the module refuses on purpose context: `pause world: the map change event ... is refused while the world runs under a menu` (it goes only if its asker asks again) and `scene flow: the map change event ... is refused: the way back to the title has pressed Title Screen`. So is `cutscene: our game started <name>: not sent (<reason>)` for the reasons a story scene is never shared by rule (a part of a gift scene, no event setting of that name, it turns a room of each game's own; since filter-28 `it changes the player's own things` is routine); any other reason still counts.
 
 Filter-25 (0144) quiets the self-heal note `enemy form: form gauge: the containers are stuck (...): the game's refresh asked` (routine; `STILL FOUGHT` stays a problem) and makes `host: refused a connection, reason 9: <name>'s knock was replaced by a new one from the same address` context (the joiner pressed Join again). Also in 0144 (rows 1220, 1224, 1229): `host: relay: a guest asked for the direct way: not taken, they come through the relay` is context, and the local co-op launcher's `did not start` line is routine when its whole reason is the video-memory refusal (`games need about 4 GB of video memory each`) and no game was lost.
 
-Filter-27 (0144) makes four designed notes context: the host's ban as the joiner sees it (`server refused: the host banned you from this game`, also the Multiplayer page and `join was turned away` forms; the host's own choice), a boss's `ours held '<anim>' (...) N s with no hit: stuck, its AI chooses again (k of m)` (the designed re-choice; any other `stuck` line still counts), the save fallbacks that still send our last save on disk (`our game is in its autosave cooldown for longer than the wait ...`, `did not save within N s of the ask (...)`, `autosave is off (its own setting)`, `own gate refused the autosave the whole window: the guests get our last save on disk`, the gate's step 4 retry `refused the autosave ask (step 4, a player state it does not save in ...): asked again every` and its step 2 `... after N refusals: the guests get our last save on disk at once`), a microphone that is `not connected; silence until it is back`, a local co-op launcher line whose only trouble is `Not enough free memory for N game(s) ...` (no game lost or failed), and the host's `refused a connection, reason 3` (server full: the game had no free seat, or too many joins wait for the host's answer).
+Filter-27 (0144) makes four designed notes context: the host's ban as the joiner sees it (`server refused: the host banned you from this game`, also the Multiplayer page and `join was turned away` forms; the host's own choice), a boss's `ours held '<anim>' (...) N s with no hit: stuck, its AI chooses again (k of m)`, with or without `, moved N.N m` before `: stuck` (the designed re-choice; any other `stuck` line still counts), the save fallbacks that still send our last save on disk (`our game is in its autosave cooldown for longer than the wait ...`, `did not save within N s of the ask (...)`, `autosave is off (its own setting)`, `own gate refused the autosave the whole window: the guests get our last save on disk`, the gate's step 4 retry `refused the autosave ask (step 4, a player state it does not save in ...): asked again every` and its step 2 `... after N refusals: the guests get our last save on disk at once`), a microphone that is `not connected; silence until it is back`, a local co-op launcher line whose only trouble is `Not enough free memory for N game(s) ...` (no game lost or failed), and the host's `refused a connection, reason 3` (server full: the game had no free seat, or too many joins wait for the host's answer).
 
 Filter-35 (0144) quiets the local co-op launcher's designed refusal in Steam's Game Mode: `did not start` with the reason `Local co-op on one Steam Deck needs Desktop Mode (or a docked screen in Desktop Mode): Game Mode shows one game window at a time.` (routine; the player reads it in the multiplayer tab). With a lost game (`lost [2]`) or any other reason it still counts.
 
@@ -194,6 +196,63 @@ Beside it goes one `coop: smooth:` line for the same time (`lichii/hook/coop_smo
 
 `tools/net_hop.py P1=a.log P2=b.log ...` reads these lines from the logs of one session's players: per pair, the
 server path one way as (both round trips) / 2, the median over the lines after the first, upload backlog lines left out.
+
+## A report from the game
+
+From 0.15.2 a player can report a problem from inside the game (its **Report a problem** page): what it was about, a few
+words and a small picture. The page and its picture are the module's; the kit sends them. **Only a pressed Send makes a
+report**, so it goes whatever the answer about automatic reports is (that answer, and the question, stay as they were), and it
+never carries a crash record or the whole log. Formats and golden files: `tests/fixtures/player-report` (its README).
+
+- **The request.** The module writes `<bug-reports>/coop-player/<id>/` (`<id>`: 32 hex, also the upload's report id):
+  `picture.png` first, `report.json` last (a folder without it is not looked at), and one line into the game's log,
+  `coop: player report <id> sent to the kit`. The kit answers in `result.txt` there, one line: `sent <number>`,
+  `kept offline`, `kept dev`, `limit` or `held <why>`. A folder goes 24 hours after its result (`kept offline`: once its zip left
+  the queue). The page shows the answer in the Send row and its help, whichever row the cursor is on when it comes; in play one
+  short line says it too, for a page that was shut meanwhile.
+- **Who takes it.** A small process beside every game: Windows `problem-send.ps1 -PlayerWatch` (a hidden window
+  `Start-KitV4Play` opens, ending with the game), Linux `problem_report.py player-watch` (`start.sh`). It lists that one folder every
+  3 seconds. A game with no kit beside it: the next start takes it.
+- **What is sent.** `problem-report.txt`: the kit's and module's version, what it was about, the place and position, how many
+  players, whether a randomizer seed is on, the words as `Said:` lines, and the last 400 lines before the marker line that hold
+  `coop:` or are a problem (each cut at 300 characters; the whole text at most 96 KB). Words and lines are masked as a
+  note's and a log's are: of the player's words only the one holding an address goes (`<address>`), the others stay. The kit does
+  that; the bot files what it gets. With it `picture.png`, when the player left it on.
+- **The gate** ("Sending", The gate) lets a picture through only beside a player report's text, and only an 8-bit RGB PNG of at most
+  640x360 and 800 KB with no other chunk than IHDR, IDAT and IEND. The zip is at most 900 KB (the bot's limit), else it goes without the picture.
+- **The queue** is the one below. A player's report goes only through its own look (`<zip>.player` beside it names the request's
+  folder): at Send, and what was kept again when a game closes and at each start. At most 10 a day; the bot's own limit is said
+  as `limit`. A bot that does not know these reports yet refuses them: `held bot too old`, and the kit's result line names collect-logs.
+- A dev or test kit (no release tag) keeps the zip in `logs/problem-send/held` and sends nothing, unless
+  `OOT_COOP_PROBLEM_SEND_URL` is set.
+
+- **The others' side of it.** Once a report sent from a session was taken, the other players' chat boxes say so, their
+  menu's Report a problem row reads **Add your report**, and the page gets the row **Together with** (that player, or Nobody) for half an hour. A report sent with it on
+  names the first one in `About:` (`about` in `report.json`), and the bot files both under one number. Only the first report's
+  random id goes to the other games ([protocol.md](protocol.md#problem-reports-together-report_offer)), and each player's report still needs their own Send.
+
+- **Testing the key without the window in front** (a commands file only, `LICHII_COOP_TEST_COMMANDS`; never in a player's game): the step
+  `menu report` calls what the window's report key calls in the module. A PNG put at
+  `<game>/screenshots/system/squadala/report.png` first is taken as its picture (and deleted, as the key's is). It does not prove the
+  key or pad chord, Longshot's own screenshot, or the window's message.
+
+Tests: `tools/release/tests/player_report_test.ps1` and `test_problem_report_py.py` (PlayerReport).
+
+### From the Squadala window
+
+The same report with no game running, for a game that does not start or was closed already. Windows: **Report a problem** in
+`Squadala.exe` (`scripts\player-report.cmd`, `player-report.ps1 -PlayerForm`); its old log zip is the button beside it, **Make a full log
+zip** (`collect-logs.cmd`). Linux: the menu entry **Squadala - Report a problem** or `bash start-squadala.sh --report`
+(`problem_report.py player-form`: zenity, else kdialog, else the terminal); the entry's right-click action makes the full log zip.
+
+- The form asks what it is about and what happened (500 characters, no picture). Nothing is written or sent before **Send**
+  (zenity and kdialog: OK; the terminal: `y`).
+- Send writes a request like the game's to `logs/player-form/bug-reports/coop-player/<id>/` (Linux `data/logs/...`), with `"from":"window"` and no
+  place, position or session, and the kit takes it as any other: the same masking, gate, queue, day limit and `result.txt`.
+  Only the player's own reports go then, never an automatic one.
+- No game writes a marker line for it, so its log lines are the end of the newest game log. In the report the place reads
+  `Squadala window` and what only a game knows is `?`. Golden files: `request-window-v1.json`, `upload-window-v1.txt`.
+- Closed before it was sent, or no internet: the next start sends it.
 
 ## Sending
 
@@ -314,8 +373,8 @@ its own process) and then, on a desktop, shows a small box (`zenity`, else `kdia
 It never shows over a running game (it waits for the game to close, 6 h at most), nor without a display or in Steam's
 Game Mode (gamescope), nor without one of those two tools. An untouched zenity box closes itself after 2 minutes;
 Cancel or an empty box sends nothing. The text is made one line, 500 characters at most, and masked sentence by
-sentence as the logs are (addresses, invite codes, the user and PC names, players' names from the logs; a sentence
-still holding an address becomes `(a part with an address was left out)`); names the logs never gave cannot be
+sentence as the logs are (addresses, invite codes, the user and PC names, players' names from the logs; a word
+that is or holds a link, a host name, a host with a port, `\\pc\share` or an e-mail address becomes `<address>`, and a sentence still holding an address after that `(a part with an address was left out)`); names the logs never gave cannot be
 masked, so the box asks to leave names out. It is queued as its own zip after the report: `problem-report.txt` only,
 first line `Squadala! problem report: player note for report <report id>`, the kit line, the masking line, then the
 text as `Note: ` lines of 200 characters at most; the gate checks it as any zip. Turn the box off or on:
@@ -357,7 +416,7 @@ Filter-42 (0151) quiets five designed notes that kit v0.15.0 still counted (rout
 
 Row 2224 (0152): a refused Steam lobby join, `Steam: Steam did not let this game into that lobby (a wrong code, the host left, or not friends)` from the host or the multiplayer tab, is context (shown to the player, like the other join refusals). Other `Steam: ...` failures stay problems.
 
-Filter-43 (0152) quiets routine lines of v0.15.1 reports: the setup page's `hv preflight: <player> <check> fail`; `copy ctx: ... (seen, not refused)`; a carried puppet's `AS variables (row 307) are not written while carried`; the `boss aim guess:`, `objects: look guess:` and `enemy form: form shot|water|wall|root guess:` notes; `navi: ... is not out / not on the actor list ... (not sent)`, `drops: asked for the drops of ... (not sent)` and `objects: rolled ... (not sent)` (each is sent again once the game is back in the room); an ocarina `note, not sent (our command is not playing the Ocarina)`; `boss copy anim` lines with `gave up 0, own asks refused 0`; and `boss aim: ... not steered (N4 failed: ...)`. The `net: ways:` lines are way lines, listed under `Ways to the host` and never counted. Refused writes, non-zero counts and a lost Steam way stay problems. A code mod's own `coop: mod <name>: label_set refused: ... (said once)` is quiet too (a note for the mod's author); its other refusals (for example of data_set) stay problems.
+Filter-43 (0152) quiets routine lines of v0.15.1 reports: the setup page's `hv preflight: <player> <check> fail`; `copy ctx: ... (seen, not refused)`; a carried puppet's `AS variables (row 307) are not written while carried`; the `boss aim guess:`, `objects: look guess:` and `enemy form: form shot|water|wall|root guess:` notes; `navi: ... is not out / not on the actor list ... (not sent)`, `drops: asked for the drops of ... (not sent)` and `objects: rolled ... (not sent)` (each is sent again once the game is back in the room); an ocarina `note, not sent (our command is not playing the Ocarina)`; `boss copy anim` lines with `gave up 0` and either no refused own ask or `extrapolated 0%, starved 0%` (then any refused own-ask count: the copy's one-writer gate at work); and `boss aim: ... not steered (N4 failed: ...)`. The `net: ways:` lines are way lines, listed under `Ways to the host` and never counted. Refused writes, non-zero counts and a lost Steam way stay problems. A code mod's own `coop: mod <name>: label_set refused: ... (said once)` is quiet too (a note for the mod's author); its other refusals (for example of data_set) stay problems.
 
 Filter for row 2196 (0152): `coop: bosses: a boss copy's CCT move state has one writer, ...` says the gate is on, so it is routine (both filters).
 
@@ -370,3 +429,5 @@ Row 2244 (0152): `save: asked our game for its own autosave (an event's end requ
 Row 2267 (0153): routine (both filters) are the link-down navi notes `navi state: ... sending NAVI_STATE (not sent)` and `navi: our Npc_Navi is out at ..., sending NAVI_SAMPLE (not sent)`; `unstuck: you kept falling: refused: unstuck: not while you are down` and the same refusal of a pressed Unstuck, `unstuck: refused: unstuck: not while you are down` (every other reason stays a problem); `boss aim: <actor> lost its target: ...: its own AI picks again` (still in the crash tail); and a boss's watched `copy key` count line with `0 uncancelled, 0 refused` (any other number in either stays a problem).
 
 Row 2305: routine (both filters) are the test script's `test hit <name> <addr>: refused, out of reach: ...` and a boss intro asked late, `boss: <scene event>: our game asked it again N s after it ended here, not taken (refused at the request): one intro per fight`. Every other refusal stays counted.
+
+Filter-45 (0152, rows 2511-2514): routine (both filters) are a fall rescue's `unstuck: you kept falling: ... place move to ...: asked (...)` (`NOT asked` stays counted) and the Trial of Courage's two save waits, `rogue: kit: our game's gate refuses for its cooldown after a save: waited for (...)` and `rogue: kit: our autosave asked again (its window ended refused)`. The Trial's `the menu stayed open, so your game could not save: no run. ...` message to the player is context.

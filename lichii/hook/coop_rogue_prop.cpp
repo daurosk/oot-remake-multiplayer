@@ -145,6 +145,39 @@ std::uint64_t List::Make(Kind kind, Mode mode, std::string_view actor, const Poi
     return next_key_;
 }
 
+std::vector<Prop> List::Rested(const std::function<std::optional<Point>(std::uint64_t)>& place,
+                               const std::function<bool(std::uint64_t)>& hurry, bool held, std::uint64_t now_ms) {
+    std::vector<Prop> out;
+    for (Prop& p : props_) {
+        if (p.mode != Mode::shared || p.told || p.address == 0 || p.deleting) {
+            continue;
+        }
+        // (a chest is put where it stands, it does not fall)
+        bool ready = p.kind != Kind::pot || !place || (hurry && hurry(p.address));
+        if (!ready) {
+            const auto at = p.seen ? place(p.address) : std::nullopt;
+            if (!at) {
+                continue;
+            }
+            const std::uint64_t now = now_ms == 0 ? 1 : now_ms;
+            const bool moved = Flat(*at, p.rest) > kRestM || std::abs((*at)[1] - p.rest[1]) > kRestM;
+            if (held || p.rest_ms == 0 || moved) {
+                p.rest = *at;
+                p.rest_ms = now;
+            }
+            if (held || p.moving_ms == 0) {
+                p.moving_ms = now;
+            }
+            ready = now - p.rest_ms >= kRestMs || now - p.moving_ms >= kRestMaxMs;
+        }
+        if (ready) {
+            p.told = true;
+            out.push_back(p);
+        }
+    }
+    return out;
+}
+
 bool List::Delete(std::uint64_t key) {
     for (Prop& p : props_) {
         if (p.key == key) {

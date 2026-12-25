@@ -1,0 +1,331 @@
+coop: v4 a draw job lets go of its slot only while the slot names it; its own context read from its frame (row 2367)
+
+Base: Longshot v4.3.1 (d5018a967) + patches-v4 0001-0099. Apply with: git apply hookshot/patches-v4/0100-coop-v4-drawjob-slot-unbind.patch
+
+Row 2367 (v0.15.1, Longshot v4.2.0, Windows: the game closes 6573 s into a Forest Temple co-op session; crash record:
+write 0x100000000148 = guest 0x148, guest lr 0x80085384 0x8008154c 0x8007fe40 on ModuleSystemWorker2; row 651's second
+record had the same lr). The write is the game's own line 0x80085390 in the pass draw job f_80084de0:
+"[[slot+0x38]+0x148] = [slot+0x30]", with [slot+0x38] 0. The job named its context in the slot at 0x80085250 and its
+last call before the write was the one at 0x80085380 (nvnCommandBufferSetMemoryCallbackData(own buffer, slot): the
+record's x1 is the slot, and [context+0x170] in the record's dump of the context is the same slot). Who cleared it:
+another job on the same slot (0035's H1/H2; the record's x2/x3 are the offset and size this job gave AddCommandMemory
+from the slot, and the slot's own +8/+0x28 had moved on by 0x1040 at the crash: a job started on it in between). A job's
+end runs "x8 = [context+0x170]; if (x8) [x8+0x38] = 0" (0x800868e4): it clears the slot it took at its start whoever
+the slot names by then. A null READ gives 0 since 0057; this is a WRITE, and no nvn call is there to answer.
+Why 0059 did not hold it apart: 0059 took f_80084de0's own context from x24 (f_80bd2690's from x19, every job's T and
+slot from such registers). A proc is called through a pointer, and Longshot's lift stores for such a call only what the
+calling convention passes: X19 to X28 stay in the function's variables and the context holds what an earlier function
+left (docs/dev/reference/builder.md "stay in their function's variables over a guest call", docs/dev/reference/hooks.md
+"a caller that calls it through a pointer stores what the calling convention passes alone"). The row's own log shows
+it: "nvnCommandBufferEndRecording with a finalized command buffer ... (lr 0x8008678c ...)" is the very call 0059 runs on
+the own buffer when it finds one, and its counters read "taken 0 of 0 a frame set, total 0" (the record's x25 is 1).
+Changes, host/nvn_native.c only (no game site: sites inside these functions lost the GPU device on v4, 0035's text):
+1. The own context comes from the job's frame: sp + add as before for the four jobs whose context is a local, and
+   [sp+0x88] for f_80084de0 (stored at 0x80085458 on every path; loaded back into x24 at 0x800866a8 for the end). T for
+   the counters line is [sp+0xb0] there (its x2), the slot [context+0x170]; a job whose T is not in its frame says no
+   counters (0035's x26/x22 line too). f_80bd2690 leaves the table: its context is in x19 alone.
+2. slot_unbind, at the Finalize call of the three jobs that end with the clear above (f_8006cd60 lr 0x8006d8a8,
+   f_8007b520 lr 0x8007bccc, f_80084de0 lr 0x800867fc; they share the slot table): after the proc, [slot+0x38] goes to 0
+   by one compare-and-swap only if it still holds this job's context, and [context+0x170] goes to 0, so the game's own
+   clear is skipped by its "if (x8)" and its next line zeroes the pair as before. Nothing between reads [context+0x170]
+   (read from the game's code). A slot that holds something else logs, at most one line every 10 s:
+     nvn: a draw job's slot <slot> holds <x> at the job's end, not its context <ctx> (lr <lr>, <n> more since the last
+     line): left as it is, row 2367 guard; coop: draw slots: H1|H2 (...)
+3. slot_rebind, after f_80084de0's seven command buffer calls between naming the slot and the write (lr 0x800852c0,
+   0x800852e8, 0x80085314, 0x8008533c, 0x8008536c, 0x80085384, 0x80086e9c; x0 is the own buffer = context + 0x188, checked by
+   [context+0xd8]): a slot that names NO job (the later job on it ended and let go, rightly) is named this job's again
+   (compare-and-swap from 0); one that names another job is left. Line:
+     nvn: a draw job's slot <slot> named no job at its start (lr <lr>, ...): named its own <ctx> again, row 2367 guard; ...
+What is left, plainly: the two jobs still share the slot's other fields that frame (0035's limit: one pass can be missing
+for a frame), and a clear that lands in the few guest instructions between the job's last call and 0x80085390, or
+between 0x80085250 and 0x80085284 (no call there), is not caught; both need the later job to start AND end inside them.
+What it costs Solo: two compares of the return address more per command buffer call; a job alone on its slot ends as
+before (the host's clear in place of the game's, same value).
+
+diff --git a/host/nvn_native.c b/host/nvn_native.c
+index 04d74ce2f..df05e4346 100644
+--- a/host/nvn_native.c
++++ b/host/nvn_native.c
+@@ -4962,162 +4962,249 @@ static void unimplemented(Ctx *c, void *name) {
+ static uint64_t empty_recording;
+ static uint64_t empty_recording_handle(void) {
+     static SRWLOCK once = SRWLOCK_INIT;
+     uint64_t h = __atomic_load_n(&empty_recording, __ATOMIC_ACQUIRE);
+     if (h) return h;
+     AcquireSRWLockExclusive(&once);
+     if (!(h = empty_recording)) {
+         uint8_t two[16];
+         put_hdr(two, NOP_BEGIN, 8);
+         put_hdr(two + 8, NOP_END, 8);
+         h = (uint64_t)(uintptr_t)flatten(two, sizeof two, NULL, 0);   /* (binds no program: no serials) */
+         AcquireSRWLockExclusive(&copy_lock);
+         live_handle_add(h);
+         ReleaseSRWLockExclusive(&copy_lock);
+         __atomic_store_n(&empty_recording, h, __ATOMIC_RELEASE);
+     }
+     ReleaseSRWLockExclusive(&once);
+     return h;
+ }
+ /* (0059) one line every 10 s at most per kind of answer, the calls in between counted */
+ typedef struct { volatile LONG64 last_ns, quiet; } cmdbuf_quiet;
+ static int cmdbuf_say(cmdbuf_quiet *q, long long *more) {
+     const int64_t now = hos_now_ns(), last = __atomic_load_n(&q->last_ns, __ATOMIC_RELAXED);
+     if ((last && now - last < 10000000000ll) || InterlockedCompareExchange64(&q->last_ns, now, last) != last) {
+         InterlockedIncrement64(&q->quiet);
+         return 0;
+     }
+     *more = (long long)InterlockedExchange64(&q->quiet, 0);
+     return 1;
+ }
+-/* a pass draw job's slot table T's counters and the slot it ends (0035; 0059: of any job the guard knows) */
++/* a pass draw job's slot table T's counters and the slot it ends (0035; 0059: of any job the guard knows; 0100: T and
++   the slot from the job's frame and context, 0 when not known: nothing said) */
+ static void draw_slots(uint64_t t_addr, uint64_t slot_addr, char *slots, size_t cap) {
+-    const uint8_t *t = (const uint8_t *)hos_guest_range(t_addr + 0xb8, 0x38);
++    const uint8_t *t = t_addr ? (const uint8_t *)hos_guest_range(t_addr + 0xb8, 0x38) : NULL;
+     if (!t) return;
+     uint32_t taken, total; uint64_t arr; uint16_t per, most;
+     memcpy(&taken, t, 4), memcpy(&total, t + 0x18, 4), memcpy(&arr, t + 0x20, 8);
+     memcpy(&per, t + 0x32, 2), memcpy(&most, t + 0x34, 2);
+-    const long long slot = slot_addr >= arr ? (long long)((slot_addr - arr) / 0x98) : -1;
++    const long long slot = slot_addr && slot_addr >= arr ? (long long)((slot_addr - arr) / 0x98) : -1;
+     /* (0057: the verdict first, so a problem report's 300-character cut never takes it off) */
+     snprintf(slots, cap, "; coop: draw slots: %s (taken %u of %u a frame set, total %u, most %u, frame set %u "
+              "of %u, slot index %lld)", taken > per ? "H1: the table ran out" : "H2: the frame set moved", taken, per,
+              total, most, t[0x29], t[0x28], slot);
+ }
+ /* (oot-remake-multiplayer row 1149, patches-v4 0059) A draw job ends its own command buffer. Each of the game's pass draw
+-   jobs below keeps a context (its command buffer at +0x188, Initialized by the job) and names it in the slot it takes
+-   ([slot+0x38]); at its end it works the slot out again and runs EndRecording, GetCommandMemoryUsed,
+-   GetControlMemoryUsed and Finalize on [[slot+0x38]+0xd8]. Two jobs on one slot (0035's H1/H2) both end the later
+-   job's buffer, from two threads: one Finalizes it while its owner still records, or both do, and its segment went
+-   back to the pool twice (row 1149: a recording's header read as a free-list link). At those 24 calls (lr below, read
+-   from the game's code, reports/fix-drawjob-shared-cb-0144.md) the job's own buffer is known from its registers: a
+-   call on any other (0 too) runs on the own one, when that one is a live command buffer. Host only: sites inside
+-   these functions lost the GPU device on v4 (0035's text).
+-   base: the register that holds the context (31: sp, the frame's own place) + add = the buffer; t/s: T and the slot
+-   (0: not read) for 0035's counters line. */
+-typedef struct { uint32_t lr; uint8_t base, t, s; uint16_t add; } own_end;
++   jobs below keeps a context (its command buffer at +0x188, Initialized by the job; the slot it took at +0x170 and
++   +0x178) and names it in that slot ([slot+0x38]); at its end it works the slot out again and runs EndRecording,
++   GetCommandMemoryUsed, GetControlMemoryUsed and Finalize on [[slot+0x38]+0xd8]. Two jobs on one slot (0035's H1/H2)
++   both end the later job's buffer, from two threads: one Finalizes it while its owner still records, or both do, and
++   its segment went back to the pool twice (row 1149: a recording's header read as a free-list link). At those calls (lr
++   below, read from the game's code, reports/fix-drawjob-shared-cb-0144.md) a call on any buffer but the job's own (0
++   too) runs on the own one, when that one is a live command buffer. Host only: sites inside these functions lost the
++   GPU device on v4 (0035's text).
++   (row 2367, patches-v4 0100) The own context is read from the job's FRAME alone. A proc is called through a pointer,
++   and such a call finds in the context only what the calling convention passes (the arguments, SP, the return address);
++   X19 to X28 stay in the calling function's variables and the context holds whatever an earlier function left there
++   (Longshot docs/dev/reference/builder.md, builder/crates/llvm/src/sync.rs). 0059 took f_80084de0's context from x24
++   and f_80bd2690's from x19, and T and the slot of every job from such registers: the own buffer of the one job seen
++   in rows 1149 and 2367 was never found (row 2367's log: "with a finalized command buffer" at lr 0x8008678c, the call
++   0059 was to run on the own one; "taken 0 of 0" counters). Now:
++     add: the own buffer is sp + add (the context is a local of the job: sp + add - 0x188);
++     ctx_sp: or the context is the pointer the job keeps at [sp + ctx_sp] (f_80084de0: [sp+0x88], stored at 0x80085458
++       on every path, long before its end; its caller's local);
++     t_sp: T is the pointer at [sp + t_sp] (0: not in the frame, no counters line); the slot is [context+0x170];
++     unbind: this call is the job's Finalize and the job's next lines are "x8 = [context+0x170]; if (x8) [x8+0x38] = 0;
++       [context+0x170] = [context+0x178] = 0" (f_8006cd60 0x8006d994, f_8007b520 0x8007bdb8, f_80084de0 0x800868e4):
++       see slot_unbind.
++   f_80bd2690 is off the table: its context is its x0, kept in x19 alone (no place in its frame), and it reads
++   [context+0x170] after its Finalize. A Finalized or missing buffer there is answered as before (0035, 0059's 3). */
++typedef struct { uint32_t lr; uint16_t add, ctx_sp, t_sp; uint8_t unbind; } own_end;
+ static const own_end own_ends[] = {   /* (sorted by lr; each job: End, CommandMemoryUsed, ControlMemoryUsed, Finalize) */
+     /* f_8006cd60: context sp+0x28 (0x8006d16c), sp fixed 0x8006cd80..0x8006da4c */
+-    {0x8006d82cu, 31, 23, 22, 0x1b0}, {0x8006d844u, 31, 23, 22, 0x1b0}, {0x8006d85cu, 31, 23, 22, 0x1b0}, {0x8006d8a8u, 31, 23, 22, 0x1b0},
++    {0x8006d82cu, 0x1b0, 0, 0, 0}, {0x8006d844u, 0x1b0, 0, 0, 0}, {0x8006d85cu, 0x1b0, 0, 0, 0}, {0x8006d8a8u, 0x1b0, 0, 0, 1},
+     /* f_8007b520 (row 502): context sp+0x70 (0x8007b914), Initialize(sp+0x1f8) at 0x8007b980, sp fixed 0x8007b540..0x8007be7c */
+-    {0x8007bc58u, 31, 26, 22, 0x1f8}, {0x8007bc70u, 31, 26, 22, 0x1f8}, {0x8007bc88u, 31, 26, 22, 0x1f8}, {0x8007bcccu, 31, 26, 22, 0x1f8},
+-    /* f_80084de0 (row 1149): context x28 (Initialize(x28+0x188) at 0x800853d8), kept at [sp+0x88] (0x80085458, every
+-       path) and loaded into x24 at 0x800866a8, not written again before 0x800867fc */
+-    {0x8008678cu, 24, 25, 20, 0x188}, {0x800867a4u, 24, 25, 20, 0x188}, {0x800867bcu, 24, 25, 20, 0x188}, {0x800867fcu, 24, 25, 20, 0x188},
+-    /* f_80293890: context sp+0x40 (0x802939dc), sp fixed 0x802938b0..0x80293d64 */
+-    {0x80293bc8u, 31, 0, 26, 0x1c8}, {0x80293be4u, 31, 0, 26, 0x1c8}, {0x80293bfcu, 31, 0, 26, 0x1c8}, {0x80293c3cu, 31, 0, 26, 0x1c8},
+-    /* f_80457e68: context sp+0x30 (0x80457ff8), sp fixed 0x80457e88..0x80458134 */
+-    {0x80458084u, 31, 0, 21, 0x1b8}, {0x8045809cu, 31, 0, 21, 0x1b8}, {0x804580b4u, 31, 0, 21, 0x1b8}, {0x804580f4u, 31, 0, 21, 0x1b8},
+-    /* f_80bd2690: the context is its x0, kept in x19 (its slot [ctx+0x170], 0x80bd26b0) */
+-    {0x80bd26ecu, 19, 0, 24, 0x188}, {0x80bd2704u, 19, 0, 24, 0x188}, {0x80bd271cu, 19, 0, 24, 0x188}, {0x80bd275cu, 19, 0, 24, 0x188},
++    {0x8007bc58u, 0x1f8, 0, 0, 0}, {0x8007bc70u, 0x1f8, 0, 0, 0}, {0x8007bc88u, 0x1f8, 0, 0, 0}, {0x8007bcccu, 0x1f8, 0, 0, 1},
++    /* f_80084de0 (rows 1149, 2367): context [sp+0x88] (0x80085458), T [sp+0xb0] (its x2, 0x80084e64), sp fixed
++       0x80084e14..0x8008693c */
++    {0x8008678cu, 0, 0x88, 0xb0, 0}, {0x800867a4u, 0, 0x88, 0xb0, 0}, {0x800867bcu, 0, 0x88, 0xb0, 0}, {0x800867fcu, 0, 0x88, 0xb0, 1},
++    /* f_80293890: context sp+0x40 (0x802939dc), sp fixed 0x802938b0..0x80293d64; its end clears no slot */
++    {0x80293bc8u, 0x1c8, 0, 0, 0}, {0x80293be4u, 0x1c8, 0, 0, 0}, {0x80293bfcu, 0x1c8, 0, 0, 0}, {0x80293c3cu, 0x1c8, 0, 0, 0},
++    /* f_80457e68: context sp+0x30 (0x80457ff8), sp fixed 0x80457e88..0x80458134; its end clears no slot */
++    {0x80458084u, 0x1b8, 0, 0, 0}, {0x8045809cu, 0x1b8, 0, 0, 0}, {0x804580b4u, 0x1b8, 0, 0, 0}, {0x804580f4u, 0x1b8, 0, 0, 0},
+ };
+ static const own_end *own_end_at(uint64_t lr) {
+-    if (lr < 0x8006d82cull || lr > 0x80bd275cull) return NULL;   /* (two compares for every other call) */
++    if (lr < 0x8006d82cull || lr > 0x804580f4ull) return NULL;   /* (two compares for every other call) */
+     size_t lo = 0, hi = sizeof own_ends / sizeof *own_ends;
+     while (lo < hi) {
+         const size_t m = (lo + hi) / 2;
+         if (own_ends[m].lr == lr) return &own_ends[m];
+         if (own_ends[m].lr < lr) lo = m + 1; else hi = m;
+     }
+     return NULL;
+ }
++static uint64_t guest_u64(uint64_t a) {   /* (0: not guest memory) */
++    const void *p = a ? hos_guest_range(a, 8) : NULL;
++    uint64_t v = 0;
++    if (p) memcpy(&v, p, 8);
++    return v;
++}
++/* the job's own context at one of its end calls, from its frame (0: none) */
++static uint64_t own_ctx(const Ctx *c, const own_end *e) {
++    return e->ctx_sp ? guest_u64(c->x[31] + e->ctx_sp) : c->x[31] + e->add - 0x188;
++}
++static void own_slots(const Ctx *c, const own_end *e, uint64_t ctx, char *slots, size_t cap) {
++    if (e->t_sp) draw_slots(guest_u64(c->x[31] + e->t_sp), ctx ? guest_u64(ctx + 0x170) : 0, slots, cap);
++}
+ static int cmdbuf_live(uint64_t a) {   /* (Initialized and not Finalized: Finalize clears the magic) */
+     const nvn_cmd *o = a ? (const nvn_cmd *)hos_guest_range(a, sizeof *o) : NULL;
+     return o && o->magic == NVN_MAGIC('C', 'M', 'D', 'B');
+ }
++/* (one line every 10 s at most per kind of answer is cmdbuf_say's, above) */
++/* (oot-remake-multiplayer row 2367, patches-v4 0100) A draw job lets go of its slot only while the slot names it. The
++   game closed in a Forest Temple co-op session writing guest 0x148 (lr 0x80085384 0x8008154c, a worker): f_80084de0's
++   own line 0x80085390, "[[slot+0x38]+0x148] = [slot+0x30]", with [slot+0x38] 0. The job had named its context there at
++   0x80085250; another job on the same slot (0035's H1/H2: the record shows the slot's memory offset moved under the
++   job) reached its end meanwhile and ran "[[context+0x170]+0x38] = 0" (0x800868ec): it cleared the slot it took at its
++   start whoever the slot named by then. A null read gives 0 (0057); this is a write. Three jobs end so (own_ends'
++   unbind). At their Finalize call, their last command buffer call before those lines, the host does the clear itself:
++   [slot+0x38] goes to 0 only if it still holds this job's context (one compare-and-swap: a job that names itself there
++   before or after keeps its name), and [context+0x170] goes to 0, so the game's own clear finds no slot ("if (x8)") and
++   its next line zeroes the pair as before. Nothing between reads [context+0x170] (read from the game's code). */
++static void slot_unbind(const Ctx *c, const own_end *e, uint64_t lr, uint64_t ctx) {
++    uint64_t *took = ctx ? (uint64_t *)hos_guest_range(ctx + 0x170, 16) : NULL;
++    if (!took || !took[0] || took[0] != took[1]) return;   /* (no slot taken, or not a context: the game's lines as they are) */
++    const uint64_t slot = took[0];
++    volatile LONG64 *names = (volatile LONG64 *)hos_guest_range(slot + 0x38, 8);
++    if (!names) return;
++    const uint64_t was = (uint64_t)InterlockedCompareExchange64(names, 0, (LONG64)ctx);
++    took[0] = 0;
++    if (was == ctx) return;
++    static cmdbuf_quiet kept;
++    long long more;
++    if (!cmdbuf_say(&kept, &more)) return;
++    char slots[200] = "";
++    if (e->t_sp) draw_slots(guest_u64(c->x[31] + e->t_sp), slot, slots, sizeof slots);
++    hos_log("nvn: a draw job's slot %#llx holds %#llx at the job's end, not its context %#llx (lr %#llx, %lld more since the "
++            "last line): left as it is, row 2367 guard%s", (unsigned long long)slot, (unsigned long long)was,
++            (unsigned long long)ctx, (unsigned long long)lr, more, slots);
++}
++/* (row 2367, 0100) f_80084de0's seven command buffer calls between naming its context in the slot (0x80085250) and the
++   write through it (0x80085390): Initialize, AddControlMemory, AddCommandMemory, BeginRecording and, with the debug bit,
++   SetMemoryCallback and SetMemoryCallbackData, and one with bit 5 of [slot+0x58] (0x80086e98, which jumps back to
++   0x8008538c, straight before the write). x0 is the job's own buffer (context + 0x188, [context+0xd8]). A slot
++   that names NO job by then (the later job that named itself there has ended and let go, as it should) is named this
++   job's again, after the proc ran: the write finds a context. A slot that names another job is left: that job lives. */
++static int slot_start_call(uint64_t lr) {
++    return lr == 0x800852c0ull || lr == 0x800852e8ull || lr == 0x80085314ull || lr == 0x8008533cull || lr == 0x8008536cull ||
++           lr == 0x80085384ull || lr == 0x80086e9cull;
++}
++static void slot_rebind(const Ctx *c, uint64_t lr, uint64_t cb) {
++    if (cb < 0x188) return;
++    const uint64_t ctx = cb - 0x188;
++    const uint64_t *took = (const uint64_t *)hos_guest_range(ctx + 0x170, 16);
++    if (!took || !took[0] || took[0] != took[1] || guest_u64(ctx + 0xd8) != cb) return;   /* (not this job's own context) */
++    const uint64_t slot = took[0];
++    volatile LONG64 *names = (volatile LONG64 *)hos_guest_range(slot + 0x38, 8);
++    if (!names || InterlockedCompareExchange64(names, (LONG64)ctx, 0) != 0) return;
++    static cmdbuf_quiet named;
++    long long more;
++    if (!cmdbuf_say(&named, &more)) return;
++    char slots[200] = "";
++    draw_slots(guest_u64(c->x[31] + 0xb0), slot, slots, sizeof slots);
++    hos_log("nvn: a draw job's slot %#llx named no job at its start (lr %#llx, %lld more since the last line): named its own "
++            "%#llx again, row 2367 guard%s", (unsigned long long)slot, (unsigned long long)lr, more, (unsigned long long)ctx, slots);
++}
+ /* 0035's answer, and 0059's for a Finalized object: as by a command buffer with nothing in it */
+ static void cmdbuf_null_log(Ctx *c, const char *name, uint64_t x0, uint64_t answer) {
+     static cmdbuf_quiet none, dead;
+     long long more;
+     if (!cmdbuf_say(x0 ? &dead : &none, &more)) return;
+     const uint64_t lr = c->x[30];
+     char slots[200] = "";
+     const own_end *e = own_end_at(lr);
+-    if (e && e->t) draw_slots(c->x[e->t], c->x[e->s], slots, sizeof slots);
+-    else if (lr >= 0x8007b520ull && lr < 0x8007c100ull) draw_slots(c->x[26], c->x[22], slots, sizeof slots);   /* (0035's job) */
++    if (e) own_slots(c, e, own_ctx(c, e), slots, sizeof slots);   /* (0100: no counters from X19 to X28, 0035's x26/x22 too) */
+     if (x0)
+         hos_log("nvn: %s with a finalized command buffer %#llx (lr %#llx, %lld more since the last line): answered %#llx, row 1149 "
+                 "guard%s", name, (unsigned long long)x0, (unsigned long long)lr, more, (unsigned long long)answer, slots);
+     else
+         hos_log("nvn: %s with no command buffer (lr %#llx, %lld more since the last line): answered %#llx, row 502 guard%s", name,
+                 (unsigned long long)lr, more, (unsigned long long)answer, slots);
+ }
+ typedef struct { const nvn_impl *f; int init; } cmdbuf_proc;
+-static void cmdbuf_null_guard(Ctx *c, void *p_) {
+-    const cmdbuf_proc *p = (const cmdbuf_proc *)p_;
++static void cmdbuf_guarded(Ctx *c, const cmdbuf_proc *p, const own_end *e, uint64_t ctx) {
+     const nvn_impl *f = p->f;
+     const uint64_t x0 = c->x[0];
+-    const own_end *e = own_end_at(c->x[30]);
+     if (e) {
+-        const uint64_t own = c->x[e->base] + e->add;
++        const uint64_t own = ctx ? ctx + 0x188 : 0;
+         if (own != x0 && cmdbuf_live(own)) {
+             static cmdbuf_quiet other;
+             long long more;
+             char slots[200] = "";
+             const uint64_t lr = c->x[30];
+             if (cmdbuf_say(&other, &more)) {
+-                if (e->t) draw_slots(c->x[e->t], c->x[e->s], slots, sizeof slots);
++                own_slots(c, e, ctx, slots, sizeof slots);
+                 hos_log("nvn: %s on another job's command buffer %#llx (lr %#llx, %lld more since the last line): run on its own "
+                         "%#llx, row 1149 guard%s", f->name, (unsigned long long)x0, (unsigned long long)lr, more,
+                         (unsigned long long)own, slots);
+             }
+             c->x[0] = own;
+             f->fn(c, NULL);
+             return;
+         }
+     }
+     /* (0059: every proc but Initialize on a Finalized object answers as 0035's for none: no new record for it, and no
+        second put of a segment) */
+     if (x0 && (p->init || CB(P(0))->magic == NVN_MAGIC('C', 'M', 'D', 'B'))) { f->fn(c, NULL); return; }
+     const uint64_t answer = strcmp(f->name, "nvnCommandBufferEndRecording") ? 0 : empty_recording_handle();
+     cmdbuf_null_log(c, f->name, x0, answer);
+     RET(answer);
+ }
++static void cmdbuf_null_guard(Ctx *c, void *p_) {
++    const uint64_t lr = c->x[30], x0 = c->x[0];
++    const own_end *e = own_end_at(lr);
++    const uint64_t ctx = e ? own_ctx(c, e) : 0;
++    cmdbuf_guarded(c, (const cmdbuf_proc *)p_, e, ctx);
++    /* (0100, after the proc: the job's own lines come next) */
++    if (e && e->unbind) slot_unbind(c, e, lr, ctx);
++    else if (!e && slot_start_call(lr)) slot_rebind(c, lr, x0);
++}
+ static int cmp_impl(const void *a, const void *b) { return strcmp(((const nvn_impl *)a)->name, ((const nvn_impl *)b)->name); }
+ uint64_t nvn_native_proc(const char *name) {
+     static nvn_impl *sorted;
+     static uint64_t *addr;
+     static cmdbuf_proc *procs;
+     static SRWLOCK lock = SRWLOCK_INIT;
+     enum { N = sizeof impls / sizeof *impls };
+     AcquireSRWLockExclusive(&lock);
+     if (!sorted) {
+         sorted = (nvn_impl *)malloc(sizeof impls);
+         memcpy(sorted, impls, sizeof impls);
+         qsort(sorted, N, sizeof *sorted, cmp_impl);
+         addr = (uint64_t *)calloc(N, sizeof *addr);
+         hos_log("nvn: native NVN layer: %d procs", (int)N);
+     }
+     const nvn_impl key = {name, NULL};
+     const nvn_impl *f = (const nvn_impl *)bsearch(&key, sorted, N, sizeof *sorted, cmp_impl);
+     uint64_t a;
+     if (f) {
+         const size_t i = (size_t)(f - sorted);
+         /* (row 502, 0035: every command buffer call through the guard above, which answers a null one) */
+         if (!addr[i] && strncmp(f->name, "nvnCommandBuffer", 16)) addr[i] = hos_hostcall(f->name, f->fn, NULL);
+         else if (!addr[i]) {   /* (0059: the guard knows Initialize, the one proc a Finalized object may take) */
+             if (!procs) procs = (cmdbuf_proc *)calloc(N, sizeof *procs);
+             procs[i].f = f, procs[i].init = !strcmp(f->name, "nvnCommandBufferInitialize");
+             addr[i] = hos_hostcall(f->name, cmdbuf_null_guard, &procs[i]);
+         }
+         a = addr[i];
+     } else {   /* asked for, maybe never called: it stops the game only when called */
+         static struct { char *name; uint64_t a; } *un;

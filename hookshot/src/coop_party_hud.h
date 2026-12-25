@@ -43,6 +43,8 @@ inline constexpr std::uint64_t kAnimFind = 0x43d870;       // (layout, "part/ani
 inline constexpr std::uint64_t kAnimPlayer = 0x20;         // animation+: its player
 inline constexpr std::uint64_t kAnimLastFrame = 0x2d1340;  // (player) -> s32 its last frame
 inline constexpr std::uint64_t kAnimStopAt = 0x2d2d90;     // (animation, s0 frame): stopped at that frame
+inline constexpr std::uint64_t kPaneSizeDirty = 0x152b260;   // f_8154b260 (pane): its size marked changed, the end of the
+                                                             // game's SetSize f_8154b220 (pane, s0 width, s1 height)
 inline constexpr std::uint64_t kPaneShow = 0x8022aea0 - 0x80020000;   // (pane, 0/1)
 inline constexpr std::uint64_t kPaneAlpha = 0x2d8ac0;      // (pane, s0 alpha 0..1): its own alpha (coop_pause_tab.h)
 inline constexpr std::uint64_t kPaneMarkA = 0x815457d0 - 0x80020000;  // what the game's pane mover calls after a move
@@ -264,6 +266,28 @@ float TopFrom(std::optional<double> game_hud_bottom, bool own = false, const Par
 // LabelRoom(frame) 30% of the picture's width as it is now (row 326).
 std::string FitLabel(const std::string& text, float room = kLabelRoom);
 float LabelRoom(const ParentFrame& frame);
+// The dark band behind our light text (bright snow and grass took it): the game's own PaMenuMessage_00, whose picture
+// P_MessageBase_00 (MenuMessageBase_00, 1467 x 240) is black, one picture stretched to any size. Its alpha rises from 0
+// at each side to 0.73 at 14% and is even (0.8 and up) from a quarter in; the top 33 and bottom 31 of its 240 rows are
+// clear. So it is larger than what it is to darken: kBackInnerX of its width and kBackInnerY of its height.
+// (Not PaImportantInfo_00's W_Bg_00, as before NEXT306: that window's picture is full dark in its middle alone and was
+// drawn over a part of the size asked for, a dark block about 90 px wide whatever the text.)
+inline constexpr float kBackInnerX = 0.72f, kBackInnerY = 0.72f;
+inline constexpr float kBackPad = 10.0f;        // the band over the first line's top and under the last one's bottom
+inline constexpr const char* kBackPicture = "/P_MessageBase_00";
+inline constexpr const char* kBackText = "/T_Message_00";   // the part's own text: never shown
+struct Backing {
+    std::array<float, 2> at{}, size{};   // the pane's middle and the picture's size
+    bool operator==(const Backing&) const = default;
+};
+// The band behind the box left..right, bottom..top (y up), its middle on the box's.
+Backing BackingFor(float left, float right, float bottom, float top);
+// What the game's SetSize does to `pane`: the size kept at +0x58, then the game's own "size changed". Not a call of
+// SetSize itself: it takes the size in s0 and s1, and a call of ours gives s0 alone. False when it was not kept.
+bool SizePane(Game& game, std::uint64_t pane, const std::array<float, 2>& size);
+// The band's part made ready: its own text hidden, its picture at full alpha (stored at 0.5, too light on snow).
+bool ReadyBack(Game& game, std::uint64_t picture, std::uint64_t text);
+
 // Where a line's pane goes so its (fitted) text starts at kLabelLeft: the pane's middle, in the parent's units.
 float LabelX(const std::string& fitted);
 // "+N" for the players not shown (no slot or no room left on the picture); "" none.
@@ -390,6 +414,16 @@ private:
     // `centre`: the line's middle at that x instead (the foe's), and not counted in covered().
     void SetLabel(Game& game, std::size_t index, const std::string& text, float y, float alpha,
                   std::vector<std::string>* log, std::optional<float> centre = std::nullopt);
+    // The dark bands: behind the other players' set, and behind the foe's line. A pack without them: nothing.
+    struct Back {
+        std::uint64_t pane = 0, picture = 0;   // the part, its W_Bg_00
+        Lit lit;
+        float alpha = -1.0f;
+        std::optional<Backing> now;
+    };
+    Back back_, foe_back_;
+    void FindBack(Game& game, Back& back, const char* part);
+    void SetBack(Game& game, Back& back, const std::optional<Backing>& want);
     int ShowHearts(Game& game, int s, const std::vector<int>& quarters, const std::string& who, float top, float dx,
                    float alpha, bool defence, std::uint64_t now_ms, std::vector<std::string>* log);
     // design-enemy-health-display phase 3: the enemy hearts' own set (hearts_/gauges_/glows_ [kSlots], labels_ after

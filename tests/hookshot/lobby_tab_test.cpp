@@ -279,6 +279,7 @@ TEST_CASE("lobby tab G2: Players: own row first, the player's colour, (you) / (h
     Open(t, "Players (3)");
     CHECK(t.page() == Page::kPlayers);
     View v = t.view();
+    CHECK(v.title == "Players");
     REQUIRE(v.rows.size() >= 3);
     CHECK(v.rows[0].name == "Saria (you)");
     CHECK(v.rows[0].value == "Hyrule Field");
@@ -332,6 +333,7 @@ TEST_CASE("lobby tab G2: a player's page: Teleport and own mutes for all, the ho
         CHECK(t.page() == Page::kPlayer);
         CHECK(t.shown_player() == 3);
         View v = t.view();
+        CHECK(v.title == "Mido");
         if (host) {
             CHECK(Names(v) == std::vector<std::string>{"Teleport to Mido", "Mute their voice", "Mute their chat",
                                                        "Mute voice for all", "Mute chat for all", "Kick", "Ban"});
@@ -1033,6 +1035,9 @@ TEST_CASE("room list: a listing's difficulty is read from its version and shown 
     const auto older = CoopRoomList::FromListing("goron", "Darunia", 1, 4, proto::kProtocolVersion);
     CHECK(older.difficulty == 0);
     CHECK(CoopRoomList::DetailText(older, proto::kProtocolVersion) == "Needs the host's password, Players 1/4");
+    // (A304: another version's row says who has to update, short enough for the row's value)
+    CHECK(CoopRoomList::DetailText(older, proto::kProtocolVersion + 1) == "The host needs to update");
+    CHECK(CoopRoomList::DetailText(older, proto::kProtocolVersion - 1) == "You need to update");
     const auto later = CoopRoomList::FromListing("gerudo", "Nabooru", 1, 4, proto::kProtocolVersion | 0x0700);
     CHECK(later.difficulty == 0);
     CHECK(later.protocol == proto::kProtocolVersion);

@@ -246,6 +246,12 @@ her param, own file in the puppet pack), and on the owner game a "lifted" state 
   knockback field), and owns its place again.
 - Ownership of the lifted Link never moves; only "who drives the place" does, for the lift time. This
   is the same split as a boss carried by its root.
+- **The carrier is parked only with empty hands** (2026-12-23, `third_hold::ParkOf`). A real Player is parked 500 m
+  above its place in its player's cutscene (a boss intro, a song warp, a void-out), in ours and in a crawlspace. What
+  its Lifter holds follows its hand, so our carried Link went up with it (y 92 to 587) and fell from there. Now the
+  Lifter lets go first, on its place, and the park comes after. In our own event no let-go may be called (row 448): the
+  carrier stays on its place, hidden, until the event ends or the scene goes. The same for a carried player on a third
+  game's screen and for a held thing (a pot, a Cucco, a bomb).
 
 ### Phase 3 status (native-puppets-c, branch `native-puppets-lift`)
 
@@ -475,6 +481,9 @@ returns before anything when not connected).
     for 2 s every new ask is refused `busy` so the freed player is not caught again at once. About 1.3 s of
     mashing frees; a held button or a press every 0.6 s never does. Our numbers (the game's grab escape count is
     not read). The lifter's game gets `freed` as for every other free and lets the copy go (`Lifter::Drop`).
+    **Our own map change (warp-held-softlock):** a `/teleport` to another scene, or any other map change the module asks,
+    ends the lift first the same way, for the carried player (`freed`) and for the carrier (its landed place), and is
+    asked 1 s after the game's Lifter is read to hold no more ([scenes.md](scenes.md)). Seen in two games 2026-12-24.
     A downed player (row 317) struggles free the same way (struggle-312: the presses were dropped while downed);
     freed, it falls still downed, and its crawl and anchor come back as when it is set down.
     Host test: `tests/lichii/lift_player_test.cpp` "row 312". Not proven in a game yet.
@@ -998,13 +1007,12 @@ delay after the victim saw the blade pass. Now the victim's own game swings the 
 - **The gate** (`CoopPvpNative::GateOpen`, Frame): PvP on, the copy is the `_Pvp` actor, `KeptOff` false as for a
   strike of that player, our mercy not running, that player's net-paid second over.
 - **The Life step** (patch 0007's `HOS_COOP_WORLD_LIFE_STEP`, hookshot coop_hookshot.cpp, with row 230's read of our
-  Link's new hit): `CoopPvpNativeGame::OnOurLinkStep` matches the record's attacker word to a body or its sword
-  (else the attacker place within 1 m of a body; row 230's probe showed the word is a hit-sensor object, so in the
-  game the place is the match; our own replays name our Link and never match). Gate open: the game
-  takes its own count and a CREDIT is noted; gate closed while that player's sword may still be on 8 (the layer we
-  last asked is 8, or our 7 has not had `kLayerLandMs` to land: `BladeGate::Hot`), or the word is its sword or body:
-  the sum is 0 (the reaction plays, nothing is taken). A place match of a player whose sword is surely on 7 is an
-  enemy's hit beside its copy: untouched. The effect is the game's own enemy hit on our Link; nothing of ours is drawn.
+  Link's new hit): `CoopPvpNativeGame::OnOurLinkStep` matches the attacker the game names
+  (`CoopHitReplay::ResolveAttacker` of the record's handle) to a body or its sword, and nothing else: never by the
+  attacker's place (0.15.2: a Gohma larva's bite beside P2's copy was told as "P2 hit you", and an enemy's hit could be
+  refused). Gate open: the game takes its own count and a CREDIT is noted; gate closed: the sum is 0 (the reaction
+  plays, nothing is taken). A hit that names no player's copy (an enemy, a bomb, a shot) is the game's own: untouched,
+  no credit, no `PVP_HURT`. The effect is the game's own enemy hit on our Link; nothing of ours is drawn.
 - **The ledger** (`CoopPvpNative::NativeLedger`): a SWORD strike of a player with a credit (<= 2 s) only settles it
   (`DecidePathB`'s `ledger`: PVP_RESULT taken with the game's count, or guarded for 0; no replay, no rewind check);
   a credit no strike settles stays taken (logged); a sword strike path B takes closes that player's gate for 1 s, so a

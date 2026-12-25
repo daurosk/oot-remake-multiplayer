@@ -41,6 +41,8 @@ struct Game {
     std::map<std::uint64_t, std::string> actors;
     std::map<std::uint64_t, Point> places;
     std::vector<std::string> lines;
+    std::vector<po::Gift> gifts;
+    std::set<std::uint64_t> hits;   // the pots our Link's own hit reached
     std::uint64_t next = 0x1000;
 
     explicit Game(bool session = false, std::uint8_t self = 0, bool owner = true) {
@@ -58,6 +60,7 @@ struct Game {
             const auto it = places.find(a);
             return it == places.end() ? std::nullopt : std::optional(it->second);
         };
+        walk.last_hit = [this](std::uint64_t a) { return hits.contains(a) ? rg::Hit::ours : rg::Hit::none; };
         frame.run.state = CoopRogue::RunState::waves;
         frame.run.run_id = 7;
         frame.run.seed = 99;
@@ -92,6 +95,7 @@ struct Game {
         made = keep;
         frame.now_ms = walk.now_ms;
         for (auto& l : pots.Step(props, frame)) lines.push_back(std::move(l));
+        for (const po::Gift& g : pots.TakeGifts()) gifts.push_back(g);
     }
     void Run(int steps, std::uint64_t ms = 100) {
         for (int i = 0; i < steps; ++i) Step(ms);
@@ -102,11 +106,17 @@ struct Game {
         std::erase_if(walk.shared, [a](const rg::Shared& s) { return s.address == a; });
     }
     // A pot goes; in a session the sync says who broke it.
-    void Break(std::uint64_t a, std::uint8_t by) {
+    void Break(std::uint64_t a, std::uint8_t by, std::uint8_t struck = 0) {
         if (walk.session) {
-            walk.gone.push_back({Kind::pot, std::string(rp::kPot), a, walk.self, places.at(a), by, by != 0, a});
+            walk.gone.push_back({Kind::pot, std::string(rp::kPot), a, walk.self, places.at(a), by, by != 0, a, struck});
         }
         Remove(a);
+    }
+    // Our Link's own hit takes it: seen on it for a walk, then it goes.
+    void Hit(std::uint64_t a) {
+        hits.insert(a);
+        Step();
+        Break(a, walk.self);
     }
     std::vector<std::uint64_t> Of(std::string_view name) const {
         std::vector<std::uint64_t> out;
@@ -258,6 +268,17 @@ TEST_CASE("rogue pots: one that breaks as it lands is nobody's, whoever the sync
     CHECK(host.PotsUp().size() == 4);
 }
 
+TEST_CASE("rogue pots: a player's own hit on one just made is a break like any other") {
+    Game host(true, 1, true);
+    while (host.PotsUp().size() < 4) host.Step();
+    host.Step();
+    host.Break(host.PotsUp()[0], 2, 2);
+    host.Run(20);
+    CHECK(host.Said("broke by itself") == 0);
+    CHECK(host.Said("broken by P2") == 1);
+    CHECK(host.PotsUp().size() == 3);
+}
+
 TEST_CASE("rogue pots: an older pot that outlived a refill is not made again before the next one") {
     Game g;
     g.Settled();
@@ -401,4 +422,215 @@ TEST_CASE("rogue pots: the run's end forgets all") {
     g.pots.End();
     CHECK(g.pots.Pack().empty());
     CHECK(g.pots.BrokenByMe() == 0);
+}
+
+// ---- the powers (design-trial-pots-and-drops-0153 phase 2) ----
+
+namespace {
+
+// A seed whose set at wave 4 (4 pots) holds a power, and which pot has it.
+std::pair<std::uint64_t, std::size_t> PowerSeed(std::size_t n = po::kPotsRoom) {
+    for (std::uint64_t seed = 1; seed < 1000; ++seed) {
+        if (const auto i = po::PowerPot(seed, 4, n)) return {seed, *i};
+    }
+    return {0, 0};
+}
+// The pots of a game stand in their slots' order as they were made.
+void ToWave4(Game& g) {
+    g.frame.run.wave = 4;
+    g.Settled();
+    REQUIRE(g.PotsUp().size() == po::kPotsRoom);
+}
+
+}  // namespace
+
+TEST_CASE("rogue pots: a power is rare, at most one a set, never in the first, and the same for the same seed") {
+    int with = 0;
+    for (std::uint64_t seed = 0; seed < 2000; ++seed) {
+        CHECK_FALSE(po::PowerPot(seed, 1, po::kPotsField).has_value());
+        CHECK_FALSE(po::PowerPot(seed, 0, po::kPotsField).has_value());
+        const auto i = po::PowerPot(seed, 4, po::kPotsRoom);
+        CHECK(i == po::PowerPot(seed, 4, po::kPotsRoom));
+        if (i) CHECK(*i < po::kPotsRoom);
+        with += i ? 1 : 0;
+    }
+    CHECK(with > 480);   // (1 - (11/12)^4 = 29 %)
+    CHECK(with < 700);
+    int flash = 0;
+    for (std::uint64_t seed = 0; seed < 200; ++seed) {
+        CHECK(po::PowerOf(seed, 4, true) == po::Power::fairy);
+        const auto p = po::PowerOf(seed, 4, false);
+        CHECK((p == po::Power::flash || p == po::Power::ember));
+        flash += p == po::Power::flash ? 1 : 0;
+    }
+    CHECK(flash > 60);
+    CHECK(flash < 140);
+}
+
+TEST_CASE("rogue pots: solo: our own hit on the power pot sets it off once, the others hold none") {
+    Game g;
+    const auto [seed, at] = PowerSeed();
+    REQUIRE(seed != 0);
+    g.frame.run.seed = seed;
+    ToWave4(g);
+    CHECK(po::UnpackBody(g.pots.Pack())->powers == 1);
+    const auto up = g.PotsUp();
+    for (std::size_t i = 0; i < up.size(); ++i) {
+        g.Hit(up[i]);
+        g.Run(3);
+        CHECK(g.gifts.size() == (i >= at ? 1u : 0u));
+    }
+    REQUIRE(g.gifts.size() == 1);
+    CHECK(g.gifts[0].ours);
+    CHECK(g.gifts[0].what == po::PowerOf(seed, 4, false));
+    CHECK(g.pots.PowerTaken() == 1);
+    CHECK(g.pots.BrokenByMe() == 4);
+    CHECK(g.Said("rogue: power drop") == 1);
+    CHECK(po::UnpackBody(g.pots.Pack())->powers == 0);
+}
+
+TEST_CASE("rogue pots: a power pot nobody hit gives nothing, whoever the sync names") {
+    const auto [seed, at] = PowerSeed();
+    for (const bool session : {false, true}) {
+        CAPTURE(session);
+        Game g(session, session ? 1 : 0, true);
+        g.frame.run.seed = seed;
+        ToWave4(g);
+        g.Break(g.PotsUp()[at], session ? 2 : 0);   // (player 2 stood near)
+        g.Run(15);
+        CHECK(g.gifts.empty());
+        CHECK(g.Said("held a power") == 1);
+        CHECK(po::UnpackBody(g.pots.Pack())->powers == 0);
+    }
+}
+
+TEST_CASE("rogue pots: a guest's hit sets it off in every game, a joiner hears no old one, a hurt player gets the fairy") {
+    const auto [seed, at] = PowerSeed();
+    Game host(true, 1, true);
+    Game guest(true, 2, false);
+    Game third(true, 3, false);
+    host.frame.run.seed = seed;
+    host.frame.hurt = true;
+    ToWave4(host);
+    guest.pots.OnValue(host.pots.Pack());
+    third.pots.OnValue(host.pots.Pack());
+    host.Break(host.PotsUp()[at], 2, 2);
+    host.Run(3);
+    REQUIRE(host.gifts.size() == 1);
+    CHECK(host.gifts[0] == po::Gift{po::Power::fairy, 2, false});
+    for (Game* g : {&guest, &third}) {
+        g->pots.OnValue(host.pots.Pack());
+        g->Run(2);
+        g->pots.OnValue(host.pots.Pack());
+        g->Run(2);
+        REQUIRE(g->gifts.size() == 1);
+    }
+    CHECK(guest.gifts[0] == po::Gift{po::Power::fairy, 2, true});
+    CHECK(third.gifts[0] == po::Gift{po::Power::fairy, 2, false});
+    CHECK(guest.pots.PowerTaken() == 1);
+    CHECK(third.pots.PowerTaken() == 0);
+    Game late(true, 4, false);
+    late.pots.OnValue(host.pots.Pack());
+    late.Run(3);
+    CHECK(late.gifts.empty());
+}
+
+TEST_CASE("rogue pots: the owner's own power is told to the others, and an unknown one does nothing here") {
+    const auto [seed, at] = PowerSeed();
+    Game host(true, 1, true);
+    Game guest(true, 2, false);
+    host.frame.run.seed = seed;
+    ToWave4(host);
+    guest.pots.OnValue(host.pots.Pack());
+    host.Hit(host.PotsUp()[at]);
+    host.Run(3);
+    REQUIRE(host.gifts.size() == 1);
+    CHECK(host.gifts[0].ours);
+    guest.pots.OnValue(host.pots.Pack());
+    guest.Run(2);
+    REQUIRE(guest.gifts.size() == 1);
+    CHECK(guest.gifts[0] == po::Gift{host.gifts[0].what, 1, false});
+    auto w = *po::UnpackBody(host.pots.Pack());
+    w.seq = static_cast<std::uint8_t>(w.seq + 1);
+    w.events[0] = {w.seq, 0, 1, 9};   // (a newer game's)
+    guest.pots.OnValue(po::PackBody(w));
+    guest.Run(2);
+    CHECK(guest.gifts.size() == 1);
+}
+
+TEST_CASE("rogue pots: a new owner still has the set's power, and none after it was used") {
+    const auto [seed, at] = PowerSeed();
+    for (const std::uint8_t left : {std::uint8_t{1}, std::uint8_t{0}}) {
+        CAPTURE(static_cast<int>(left));
+        Game next(true, 2, false);
+        next.frame.run.seed = seed;
+        next.Settled();
+        po::Wire w;
+        w.set = 4;
+        w.made = 4;
+        w.powers = left;
+        next.pots.OnValue(po::PackBody(w));
+        next.frame.run.wave = 5;
+        for (std::uint64_t i = 0; i < 4; ++i) {
+            const std::uint64_t a = 0x9000 + i;
+            const Point place{30, 0, 10.0f * static_cast<float>(i)};
+            next.actors[a] = std::string(rp::kPot);
+            next.places[a] = place;
+            next.walk.shared.push_back({a, Kind::pot, std::string(rp::kPot), i + 1, 1, 2, place});
+        }
+        next.Step();
+        next.walk.run.owner = true;
+        next.frame.owner = true;
+        next.pots.TakeOver();
+        next.Run(20);
+        next.Break(0x9000 + at, 3, 3);
+        next.Run(3);
+        CHECK(next.gifts.size() == left);
+    }
+}
+
+TEST_CASE("rogue pots: fix-trial-pot-power-lost-0153: a load takes the pots a new owner was handed, not the set's power") {
+    const auto [seed, at] = PowerSeed();
+    for (const bool missed_first : {false, true}) {   // (they leave the walk just before or just after the load is seen)
+        CAPTURE(missed_first);
+        Game next(true, 2, false);
+        next.frame.run.seed = seed;
+        next.Settled();
+        po::Wire w;
+        w.set = 4;
+        w.made = 4;
+        w.powers = 1;
+        next.pots.OnValue(po::PackBody(w));
+        next.frame.run.wave = 5;
+        for (std::uint64_t i = 0; i < 4; ++i) {
+            const std::uint64_t a = 0x9000 + i;
+            const Point place{30, 0, 10.0f * static_cast<float>(i)};
+            next.actors[a] = std::string(rp::kPot);
+            next.places[a] = place;
+            next.walk.shared.push_back({a, Kind::pot, std::string(rp::kPot), i + 1, 1, 2, place});
+        }
+        next.Step();
+        next.walk.run.owner = true;
+        next.frame.owner = true;
+        next.pots.TakeOver();
+        next.Run(20);
+        const auto go = [&next] {
+            for (std::uint64_t i = 0; i < 4; ++i) next.Remove(0x9000 + i);
+            next.Step();
+        };
+        if (missed_first) go();
+        next.walk.loaded = true;
+        next.Step();
+        next.walk.loaded = false;
+        if (!missed_first) go();
+        next.Run(60);
+        CHECK(next.Said("held a power") == 0);
+        CHECK(po::UnpackBody(next.pots.Pack())->powers == 1);
+        CHECK(po::UnpackBody(next.pots.Pack())->broken == 0);
+        const auto up = next.PotsUp();
+        REQUIRE(up.size() == 4);
+        next.Break(up[at], 3, 3);
+        next.Run(3);
+        CHECK(next.gifts.size() == 1);
+    }
 }

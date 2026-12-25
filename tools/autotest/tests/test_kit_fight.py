@@ -76,6 +76,20 @@ class FightTest(unittest.TestCase):
         self.assertEqual(g.presses, [["ZL", "Y"], ["ZL"]] * 3)
         self.assertEqual(g.frames, [kit_fight.SWING_FRAMES, kit_fight.RECOVER_FRAMES] * 3)
 
+    def test_an_enemy_the_state_lists_needs_no_whole_list(self):
+        class Listed(Game):
+            dumps = 0
+
+            def world(self):
+                self.dumps += 1
+                return super().world()
+
+            def state(self):
+                return dict(super().state(), world=super().world()["world"])
+        g = Listed(dist=6.0, life=3)
+        out = kit_fight.fight(g, 3, "Deku Baba")
+        self.assertEqual((out["result"], out["hits"], g.dumps), ("dead", 3, 0))
+
     def test_no_step_after_an_input_so_the_lock_on_is_never_let_go(self):
         g = Game(dist=1.0, life=5, bite=1, link_life=40)   # (hurt, so it guards too; never low)
         out = kit_fight.fight(g, 3)

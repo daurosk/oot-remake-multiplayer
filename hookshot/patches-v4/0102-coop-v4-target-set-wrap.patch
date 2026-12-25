@@ -1,0 +1,117 @@
+coop: v4 AI target choice wrap: the write of an enemy's chosen target to the module (coop.wrap.targetSet 21)
+
+Base: Longshot v4 + patches-v4 0001-0101. Apply with: git apply hookshot/patches-v4/0102-coop-v4-target-set-wrap.patch
+
+larvae-targets (oot-remake-multiplayer: Gohma's larvae and King Dodongo's babies are shared out among the players): the
+module puts the player its share gives a small enemy into Target slot 0, and the enemy's own AI chose the nearest Link
+again and wrote it over that. The write is one more wrap site (patches-v4 0014's shape, hos_coop_wrap_<id>,
+host/coop_bridge.c) answered by the module's hos_coop_wrap (the id and host/hos_coop_target_set.h are the module's):
+- 21 coop.wrap.targetSet, main+0x88eb10 (f_808aeb10): a perceived actor into a Target slot (x0 the slot, x1 its data, void).
+At phase 0 the module answers 1 (the slot stays as it is) only for another PLAYER chosen for slot 0 of a small enemy it
+shares out, while that slot holds the player it was given. Every other slot, target and actor, and solo: as shipped (one
+load in the module). 21 is also the pad's stick site (0008), called at phase 2; a wrapper is called at 0 and 1.
+Bit 21 in hos_coop_wrap_mask: a game without it has no bit 21 and the module keeps the old path.
+The signature is three words at 0x24 (no relative words), unique in build e0f3ccfa's main. Rebuilds the game.
+
+diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
+index f0be542..a85283f 100644
+--- a/builder/crates/sites/tests/site_owners.txt
++++ b/builder/crates/sites/tests/site_owners.txt
+@@ -499,6 +499,7 @@
+ coop.feel.notice	core
+ coop.copyCtx.shoot	core
+ coop.wrap.cctMove	core
++coop.wrap.targetSet	core
+ coop.itemRead	core
+ coop.wrap.paneText	core
+ coop.wrap.paneBody	core
+diff --git a/game/sites/sites.toml b/game/sites/sites.toml
+index 8349cfe..ffa8999 100644
+--- a/game/sites/sites.toml
++++ b/game/sites/sites.toml
+@@ -6546,6 +6546,21 @@
+ signature = "f9401009 f9402515 927ef529"   # (ldr x9, [x0, #0x20]; ldr x21, [x8, #0x48]; and x9, x9, #~3: three words, unique in build e0f3ccfa)
+ builds.e0f3ccfa = { fn = "f_8291ff10" }
+ 
++# Co-op boss's small enemies (oot-remake-multiplayer patches-v4 0102, larvae-targets): the write of an AI's chosen target
++# into its Target slot runs inside hos_coop_wrap_21 (host/coop_bridge.c). At phase 0 the module answers 1 (not run: the
++# slot stays) for the choice of another player into a slot that holds the player the co-op share gives it; else 0.
++
++[[site]]
++name = "coop.wrap.targetSet"
++doc = "patches-v4 0102, wrap 21 (main+0x88eb10): HOS_COOP_WRAP_TARGET_SET: write a perceived actor into a Target slot (x0 the slot, x1 the perceived actor's data, its perceived object at +0xd0, x2 the options; void). A shared small enemy's own choice of another player: phase 0 answers 1, else 0"
++at = "wrap"
++wrapper = "hos_coop_wrap_21"
++shape = "event"
++thread = "worker"
++signature_offset = 0x24
++signature = "aa0203f5 39400042 aa0103f4"   # (mov x21, x2; ldrb w2, [x2]; mov x20, x1: three words, unique in build e0f3ccfa)
++builds.e0f3ccfa = { fn = "f_808aeb10" }
++
+ # Co-op world sync, part 2 (oot-remake-multiplayer patches-v4 0015 = v3 0003 0007 0029 0074 0060 0062 0063 0079: the
+ # lift's C hooks). Each v3 `Lifter.after` text is an `after` site here, a v3 goto out of one is a `jump` site, a v3
+ # `Lifter.unless` is a `replace` (its instruction made in C when the guard does not hold). The handlers are in
+diff --git a/host/coop_bridge.c b/host/coop_bridge.c
+index 3d7e2ce..6e4eb0d 100644
+--- a/host/coop_bridge.c
++++ b/host/coop_bridge.c
+@@ -1201,6 +1201,9 @@
+ COOP_WRAPPER(62)
+ /* coop.wrap.cctMove (patches-v4 0093 = v3 0102): the game's change of a CCT move state, a boss copy's own ask refused. */
+ COOP_WRAPPER(63)
++/* coop.wrap.targetSet (patches-v4 0102): an AI's choice of its target, another player for a shared small enemy refused.
++   (21 is the pad's stick site too: that one calls at phase 2, a wrapper at 0 and 1.) */
++COOP_WRAPPER(21)
+ 
+ /* Co-op world sync, part 2 (patches-v4 0015 = v3 0003 0007 0029 0074 0060 0062 0063 0079: the lift's C hooks, the same
+    C on v4 sites). Each v3 `Lifter.after` text is an `after` site's handler; a v3 goto out of one is a `jump` site (1 =
+diff --git a/host/coop_world.c b/host/coop_world.c
+index 96d5a84..58c5e4c 100644
+--- a/host/coop_world.c
++++ b/host/coop_world.c
+@@ -46,7 +46,8 @@
+    Bit 59 = patches-v4 0079 (v3 0098): coop.itemRead, the save's selected item read.
+    Bit 62 = patches-v4 0082: coop.copyCtx.shoot, the Player's shoot node (a copy's shot refused).
+    Bit 63 = patches-v4 0093 (v3 0102): coop.wrap.cctMove, the game's change of a CCT move state (a boss copy's own ask
+-   refused). */
++   refused).
++   Bit 21 = patches-v4 0102: coop.wrap.targetSet, an AI's choice of its target (a shared small enemy keeps its player). */
+ #define COOP_BITS(lo, hi) ((((1ull << ((hi) - (lo) + 1)) - 1)) << (lo))
+ const uint64_t hos_coop_wrap_mask = (1ull << 16) | (1ull << 17) | (1ull << 18) | (1ull << 19) | (1ull << 32) | (1ull << 38) |
+                                     (1ull << 40) | COOP_BITS(1, 10) | COOP_BITS(24, 31) | COOP_BITS(33, 37) |
+@@ -54,7 +55,7 @@
+                                     (1ull << 13) | (1ull << 48) | COOP_BITS(56, 58) |
+                                     COOP_BITS(60, 61) | COOP_BITS(49, 52) |
+                                     COOP_BITS(53, 55) | (1ull << 59) | (1ull << 62) |
+-                                    (1ull << 63);
++                                    (1ull << 63) | (1ull << 21);
+ 
+ static hos_coop_world_fn world;   /* (atomic) the module's exports, once it said it is on */
+ static hos_coop_wrap_fn wrap;
+diff --git a/host/hos_coop_target_set.h b/host/hos_coop_target_set.h
+new file mode 100644
+index 0000000..7f1fd97
+--- /dev/null
++++ b/host/hos_coop_target_set.h
+@@ -0,0 +1,21 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later
++   An enemy AI's choice of its target on Hookshot (oot-remake-multiplayer, larvae-targets; patches-v4 0102).
++
++   A boss's small enemies (Gohma's larvae, King Dodongo's babies) are shared out among the players by the owner's game
++   (lichii/hook/coop_boss_aim.h HelperShare). Their AI chose the nearest Link again and wrote it over the share. The write
++   is one more game function in the one wrap table, and the module refuses there the choice of another player for a slot
++   that holds the player our share gives it (lichii/hook/coop_target_hold.h).
++
++   Read on main e0f3ccfa:
++   - 21 main+0x88eb10: write a perceived actor into a Target slot (x0 the slot; x1 the perceived actor's data, its object
++     at +0xd0, 0: nothing is written; x2 the options; void). 18 callers: EnemyCommonTargetSearchAndSetModule's choice
++     (main+0x838170, twice) and behaviour nodes. Refused (phase 0 answers 1): the slot stays as it is.
++   Id 21 is also the pad's stick site (patches-v4 0008), which comes at phase 2 only; a wrap comes at 0 and 1.
++   Plain C; Hookshot's host/hos_coop_target_set.h is the same file (tests/hookshot/module_test.cpp checks it). */
++#ifndef HOS_COOP_TARGET_SET_H
++#define HOS_COOP_TARGET_SET_H
++
++#define HOS_COOP_WRAP_TARGET_SET 21u            /* main+0x88eb10 (x0 the slot, x1 the perceived actor's data) */
++#define HOS_COOP_TARGET_SET_ACTOR 0xd0u         /* the data's perceived object, not the actor */
++
++#endif

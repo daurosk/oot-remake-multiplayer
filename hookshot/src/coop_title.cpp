@@ -1103,7 +1103,7 @@ bool StepToggle(void* ctx, std::uint64_t screen, std::uint64_t layout, const Coo
 // Co-op's menu page on the title's own buttons (coop_title_native.h), at each step of the title: the rows' live texts,
 // the title's cursor on the selected row after a press, the typing keys for a field typed into. An older pack (no
 // placeholder): the overlay instead, as before.
-void StepNative(void* ctx, std::uint64_t screen) {
+void StepNative(void* ctx, std::uint64_t screen, const CoopModsRuntime::MatchTitle& match) {
     const CoopPauseMenu::View v = CoopPause::NativeView();
     const std::uint64_t layout = Read64(screen + kTitleLayout);
     if (layout == 0) return;
@@ -1154,8 +1154,12 @@ void StepNative(void* ctx, std::uint64_t screen) {
     }
     const bool ok = !missing && !failed;
     if (g_column.layout != layout) FindColumn(ctx, screen, layout);
+    // (the mods being matched after a public game's refusal: Join's page is still open, its hint line says it)
+    const bool match_line = match.now && !v.typing;
+    if (match_line) look.hint = match.line;
     const bool hint =
         !look.hint.empty() && g_column.hint != 0 && SetLiveText(ctx, layout, kHintSlot, look.hint) == LiveText::kSet;
+    if (match.now) g_wait_on_hint.store(hint && match_line);
     const bool list = g_native_page.load() == static_cast<int>(CoopPauseMenu::Page::kFind);
     ShowColumn(ctx, screen, look.buttons, hint, look.dim, true, CoopTitleNative::KeysFor(look, list, v.typing));
     if (ok) StepToggle(ctx, screen, layout, look);
@@ -1321,9 +1325,10 @@ void StepMenu(void* ctx, std::uint64_t screen) {
             return;
         }
     }
+    const CoopModsRuntime::MatchTitle match = CoopModsRuntime::MatchTitleLine();   // (before g_mutex)
     if (g_native_page.load() >= 0) {
-        g_wait_on_hint.store(false);
-        StepNative(ctx, screen);
+        if (!match.now) g_wait_on_hint.store(false);   // (else StepNative says whether the page's hint line has it)
+        StepNative(ctx, screen, match);
         return;
     }
     const std::uint64_t now = NowMs();
@@ -1351,7 +1356,7 @@ void StepMenu(void* ctx, std::uint64_t screen) {
         std::swap(focus, g_focus_to);
         std::swap(decide, g_decide);
         std::swap(sound, g_sound);
-        wait_line = g_wait.Line();
+        wait_line = match.now ? match.line : g_wait.Line();   // (the mods being matched: no "load any save" meanwhile)
     }
     const CoopTitleMenu::TitleMenuLook look = CoopTitleMenu::MenuFor(any_save, sub, one_start, g_live_rows.load());
     const std::uint64_t layout = Read64(screen + kTitleLayout);
@@ -1371,10 +1376,11 @@ void StepMenu(void* ctx, std::uint64_t screen) {
             host_line = CoopLobby::TitleHostLine(seen.connected && seen.host != 0, seen.host == seen.self, host_name);
         }
         // (the host's save on its way after a Join here comes first: "Loading Saria's save...", the name is data)
-        const std::string said = !wait_line.empty() ? CoopI18n::Tr(wait_line)
+        const std::string said = match.now           ? match.line
+                                 : !wait_line.empty() ? CoopI18n::Tr(wait_line)
                                  : words != nullptr  ? CoopI18n::Tr(words)
                                  : !host_line.empty() ? host_line
-                                                      : std::string();
+                                                      : match.line;   // (nothing else to say: not only in its turn)
         const bool hint = !said.empty() && layout != 0 && g_column.hint != 0 &&
                           SetLiveText(ctx, layout, kHintSlot, said) == CoopTitleMenu::LiveText::kSet;
         g_wait_on_hint.store(hint && !wait_line.empty());
@@ -1576,10 +1582,18 @@ void SaveLook(const CoopLook::Look& look) {
     std::string options = kit ? ReadKitOptions() : std::string();
     std::string failed;
     CoopFileWrite::Failure why;
+    const auto had = CoopTitleMenu::IniGet(kit ? options : coop, "color");
     bool ok = !CoopLook::WriteSettings(look, coop, kit ? &options : nullptr);
     if (!ok) {
         ok = kit ? WriteKitOptions(options, &failed) : WriteText(CoopIni(), coop, &why);
         if (!kit && !ok) failed = why.file;
+    }
+    const auto given = CoopStartEnv::TheOwn().Launched("LICHII_COOP_COLOR", [](const std::string& name) -> CoopStartEnv::Value {
+        const char* v = std::getenv(name.c_str());
+        return v != nullptr ? CoopStartEnv::Value{v} : CoopStartEnv::Value{};
+    });
+    if (ok && CoopTitleMenu::ColourTaken(had, CoopTitleMenu::IniGet(kit ? options : coop, "color"), given)) {
+        CoopStartEnv::TheOwn().Take("LICHII_COOP_COLOR");   // (the player's choice, as a saved menu row)
     }
     const std::string colour = CoopLook::ColourText(look[CoopLook::Part::tunic]);
     LOG_INFO(Core, "coop: look: colour {} saved to {}{}", colour.empty() ? std::string("by player number") : colour,
@@ -2073,7 +2087,8 @@ void WatchHostSave(bool title) {
 // of Courage, CoopSave::TrialFolderReady); a test presses at once.
 static bool AutoLoadReady(bool test) {
     if (test) return true;
-    return g_auto_load_trial.load() ? CoopSave::TrialFolderReady() : CoopSave::HostSaveReady();
+    if (g_auto_load_trial.load()) return CoopSave::TrialFolderReady();
+    return CoopSave::HostSaveReady() && !CoopModsRuntime::MatchHoldsLoad();   // (the mods first, then the restart)
 }
 
 // OnPad's work; *nav: the host's save loads by itself (its presses run, or come for certain): the player's input held
@@ -2309,7 +2324,7 @@ static std::uint64_t OnPadRun(std::uint64_t buttons, std::int32_t stick[4], bool
     }
     if (open) {
         if (open_native) {
-            CoopPause::OpenNative(*open);
+            CoopPause::OpenNative(*open, true);
         } else {
             CoopPause::Open(*open);
         }
@@ -2445,14 +2460,15 @@ std::string ClientId() {
 // with the button lined up with the word), or the host's save loading ("Loading Saria's save...") without the button.
 // The title's own rows (a pack built with --title-rows): no prompt.
 std::optional<CoopDraw::TitleView> View() {
+    const CoopModsRuntime::MatchTitle match = CoopModsRuntime::MatchTitleLine();   // (before g_mutex)
     std::lock_guard lock(g_mutex);
     if (!HasScratch() || !TitleUp()) {
         return std::nullopt;
     }
-    if (const std::string line = g_wait.Line(); !line.empty()) {
+    if (const std::string line = match.now ? match.line : g_wait.Line(); !line.empty()) {
         if (g_wait_on_hint.load()) return std::nullopt;   // (on the title's own hint line: StepMenu)
         // ("Loading Saria's save..." in the player's language: the name is data)
-        return CoopDraw::TitleView{CoopI18n::Tr(line)};
+        return CoopDraw::TitleView{match.now ? line : CoopI18n::Tr(line)};
     }
     if (g_rows) {
         return std::nullopt;

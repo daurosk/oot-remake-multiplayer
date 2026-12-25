@@ -22,6 +22,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <mutex>
@@ -127,6 +128,11 @@ bool IsSettingsString(std::string_view text);
 std::string SettingsString(std::string_view text);
 // The settings as the tab and the log name them: a preset, or "settings OOTRR1-EYAQCT..." (cut).
 std::string SettingsName(std::string_view preset);
+// rando-log-full-settings-0153: the log's lines of what a build makes, once per build: "seed AB12 is made from the preset
+// default" or its whole settings string, so a player's log makes the seed again ("ootrr generate <string> <seed>"). A long
+// string goes in parts of kSettingsLogPart, "... (1/3): ...", as one log line may be cut.
+inline constexpr std::size_t kSettingsLogPart = 800;
+std::vector<std::string> SettingsLogLines(std::string_view seed, std::string_view preset);
 // A new seed for a host who has none: 8 letters and digits from `entropy`.
 std::string NewSeed(std::uint64_t entropy);
 
@@ -218,9 +224,13 @@ std::string SeedFilesHash(const std::filesystem::path& folder, const std::functi
 // rows, saved values or archive members into (as SeedFilesHash), else the file itself. Any mod's folder. For Character
 // Select (IsCharacterSelectMod) also nothing for its look files (IsLookFile): each player's own choice (its NPC
 // part is an opt-in download, its looks are per player), never the world; its UI, menus (Sequence), saved values
-// (GameData), actor tables (RSDB), text (Mals), SLink2 and actor packs (Pack) still count.
+// (GameData), actor tables (RSDB), text (Mals), SLink2 and actor packs (Pack) still count. A Link model the kit's start
+// rewrote (merge_tables.py merge_self_models, _coop-models) is read from the mod's own kept copy, but for seeds.
 std::optional<std::filesystem::path> ShareStandIn(const std::filesystem::path& folder,
                                                   const std::filesystem::path& file, const std::string& key);
+// The way ShareStandIn's hash of that mod is made, for its mark (coop/protocol/mod_world.hpp mark_hash_way):
+// kHashWayModels when the mod has a Link model the kit rewrites (rewritten on this PC or not), else kHashWay.
+std::uint8_t ShareHashWay(const std::filesystem::path& folder);
 // Character Select's folder: a mod whose name has "character select" in any case (the kit installs it as "OoT Character
 // Select"; the same rule as coop_pause_tab.h SnailCodeBuiltIn).
 bool IsCharacterSelectFolder(std::string_view name);

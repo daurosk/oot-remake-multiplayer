@@ -324,6 +324,7 @@ TEST_CASE("client: handshake, ping, clock offset and messages") {
   Client client(config_for(server));
   Events events;
   CHECK(client.state() == State::idle);
+  CHECK(client.welcome_server_time_us() == 0);
   REQUIRE(client.start());
 
   const std::size_t from = server.received.size();
@@ -342,6 +343,7 @@ TEST_CASE("client: handshake, ping, clock offset and messages") {
   CHECK(welcomed.welcome == sent);
   CHECK(client.state() == State::connected);
   CHECK(client.player_number() == 2);
+  CHECK(client.welcome_server_time_us() == sent.server_time_us);
   // The WELCOME alone already gives a rough offset.
   REQUIRE(client.clock_offset_us().has_value());
 
@@ -511,8 +513,9 @@ TEST_CASE("client: name taken is asked again, then welcomed (a crashed build's o
   CHECK(client.name_taken_retries() == 1);
 
   // This time the server lets it in.
-  welcome_client(client, server, 0, from);
+  const proto::Welcome back = welcome_client(client, server, 5'000'000, from);
   REQUIRE(wait_event(client, server, events, EventKind::reconnected));
+  CHECK(client.welcome_server_time_us() == back.server_time_us);  // the newest WELCOME's
   CHECK(client.state() == State::connected);
   CHECK(events.count(EventKind::refused) == 0);
 }

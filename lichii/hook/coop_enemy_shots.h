@@ -54,6 +54,14 @@ bool RallyOn();
 // (coop_boss_shooter_table.h): never split, never sent or deleted by the spawn sync (Decide keeps it, StopAtCreate
 // leaves it). The rally balls while RallyOn.
 bool IsShooterBall(std::string_view name);
+// fix-shield-nut-not-back-0152: a shot a shield sends back (ShootableParam IsGuardReflect): an Octorok's rock, a Deku
+// Scrub's nut. A shooter ball too: a copy placed on the owner's path touches nothing (no hit on our Link, no guard),
+// so every game's copy enemy makes the owner's shot with its own Shooter and our Link's shield sends a real one back.
+// Not ScrubForestStage_DekuNut: that show is each game's own already. Exact names (a seed's clones stay spawned).
+// LICHII_COOP_GUARD_SHOTS=0: placed copies again, only to compare.
+bool IsGuardBall(std::string_view name);
+// An enemy that fires one (its base's name, for a custom enemy): its Shooter calls go out in its samples.
+bool FiresGuardBall(std::string_view enemy);
 // What its maker's name starts with ("Enemy_Octorok" for Octorok_Bullet),
 // one or more; empty for a name that is no enemy shot.
 std::vector<std::string_view> MakersOf(std::string_view shot);

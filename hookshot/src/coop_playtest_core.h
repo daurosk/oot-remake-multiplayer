@@ -26,6 +26,17 @@ namespace CoopPlaytest {
 
 inline constexpr int kProtocol = 1;
 inline constexpr std::size_t kMaxLine = 64 * 1024;
+// What this module can do for the play-test tools: the bridge's commands, the test lines `act` takes, the `menu` words
+// and behaviours a tool relies on. `hello` gives it, and tools/autotest/kit_needs.py compares it with what the tools
+// need (also from the module file, by the first word). A new command, line or behaviour gets its word here.
+inline constexpr std::string_view kHas =
+    "PLAYTEST-HAS"
+    " cmd:hello cmd:state cmd:pause cmd:resume cmd:step cmd:input cmd:move cmd:act cmd:warp cmd:flag"
+    " cmd:flag_read cmd:text cmd:give cmd:dump cmd:to_title cmd:shot cmd:key act:chat act:give act:wear"
+    " act:dress act:assign act:place act:face act:guard act:aim act:kill act:hit act:stun act:drop"
+    " act:verb act:bossvar act:hurt act:setflag act:setenum act:menu act:dump act:event act:autosave"
+    " menu:customize menu:close menu:host menu:paste menu:leave menu:main menu:report menu:window flag-refuses"
+    " warp-event solo-world chat-note";
 inline constexpr std::uint32_t kMaxFrames = 3600;   // step, input
 inline constexpr double kDefaultIdleS = 600.0;      // a hold with no command this long ends by itself
 
@@ -165,6 +176,7 @@ struct Request {
     std::string scene, entrance, name, item, tag, value;
     std::string lines;  // act: one test-script line (kill, hit, hurt, place, ...); PlayNow checks its kind
     std::uint64_t since = 0;  // text: only the texts after this seq (0: all kept)
+    bool report = false;      // to_title: only report the drive
     std::string layout;       // text: only the layouts whose name has this in it ("": every layout)
     std::string key;          // key: the host key's name (F1, T, ...) and its virtual key (KeyVk)
     std::uint32_t vk = 0;
@@ -228,7 +240,11 @@ class EnumValues {
 // flag.
 std::string EnumHashRefusal(const EnumValues& known, std::string_view name, std::string_view value);
 
-// The commands that change the game and reach the wire: act, warp, flag and give. state, dump, shot, input, step, pause,
+// Why `flag` cannot write this: `kind` is what the game holds under the name (flag_read's kind), `number` whether the
+// value is a number. Empty: it can. The write itself only logs "unknown", and the reply said done.
+std::string FlagSetRefusal(std::string_view name, std::string_view kind, bool number);
+
+// The commands that change the game and reach the wire: act, warp, flag, give and to_title. state, dump, shot, input, step, pause,
 // resume and flag_read are not gated (flag_read writes nothing; it exists only where the bridge does: a play-test build
 // with LICHII_COOP_PLAYTEST_PORT set).
 bool GatedCommand(std::string_view cmd);
@@ -344,7 +360,10 @@ TeleportWait ReadTeleport(const CoopModJson::Value& reply, std::string_view scen
 // Whether Link is in `scene` now: `status`'s map is the scene (any case; a `_Child` or `_Adult` ending names the age too,
 // the map may not carry it: not seen in a game yet, so either spelling counts) and its fresh snapshot says no event and
 // no load.
-bool WarpArrived(const CoopModJson::Value* status, std::string_view scene);
+// `in_event`: Link is there and loaded but an event still runs (a boss stage opens on its intro or a talk that needs
+// presses; the warp answers then, it does not time out).
+bool WarpArrived(const CoopModJson::Value* status, std::string_view scene, bool in_event = false);
+inline constexpr int kWarpEventSteps = 60;   // that many steps of 10 frames in the event before the warp answers so
 
 // The `world` member of `state` (docs/playtest.md): the actors near our Link from the object walk's last snapshot.
 // "" (no member) when the snapshot switch is off, so the old reply stays byte for byte the same. `now_frame` is the

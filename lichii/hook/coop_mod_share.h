@@ -46,6 +46,13 @@ std::uint8_t HashWay(const coop::protocol::ModHash& hash);
 std::vector<std::string> Compare(const coop::protocol::ModList& host, const coop::protocol::ModList& mine,
                                  std::size_t max = 6);
 
+// A guest's list for a host that lists some of the guest's looks-only mods (`looks`, Provider::look): `mine` with those
+// entries added. A host before 0.15.2 lists every mod it runs: a mod both run is then no difference, as between two such
+// games. A host from 0.15.2 lists none of them, so nothing is added. One hashed another way than the host's goes with a
+// zero hash (not known). At most kMaxModEntries.
+coop::protocol::ModList WithLooks(coop::protocol::ModList mine, const coop::protocol::ModList& looks,
+                                  const coop::protocol::ModList& host);
+
 // The host's MOD_SETTINGS list made to fit one message (protocol 20, row 447): whole entries are left out, a value is
 // never cut. The randomizer's entries (kRandoModId) are kept first and always fit; then, in order, any other entry
 // past kMaxModSettingEntries, with a value longer than kMaxModSettingValueChars, or one that would take all values
@@ -104,6 +111,9 @@ struct Provider {
     // This game's list (any thread, often: cheap): its mods from the start, all hashes zero ("not known") until
     // `hashed`, then with them; nullopt: this game shares none.
     std::function<std::optional<coop::protocol::ModList>()> mine;
+    // This game's looks-only mods that are on (never sent by themselves: WithLooks), hashes as in `mine` but known a while
+    // after `hashed`. Empty: none.
+    std::function<std::optional<coop::protocol::ModList>()> look;
     // The mods are hashed: `mine` is final. Empty: it is from the start.
     std::function<bool()> hashed;
     // This game's own values of its shared settings (the present thread).

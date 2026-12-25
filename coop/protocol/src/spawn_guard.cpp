@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <array>
 
+#include "coop/protocol/messages/objects.hpp"
+
 namespace coop::protocol::spawn_guard {
 
 namespace {
@@ -107,9 +109,10 @@ Kind KindOf(std::string_view actor, bool by_slot) {
   return Kind::enemy;
 }
 
-bool ReachJudged(Kind kind, std::string_view actor) {
+bool ReachJudged(Kind kind, std::string_view actor, std::uint8_t flags) {
   if (kind == Kind::trial_boss) return true;
   if (kind != Kind::shot) return false;  // (an enemy: where its spawner or maker is; refused: refused anyway)
+  if (actor == "FaroreWindWarpPoint" && (flags & (object_spawn::settled | object_spawn::arrived)) != 0) return false;
   return In(kPlayerShots, actor) || actor.starts_with("Obj_BombFlower_A_0") || actor.starts_with("Obj_BombFlower_Fruit");
 }
 

@@ -31,6 +31,7 @@
 #include "coop_form_copies_game.h"
 #include "coop_fairy.h"
 #include "coop_mod_data.h"
+#include "coop_objects.h"   // IsAnothersEnemy
 #include "coop_puppet.h"
 #include "coop_pvp_game.h"
 #include "coop_rogue_aura.h"
@@ -206,7 +207,16 @@ struct Calc {
     std::uint64_t momentum_said_ms = 0;
     std::uint64_t momentum_moves = 0;
     std::optional<std::uint64_t> tumbled_ms;  // goron_tumble's last touch
+    // design-trial-pots-and-drops-0153: FireOnce's: the condition still to start, and our own Link's look and actors.
+    struct Once {
+        const re::Row* row = nullptr;
+        std::optional<Vec3> at;
+        std::uint64_t asked_ms = 0;
+        bool started = false;
+    };
+    std::vector<Once> once;
 };
+constexpr std::uint64_t kOnceMs = 2000;
 
 // Constructed at the first /rogue with the dev switch on, or a run's first pick (P1; never with the mode off).
 Calc& TheCalc() {
@@ -589,7 +599,7 @@ void Orbits(Calc& c, CoopPuppet::Guest& guest, std::uint64_t main, bool held, st
         const std::size_t started = CoopRogueItemsGame::AreaCond(guest, main, c.link, actors, row.area_cond, row.id,
                                                                  g_players.load(std::memory_order_acquire), now_ms);
         if (++c.touch_lines <= 20 || c.touch_lines % 20 == 0) {
-            LOG_INFO(Core, "coop: rogue: effect {}: {} copies touched {} enemies, cond {} started on {}", id, at.size(),
+            LOG_INFO(Core, "coop: rogue: effect {}: {} copies touched {} enemies, cond {} started or asked on {}", id, at.size(),
                      actors.size(), row.area_cond, started);
         }
     }
@@ -844,6 +854,38 @@ void MomentumStep(Calc& c, CoopPuppet::Guest& guest, std::uint64_t main, const r
     g_momentum_top.store(c.momentum.TopReached(), std::memory_order_release);
 }
 
+// (c.mutex held) FireOnce's conditions: on the enemies our game answers for, round the one who set it off. Held by
+// nothing but a load: our Link down or in a menu does not keep his enemies from it.
+void OnceConds(Calc& c, CoopPuppet::Guest& guest, std::uint64_t main, bool loading, std::uint64_t now_ms) {
+    std::erase_if(c.once, [now_ms](const Calc::Once& o) { return now_ms - o.asked_ms > kOnceMs; });
+    if (main == 0 || loading) {
+        return;
+    }
+    for (Calc::Once& o : c.once) {
+        const auto centre = o.at ? o.at : c.centre;
+        if (o.started || !centre) {
+            continue;
+        }
+        o.started = true;
+        const Foes foes = LivingFoes(guest, main);
+        for (const CoopRogueCombos::Area& a : CoopRogueCombos::Areas(*o.row, 1)) {
+            std::vector<std::uint64_t> actors;
+            for (const int t : re::AreaTargets(*centre, foes.at, static_cast<float>(a.radius_dm) / 10.0f, a.most)) {
+                if (const std::uint64_t foe = foes.actor[static_cast<std::size_t>(t)]; !CoopObjects::IsAnothersEnemy(foe)) {
+                    actors.push_back(foe);
+                }
+            }
+            const std::size_t started =
+                actors.empty() ? 0
+                               : CoopRogueItemsGame::AreaCond(guest, main, c.link, actors, a.cond, o.row->id,
+                                                              g_players.load(std::memory_order_acquire), now_ms);
+            LOG_INFO(Core, "coop: rogue: effect {} once at {}: cond {} started on {} of our {} enemies in reach", o.row->id,
+                     Place(*centre), a.cond, started, actors.size());
+        }
+    }
+    std::erase_if(c.once, [](const Calc::Once& o) { return o.at && o.started; });
+}
+
 std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest, bool after_call, std::uint64_t result,
                                      std::uint64_t /*now_ms*/) {
     if (after_call) {
@@ -999,7 +1041,16 @@ std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest, bool after_call, 
             c.bombs.push_back(b);
         }
     }
-    if (const auto fire = from ? c.runner.Step(now_ms, hold, c.bombs.size(), cap, orbiting) : std::nullopt; fire) {
+    OnceConds(c, guest, main, hold.loading, now_ms);
+    auto fire = from ? c.runner.Step(now_ms, hold, c.bombs.size(), cap, orbiting) : std::nullopt;
+    bool once = false;  // (its condition is OnceConds')
+    if (const auto due = std::find_if(c.once.begin(), c.once.end(), [](const Calc::Once& o) { return !o.at; });
+        !fire && from && !hold.Any() && due != c.once.end() && due->started) {
+        fire = re::Fire{due->row, 1, static_cast<std::uint32_t>(re::Room(c.bombs.size(), orbiting, cap)), 100};
+        once = true;
+        c.once.erase(due);
+    }
+    if (fire) {
         const Foes foes = LivingFoes(guest, main);
         // (P2: parts; P1: each through its carrier. count 0: over LiveCap, the make skipped, the area's condition on)
         auto orders = fire->count != 0
@@ -1020,85 +1071,97 @@ std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest, bool after_call, 
             orders.size() > room) {
             orders.resize(room);  // (P1: the area's things at the foes, cut to the room under LiveCap)
         }
-        const std::uint64_t id = ++c.fires;
-        if (!orders.empty()) {
-            Hits& h = TheHits();
-            std::lock_guard hl(h.mutex);
-            FireLog& f = h.fires[id];
-            f.id = std::string(fire->row->id);
-            f.level = fire->level;
-            f.bombs = static_cast<std::uint32_t>(orders.size());
+        // fix-trial-powers-0152: a fire that would reach nobody is not spent: it waits for the first enemy in reach.
+        // (once: a pot's power, FireOnce: its condition is OnceConds', so it has no area here and never waits)
+        const auto areas = once ? std::vector<CoopRogueCombos::Area>{}
+                                : CoopRogueCombos::Areas(*fire->row, fire->level, CoopRogueItemsGame::OfPct(fire->row->id));
+        std::size_t in_area = 0;
+        for (const CoopRogueCombos::Area& a : areas) {
+            in_area += re::AreaTargets(from->at, foes.at, static_cast<float>(a.radius_dm) / 10.0f, a.most).size();
         }
-        std::string where;
-        for (const CoopRogueCombos::PartOrder& po : orders) {
-            const re::MakeOrder& o = po.order;
-            Bomb b;
-            b.key = CoopSpawn::Director::kRogueKeyBit | ++c.seq;
-            b.fire = id;
-            b.pct = fire->pct;
-            b.row = fire->row->id;
-            b.thing = po.thing;
-            b.set_off = po.set_off;
-            b.fuse = po.fuse;
-            b.at = o.at;
-            if (o.yaw) {
-                b.rotation = re::YawMatrix(*o.yaw);
+        const bool waits = !once && re::Waits(*fire->row, orders.size(), in_area);
+        if (waits) {
+            c.runner.Retry(fire->row->id, now_ms);
+        } else {
+            const std::uint64_t id = ++c.fires;
+            if (!orders.empty()) {
+                Hits& h = TheHits();
+                std::lock_guard hl(h.mutex);
+                FireLog& f = h.fires[id];
+                f.id = std::string(fire->row->id);
+                f.level = fire->level;
+                f.bombs = static_cast<std::uint32_t>(orders.size());
             }
-            b.asked_ms = now_ms + o.delay_ms;
-            if (fire->row->aim == CoopRogueArsenal::Aim::orbit) {
-                b.orbit = o.phase;
-                b.lift_m = static_cast<float>(fire->row->lift_dm) / 10.0f;
+            std::string where;
+            for (const CoopRogueCombos::PartOrder& po : orders) {
+                const re::MakeOrder& o = po.order;
+                Bomb b;
+                b.key = CoopSpawn::Director::kRogueKeyBit | ++c.seq;
+                b.fire = id;
+                b.pct = fire->pct;
+                b.row = fire->row->id;
+                b.thing = po.thing;
+                b.set_off = po.set_off;
+                b.fuse = po.fuse;
+                b.at = o.at;
+                if (o.yaw) {
+                    b.rotation = re::YawMatrix(*o.yaw);
+                }
+                b.asked_ms = now_ms + o.delay_ms;
+                if (fire->row->aim == CoopRogueArsenal::Aim::orbit) {
+                    b.orbit = o.phase;
+                    b.lift_m = static_cast<float>(fire->row->lift_dm) / 10.0f;
+                }
+                c.bombs.push_back(b);
+                where += (where.empty() ? "" : ", ") + Place(o.at) +
+                         (o.target >= 0 ? " at an enemy" : fire->row->aim == CoopRogueArsenal::Aim::at_foe ? " ahead of Link" : "") +
+                         (o.delay_ms != 0 ? " +" + std::to_string(o.delay_ms) + " ms" : "");
             }
-            c.bombs.push_back(b);
-            where += (where.empty() ? "" : ", ") + Place(o.at) +
-                     (o.target >= 0 ? " at an enemy" : fire->row->aim == CoopRogueArsenal::Aim::at_foe ? " ahead of Link" : "") +
-                     (o.delay_ms != 0 ? " +" + std::to_string(o.delay_ms) + " ms" : "");
-        }
-        if (fire->row->aim == CoopRogueArsenal::Aim::orbit && !orders.empty()) {
-            // P2: the row's copies (the new ones with them) spread evenly again, as the others draw them (OthersCopies).
-            std::vector<Bomb*> all;
-            for (Bomb& b : c.bombs) {
-                if (b.orbit && b.row == fire->row->id) {
-                    all.push_back(&b);
+            if (fire->row->aim == CoopRogueArsenal::Aim::orbit && !orders.empty()) {
+                // P2: the row's copies (the new ones with them) spread evenly again, as the others draw them (OthersCopies).
+                std::vector<Bomb*> all;
+                for (Bomb& b : c.bombs) {
+                    if (b.orbit && b.row == fire->row->id) {
+                        all.push_back(&b);
+                    }
+                }
+                for (std::size_t k = 0; k < all.size(); ++k) {
+                    all[k]->orbit = re::CirclePhase(static_cast<std::uint32_t>(k), static_cast<std::uint32_t>(all.size()));
+                    all[k]->at = re::OrbitAt(from->at, *all[k]->orbit, SharedMs(now_ms));
+                    all[k]->at[1] += all[k]->lift_m;
                 }
             }
-            for (std::size_t k = 0; k < all.size(); ++k) {
-                all[k]->orbit = re::CirclePhase(static_cast<std::uint32_t>(k), static_cast<std::uint32_t>(all.size()));
-                all[k]->at = re::OrbitAt(from->at, *all[k]->orbit, SharedMs(now_ms));
-                all[k]->at[1] += all[k]->lift_m;
+            g_last_fire_ms.store(now_ms, std::memory_order_release);
+            const auto looked = c.looked.find(fire->row->id);
+            if (!fire->row->look.empty() && !hold.in_form &&  // (phase C: no look on our hidden Link)
+                re::LookDue(fire->row->look_gap_ms,
+                            looked != c.looked.end() ? std::optional<std::uint64_t>(looked->second) : std::nullopt, now_ms)) {
+                c.looked[fire->row->id] = now_ms;  // (P2 look_gap_ms: fire_trail's cast once a 4 s)
+                CoopRogueEffectsLinkGame::Look(fire->row->look);  // P1b: the row's look on our Link (LINK_EFFECT to others)
             }
-        }
-        g_last_fire_ms.store(now_ms, std::memory_order_release);
-        const auto looked = c.looked.find(fire->row->id);
-        if (!fire->row->look.empty() && !hold.in_form &&  // (phase C: no look on our hidden Link)
-            re::LookDue(fire->row->look_gap_ms,
-                        looked != c.looked.end() ? std::optional<std::uint64_t>(looked->second) : std::nullopt, now_ms)) {
-            c.looked[fire->row->id] = now_ms;  // (P2 look_gap_ms: fire_trail's cast once a 4 s)
-            CoopRogueEffectsLinkGame::Look(fire->row->look);  // P1b: the row's look on our Link (LINK_EFFECT to others)
-        }
-        // design-trial-cool-abilities-0152 P1: the AREA carrier's conditions on the enemies round the fire's centre
-        // (our Link, or our form), nearest first, at most its count (CoopRogueCombos::Areas); none in reach: nothing.
-        std::string area;
-        // (design-cool-abilities-owner-request-0152 3: a condition-only area x our effect rows of it, ember_heart)
-        for (const CoopRogueCombos::Area& a :
-             CoopRogueCombos::Areas(*fire->row, fire->level, CoopRogueItemsGame::OfPct(fire->row->id))) {
-            std::vector<std::uint64_t> actors;
-            for (const int t : re::AreaTargets(from->at, foes.at, static_cast<float>(a.radius_dm) / 10.0f, a.most)) {
-                actors.push_back(foes.actor[static_cast<std::size_t>(t)]);
+            // design-trial-cool-abilities-0152 P1: the AREA carrier's conditions on the enemies round the fire's centre
+            // (our Link, or our form), nearest first, at most its count (CoopRogueCombos::Areas); none in reach: nothing.
+            std::string area;
+            // (design-cool-abilities-owner-request-0152 3: a condition-only area x our effect rows of it, ember_heart)
+            for (const CoopRogueCombos::Area& a : areas) {
+                std::vector<std::uint64_t> actors;
+                for (const int t : re::AreaTargets(from->at, foes.at, static_cast<float>(a.radius_dm) / 10.0f, a.most)) {
+                    actors.push_back(foes.actor[static_cast<std::size_t>(t)]);
+                }
+                const std::size_t started =
+                    actors.empty() ? 0
+                                   : CoopRogueItemsGame::AreaCond(guest, main, hold.loading ? 0 : c.link, actors, a.cond,
+                                                                  fire->row->id,
+                                                                  g_players.load(std::memory_order_acquire), now_ms);
+                area += "; cond " + std::to_string(a.cond) + " within " + std::to_string(a.radius_dm / 10.0f) +
+                        " m: started or asked on " + std::to_string(started) + " of " + std::to_string(actors.size());
             }
-            const std::size_t started =
-                actors.empty() ? 0
-                               : CoopRogueItemsGame::AreaCond(guest, main, hold.loading ? 0 : c.link, actors, a.cond,
-                                                              fire->row->id,
-                                                              g_players.load(std::memory_order_acquire), now_ms);
-            area += "; cond " + std::to_string(a.cond) + " within " + std::to_string(a.radius_dm / 10.0f) +
-                    " m: started on " + std::to_string(started) + " of " + std::to_string(actors.size());
-        }
-        if (id <= 20 || id % 20 == 0) {
-            LOG_INFO(Core, "coop: rogue: effect {} fire {} (level {}, {} enemies within {} m): {} {} {}{}{}",
-                     fire->row->id, id, fire->level, foes.at.size(), re::kAimRangeM, orders.size(),
-                     orders.empty() ? std::string_view("made") : orders.front().thing, where, area,
-                     hold.in_form ? " (from our form)" : "");
+            if (id <= 20 || id % 20 == 0) {
+                LOG_INFO(Core, "coop: rogue: effect {} fire {} (level {}, {} enemies within {} m): {} {} {}{}{}",
+                         fire->row->id, id, fire->level, foes.at.size(), re::kAimRangeM, orders.size(),
+                         orders.empty() ? std::string_view("made") : orders.front().thing, where, area,
+                         hold.in_form ? " (from our form)" : "");
+            }
         }
     }
     if (hold.loading) {
@@ -1124,7 +1187,7 @@ std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest, bool after_call, 
     if (!c.runner.On() && c.bombs.empty() && !c.listed && !g_circling.load(std::memory_order_acquire) &&
         g_momentum_run.load(std::memory_order_acquire) == 0 && c.momentum_run == 0 &&
         !CoopRogueEffectsLinkGame::Busy() && !call &&
-        !CoopRogueItemsGame::Armed() && !CoopRogueItemsGame::Busy()) {
+        !CoopRogueItemsGame::Armed() && !CoopRogueItemsGame::Busy() && c.once.empty()) {
         g_active.store(false, std::memory_order_release);  // (disarmed, the last bomb gone, the Link side done)
     }
     return call;
@@ -1343,6 +1406,20 @@ std::string ArmPicked(std::string_view id, int level) {
     return ArmRow(c, std::string(id), level);
 }
 
+void FireOnce(std::string_view id, const std::optional<std::array<float, 3>>& at) {
+    const re::Row* row = CoopRogueArsenal::Find(id);
+    if (row == nullptr || row->block != CoopRogueArsenal::Block::area) {
+        return;
+    }
+    Calc& c = TheCalc();
+    {
+        std::lock_guard lock(c.mutex);
+        c.once.push_back({row, at, SteadyMs(), false});
+    }
+    UseCaller();
+    g_active.store(true, std::memory_order_release);
+}
+
 void OwnPickedGrant(std::uint8_t id, int level) {
     if (CoopRogueAura::KindsOfGrant(id) == 0 || level <= 0) {
         return;  // (no look: the grant is a thing you see, or a filler)
@@ -1358,6 +1435,7 @@ void DisarmPicked() {
     c.runner.Disarm();
     CoopRogueEffectsLinkGame::Disarm();   // (a ward up ends, a Heart Vessel's hearts go back, at the next step)
     CoopRogueItemsGame::Disarm();         // (design-rogue-item-upgrades-0144 4.4: run end disarms every item row)
+    c.once.clear();
     LOG_INFO(Core, "coop: rogue: effect off (run end)");
 }
 

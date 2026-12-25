@@ -9,6 +9,9 @@
 #                  close (a crash too), then makes the report and sends it. Returns at once.
 #   -AfterGame     that hidden window (-GamePid, -GameStart).
 #   -SendPending   send what is queued (a hidden window from -AtStart).
+#   -PlayerWatch   the hidden window beside every Longshot 4 game (kit-paths.ps1 Start-KitPlayerReportWatch; -GamePid,
+#                  -GameStart): only the reports the player sends from the game's Report page (player-report.ps1), whatever
+#                  the automatic reports' answer is. Nothing is sent unless the player pressed Send.
 #   on | off       problem-report.cmd on / off: off turns sending off too; send turns sending (and reports) on.
 #   note on | off  problem-report.cmd note on / off: the "What happened?" window after a sent crash or stuck-load report
 #                  (owner 2026-12-10; design-auto-report-description-0141): the player's line goes as a second upload.
@@ -21,7 +24,7 @@
 # Dot-source it for its functions (tools\release\tests\problem_send_test.ps1).
 param([Parameter(Position = 0)][ValidateSet('on', 'off', 'send', 'nosend', 'note')][string]$Turn,
       [Parameter(Position = 1)][ValidateSet('on', 'off')][string]$Value, [switch]$AtStart,
-      [int]$Watch = 0, [switch]$AfterGame, [int]$GamePid = 0, [long]$GameStart = 0, [switch]$SendPending)
+      [int]$Watch = 0, [switch]$AfterGame, [int]$GamePid = 0, [long]$GameStart = 0, [switch]$SendPending, [switch]$PlayerWatch)
 
 # How long a start waits for the answer (no key: yes, owner 2026-12-08)
 $script:SendAskSeconds = 20
@@ -36,6 +39,11 @@ $script:SendMaxDays = 30
 $script:SendKept = 10
 $script:SendNames = '^(?:problem-report\.txt|crash-record-[1-3]\.txt)$'
 $script:SendMaxCrashBytes = 64 * 1024
+# A report the player sent from the game (player-report.ps1): its first line, and the picture that may go with it alone.
+$script:PlayerHeader = 'Squadala! problem report: player report '
+$script:PlayerZipBytes = 900KB   # (the bot's own limit for these)
+$script:PlayerTimeoutMs = 60000   # (a picture on a slow line)
+$script:PlayerPictureBytes = 800KB
 # The player's note (design-auto-report-description-0141 4.4): at most this many characters typed, "Note: " lines of at
 # most NoteLine characters; the window closes itself (= skip) after NoteIdleSeconds while empty, NoteCapSeconds at most.
 $script:NoteMaxChars = 500
@@ -819,18 +827,66 @@ function Get-ProblemBootContext([System.IO.FileInfo[]]$Crashes, [string[]]$Logs,
     })
 }
 
+# A player report's picture (hookshot/src/coop_report_picture.h writes it): '' when it is a PNG of the one form the module
+# makes, else why not. The signature, one IHDR (8-bit RGB, not interlaced, at most 640x360), IDAT, IEND last and nothing
+# else: no text or metadata chunk, nothing behind the end. (as problem_report.py picture_problem, tools/discord-bot)
+function Test-ProblemPicture([byte[]]$Bytes) {
+    if ($null -eq $Bytes -or $Bytes.Length -lt 57 -or $Bytes.Length -gt $script:PlayerPictureBytes) { return 'size' }
+    if ([BitConverter]::ToString($Bytes, 0, 8) -ne '89-50-4E-47-0D-0A-1A-0A') { return 'not a PNG' }
+    $u32 = { param($at) ([long]$Bytes[$at] * 16777216) + ([long]$Bytes[$at + 1] * 65536) + ([long]$Bytes[$at + 2] * 256) + [long]$Bytes[$at + 3] }
+    $at = 8; $n = 0; $data = 0; $end = $false
+    while ($at -lt $Bytes.Length) {
+        if ($end -or $at + 12 -gt $Bytes.Length) { return 'chunks' }
+        $len = & $u32 $at
+        if ($at + 12 + $len -gt $Bytes.Length) { return 'chunks' }
+        $kind = [System.Text.Encoding]::ASCII.GetString($Bytes, $at + 4, 4)
+        if (($kind -ceq 'IHDR') -ne ($n -eq 0)) { return 'chunks' }
+        if ($kind -ceq 'IHDR') {
+            if ($len -ne 13) { return 'chunks' }
+            $w = & $u32 ($at + 8); $h = & $u32 ($at + 12)
+            if ($w -lt 1 -or $w -gt 640 -or $h -lt 1 -or $h -gt 360) { return 'picture size' }
+            if ([BitConverter]::ToString($Bytes, $at + 16, 5) -ne '08-02-00-00-00') { return 'picture form' }
+        } elseif ($kind -ceq 'IDAT') { $data++ }
+        elseif ($kind -ceq 'IEND') { if ($len -ne 0 -or $data -eq 0) { return 'chunks' }; $end = $true }
+        else { return 'chunks' }
+        $at += 12 + [int]$len; $n++
+    }
+    if (-not $end) { return 'chunks' }
+    ''
+}
+
+# Whether an open report zip is a player report: problem-report.txt's first line.
+function Test-ProblemPlayerZip($Zip) {
+    $e = $Zip.GetEntry('problem-report.txt')
+    if (-not $e) { return $false }
+    $r = New-Object System.IO.StreamReader($e.Open(), (New-Object System.Text.UTF8Encoding $false))
+    try { return ("$($r.ReadLine())" -cmatch ('^' + [regex]::Escape($script:PlayerHeader) + '[0-9a-f]{32}$')) } catch { return $false } finally { $r.Dispose() }
+}
+
 # The gate before an upload: '' when the zip may go, else why not. Only the kit's own names, small, UTF-8 text, and every
 # line as the masking leaves it: masking it again changes nothing, no address or host is left (Test-ProblemHasAddress),
 # and neither this PC's user name nor its PC name is in it (Protect-LogText's own rules for them).
 function Test-ProblemSendZip([string]$Zip, [string]$UserName = $env:USERNAME, [string]$PcName = $env:COMPUTERNAME) {
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
     $info = Get-Item -LiteralPath $Zip -ErrorAction SilentlyContinue
-    if (-not $info -or $info.Length -le 0 -or $info.Length -gt 200KB) { return 'size' }
+    if (-not $info -or $info.Length -le 0 -or $info.Length -gt $script:PlayerZipBytes) { return 'size' }
     try { $z = [System.IO.Compression.ZipFile]::OpenRead($Zip) } catch { return 'not a zip' }
     try {
         if ($z.Entries.Count -lt 1 -or $z.Entries.Count -gt 4) { return 'files' }
         if (-not $z.GetEntry('problem-report.txt')) { return 'no problem-report.txt' }
+        $player = Test-ProblemPlayerZip $z   # (its picture may go too, and nothing else but the text)
+        if (-not $player -and $info.Length -gt 200KB) { return 'size' }
+        if ($player -and ($z.Entries.Count -gt 2 -or @($z.Entries | Where-Object { $_.FullName -cnotin 'problem-report.txt', 'picture.png' }).Count)) { return 'files' }
         foreach ($e in $z.Entries) {
+            if ($player -and $e.FullName -ceq 'picture.png') {
+                if ($e.Length -gt $script:PlayerPictureBytes) { return 'size of picture.png' }
+                $ms = New-Object System.IO.MemoryStream
+                $es = $e.Open()
+                try { $es.CopyTo($ms) } catch { return 'picture.png: damaged' } finally { $es.Dispose() }
+                $why = Test-ProblemPicture $ms.ToArray()
+                if ($why) { return "picture.png: $why" }
+                continue
+            }
             if ($e.FullName -notmatch $script:SendNames) { return "file name $($e.FullName)" }
             if ($e.Length -gt 120KB) { return "size of $($e.FullName)" }
             $r = New-Object System.IO.StreamReader($e.Open(), (New-Object System.Text.UTF8Encoding($false, $true)))
@@ -918,8 +974,9 @@ function Send-ProblemZip([string]$Zip, [string]$Url, [string]$Install, [string]$
     if ($code -eq 200) {
         $n = ''
         try { $n = "$(($body | ConvertFrom-Json).report)" } catch { }
-        if ($body -match '"duplicate"\s*:\s*true') { return @{ Result = 'duplicate'; Why = '' } }
-        return @{ Result = 'sent'; Why = $(if ($n -match '^\d+$') { "report #$n" } else { '' }) }
+        $said = if ($n -match '^\d+$') { "report #$n" } else { '' }
+        if ($body -match '"duplicate"\s*:\s*true') { return @{ Result = 'duplicate'; Why = $said } }
+        return @{ Result = 'sent'; Why = $said }
     }
     if ($code -in 400, 404, 405, 411, 413, 415, 422) { return @{ Result = 'refused'; Why = "answer $code" } }
     @{ Result = 'retry'; Why = "answer $code" }
@@ -935,7 +992,10 @@ function Write-ProblemSendResult([string]$Kit, [string]$Text) {
 # Sends the queue, oldest first, once each: a zip the gate stops or the bot refuses is moved to held\ (never sent); one
 # that could not go stays for the next try (each start and each game's end), until $SendMaxTries or $SendMaxDays. With a
 # 'retry' the rest waits too (no network now). Returns the results (tests).
-function Send-ProblemQueue([string]$Kit, [string]$Url = (Get-ProblemSendUrl $Kit), [scriptblock]$Send = $null, [int]$LockSeconds = 5) {
+# A player report (player-report.ps1) has a <zip>.player file beside it naming its request's folder: those go only with
+# -PlayerOnly, which sends them whatever the automatic reports' answer is (the player pressed Send) and nothing else;
+# each one's result is written into that folder for the game's page (Write-PlayerReportResult).
+function Send-ProblemQueue([string]$Kit, [string]$Url = (Get-ProblemSendUrl $Kit), [scriptblock]$Send = $null, [int]$LockSeconds = 5, [switch]$PlayerOnly) {
     $dir = Get-ProblemSendDir $Kit
     $sf = Get-ProblemSendStateFile $Kit
     $results = @()
@@ -943,17 +1003,22 @@ function Send-ProblemQueue([string]$Kit, [string]$Url = (Get-ProblemSendUrl $Kit
     if (-not $lock) { return $results }
     try {
         $state = Read-ProblemSendState $sf
-        if ($state.send -ne 'on' -or -not $state.install) { return $results }
+        if (($state.send -ne 'on' -and -not $PlayerOnly) -or -not $state.install) { return $results }
         foreach ($zip in @(Get-ChildItem -LiteralPath $dir -Filter '*.zip' -File -ErrorAction SilentlyContinue | Sort-Object Name)) {
             $id = [System.IO.Path]::GetFileNameWithoutExtension($zip.Name) -replace '^.*-', ''
             if ($id -notmatch '^[0-9a-f]{32}$') { continue }
+            $playerFile = "$($zip.FullName).player"
+            $player = Test-Path -LiteralPath $playerFile -PathType Leaf
+            if ($player -ne [bool]$PlayerOnly) { continue }
             $move = ''
             $why = Test-ProblemSendZip $zip.FullName
             if ($why) { $r = @{ Result = 'held'; Why = "stopped before sending ($why)" }; $move = 'held' }
             elseif (-not $Url) { $r = @{ Result = 'retry'; Why = 'no address to send to in this kit yet' } }
             else {
-                $r = if ($Send) { & $Send $zip.FullName $Url $state.install $id } else { Send-ProblemZip $zip.FullName $Url $state.install $id }
+                $r = if ($Send) { & $Send $zip.FullName $Url $state.install $id } else { Send-ProblemZip $zip.FullName $Url $state.install $id $(if ($player) { $script:PlayerTimeoutMs } else { $script:SendTimeoutMs }) }
                 if ($r.Result -in 'sent', 'duplicate') { $move = 'sent' } elseif ($r.Result -eq 'refused') { $move = 'held' }
+                # (too many reports from this player: said on the page, which asks to try again later; the next one still goes)
+                elseif ($player -and $r.Why -eq 'answer 429') { $r = @{ Result = 'limit'; Why = 'the bot takes no more reports from this PC for now' }; $move = 'held' }
             }
             $triesFile = "$($zip.FullName).tries"
             if (-not $move) {
@@ -964,7 +1029,18 @@ function Send-ProblemQueue([string]$Kit, [string]$Url = (Get-ProblemSendUrl $Kit
                     $r = @{ Result = 'gave up'; Why = "not sent after $t tries" }; $move = 'held'
                 }
             }
-            if ($move -eq 'sent') { Add-ProblemSentCrashes $zip.FullName }
+            if ($move -eq 'sent' -and -not $player) { Add-ProblemSentCrashes $zip.FullName }
+            if ($player) {
+                $line = switch ($r.Result) {
+                    { $_ -in 'sent', 'duplicate' } { ("sent $($r.Why -replace '^report #', '')").Trim() }
+                    'retry' { 'kept offline' }
+                    'limit' { 'limit' }
+                    'refused' { 'held bot too old' }
+                    default { "held $($r.Why)" }
+                }
+                Write-PlayerReportResult "$(Get-Content -LiteralPath $playerFile -TotalCount 1 -Encoding UTF8 -ErrorAction SilentlyContinue)" $line
+                if ($move) { Remove-Item -LiteralPath $playerFile -Force -ErrorAction SilentlyContinue }
+            }
             if ($move) {
                 Remove-Item -LiteralPath "$($zip.FullName).crashes" -Force -ErrorAction SilentlyContinue
                 $to = Join-Path $dir $move
@@ -978,7 +1054,7 @@ function Send-ProblemQueue([string]$Kit, [string]$Url = (Get-ProblemSendUrl $Kit
                 'sent' { "Problem report sent to the Squadala! team$(if ($r.Why) { " ($($r.Why))" }): $($zip.Name)" }
                 'duplicate' { "Problem report sent to the Squadala! team (it had it already): $($zip.Name)" }
                 'retry' { "Problem report not sent yet ($($r.Why)); tried again after your next game or start: $($zip.Name)" }
-                'refused' { "Problem report not taken by the bot ($($r.Why)); kept in logs\problem-send\held: $($zip.Name)" }
+                'refused' { "Problem report not taken by the bot ($($r.Why)); kept in logs\problem-send\held: $($zip.Name)$(if ($player) { '. Please send the zip of collect-logs.cmd with /bugreport on Discord' })" }
                 default { "Problem report not sent, $($r.Why); kept in logs\problem-send\held: $($zip.Name)" }
             }
             Write-ProblemSendResult $Kit $text
@@ -1068,19 +1144,22 @@ function Set-ProblemNoteChoice([string]$Kit, [bool]$On) {
 
 # The typed text as "Note: " lines: control characters out, line breaks and tabs a space, trimmed, $NoteMaxChars at
 # most; then each sentence masked as a log line is (Protect-LogText, one mask state over the note, then the players'
-# names of the logs); a sentence still holding an address after that is left out. Lines of at most $NoteLine
+# names of the logs), then each word holding an address (Hide-ProblemAddresses); a sentence still holding one after that is
+# left out. Lines of at most $NoteLine
 # characters, cut at spaces. @() when nothing is left.
 function Protect-ProblemNoteText([string]$Text, [System.Collections.Generic.HashSet[string]]$Names = $null,
                                  [string]$UserName = $env:USERNAME, [string]$PcName = $env:COMPUTERNAME) {
     if ($null -eq $Names) { $Names = New-Object 'System.Collections.Generic.HashSet[string]' }
-    $t = "$Text" -replace '[\r\n\t]+', ' ' -replace '[\x00-\x1f\x7f]', ''
+    $t = "$Text" -replace '[\r\n\t]+', ' ' -replace '[\x00-\x1f\x7f]|\p{Cf}|\p{Co}', ''
+    # (full-width letters, digits, . and @, as an East Asian keyboard types them, read as the plain ones)
+    $t = [regex]::Replace($t, '[\uFF0E\uFF10-\uFF19\uFF20-\uFF3A\uFF41-\uFF5A]', { param($m) [string][char]([int]$m.Value[0] - 0xFEE0) })
     $t = ($t -replace ' {2,}', ' ').Trim()
     if ($t.Length -gt $script:NoteMaxChars) { $t = $t.Substring(0, $script:NoteMaxChars).TrimEnd() }
     if (-not $t) { return @() }
     $mask = New-MaskState
     $parts = foreach ($s in ($t -split '(?<=[.!?])\s+')) {
         if (-not $s) { continue }
-        $m = Protect-ProblemNames (Protect-LogText $s $mask $UserName $PcName) $Names
+        $m = Hide-ProblemAddresses (Protect-ProblemNames (Protect-LogText $s $mask $UserName $PcName) $Names)
         if (Test-ProblemHasAddress $m) { '(a part with an address was left out)' } else { $m }
     }
     $all = (@($parts) -join ' ').Trim()
@@ -1225,6 +1304,17 @@ function Invoke-ProblemNote([string]$Kit, [string]$Zip, [string]$Version = '', [
     $result
 }
 
+# result.txt in a player report's request folder ($Folder; gone: nothing), one line the game's Report page reads: written
+# whole or not at all. Here, not in player-report.ps1: Send-ProblemQueue writes it too.
+function Write-PlayerReportResult([string]$Folder, [string]$Line) {
+    if (-not $Folder -or -not (Test-Path -LiteralPath $Folder -PathType Container)) { return }
+    $to = Join-Path $Folder 'result.txt'
+    try {
+        [System.IO.File]::WriteAllText("$to.new", ($Line -replace '[\r\n]+', ' ') + "`n", (New-Object System.Text.UTF8Encoding $false))
+        Move-Item -LiteralPath "$to.new" -Destination $to -Force -ErrorAction Stop
+    } catch { }
+}
+
 # A hidden PowerShell window running this script with $Arguments (it never holds the start or the game up).
 function Start-ProblemSendHidden([string[]]$Arguments) {
     $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -1243,6 +1333,7 @@ $ErrorActionPreference = 'Stop'
 $ownTurn = $Turn; $ownAtStart = [bool]$AtStart; $ownValue = $Value
 . (Join-Path $PSScriptRoot 'problem-report.ps1')
 $Turn = $ownTurn; $AtStart = $ownAtStart; $Value = $ownValue
+. (Join-Path $PSScriptRoot 'player-report.ps1')   # (its param block: -PlayerForm and -PlayerSend, neither a name used here)
 $kit = if ($env:OOT_COOP_KIT) { $env:OOT_COOP_KIT } else { Split-Path -Parent $PSScriptRoot }
 $version = ''
 try { $version = (Get-Content -LiteralPath (Join-Path $kit 'VERSION.txt') -TotalCount 1 -ErrorAction Stop) } catch { }
@@ -1275,6 +1366,28 @@ if ($Watch) {
     return
 }
 
+if ($PlayerWatch) {
+    # Beside the game until it closes: every 3 s one look for a request the player sent. The game folders are asked for
+    # once (Longshot's own answer, kept), and again each minute only while there is none.
+    $p = Get-Process -Id $GamePid -ErrorAction SilentlyContinue
+    try { if ($p -and $GameStart -and $p.StartTime.ToUniversalTime().Ticks -ne $GameStart) { $p = $null } } catch { }
+    $dirs = @(); $asked = [DateTime]::MinValue
+    while ($p) {
+        try {
+            if (-not $dirs.Count -and ([DateTime]::UtcNow - $asked).TotalSeconds -ge 60) { $asked = [DateTime]::UtcNow; $dirs = @(Get-ProblemGameDirs $kit) }
+            if ($dirs.Count) { [void](Invoke-PlayerReports $kit $version $dirs) }
+        } catch { }
+        $gone = $false
+        try { $gone = $p.WaitForExit(3000) } catch { Start-Sleep -Seconds 3; $gone = -not (Get-Process -Id $GamePid -ErrorAction SilentlyContinue) }
+        if ($gone) { break }
+    }
+    # (a report sent just before the game closed, and those kept while there was no network)
+    try { [void](Invoke-PlayerReports $kit $version $(if ($dirs.Count) { $dirs } else { $null }) -Pending) } catch { }
+    return
+}
+
+# (the player's own reports first: they go whatever the automatic reports' answer is, and from a test kit they are kept)
+if ($SendPending) { try { [void](Invoke-PlayerReports $kit $version -Pending) } catch { } }
 if (($AfterGame -or $SendPending) -and -not (Test-ProblemReleaseVersion $version)) { return }   # a dev/test kit sends nothing by itself
 
 if ($AfterGame) {
@@ -1308,6 +1421,9 @@ if ($AtStart) {
     # Asked once per question version: a kit that never answered, or answered the default-no question (up to 0.14.0's
     # first builds), is asked the default-yes one. Only when sending is on or to be asked (the question needs the
     # address); with 'off' answered to this question no request is made.
+    # (a report the player sent from the game with no kit beside it, or with no network: sent now, never waited for)
+    $playerWaits = $false
+    try { $playerWaits = Test-PlayerReportWaiting $kit } catch { }
     $toAsk = $sendState.ask -lt $script:SendAskVersion
     [void](Update-ProblemSendAddress $kit -Send $(if ($toAsk) { '' } else { $sendState.send }))
     $url = Get-ProblemSendUrl $kit
@@ -1318,6 +1434,7 @@ if ($AtStart) {
         else { Write-Host 'Not sent. scripts\problem-report.cmd send turns sending on later.' }
     }
     if ($sendState.send -ne 'on' -or -not (Test-ProblemReleaseVersion $version)) {   # (a dev/test kit: the local report only)
+        if ($playerWaits) { Start-ProblemSendHidden @('-SendPending') }
         & (Join-Path $PSScriptRoot 'problem-report.ps1') -AtStart
         return
     }
@@ -1329,7 +1446,7 @@ if ($AtStart) {
     # The sessions since the last report (a game whose end was not seen: the PC was shut down, the window closed).
     # (at most 5 s: a game's end making its report just now has these sessions anyway)
     try { [void](Add-ProblemSendReport $kit $version -Wait 5) } catch { }
-    if (@(Get-ChildItem -LiteralPath (Get-ProblemSendDir $kit) -Filter '*.zip' -File -ErrorAction SilentlyContinue).Count -gt 0) {
+    if ($playerWaits -or @(Get-ChildItem -LiteralPath (Get-ProblemSendDir $kit) -Filter '*.zip' -File -ErrorAction SilentlyContinue).Count -gt 0) {
         Start-ProblemSendHidden @('-SendPending')
     }
 }

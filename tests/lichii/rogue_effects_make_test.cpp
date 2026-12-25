@@ -131,6 +131,24 @@ TEST_CASE("rogue make P1: at LiveCap a condition row still fires (count 0), any 
     CHECK(b.Step(1, {}, 11, 12));   // (its timer was kept ready)
 }
 
+TEST_CASE("rogue make: a fire that would reach nobody waits for an enemy (fix-trial-powers-0152)") {
+    const ra::Row& nova = *ra::Find("frost_nova");
+    CHECK(re::Waits(nova, 0, 0));
+    CHECK_FALSE(re::Waits(nova, 0, 1));
+    CHECK(re::Waits(*ra::Find("megaton_tremor"), 0, 0));
+    CHECK_FALSE(re::Waits(*ra::Find("bomb_bloom"), 1, 0));       // (ahead of Link with no enemy near)
+    CHECK_FALSE(re::Waits(*ra::Find("fire_trail"), 0, 0));       // (its look is the trail)
+    CHECK_FALSE(re::Waits(*ra::Find("ward_breaker"), 0, 0));     // (its hit is now)
+    CHECK_FALSE(re::Waits(*ra::Find("boomerang_orbit"), 0, 0));  // (its circle is whole)
+    re::Runner r;
+    REQUIRE(r.Arm("frost_nova", 1) == re::Runner::Armed::ok);
+    REQUIRE(r.Step(100000, {}, 0, 12));
+    r.Retry("frost_nova", 100000);
+    CHECK_FALSE(r.Step(100000 + re::Runner::kRetryMs - 1, {}, 0, 12));
+    REQUIRE(r.Step(100000 + re::Runner::kRetryMs, {}, 0, 12));   // (not 10 s later)
+    CHECK_FALSE(r.Step(100000 + 2 * re::Runner::kRetryMs, {}, 0, 12));   // (spent this time)
+}
+
 // ---- design-trial-cool-abilities-0152 P2 ----
 TEST_CASE("rogue make P2: orbit position (20 dm circle, 1 turn / 2 s) and the orbit orders spread evenly") {
     const re::Vec3 c{10.0f, 5.0f, -3.0f};

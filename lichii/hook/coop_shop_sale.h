@@ -331,4 +331,42 @@ inline std::size_t MergeSeedGifts(std::optional<coop::host::SharedFlags>& shared
     return shared->size() - before;
 }
 
+// fix-seed-tracker-marks-0153: OOTRR's tracker reads the player's own save (web/src/tracker/npc_flags.rs, v0.9.1), so a
+// check another player did stayed open on ours: the group shares the item, not its mark. Seed only, by the pickup rule,
+// and never while our Link is in an event. Each one's readers in the romfs (flows, Logic, AI, Banc):
+// - The Royal Family's Tomb song: the monument then shows its text and the two brothers their later talk; the scene
+//   that gives the (shared) item is not played again. The quest is shared already.
+// - The windmill man's scene and the lab dive: written as the scene plays, read by nothing in the game.
+// - Malon's egg talk: read by nothing in the game. A seed gives her gift once by it, and with the egg shuffled Talon
+//   wakes only once it is set.
+// - The Lost Dog's heart piece: the map's icon and the lady's greeting; what she pays goes by the quest (SeedQuests).
+// Not here: Get_MagicBeans, a number the bean seller's price and stock follow (each player buys their own beans).
+inline constexpr std::array<GiftFlag, 5> kSeedMarks{{
+    {0x4b415fbbu, "RoyalFamilyTomb_MelodyGet_Clear", "the Royal Family's Tomb song"},
+    {0xfcb3bc3bu, "HavePlayedEvent.PlayStormSong_Adult", "the windmill man's song"},
+    {0x75f20364u, "HavePlayedEvent.Npc_Hylia_045_AdultDivingChallenge", "the lab dive"},
+    {0x004f5535u, "HaveTalked_Special.Goto_HyruleCastle_Goto_HyruleCastle_AfterMalonAppear_Event38",
+     "Malon's gift at the castle"},
+    {0xf2fab510u, "SubEvent_FindRichard_GetHeartPiece", "the Lost Dog's prize"},
+}};
+
+inline bool IsSeedMark(std::uint32_t hash) {
+    return std::any_of(kSeedMarks.begin(), kSeedMarks.end(), [&](const GiftFlag& f) { return f.hash == hash; });
+}
+
+// Does another player's mark wait in our game now?
+inline bool SeedMarkWaits(std::uint32_t hash, bool in_event) {
+    return in_event && IsSeedMark(hash);
+}
+
+// Adds kSeedMarks to the shared list; returns how many were new.
+inline std::size_t MergeSeedMarks(std::optional<coop::host::SharedFlags>& shared) {
+    std::vector<coop::host::FlagKey> keys;
+    if (shared) keys = shared->keys();
+    const std::size_t before = shared ? shared->size() : 0;
+    for (const GiftFlag& f : kSeedMarks) keys.push_back(coop::host::FlagKey(f.hash, std::uint16_t{0}));
+    shared = coop::host::SharedFlags(std::move(keys));
+    return shared->size() - before;
+}
+
 } // namespace CoopShopSale

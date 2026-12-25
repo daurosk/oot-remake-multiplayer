@@ -3,7 +3,7 @@
 # down-but-not-out line on the game's banner (SimpleInfo_00), nothing drawn. A hosts and watches; B says hi, says a
 # 200-character line (the protocol's most) and is downed (see hs-native-chat.B.txt).
 # Checks (log, both games): "coop: chat log: chat lines in the bottom left (CoopChat_00", "coop: chat log:
-# CoopChat_00 found, 19 parts, open states"; "first notice shown on the game's banner"; no "message window" line;
+# CoopChat_00 found, 20 parts, open states"; "first notice shown on the game's banner"; no "message window" line;
 # no "no CoopChat_00 found" line.
 # Shots (the proof; a log line alone is no PASS):
 #   a-notice: the game's banner (its frame) with the /dbno answer, in the game's own colour.

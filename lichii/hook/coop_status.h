@@ -32,6 +32,7 @@
 #include "coop/protocol/messages.hpp"  // StatusLook (P1)
 #include "coop_cond_proofs.h"           // design-rogue-item-upgrades-0144 P3: Burning by its proof
 #include "coop_colors.h"  // ModelOf
+#include "coop_fresh.h"
 #include "coop_puppet.h"  // CoopPuppet::Guest
 
 namespace CoopStatus {
@@ -769,22 +770,22 @@ inline std::uint64_t BoardNowMs() {
 // Our shown body's condition as the objects walk last read it (our Link, or our form's actor while formed).
 class OurStatusBoard {
 public:
-    static constexpr std::uint64_t kStaleMs = 1500;  // no walk saw our Link this long: none sent
+    static constexpr std::uint64_t kStaleMs = 1500;  // no walk saw our Link this long (and CoopFresh::kWalkPresents): none sent
     void Set(std::optional<coop::protocol::StatusLook> s) {
         std::lock_guard lock(mutex_);
         status_ = s;
-        at_ms_ = BoardNowMs();
+        at_.Set(BoardNowMs());
     }
     std::optional<coop::protocol::StatusLook> Get() const {
         std::lock_guard lock(mutex_);
-        if (at_ms_ == 0 || BoardNowMs() - at_ms_ > kStaleMs) return std::nullopt;
+        if (at_.Old(BoardNowMs(), kStaleMs)) return std::nullopt;
         return status_;
     }
 
 private:
     mutable std::mutex mutex_;
     std::optional<coop::protocol::StatusLook> status_;
-    std::uint64_t at_ms_ = 0;
+    CoopFresh::Stamp at_;
 };
 inline OurStatusBoard& TheOurStatus() {
     static OurStatusBoard b;

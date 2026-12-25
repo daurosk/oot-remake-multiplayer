@@ -94,7 +94,7 @@ def fight(client, ident, name=None, max_frames=MAX_FRAMES, lock=LOCK, sword=SWOR
     if not 1 <= int(max_frames) <= MAX_FRAMES:
         raise ValueError("max_frames is 1 to %d" % MAX_FRAMES)
     max_frames = int(max_frames)
-    a, w = ph._look(client, ident)
+    a, w = ph.look_near(client, ident)
     why = ph._no_list(w)
     if why or ph._gone(a, name):
         return {"result": "stopped", "stopped": why or "gone", "rounds": 0, "frames": 0, "hits": 0, "hurt": 0,
@@ -164,7 +164,7 @@ def fight(client, ident, name=None, max_frames=MAX_FRAMES, lock=LOCK, sword=SWOR
             still = 0
         out["rounds"] += 1
         last_enemy = life
-        a, w = ph._look(client, ident)
+        a, w = ph.look_near(client, ident)
         st = pc.game_of(client.state())
         was, now_enemy = last_enemy, a.get("life") if isinstance(a, dict) else None
         if isinstance(now_enemy, (int, float)) and isinstance(was, (int, float)) and now_enemy < was:

@@ -114,6 +114,16 @@ struct FlagSwap {
 std::span<const FlagSwap> FlagSwaps();
 // Whether `link` stands on, or is in the air just over, the object of `s` at its placement.
 bool OverSwap(const FlagSwap& s, const std::array<float, 3>& link);
+// fix-block-waits-room-event-0152: a shared flag that an asker's own result sets and that deletes the asker's whole
+// module (PrefabAllDelete, not the asker's own Logic_Delete: no result guard holds it). The other player's flag lands
+// first and our asker is gone before our set: on, our room has that result already, and the event counts as set.
+struct Gone {
+    std::string_view flag;
+    std::string_view scene;
+    std::string_view event;
+};
+std::span<const Gone> Gones();
+
 // How often an object of a landed flag is looked for (its room may not be loaded yet, or it is gone already).
 inline constexpr std::uint64_t kSwapLookMs = 1000;
 
@@ -412,7 +422,8 @@ public:
     // one `played(event)` says our game has played, is dropped.
     void Visit(const std::string& scene, const std::function<bool(const std::string&)>& played = nullptr);
     // The hook thread, once a frame after Visit: the flag swaps (FlagSwaps) of this visit's scene whose flag is `on` in
-    // our game are wanted, each once a visit. `link`: our Link's place (none: not known, every flag swap waits).
+    // our game are wanted, each once a visit; and which events' askers are gone by their own result (Gones).
+    // `link`: our Link's place (none: not known, every flag swap waits).
     void Flags(const std::function<bool(std::string_view)>& on, const std::optional<std::array<float, 3>>& link);
     // fix-owner-deku-blocks-resync-0152: our game is on the title or loads a save: the visit ends (the room loads again,
     // nothing of ours is set in it); the next Visit starts a new one, also in the same scene.
@@ -482,6 +493,7 @@ private:
     std::deque<Try> wanted_;  // front: the one being set
     std::vector<Swap> swaps_;  // row 335: this visit's performers waiting for their swap
     std::set<std::string_view> flag_swaps_;       // p14: this visit's flags whose swap was wanted
+    std::map<std::string, std::string_view> gone_;  // this scene's events whose Gones flag is on, and that flag
     std::optional<std::array<float, 3>> link_;    // p14: our Link's place (Flags)
     std::vector<std::string> notes_;
     std::string scene_;

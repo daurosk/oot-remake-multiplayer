@@ -56,6 +56,8 @@ tool has no row here: add the row with the tool.
 | read a flag | `flag_read` |
 | read the texts the game showed | `get_text` |
 | take a picture | `screenshot` |
+| take a picture with co-op's menu pages or name tags in it | `screenshot` with window: true (the game's window from the screen; Windows, the game not covered) |
+| pick a row of co-op's menu by its name | `menu_row` with row: the name (open the menu with `menu` first) |
 | read the co-op log, find what went wrong | `log`, `check_logs` |
 | know the run is still sound | `session_status` |
 | let the game run, or wait for something | `step`, `step_until`, `wait_until` |
@@ -74,7 +76,11 @@ tool has no row here: add the row with the tool.
 | press buttons, type, play a song | `press`, `type_text`, `play_song` |
 | talk, open a chest or door, use an A prompt | `talk`, `open`, `interact` |
 | fight | `fight`, `attack`, `shoot` |
+| send Phantom Ganon's light balls back with the sword (Ganondorf: the test `hit`, the ball still hits Link) | `return_balls` |
+| shoot a boss part that moves (Bongo's hand, Morpha's core, Gohma's eye: the test `hit`, the shots missed in the game); take a Twinrova beam on the shield; bomb King Dodongo's inhale | `shoot_moving`; `reflect`; `bomb_mouth` |
 | use an item | `assign`, `use_item` |
+| hold the shield up at an enemy | `guard` |
+| go back to the title screen | `to_title` |
 | damage an enemy or Link | `kill`, `hit`, `hurt` |
 | change what Link wears, open co-op's menu, chat | `wear`, `dress`, `menu`, `chat` |
 | compare the shared flags of the games | `checkpoint`, `desync_check` |
@@ -93,13 +99,14 @@ tool has no row here: add the row with the tool.
 | put both players in a fight or a place in one call | `arrive` |
 | take pictures | `shot`, `shots` |
 | compare the shared flags | `checkpoint`, `desync_check` |
+| find what went wrong in both logs | `check_logs` |
 | drop a player out, bring one back, stop the server, add a third player | `quit_game`, `relaunch`, `server`, `client` |
 | send one of Longshot's own control requests | `longshot` |
 
-Known faults: `arrive`'s boss life step failed in its run
-(read the life with `look`); `compare` can fail with a dump error when a boss is in the room (use `look` on both); the
-game does not log the chat it receives, so `wait` cannot see it (take a picture); `preset` in `oot-pair` with no
-`player` failed (set one player at a time).
+Known faults: changed and not
+yet run in a game: `arrive`'s boss life step, `compare` with a boss in the room, `wait` seeing a received chat
+(the log line `chat line received`) and `preset` in `oot-pair` with no `player`; if one fails, read the life or
+the actors with `look` on both, take a picture for chat, and set one player at a time.
 
 ## 3. Drive
 
@@ -112,7 +119,10 @@ game does not log the chat it receives, so `wait` cannot see it (take a picture)
   an edge toward a point). `push` holds A to grab the block first. Fire with `shoot item` at an `id` or a point: it
   turns the view with a stick until the target is under the reticle, as a player aims, and says `not aimed` (no shot)
   when it cannot; `hit`, `miss` or `not fired` comes from the target's life and the ammo (`assist` only nudges a shot
-  that was already within 4 degrees and 0.5 m). Link turns with the stick, never by a written yaw. Each says why it
+  that was already within 4 degrees and 0.5 m). `shoot` with `on_log` holds the drawn shot and lets it go when the co-op log
+  writes that text (plus `delay_frames`): use it to fire at a boss's own move. `to_title` takes a game back to the
+  title screen. `place` and a setup's `place` are written once: after a death call `place` again. A `give` needs any
+  text box closed. `quit_game` also closes an attached session's game (`kill` cannot). Link turns with the stick, never by a written yaw. Each says why it
   stopped (`stuck`, `not climbing`, `slipped`, `respawned` ...).
 - Act with the helpers: `attack`, `face`, `talk`, `open`, `use_item`, `kill`/`hit` (the **name** from `get_world`, and
   the `id` when there are several). `hit` with `real` (script `hit NAME N real`) goes in as a hit record through the
@@ -130,6 +140,17 @@ game does not log the chat it receives, so `wait` cannot see it (take a picture)
   It stops (`stopped: event`) during a cutscene and presses nothing: wait it out first (`step_until "event == false"`;
   a dungeon's title card after a warp is one). Then `desync_check` and look in the other game. A boss that needs a stun first (Gohma: a Deku Seed in her eye) needs
   `use_item` before `fight`.
+- **A carried player falls into a void** (recipe, not yet run in a game). Warp both to `StalfosStage` (a bridge over a
+  void: y is about 46 on it, and a fall there has been seen at 70.5, -62.3). `arrive` or `place` both on the bridge near
+  (57, 46.1, -62.7), let A lift B (`press` A beside B; the log says `our Link lifted`), then on A `place` 70.5 46 -62.3
+  or `walk_to` it. Step both games together until both stand (`wait_until` on_ground). A held Link's own void-out is
+  skipped while held (log: `our held Link's own PreAbyss ... not taken`), so B falls out only once let go. **Never
+  `warp` while a Link falls**: the loading screen stayed black once.
+- **A player holds a pot when a boss intro starts** (recipe, not yet run in a game). `preset` before-phantom-ganon on
+  both. A: `place` 15.7 88.1 -38.3, `get_world` for `Obj_Pot_A_02` (two stand at 13.75 and 15.68, 88.03, -39.5),
+  `interact` with one, `screenshot` to see it in A's hands. B then starts the intro as usual: B `place` 0 59.5 -39.4,
+  `press` A at the door, `place` 0 74.7 -61. If A is not taken into it from up there, `place` A at 0 59.5 -39.4 with the
+  pot and go in the same way; look again that the pot is still held before the door. `shots` of both during the intro.
 - Let the other game run (`step 30`) after an action that should sync: a held game receives nothing.
 - Stuck? Try the data first ([tools/playtest/data](../tools/playtest/data/README.md): known stuck spots and how to
   get round them). If a step fails twice the same way, stop, write down what you saw and go to the next goal. Do not

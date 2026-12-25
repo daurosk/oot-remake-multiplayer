@@ -340,6 +340,8 @@ jobs:
         run: python tools/puppet_pack/tests/test_mods_tab_layout.py -v
       - name: Co-op's chat window (CoopTalk_00) tests
         run: python tools/puppet_pack/tests/test_coop_talk.py -v
+      - name: The banner's wide line (SimpleInfo_00) tests
+        run: python tools/puppet_pack/tests/test_banner_wide.py -v
       - name: Co-op's chat log (CoopChat_00) tests
         run: python tools/puppet_pack/tests/test_coop_chat.py -v
       - name: Form swap screen (CoopFormSwap_00) tests
@@ -462,6 +464,10 @@ jobs:
         run: python tools/autotest/tests/test_kit_look.py -v
       - name: Play-test wait_until tests
         run: python tools/autotest/tests/test_kit_wait.py -v
+      - name: Play-test kit, do the tools and the module match
+        run: python tools/autotest/tests/test_kit_needs.py -v
+      - name: Play-test kit, the tool check
+        run: python tools/autotest/tests/test_tool_check.py -v
       - name: Play-test fight tests
         run: python tools/autotest/tests/test_kit_fight.py -v
       - name: Play-test go_to and record_route (routes) tests
@@ -470,8 +476,12 @@ jobs:
         run: python tools/autotest/tests/test_kit_exits.py -v
       - name: Play-test kit moves tests (shoot, climb, push, jump)
         run: python tools/autotest/tests/test_kit_move.py -v
+      - name: Play-test menu_row and window screenshot tests
+        run: python tools/autotest/tests/test_kit_menu.py -v
       - name: Play-test kit swim and Epona tests (swim, dive, mount, ride, dismount)
         run: python tools/autotest/tests/test_kit_swim.py -v
+      - name: Play-test boss openings tests (shoot_moving, reflect, bomb_mouth)
+        run: python tools/autotest/tests/test_kit_boss.py -v
       - name: Play-test kit doctor tests
         run: python tools/autotest/tests/test_kit_doctor.py -v
       - name: Live kit reach tests (menu join, puppet pack check, crash dialog, items-off chest)
@@ -541,6 +551,8 @@ jobs:
         run: python tools/tests/test_no_v3_reads.py -v
       - name: Draw jobs end their own command buffer on v4 (patches-v4 0059, row 1149) tests
         run: python tools/hookshot/tests/test_drawjob_own_cmdbuf_v4.py -v
+      - name: A draw job lets go of its slot only while the slot names it on v4 (patches-v4 0100, row 2367) tests
+        run: python tools/hookshot/tests/test_drawjob_slot_unbind_v4.py -v
       - name: Device-lost report names the work after the last write-back (patches-v4 0060) tests
         run: python tools/hookshot/tests/test_devlost_gap_markers_v4.py -v
       - name: Device-lost report written whole, present copy markers (patches-v4 0080) tests
@@ -551,6 +563,8 @@ jobs:
         run: python tools/hookshot/tests/test_crash_note_v4.py -v
       - name: Device-lost report gives the stopped dispatch's grid and the VRAM budget (patches-v4 0081) tests
         run: python tools/hookshot/tests/test_devlost_dispatch_grid_v4.py -v
+      - name: Device-lost report tells a recording's last dispatch from the copies after it (patches-v4 0101, row 2398) tests
+        run: python tools/hookshot/tests/test_devlost_recording_end_markers_v4.py -v
       - name: Late-value free fence and the device-lost late recordings line (patches-v4 0085, patches 0100) tests
         run: python tools/hookshot/tests/test_devlost_late_value_v4.py -v
       - name: Fault-address map after a lost device, RX_VK_FAULT_MAP (patches-v4 0086, 0098) tests
@@ -1078,6 +1092,8 @@ jobs:
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/release/tests/problem_report_test.ps1
       - name: Kit problem report sending tests
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/release/tests/problem_send_test.ps1
+      - name: Kit player report (from the game) tests
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/release/tests/player_report_test.ps1
       - name: Kit dependency licence tests
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/release/tests/kit_deps_test.ps1
       - name: CI runner hook tests
@@ -1353,6 +1369,12 @@ jobs:
           echo "CODE_TREE=$(python3 -B tools/dev/code_tree.py hash)" >> "$GITHUB_ENV"
           gcc -O2 -o "$RUNNER_TEMP/load_module" tests/hookshot/load_module.c
           "$RUNNER_TEMP/load_module" "$module"
+          # (hookshot/exports.map: only the entry points are exported, so none of the module's C++ library calls can be
+          # bound to another library's copy on a player's PC)
+          leaked=$(nm -D --defined-only "$module" | awk '{ print $NF }' | grep -v -E '^hos_coop_' | head -n 5 || true)
+          if [ -n "$leaked" ]; then echo "::error::the module exports more than its entry points: $(echo $leaked)"; exit 1; fi
+          # (hookshot/src/coop_no_exit_destructors.cpp: no static destructor of the module is registered with glibc)
+          if nm -D "$module" | grep -w '__cxa_atexit' >/dev/null; then echo "::error::the module registers static destructors (coop_no_exit_destructors.cpp)"; exit 1; fi
           # (no C++ runtime needed from the system, and nothing newer than glibc 2.35)
           for f in "$module" "$server" "$steam_link"; do
             if objdump -p "$f" | grep -E 'NEEDED.*(libstdc\+\+|libgcc_s)'; then echo "::error::$f needs the system's C++ runtime"; exit 1; fi

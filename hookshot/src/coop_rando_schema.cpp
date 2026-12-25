@@ -449,4 +449,12 @@ std::string Summary(const Schema& schema, const Values& values, std::size_t max_
     return out;
 }
 
+std::string Labelled(const Schema& schema, const Values& values, std::string_view id) {
+    const Setting* s = schema.Find(id);
+    if (s == nullptr) return {};
+    const Values now = Effective(schema, values);
+    const auto at = now.find(s->id);
+    return at == now.end() ? std::string() : s->label + ": " + ValueLabel(*s, at->second);
+}
+
 }  // namespace CoopRandoSchema

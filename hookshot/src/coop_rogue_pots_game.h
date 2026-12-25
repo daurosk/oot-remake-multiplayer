@@ -10,5 +10,7 @@ namespace CoopRoguePotsGame {
 CoopRogueFeatures::Feature Line();
 // How many of this run's pots our player broke (the module's thread, as every call of a feature).
 unsigned BrokenByMe();
+// How many powers of a pot he set off.
+unsigned PowerTaken();
 
 }  // namespace CoopRoguePotsGame

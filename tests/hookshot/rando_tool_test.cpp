@@ -330,9 +330,15 @@ TEST_CASE("rando tool: a run past its limit fails with the limit, the game's clo
 
 TEST_CASE("rando tool: a settings string's words come from OOTRR's decode and the schema, asked once") {
     FakeOotrr f;
-    Tool t(f.Hooks());
+    std::vector<std::string> said;
+    auto hooks = f.Hooks();
+    hooks.log = [&](const std::string& l) { said.push_back(l); };  // (the worker alone writes; read after Wait)
+    Tool t(std::move(hooks));
     CHECK(t.SummaryOf(kFixtureString).empty());  // asked now
     t.Wait();
+    // The log line has the logic setting too, the row's words do not (rando-log-full-settings-0153).
+    REQUIRE_FALSE(said.empty());
+    CHECK(said.back().find("Enemy health: 1.25x [Logic: Glitchless]") != std::string::npos);
     CHECK(t.SummaryOf(kFixtureString) == "Custom: 2 changed: Kokiri Forest: Open; Enemy health: 1.25x");
     CHECK(f.decodes == 1);
     CHECK(t.SummaryOf(kFixtureString) == "Custom: 2 changed: Kokiri Forest: Open; Enemy health: 1.25x");

@@ -799,6 +799,9 @@ void WorldSync::Drain(std::uint64_t now_us) {
                 o.named = false;  // a player came in: TellDrops says them again
             }
         } else if (const auto* b = std::get_if<proto::WorldBreak>(&m)) {
+            if (CoopDungeon::IsOwnLock(b->hash)) {
+                continue;  // an older game's: Ganondorf's chain is each player's own
+            }
             if ((b->flags & proto::world_break::restored) != 0) {
                 broken_.erase(b->hash);
                 for (auto& [address, o] : objects_) {
@@ -2100,6 +2103,9 @@ void WorldSync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t 
         const bool breakable = IsBreakable(s.name) || faller || key || twin;
         if (!breakable && !shifter && !IsMovable(s.name)) {
             continue;
+        }
+        if (CoopDungeon::IsOwnLock(s.hash)) {
+            continue;  // Ganondorf's chain: each player opens their own
         }
         now_seen.insert(s.address);
         // A Gold Skulltula whose key is already 1 (TakenKey) goes as the walk sees it,

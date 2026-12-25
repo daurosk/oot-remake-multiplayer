@@ -238,7 +238,7 @@ inline std::string EventGateText(const ReadWord& read, std::uint64_t event) {
             continue;
         }
         const auto name_ptr = read(*entry + kEntryName);
-        const auto name = name_ptr && GatePointer(*name_ptr) ? GateString(read, *name_ptr) : std::nullopt;
+        const auto name = name_ptr && *name_ptr >= 0x10000 ? GateString(read, *name_ptr) : std::nullopt;  // (any alignment)
         const auto state = read(*entry + kEntryState);
         list += state ? (GateEngineReady(static_cast<std::uint32_t>(*state)) ? "ok " : "wait ") : "? ";
         list += name ? (name->empty() ? std::string("(no name)") : *name) : std::string("name unreadable");
@@ -251,6 +251,80 @@ inline std::string EventGateText(const ReadWord& read, std::uint64_t event) {
     }
     return out + list;
 }
+
+// fix-scene-stuck-partner-0152: the cast entries that can never get ready. The event asks the game ONCE for an actor it
+// brings itself (main+0x3b377a0 sets flags 0x10000, its callers 0x2) and keeps the request at +0x330. When the game
+// took no request, that word is 0 and the engine test (main+0x3b37910) leaves at 0x3b379b4 every frame: state 0, "wait",
+// with no time limit and no second ask. The event then never starts, and its own skip does nothing before the start.
+inline constexpr std::uint64_t kEntryRequest = 0x330;
+inline constexpr std::uint32_t kEntryAsked = 0x10002;
+// The engine's own state for an entry that goes on with no actor (set at 0x3b37994): ready, and the game's later test
+// (main+0x2bda820) lets an entry with no actor through at 0x2bda864-0x2bdae34.
+inline constexpr std::uint32_t kEntryNoActor = 6;
+inline constexpr std::uint64_t kCastLostUs = 3'000'000;  // stands so this long: lost
+
+struct LostEntry {
+    std::uint64_t entry = 0;
+    std::string name = {};
+};
+inline std::vector<LostEntry> LostCast(const ReadWord& read, std::uint64_t event) {
+    std::vector<LostEntry> out;
+    const auto cast = GatePointer(event) ? read(event + kEventCast) : std::nullopt;
+    if (!cast || !GatePointer(*cast)) {
+        return out;
+    }
+    const auto ready = read(*cast + kCastReady);
+    const auto count = read(*cast + kCastCount);
+    const auto entries = read(*cast + kCastEntries);
+    if (!ready || static_cast<std::uint32_t>(*ready) == 1 || !count || !entries || !GatePointer(*entries)) {
+        return out;
+    }
+    const auto n = static_cast<std::int32_t>(static_cast<std::uint32_t>(*count));
+    for (std::int32_t i = 0; n <= kGateMaxCount && i < n; ++i) {
+        const auto entry = read(*entries + 8 * static_cast<std::uint64_t>(i));
+        if (!entry || !GatePointer(*entry)) {
+            continue;
+        }
+        const auto state = read(*entry + kEntryState);
+        const auto flags = read(*entry + kEntryFlags);
+        const auto request = read(*entry + kEntryRequest);
+        if (!state || static_cast<std::uint32_t>(*state) != 0 || !flags || (*flags & kEntryAsked) != kEntryAsked ||
+            !request || *request != 0) {
+            continue;
+        }
+        const auto name = read(*entry + kEntryName);
+        out.push_back({*entry, name && *name >= 0x10000 ? GateString(read, *name).value_or("?") : std::string("?")});
+    }
+    return out;
+}
+
+// Says once per event when its lost entries stood so for kCastLostUs: then they are to go on with no actor.
+class CastWatch {
+public:
+    bool Due(std::uint64_t event, bool lost, std::uint64_t now_us) {
+        if (event != event_) {
+            event_ = event;
+            since_us_ = 0;
+            done_ = false;
+        }
+        if (!lost || done_) {
+            since_us_ = 0;
+            return false;
+        }
+        if (since_us_ == 0 || now_us < since_us_) {
+            since_us_ = now_us;
+            return false;
+        }
+        done_ = now_us - since_us_ >= kCastLostUs;
+        return done_;
+    }
+    void Reset() { *this = CastWatch{}; }
+
+private:
+    std::uint64_t event_ = 0;
+    std::uint64_t since_us_ = 0;
+    bool done_ = false;
+};
 
 // G1 (event ownership): the game's own membership test, read in main (build e0f3ccfaf50065ae).
 // The component at [[actor + 0x270] + 0x88] is the game's EventMember M (older notes called it

@@ -39,6 +39,7 @@ struct Game {
     std::set<std::uint64_t> lit;
     std::vector<std::string> lines, notices;
     std::vector<rg::Out::Share> shared;
+    std::set<std::uint64_t> struck;
     std::uint64_t next = 0x1000;
     bool drops_deletes = false;  // the director lets a delete go while one of its creates is under way
     int deletes = 0;
@@ -88,6 +89,7 @@ struct Game {
         }
         made = keep;
         lit = {out.lit.begin(), out.lit.end()};
+        struck = out.struck;
         lines.insert(lines.end(), out.lines.begin(), out.lines.end());
         notices.insert(notices.end(), out.notices.begin(), out.notices.end());
         shared.insert(shared.end(), out.share.begin(), out.share.end());
@@ -274,7 +276,7 @@ TEST_CASE("rogue prop: only the run's owner makes shared ones, none while an old
     REQUIRE(pot != 0);
     CHECK(g.props.Make(Kind::pot, Mode::shared, rp::kPot, {1, 0, 0}) == 0);  // too near the first
     CHECK(g.props.KeepsFromSync(0x999, rp::kPot));                          // may be ours, not bound yet
-    g.Run(3);
+    g.Run(6);  // (told once it lies still)
     REQUIRE(g.shared.size() == 1);
     CHECK(g.shared[0].kind == Kind::pot);
     CHECK_FALSE(g.props.KeepsFromSync(g.shared[0].address, rp::kPot));  // the sync takes it now
@@ -350,7 +352,7 @@ TEST_CASE("rogue prop: a pot we delete beside our Link is nobody's break, a brok
     g.Step();
     const auto pot = g.props.Make(Kind::pot, Mode::shared, rp::kPot, {0, 0, 0});
     REQUIRE(pot != 0);
-    g.Run(3);
+    g.Run(6);  // (told once it lies still)
     REQUIRE(g.shared.size() == 1);
     const std::uint64_t address = g.shared[0].address;
     const rg::Gone said{Kind::pot, std::string(rp::kPot), 9, 1, {0, 0, 0}, 1, true, address};
@@ -380,7 +382,7 @@ TEST_CASE("rogue prop: our arena loads again: ours are forgotten, nobody broke t
     const auto pot = g.props.Make(Kind::pot, Mode::shared, rp::kPot, {0, 0, 0});
     const auto torch = g.props.Make(Kind::torch, Mode::local, rp::kTorch, {12, 0, 0});
     REQUIRE((chest != 0 && pot != 0 && torch != 0));
-    g.Run(3);
+    g.Run(6);  // (told once it lies still)
     REQUIRE(g.shared.size() == 2);
     g.props.TakeEvents();
     const std::uint64_t address = g.props.Find(pot)->address;
@@ -475,6 +477,158 @@ TEST_CASE("rogue prop: a load in the arena's probe: the probe goes on and every 
     for (const auto actor : {rp::kTorch, rp::kChestSmall, rp::kChestBig, rp::kPot}) {
         CHECK(g.props.Works(actor) == std::optional<bool>(true));
     }
+}
+
+TEST_CASE("rogue prop: whose hit or throw a pot took, by the game's records, never by who stood near") {
+    Game g;
+    g.walk.session = true;
+    g.walk.self = 1;
+    g.walk.run.on = true;
+    g.props.SetVersions({2});
+    rg::Hit hit = rg::Hit::none;
+    bool held = false;
+    g.walk.last_hit = [&hit](std::uint64_t) { return hit; };
+    g.walk.lifted = [&held](std::uint64_t) { return held; };
+    g.Step();
+    REQUIRE(g.props.Make(Kind::pot, Mode::shared, rp::kPot, {12, 0, 0}) != 0);
+    g.Run(6);  // (told once it lies still)
+    REQUIRE(g.shared.size() == 1);
+    const std::uint64_t a = g.shared[0].address;
+    g.walk.shared = {{a, Kind::pot, std::string(rp::kPot), 9, 1, 1, {12, 0, 0}}};
+    CHECK_FALSE(g.props.Struck(a));
+    hit = rg::Hit::itself;   // it fell
+    g.Step();
+    CHECK_FALSE(g.struck.contains(a));
+    hit = rg::Hit::other;    // an enemy's
+    g.Step();
+    CHECK_FALSE(g.props.Struck(a));
+    hit = rg::Hit::ours;
+    g.Step();
+    CHECK(g.struck.contains(a));
+    CHECK(g.props.Struck(a));
+    hit = rg::Hit::none;
+    held = true;             // in his hands, then thrown: it breaks by its own fall
+    g.Step();
+    held = false;
+    hit = rg::Hit::itself;
+    g.Step();
+    CHECK(g.props.Struck(a));
+    hit = rg::Hit::other;    // (an enemy's hit in between is his)
+    g.Step();
+    CHECK_FALSE(g.props.Struck(a));
+    hit = rg::Hit::itself;
+    g.walk.now_ms += rg::Props::kThrownMs + 1;   // put down long ago
+    g.Step();
+    CHECK_FALSE(g.props.Struck(a));
+    // The word goes with its leaving: ours, another player's, or nobody's.
+    hit = rg::Hit::ours;
+    g.Step();
+    g.walk.shared.clear();
+    g.walk.gone = {{Kind::pot, std::string(rp::kPot), 9, 1, {0, 0, 0}, 0, false, a}};
+    g.Step();
+    auto gone = g.props.TakeGone();
+    REQUIRE(gone.size() == 1);
+    CHECK(gone[0].struck == 1);
+    CHECK(gone[0].by == 1);
+    CHECK(gone[0].broken);
+    g.walk.gone = {{Kind::pot, std::string(rp::kPot), 9, 1, {0, 0, 0}, 2, true, 0x7777, 2},
+                   {Kind::pot, std::string(rp::kPot), 9, 1, {0, 0, 0}, 2, true, 0x7778}};
+    g.Step();
+    gone = g.props.TakeGone();
+    REQUIRE(gone.size() == 2);
+    CHECK(gone[0].struck == 2);
+    CHECK(gone[1].struck == 0);
+    CHECK(gone[1].by == 2);
+}
+
+TEST_CASE("fix-trial-guest-pot-breaks-landing-0152: the others hear of a pot once it lies still, of a chest at once") {
+    Game g;
+    g.walk.session = true;
+    g.walk.self = 1;
+    g.walk.run.on = true;
+    g.props.SetVersions({2});
+    rg::Hit hit = rg::Hit::none;
+    g.walk.last_hit = [&hit](std::uint64_t) { return hit; };
+    g.Step();
+    REQUIRE(g.props.Make(Kind::pot, Mode::shared, rp::kPot, {12, 0.3f, 0}) != 0);
+    REQUIRE(g.props.Make(Kind::chest, Mode::shared, rp::kChestSmall, {-12, 0, 0}) != 0);
+    g.Run(2);
+    REQUIRE(g.shared.size() == 1);
+    CHECK(g.shared[0].kind == Kind::chest);
+    const std::uint64_t pot = g.ActorOf(rp::kPot);
+    REQUIRE(pot != 0);
+    CHECK(g.props.KeepsFromSync(pot, rp::kPot));
+    SUBCASE("it falls, then lies") {
+        for (int i = 0; i < 5; ++i) {
+            g.places[pot][1] -= 0.05f;
+            g.Step();
+        }
+        CHECK(g.shared.size() == 1);
+        g.walk.held = true;  // a pick holds the world: a pot in the air does not lie
+        g.Run(20);
+        CHECK(g.shared.size() == 1);
+        g.walk.held = false;
+        g.places[pot][1] = 0.0f;
+        g.Run(2);
+        CHECK(g.shared.size() == 1);
+        g.Run(2);
+        REQUIRE(g.shared.size() == 2);
+        CHECK(g.shared[1].address == pot);
+        CHECK_FALSE(g.props.KeepsFromSync(pot, rp::kPot));
+        g.Run(20);
+        CHECK(g.shared.size() == 2);
+    }
+    SUBCASE("our Link hits it first: told at once, so his break counts") {
+        hit = rg::Hit::ours;
+        g.Step();
+        CHECK(g.shared.size() == 2);
+    }
+    SUBCASE("it never lies still: told all the same") {
+        for (int i = 0; i < 40; ++i) {
+            g.places[pot][0] += 0.05f;
+            g.Step();
+        }
+        CHECK(g.shared.size() == 2);
+    }
+    SUBCASE("it breaks as it lands: nobody hears of it") {
+        g.Remove(pot);
+        g.Run(10);
+        CHECK(g.shared.size() == 1);
+    }
+}
+
+TEST_CASE("fix-trial-guest-pot-breaks-landing-0152: a pot its own fall broke is told apart from a hit or a throw") {
+    Game g;
+    g.walk.session = true;
+    g.walk.self = 2;
+    g.walk.run.on = true;
+    g.props.SetVersions({2});
+    rg::Hit hit = rg::Hit::itself;
+    bool held = false;
+    std::int32_t life = 1;
+    g.walk.last_hit = [&hit](std::uint64_t) { return hit; };
+    g.walk.lifted = [&held](std::uint64_t) { return held; };
+    g.walk.life = [&life](std::uint64_t) { return std::optional(life); };
+    g.walk.shared = {{0x4000, Kind::pot, std::string(rp::kPot), 9, 1, 1, {12, 0, 0}}};
+    const auto fell = [&g] {
+        g.walk.now_ms += 100;
+        g.walk.actors = {0x4000};
+        return g.props.Step(g.walk).fell.contains(0x4000);
+    };
+    CHECK_FALSE(fell());  // it landed whole
+    life = 0;
+    CHECK(fell());
+    hit = rg::Hit::ours;
+    CHECK_FALSE(fell());
+    hit = rg::Hit::other;
+    CHECK_FALSE(fell());
+    hit = rg::Hit::itself;
+    held = true;
+    fell();
+    held = false;
+    CHECK_FALSE(fell());  // thrown
+    life = 1;             // another pot at the same address
+    CHECK_FALSE(fell());
 }
 
 TEST_CASE("rogue prop: a feature takes its own kind's events, the others' stay for theirs") {
@@ -610,6 +764,16 @@ TEST_CASE("rogue prop: a pot that falls out of the arena is taken away") {
     g.Run(3);
     CHECK_FALSE(g.actors.contains(pot));
     CHECK(g.Said("fell out of the arena") == 1);
+    // It fell straight down: no other pot is made there, one a little off is.
+    CHECK(g.props.Make(Kind::pot, Mode::shared, rp::kPot, {12, 0, 0}) == 0);
+    REQUIRE(g.props.Make(Kind::pot, Mode::shared, rp::kPot, {0, 0, 10}) != 0);
+    g.Run(3);
+    const std::uint64_t thrown = g.ActorOf(rp::kPot);
+    REQUIRE(thrown != 0);
+    g.places[thrown] = {20, -40, 10};  // thrown over the edge: its own place stays good
+    g.Run(3);
+    CHECK_FALSE(g.actors.contains(thrown));
+    CHECK(g.props.Make(Kind::pot, Mode::shared, rp::kPot, {0, 0, 10}) != 0);
 }
 
 TEST_CASE("rogue prop: /trial props puts its pots on known floor only") {

@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "coop_match_host.h"
 #include "coop_mods.h"
 #include "coop_mods_edits.h"
 #include "coop_profile_mods.h"
@@ -126,6 +127,69 @@ TEST_CASE("mods v4: a switch and a move are requests (Saving... until the answer
     CHECK(t.Row("b-hud", rows)->note != CoopMods::kSavingLine);
     CHECK(Get(t.profile / "profile.json") == kTwo);
     CHECK_FALSE(fs::exists(t.profile / "mods" / "coop-mods.list"));
+}
+
+TEST_CASE("mods v4: a row says why a match switched it off, and what the mod is for co-op otherwise") {
+    V4 t;
+    Put(t.profile / "mods" / "b-hud" / "romfs" / "RSDB" / "x.zs", "x");
+    t.Start();
+    t.loader->SetMatchedOff("Mika", {"local/a-tunic", "local/b-hud"});
+    std::vector<CoopMods::Row> rows;
+    const std::string off = "Off for Mika's game: it changes the game and Mika does not run it. It comes back on when you "
+                            "host or play alone. To keep it on, ask Mika to run it too.";
+    CHECK(t.Row("b-hud", rows)->note == off);   // (also with no window to switch it: that is no reason it is off)
+    CHECK(t.loader->AnyMatchedOff());
+    t.edits.SetCaps(true);
+    CHECK(t.Row("b-hud", rows)->note == off);
+    CHECK(t.Row("b-hud", rows)->coop_note.empty());
+    CHECK(t.Row("a-tunic", rows)->note.empty());   // (on: nothing is wrong with it)
+    CHECK(t.Row("a-tunic", rows)->coop_note == "Looks or sound only: it stays on in every game, public games too.");
+    t.loader->SetMatchedOff("", {});
+    CHECK_FALSE(t.loader->AnyMatchedOff());
+    CHECK(t.Row("b-hud", rows)->note.empty());
+    CHECK(t.Row("b-hud", rows)->coop_note == "Changes the game (rsdb): in co-op it must match the host's.");
+}
+
+TEST_CASE("mods v4: a guest's mod the host does not run is matched off, rows no host can list never are") {
+    // (rc-selftest-0152-c, run g70a-mods: the host has no world-test; both have Enemy forms, a row of the module's own)
+    V4 t(R"({ "v": 1, "mods_recorded": 1, "mods": [ { "id": "local/a-tunic", "path": "mods/a-tunic", "on": true },
+      { "id": "local/world-test", "path": "mods/world-test", "on": true } ] })");
+    Put(t.profile / "mods" / "world-test" / "romfs" / "RSDB" / "EventSetting.Product.111.rstbl.byml.zs", "x");
+    Put(t.profile / "mods" / "oot-remake-enemy-forms" / "mod.json",
+        R"({ "id": "oot-remake-enemy-forms", "name": "Enemy forms", "version": "1", "coop": "everyone" })");
+    t.Start();
+    coop::protocol::ModList host;
+    host.mods.push_back({"oot-character-select", "0", {}});
+    const auto lists = [&](const std::string& id) {
+        for (const auto& e : host.mods) {
+            if (e.id == id) return true;
+        }
+        return false;
+    };
+    const auto plan = [&] {
+        std::vector<coop::protocol::InstalledMod> have;
+        for (const CoopMods::MatchRow& r : t.loader->MatchRows(lists)) have.push_back({r.id, r.version, r.on});
+        return coop::protocol::match_plan(host, have, nullptr);
+    };
+    // Enemy forms off for the host would be asked for, and the game restarted, at every join.
+    CHECK(plan().off == std::vector<std::string>{"world-test"});
+    CoopMatchHost::Matcher m;
+    CoopMatchHost::Facts f;
+    f.guest = f.lists_known = f.at_title = true;
+    f.now_ms = 1000;
+    const CoopMatchHost::Out out = m.Tick(f, plan());
+    REQUIRE_FALSE(out.lines.empty());
+    CHECK(out.lines.back() == "Matching the host's mods (1 mod off): Squadala restarts in 10 s and joins again.");
+    CHECK(out.holds_load);
+    // After the restart it is off: nothing more to switch, so no second restart.
+    std::string problem;
+    CHECK(t.loader->AskOn("world-test", false, &problem));
+    CHECK_FALSE(plan().switches());
+    // A looks mod counts only for a host that lists it (before 0.15.2).
+    host.mods.push_back({"a-tunic", "0", {}});
+    bool tunic = false;
+    for (const CoopMods::MatchRow& r : t.loader->MatchRows(lists)) tunic = tunic || r.id == "a-tunic";
+    CHECK(tunic);
 }
 
 TEST_CASE("mods v4: mods_changed reads profile.json again and Restart needed compares with the list the game started") {

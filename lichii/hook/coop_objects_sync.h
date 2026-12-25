@@ -44,6 +44,7 @@
 
 #include "coop/presence/blend.hpp"
 #include "coop/protocol/messages.hpp"
+#include "coop_actor_live.h"
 #include "coop_boss_mirror.h"
 #include "coop_boss_watch.h"
 #include "coop_digest.h"
@@ -53,6 +54,7 @@
 #include "coop_rogue_prop.h"
 #include "coop_copy_delay.h"
 #include "coop_show_delay.h"
+#include "coop_weak_point.h"
 
 namespace CoopObjects {
 
@@ -192,6 +194,8 @@ struct Seen {
     // Where a boss copy's own new hit landed (its game's hit record, +0x27c; IsBoss only, never one we replayed,
     // checked near the boss): sent with our DAMAGE so the owner's replay lands there (boss-intro).
     std::optional<coop::protocol::Vec3> hit_at{};
+    // design-boss-weak-points-0153: a boss of ours with a weak bone (CoopWeakPoint::WeakBone): where that bone is now.
+    std::optional<coop::protocol::Vec3> weak_bone{};
     // Since the last walk its Life component took a hit (CoopHitReplay::MovesSince, replay-handle-0122): own_hit for
     // a new record id (+0x1b94) not of our replay (our game's own hit: our Link's sword, arrow, bomb), replay_hit when
     // its step took our replay (the Replayer's own table). A fall while a replay waits is the replay landing only
@@ -231,6 +235,8 @@ struct Seen {
     // fix-copy-asleep-hit-doubled-0144: what its game's Life step took of a change kept for it (GivenFate::keep)
     // since the last walk (the kept give's Pending went to 0). That part of a fall is its owner's, never our hit.
     std::int32_t kept_taken = 0;
+    // fix-enemy-double-on-return-0152: with no placement hash, which actor it is (CoopActorLive::BodyOf). nullopt: not read.
+    std::optional<CoopActorLive::Body> body{};
 };
 
 // An animation a copy should play (the owner's AS slot 0 command). The
@@ -418,6 +424,10 @@ struct LifeWrite {
     // its hit record), not handed to them within kStunReplayUs: `record` replayed through the game's own damage
     // step with no life (`hurt` 0), so our game's AI makes the one stun (its look and animation go out as ours).
     bool stun = false;
+    // design-boss-weak-points-0153 (with `stun`): another player's shot our own boss judges now (JudgeShots), and the
+    // way it flew. Its guard's look back is not stretched by kStunReplayUs: it was not kept waiting.
+    bool judged = false;
+    std::optional<coop::protocol::Vec3> way{};
 };
 
 // Shared: enemies, animals (a cucco is Animal_Cucco), townspeople (Npc_, but
@@ -502,6 +512,7 @@ struct BossLifeSeen {
     std::uint64_t address = 0;
     std::int32_t life = 0;
     bool removed = false;  // a delete request for `address` came after that reading
+    bool left = false;  // our Link was out of the boss's room since that reading, the body off the walk (NoteBossesLeft)
 };
 // One reading per body: a name may have several bodies at once (Gohma's eggs, a boss's two hands), each read by
 // its own address. (Row 191: kept by name alone, two eggs took turns in the one reading, and the dead one logged
@@ -511,6 +522,9 @@ void NoteBossLives(const std::vector<Seen>& walk, BossLives& last);
 // The last reading of the body `name` at `address`; nullptr: never read.
 const BossLifeSeen* BossLifeOf(const BossLives& last, std::string_view name, std::uint64_t address);
 void NoteBossRemoved(std::uint64_t address, BossLives& last);
+// fix-copy-end-boss-made-0153: our Link is out of the room of the boss with these bodies: what is off the walk now is
+// no boss in his fight any more for the next entry, though the game told no delete (BossAway). A new reading clears it.
+void NoteBossesLeft(const std::vector<Seen>& walk, std::span<const std::string_view> bodies, BossLives& last);
 std::optional<bool> BossAliveKept(const std::vector<Seen>& walk, std::span<const std::string_view> bodies,
                                   const BossLives& last);
 // Whether that "dead" (BossAliveKept false) is a reading of its death: a body read at life 0, on this walk or as its
@@ -524,6 +538,16 @@ bool BossGone(const std::vector<Seen>& walk, std::span<const std::string_view> b
 // design-final-intro-late-0153: whether a body of that name (exact) is on this walk, whatever its life: he stands here
 // now. Not BossAliveKept: Ganon's first half, deleted at 1 % life, reads alive there for the rest of the scene.
 bool BossOnWalk(const std::vector<Seen>& walk, std::span<const std::string_view> bodies);
+// fix-copy-end-boss-made-0153: whether our game has made the boss, for an entry into his room: BossAliveKept, but only
+// with a body of his on this walk. One last read alive and off the walk since (away, or deleted alive) is no boss to
+// come in to: lane run NEXT2-206, a second Morpha entry read the body of the first as made, played the bare intro over
+// an empty room, and the room's own ask, the only maker of her, was then refused as a replay.
+std::optional<bool> BossMade(const std::vector<Seen>& walk, std::span<const std::string_view> bodies,
+                             const BossLives& last);
+// ... and whether he is alive in our game but off this walk, not deleted (churn-b), our Link in his room ever since: no
+// entry goes by it, a second ask of his intro in the same fight is still refused by it (Phantom Ganon in his paintings).
+// Once our Link was out of the room it is over: the room's own ask makes him again.
+bool BossAway(const std::vector<Seen>& walk, std::span<const std::string_view> bodies, const BossLives& last);
 // fix-ganon-first-half-bodies-0153: whether the later half of a boss of two halves (Ganon's second) is the boss now:
 // it is on this walk; or neither half is and the later one was read this scene (its death, or away). False while the
 // first half stands (a second try after a wipe too) and while the later half was never read here.
@@ -597,6 +621,11 @@ bool SplitsAtZero(std::string_view name);
 // copies. A game that splits while another player's Littles are near deletes its own; two splits at once keep the
 // lower player number's (its spawn reaches the other, which removes its own: OBJECT_REMOVE gone).
 bool IsSplitPart(std::string_view name);
+// fix-morpha-stands-after-leave-0152: a child its maker makes once and wakes again for each attack (ActorHolderParam
+// IsAutoRecreate false; its own AI ends with OneShotActorSleepThis, not with a delete): Morpha's tentacles (TentacleMain
+// holds one) and King Dodongo's babies that dive. Deleted, the maker has none left to wake: Morpha's attack (verb 112)
+// waits for a sleeping one with no end, once she is ours (the session's end, a hand-over).
+bool SleepsInItsHolder(std::string_view name);
 inline constexpr float kSplitReachM = 30.0f;  // a brood's reach (its GroupPart's)
 
 // Boss minions (native boss sync, docs/dungeons-boss.md): an enemy a boss makes
@@ -1245,6 +1274,8 @@ struct EnemyCopy {
     // Trial P2 (N4): a run's elite (its made id has Sync::kRogueEliteBit): our copy plays its kind's tell.
     bool elite = false;
     bool prop = false;  // a Trial run's chest or pot (Sync::PropKind): the game's own actor, never made again
+    // A336: with `removed`: our maker's own actor took its place. Should that one go, it is made by name again.
+    bool replaced = false;
 };
 
 // The server repeats OBJECT_OWNER for every shared object about every 10 s.
@@ -1308,6 +1339,12 @@ public:
     // fix-boss-stun-0152: how long a stun replayed on our boss is watched for its own stun animation, how long a boss
     // copy is off its owner's place (kOffPlaceM) or animation before it is said, and how often each is said.
     static constexpr std::uint64_t kStunWatchUs = 1'500'000;
+    // fix-phantom-ganon-rally-0152: the same for a boss with a ball rally; then his own knock-down is asked.
+    // Only for the hit of a ball that player sent back: its return (DAMAGE rally_return, said at the swing) came at most
+    // kBallFlightUs before the hit. Any other hit that takes no life (an arrow, a bomb, the sword) puts him down only if
+    // his own game does so.
+    static constexpr std::uint64_t kRallyStunWatchUs = 600'000;
+    static constexpr std::uint64_t kBallFlightUs = 6'000'000;
     static constexpr std::uint64_t kOffSayAfterUs = 1'000'000;
     static constexpr std::uint64_t kOffSayEveryUs = 10'000'000;
     static constexpr float kOffPlaceM = 2.0f;
@@ -1530,6 +1567,12 @@ public:
     // ai-stuns: another player's shot copy hit near here (CoopProjectiles::TheShotHits). A copy stunned there shows
     // the stun but asks nothing: the thrower's game asks for the enemy.
     void SetShotHitNear(BlastNear near) { shot_hit_near_ = std::move(near); }
+    // design-boss-weak-points-0153 phase 2, before Tick: other players' shots that ended as a hit here (each once).
+    void SetShotEnds(std::vector<CoopWeakPoint::ShotEnd> ends) { shot_ends_ = std::move(ends); }
+    std::size_t ShotsJudged() const { return shots_judged_; }
+    // The hit record of a shot kind (tests give their own; the game's: CoopWeakPoint::RecordOf).
+    using ShotRecord = std::function<std::optional<CoopHitReplay::Record>(CoopProjectiles::Kind)>;
+    void SetShotRecord(ShotRecord of) { shot_record_ = std::move(of); }
     static constexpr std::uint64_t kBlastCreditUs = 2'000'000;
     std::size_t BlastDrops() const { return blast_drops_; }  // drops kept back so far
 
@@ -1615,7 +1658,11 @@ public:
     // design-copy-giveup-retry-0141 phase 2: the decided_ keys whose copy the spawn director is still making (asking,
     // loading or retrying; the director's key is decided_'s key | kEnemyKey, coop_objects.cpp Creates). A roll near
     // one is not judged ours while it is, past kCreateWaitUs too.
-    void SetBeingMade(std::set<std::uint64_t> keys) { being_made_ = std::move(keys); }
+    // `queued`: those of them no create was asked for yet (A336: a late maker's own child need not wait for them).
+    void SetBeingMade(std::set<std::uint64_t> keys, std::set<std::uint64_t> queued = {}) {
+        being_made_ = std::move(keys);
+        queued_ = std::move(queued);
+    }
     // design-drop-owner-roll-0142 phase 1: every shared thing of the last walk whose owner is known, for the drop
     // verdict table (CoopDrops::Makers): owned by us, lifeless (no life read, not a boss or part), and told dead by its
     // roller's word (another game's OBJECT_REMOVE dead for it).
@@ -1637,12 +1684,26 @@ public:
     // A copy maker's own fill of a slot waits this long for the owner's word (bound to it), then is deleted; an
     // announced slot that our game has not filled by then is made by the director by name.
     static constexpr std::uint64_t kSlotWaitUs = 1'500'000;
+    // A336: how long after a maker is first seen here its own children pass the create wrap although each stands here
+    // made by name already (it fills its slots as it starts).
+    static constexpr std::uint64_t kLateMakerFillUs = 5'000'000;
+    // fix-scene-stuck-partner-0152: the event our game plays asked the game for an actor of its own cast (`name`: at
+    // most its first 31 letters, CoopActorEvents::Event). That actor is each game's own while the event runs: never
+    // shared, never deleted as a copy boss's minion (Meg's doubles in Dm_ForestTemple_0015).
+    void EventCastAsked(const std::string& name, std::uint64_t now_us) {
+        event_cast_asked_.emplace_back(name, now_us);  // (often before SetEvent says the event runs)
+    }
+    static constexpr std::uint64_t kEventCastWaitUs = 10'000'000;  // asked, and no event of ours runs: forgotten
+    static constexpr std::uint64_t kEventCastNextUs = 1'000'000;   // asked this short before an event's end: the next one's
     void SetEvent(bool in_event, std::uint64_t now_us = 0, bool ours = true) {
         if (in_event && !in_event_) {
             event_since_ = now_us;
         }
         if (!in_event && in_event_) {
             event_end_ = now_us;  // (Away: kAwayKeepUs from here)
+            ForgetEventCast(now_us, kEventCastNextUs);  // (one right after it may have asked for its own already)
+        } else if (!in_event) {
+            ForgetEventCast(now_us, kEventCastWaitUs);  // (its event never ran here)
         }
         in_event_ = in_event;
         event_ours_ = in_event && ours;
@@ -1811,6 +1872,15 @@ public:
     // here): listed with object_presence::unready, so the server keeps them
     // with a game whose boss is fighting.
     void SetUnready(std::vector<std::string> names) { unready_ = std::move(names); }
+    // fix-ganondorf-intro-owner-0153: the copies (actors) that run our own event now (Table::CopiesInOwnEvent). A boss
+    // or mid-boss of them is listed unready too, whatever its scene: its body is our event's, not the fight's. Not a
+    // boss's part (it follows its root, or has a player of its own), not the mirror Dark Link (each game's own).
+    void SetUnreadyActors(std::vector<std::uint64_t> actors) { unready_actors_ = std::move(actors); }
+    // fix-gohma-one-starter-0152: the boss actors whose door cutscene our game started and runs now. One of them that
+    // is another player's and still in its wait before the fight there (or not heard yet) is flagged targeting: the
+    // server's row 303 rule gives her to us after 0.5 s, so the game that starts her cutscene owns her to its end.
+    void SetStarter(std::vector<std::string> names) { starter_ = std::move(names); }
+    static constexpr std::uint64_t kStarterRefusedUs = 3'000'000;  // claimed this long and not ours: said once
     // design-deku-scrubs-231-0144: whether our Link is in the Scrub Brothers' fight (CoopScrubs::Ready, from the
     // game's DekuScrubBrothers_IsBattle). Every brother (IsScrubBrother) is flagged battle_manager, and unready while
     // this is false, so the group's owner is a game whose Link fights them. Not SetUnready: the boss code sets that.
@@ -1822,6 +1892,8 @@ public:
     // design-deku-scrubs-231-0144: our game's own new hit (Seen::own_hit) on the object at `address` within
     // `window_us` before `now_us`. Read only.
     bool OwnHitWithin(std::uint64_t address, std::uint64_t now_us, std::uint64_t window_us) const;
+    // fix-shield-nut-r2-0152: the same for a hit our Link, his shot or a ball he sent back made (Seen::hit_ours).
+    bool OursHitWithin(std::uint64_t address, std::uint64_t now_us, std::uint64_t window_us) const;
     // Boss turns: our game reads its bosses' attacks and takes turns (LICHII_COOP_BOSS_TURNS on): every boss
     // or part is listed with object_presence::takes_turns.
     void SetTakesTurns(bool on) { takes_turns_ = on; }
@@ -1874,6 +1946,15 @@ public:
     // enemy that moved on (an Armos 'Wait', a Deku Baba's buried 'Wait').
     // Neither a put-back of it nor a walk that sees it starts a chase.
     void NoteTakeover(std::uint64_t address, std::uint64_t now_us, std::string_view name = {});
+    // fix-plant-stays-hidden-0152: the animation an enemy rested in when first seen; empty: not known, or no enemy.
+    std::string RestAnimationOf(std::uint64_t address) const;
+    // Whether a copy that became ours gets the play its own AI asked for (`own`, put back meanwhile) once more: never
+    // its rest. A Deku Baba copy's AI asked its buried 'Wait' while the owner's rose; handed over in the middle of the
+    // rise, that 'Wait' put it back into the ground and its AI waited there for the end of the rise.
+    static bool GivesOwnPlayBack(std::string_view own, std::string_view rest);
+    // Whether what a copy's slot 0 plays (`slot`) under the owner's `owner` was asked by the copy's own AI: not when it
+    // is the owner's animation it showed until now (`shown`, empty: none yet), which the owner just moved on from.
+    static bool IsOwnAsk(std::string_view slot, std::string_view owner, std::string_view shown);
     // Row 175: the Mover did not put the owner's animation over this copy's own death in slot 0
     // (CoversOwnReaction): the same marks as a walk that sees it (own_death_at, a painting's death here), at once.
     void NoteOwnDeath(std::uint64_t address, std::uint64_t now_us, std::string_view name);
@@ -1890,6 +1971,12 @@ public:
     // find and intro and every other game's copy follows it.
     void NoteOwnFind(std::uint64_t address, std::uint64_t now_us);
     static constexpr std::uint64_t kCeilingFindKeepUs = 3'000'000;
+    // fix-gohma-second-in-0152: an event of our game walks our copy of a boss out of its owner's wait ('Walk_Start').
+    // Until it is back in that wait nothing it does is a find of our Link or a claim (NoteOwnFind, the chase rules), at
+    // most this long after the event, so a copy that never gets back cannot keep our player from starting her.
+    static constexpr std::uint64_t kEventLeftoverUs = 10'000'000;
+    // Every boss copy another player owns, by address: the animation of its owner's last own sample.
+    std::vector<std::pair<std::uint64_t, std::string>> BossOwnerAnimations() const;
     static constexpr std::uint64_t kWakeLatchUs = 1'200'000;
     // Present thread (row 169): the boss copies read in a stun of their own this walk (their own game's stun
     // animation, the owner's last one not a stun: the reading that asks the hand-over, issue 150), every walk while
@@ -1981,10 +2068,20 @@ public:
     // Present thread: the enemy copies that became ours since the last ask
     // (OBJECT_OWNER moved them to us from another player), by address.
     std::vector<std::uint64_t> TakeOursNow() { return std::exchange(ours_now_, {}); }
+    // scrub-owner-change-0152: of those, the ones whose body stood still when they became ours. Our own AI may have
+    // left its controller a speed to walk at while the owner's places held the body: Mover::LeftoverCall clears it.
+    // One that moves is not listed: its walk, leap or fall goes on.
+    std::vector<std::uint64_t> TakeOursStanding() { return std::exchange(ours_standing_, {}); }
+    // The session ended with our game still in its scene (no OBJECT_OWNER comes): every enemy and guard copy is our own
+    // AI's now, so the standing ones are listed the same way. Called before Reset, which forgets the owners.
+    void ListStandingCopies();
 
     // The loaded actors to delete: pickups another game took, and rolled
     // enemies this game made while another one decides the scene's rolls.
     std::vector<std::uint64_t> Removes() const;
+    // fix-morpha-stands-after-leave-0152: those of Removes that are our own maker's (SleepsInItsHolder) and not dead: put
+    // back to sleep as the game does it, not deleted, so that their maker can wake them again.
+    std::vector<std::uint64_t> HolderSleeps() const;
     // Present thread, before Tick: the enemy copies the director made (key
     // to actor), so a fresh one on the list gets the decided id.
     void Bind(const std::map<std::uint64_t, std::uint64_t>& live);
@@ -2010,6 +2107,13 @@ public:
     // Present thread: a placement key taken in this scene. Collect asks this
     // for actors that are not shared, to report them too.
     bool Taken(std::uint64_t hash) const { return taken_.contains(hash); }
+
+    // Present thread, each tick before Tick: the server's time in the WELCOME that gave us our player number. Our made
+    // ids' numbers go on from it (never back), so none is one an earlier game of that player number used: the server may
+    // still have that game's enemies, in any scene, and refuses an id it has (fix-made-id-restart-clash-0153).
+    static constexpr int kMadeUnitShift = 15;  // one number per 32.768 ms: far more than the spawn guard lets a game share
+    static constexpr std::uint64_t kMadeBaseMost = std::uint64_t{1} << 31;  // numbers stay under 2^32 (kRogueEliteBit)
+    void SetMadeBase(std::uint64_t welcome_server_us);
 
     // Present thread: not connected or the game went away. Forgets everything.
     void Reset();
@@ -2073,6 +2177,14 @@ public:
         std::uint8_t from = 0;
     };
     std::vector<RallyIn> TakeRallyIn() { return std::exchange(rally_in_, {}); }
+    // fix-rally-ball-dies-on-copy-0152: player `from`'s applied return whose ball ended before it reached our boss: his
+    // own knock-down move is asked (TakeKnockDowns), unless he is down already or that player's stun is on its way.
+    void BallLost(std::uint64_t address, std::uint8_t from, std::uint8_t self, std::uint64_t now_us);
+    // fix/boss-rally-fable-0152: player `from`'s applied return whose ball reached our boss here. The game's own parry
+    // or fall is watched for kStunWatchUs; neither (the ball flew through him): his own knock-down move is asked.
+    void BallReached(std::uint64_t address, std::uint8_t from, std::uint8_t self, std::uint64_t now_us);
+    // fix-phantom-ganon-rally-0152: our bosses (addresses) a player's returned ball hit but did not put down.
+    std::vector<std::uint64_t> TakeKnockDowns() { return std::exchange(knock_downs_, {}); }
     // Row 63 (Gold Skulltulas Shared): placed Gold Skulltulas whose owner said they died, since the last
     // call, with where our copy was: the world sync owes this game their tokens (WorldSync::OweToken).
     struct GoldDeath {
@@ -2131,8 +2243,15 @@ public:
         std::uint8_t by = 0;
         bool broken = false;
         std::uint64_t address = 0;
+        std::uint8_t struck = 0;   // another player whose own hit or throw it was (DamageCause::prop_hit; 0: none said so)
     };
     std::vector<PropGone> TakePropsGone() { return std::exchange(props_gone_, {}); }
+    // design-trial-pots-and-drops-0153 phase 2, each walk: the props our Link's own hit or throw reached
+    // (CoopRoguePropGame::Out::struck). A copy's break is told to its owner as his (DamageCause::prop_hit).
+    // fell: the ones their own fall broke (Out::fell): nobody's, however near our Link stands.
+    void SetPropsStruck(const std::set<std::uint64_t>& struck, const std::set<std::uint64_t>& fell = {});
+    static constexpr std::uint8_t kPropRemakes = 3;             // a pot's copy that broke with nobody's hit
+    static constexpr std::uint64_t kPropRemakeUs = 1'000'000;   // its owner's word that his broke too comes first
     // Whether `id` is one of those (P1: the kill intake, the kill gate's rule).
     bool IsRogue(const coop::protocol::ObjectId& id) const { return rogue_ids_.contains(id); }
     // Field arena F1 (design-rogue-field-arena rule 4): the run as the walk reads it; while a run is on in a circle
@@ -2271,6 +2390,9 @@ public:
     // off), its life and its owner's, its parts alive here and by their owners' word (verbs: the hook adds them from
     // CoopBossNative). Empty before we have a player number. Read only.
     std::vector<CoopBossWatch::Read> BossWatchReads(std::uint64_t now_us) const;
+    // larvae-targets: the small enemies shared out among the players (CoopBossAim::SharedHelper), ours and copies, while
+    // a boss of their group lives within its reach on our walk. Only key, actor, owner, copy, event, dead, attacking.
+    std::vector<CoopBossWatch::Read> BossHelperReads(std::uint64_t now_us) const;
     // The player who owns the object at `address` (0: the server, none: not
     // known). For coop_enemy_shots.
     std::optional<std::uint8_t> OwnerOf(std::uint64_t address) const;
@@ -2385,6 +2507,7 @@ private:
     struct Object {
         coop::protocol::ObjectId id;
         std::uint64_t address = 0;
+        std::optional<CoopActorLive::Body> body{};  // one with no placement hash (Seen)
         std::optional<coop::protocol::ObjectSlot> slot;  // design-child-ids-0142 P1: a made child's maker slot
         std::optional<std::int32_t> life;  // as last read or written
         std::int32_t max = 0;
@@ -2395,6 +2518,7 @@ private:
         std::vector<std::uint8_t> anim_plays;              // design-boss-copy-smooth-0151 S1: ours, as last read
         std::optional<coop::protocol::BossBsa> bsa;         // native boss sync: ours, as last read
         std::optional<bool> attacking;                       // boss turns: its game's Attack attribute (Seen)
+        std::optional<bool> own_attack;                      // this frame's attack or reaction, no memory (Seen)
         std::optional<bool> aims_at_other;                   // fix-owner-bounce-guard-0144 (Seen)
         std::uint8_t aim_player = 0;                         // (Seen)
         bool aim_none = false;                               // (Seen)
@@ -2479,6 +2603,9 @@ private:
         std::uint8_t hit_cause = 0;
         std::uint64_t record_seen_at = 0;
         std::uint8_t prop_hit_by = 0;    // a shared prop of ours: the other player whose DAMAGE reached it last
+        std::uint8_t prop_struck_by = 0; // ... the one whose DAMAGE said it was his own hit (DamageCause::prop_hit)
+        bool prop_struck = false;        // our own Link's hit or throw reached it (SetPropsStruck)
+        bool prop_fell = false;          // its own fall broke it (SetPropsStruck)
         std::uint64_t ours_hit_at = 0;   // issue 133: our Link's or projectile's newest hit on it (Seen::hit_ours)
         std::uint64_t own_hit_at = 0;    // design-deku-scrubs-231-0144: our game's last new own hit (Seen::own_hit)
         std::uint64_t own_death_at = 0;  // issue 133: its own death animation last read here (LifelessKillHere)
@@ -2513,6 +2640,11 @@ private:
         // (OpenLately). Kept for every boss; asked only for ours.
         std::deque<std::pair<std::uint64_t, bool>> own_guard;
         std::uint64_t own_guard_read_us = 0;  // B-OPEN: the time of our last read of it
+        // design-boss-weak-points-0153: our own boss's weak bone lately; per player the time of their last judged shot
+        // and of their last DAMAGE (one hit, not two).
+        CoopWeakPoint::BoneTrack weak_bone;
+        std::map<std::uint8_t, std::uint64_t> judged_at;
+        std::map<std::uint8_t, std::uint64_t> damage_at;
         std::uint64_t react_at = 0;  // a copy: our last hit on it, or the owner's replayed, or its own stun (kHitNoWakeUs)
         // design-enemy-sync phase 4 (step 1): a copy's new hit id of our own game's with no fall (a stun), when seen
         // and its hit record; a DAMAGE 0 with that record goes out kZeroHitWaitUs later unless a fall came.
@@ -2538,6 +2670,17 @@ private:
         // animation (off_since; off_said_at: the last such line).
         std::uint64_t stun_watch_until = 0;
         std::uint8_t stun_watch_from = 0;
+        // fix-phantom-ganon-rally-0152: when each other player last sent a rally ball of our boss back, and whether the
+        // stun that came (stun_in_*) and the one being watched are such a ball's.
+        std::map<std::uint8_t, std::uint64_t> ball_back_at{};
+        bool stun_in_ball = false;
+        bool stun_watch_ball = false;
+        // fix/boss-rally-fable-0152: what is watched. 0: a replayed stun. 1: his own knock-down move was asked (did he
+        // fall?), 2: asked a second time. 3: another player's returned ball reached him in our game (he must bat it
+        // back or fall).
+        std::uint8_t stun_watch_kind = 0;
+        // (kind 3) what he played as the ball reached him, until he plays another: the last leg's parry is no answer.
+        std::string stun_watch_was{};
         std::uint64_t not_ours_said_at = 0;
         std::uint64_t off_since = 0;
         std::uint64_t off_said_at = 0;
@@ -2624,6 +2767,9 @@ private:
         std::uint64_t took_over_at = 0;  // issue 157: its own AI's play put back (NoteTakeover)
         std::string took_over_name;      // ... and what it was (a guard's, issue 191)
         std::uint64_t brain_want_at = 0; // issue 101: its own brain asked for another phase (NoteOwnBrainWant)
+        std::uint64_t starter_claim_at = 0;  // fix-gohma-one-starter-0152: claimed as its cutscene's starter since (0: not)
+        bool starter_claim_said = false;     // ... and "not given" was said
+        std::uint64_t event_left_at = 0; // fix-gohma-second-in-0152: our event last ran, not back in its wait since (0: is)
         std::uint64_t own_find_at = 0;   // fix-gohma-start-0144: a boss copy's own AI left its owner's wait (NoteOwnFind)
         std::uint64_t owner_anim_since = 0;  // the owner's animation (base name) is this one since
         // Row 392: `received` holds only our hand-over stand-in (where the copy stood here when it changed hands),
@@ -2709,6 +2855,7 @@ private:
 
     // One step of `o` towards our Link at `now_us` (NoteDrift).
     static void ChaseStep(Object& o, std::uint64_t now_us);
+    bool StarterClaims(Object& o, std::uint64_t now_us);  // SetStarter's claim of this one, now
     static bool RestPlay(const Object& o, std::string_view name);  // row 167: see NoteTakeover
     static bool OwnerRests(const Object& o, std::string_view owner_anim, std::uint64_t now_us);  // kOwnerRestUs
 
@@ -2730,9 +2877,17 @@ private:
     // design-enemy-sync phase 4 (step 3): the stuns other games said to us (DAMAGE 0) whose kStunReplayUs is over:
     // replayed on our own enemy when it is still ours and no hand-over is pending, else dropped (Apply).
     void ReplayStuns(std::uint8_t self, std::uint64_t now_us, std::vector<LifeWrite>& writes);
+    // design-boss-weak-points-0153 phase 2: another player's shot that ended at our own boss's weak bone is one hit of
+    // that shot's kind for our game's damage step, which judges it (shut or open). One per shot; a DAMAGE of the same
+    // player within CoopWeakPoint::kSameHitUs is the same hit. Not while the boss is stunned (his hits then go as before).
+    void JudgeShots(std::uint8_t self, std::uint64_t now_us, std::vector<LifeWrite>& writes);
+    // Where player `number` stands, when heard lately.
+    std::optional<coop::protocol::Vec3> PlaceOf(std::uint8_t number, std::uint64_t now_us);
     // fix-boss-stun-0152: the stun animation a boss or part shows as last read, its own or its boss's (a hit on
     // Barinade's part stuns Barinade); empty: none.
     std::string StunShownBy(const Object& o) const;
+    // A returned ball's stun of it is on its way or watched (an arrow's or a sword's does not count).
+    static bool BallStunOpen(const Object& o);
     // fix-boss-stun-0152 (3.7, 3.8): the cause-guess lines for a boss's stun and a boss copy off its owner.
     void StunGuessNotes(Object& o, const Seen& s, std::uint8_t self, std::uint64_t now_us);
     static std::string OwnerAnimationNow(const Object& o);  // its owner's newest sample's animation ("" none)
@@ -2760,6 +2915,7 @@ private:
     void MarkOwnDeath(Object& o, std::string_view own, std::uint64_t now_us, std::uint8_t self);
     // fix-forest-painting-enemies-0144: a painting's Poe killed in another game dies here by its own death.
     void StartPictureDeath(Object& o, std::uint64_t now_us, const char* why);
+    void NoteStanding(const Object& o);  // scrub-owner-change-0152 (TakeOursStanding)
     // fix-trial-p2-kills-count-0144: a rogue id's death, said by any game: one kill of the run (once per id).
     void NoteRogueDeath(Object& o);
     void DeadByWrite(Object& o, std::uint16_t epoch, std::uint64_t now_us,
@@ -2820,9 +2976,17 @@ private:
         // bound to it (then the director never makes it: Creates).
         std::optional<coop::protocol::ObjectSlot> slot;
         bool slot_bound = false;
+        bool replaced = false;  // A336: slot_bound, and the director made one by name before (EnemyCopy::replaced)
+        bool said_dead = false;  // its owner's remove said dead (HolderSleeps: not put back to sleep)
+        // larvae-targets-2: the director's copy of it was on our walk: the wait for our own maker's slot is over.
+        bool by_name = false;
         // fix-spawn-grief-0144 (review-0144-bj): made from another game's announce of a placement we lacked (a late
         // encounter, a Gold Skulltula): what its owner's announce cap counts.
         bool announced = false;
+        // fix-trial-guest-pot-breaks-landing-0152 (RemakeProp): a pot's copy that broke with nobody's hit: how often it
+        // was made again, and not before when.
+        std::uint8_t prop_remakes = 0;
+        std::uint64_t prop_wait_us = 0;
     };
     // design-child-ids-0142 phase 1: what a fresh child with a slot read is (SlotCallOf).
     enum class SlotCall { none, bind, share, hold, refuse };
@@ -2831,6 +2995,7 @@ private:
     bool child_slots_on_ = true;  // SetChildSlots (LICHII_COOP_CHILD_SLOTS=0 off until phase 2)
     std::map<std::uint64_t, std::uint64_t> slot_bound_;       // our actor in an announced slot -> decided key
     std::map<std::uint64_t, std::uint64_t> slot_first_seen_;  // a copy maker's own fill held -> first seen
+    std::set<std::uint64_t> slot_replaced_;  // A336: made by name, replaced by our late maker's own, till it is gone
     std::set<std::uint64_t> word_dead_;  // design-drop-owner-roll P1: told dead by another game's OBJECT_REMOVE dead
     // Row 348: another game's spawn stands for our fresh one `s` (IsRunTimeSpawn): true, and it is taken.
     bool SpawnTwin(const Seen& s, std::uint64_t now_us);
@@ -2847,6 +3012,7 @@ private:
     bool MinionMakerJustLost(std::string_view maker, const coop::protocol::Vec3& at) const;
     std::uint64_t walk_ = 0;  // fix-527-boss K4: Ticks so far (raised at each Tick's start)
     std::set<std::uint64_t> being_made_;  // SetBeingMade
+    std::set<std::uint64_t> queued_;      // SetBeingMade
     // fix-brain-root-null-c9a58-0152: a placed enemy whose owner's game has another kind of enemy at its id (a
     // randomizer seed or a mod on one side only): id -> the owner's kind (component 43). Ours of another kind is off the
     // walk (not shared: our own game's, its own AI), until an owner with our kind sends, that owner is quiet for
@@ -2886,6 +3052,19 @@ private:
         bool deleted = false;             // fix-527-boss K2: our game deleted it (at our room change / event): not held
     };
     std::vector<Away> away_;
+    // fix-enemy-double-on-return-0152: an enemy with no placement hash that went by its order in the scene
+    // (SceneSpawnId) and left our walk alive, by its address. Our game may only have put it to sleep: the same actor
+    // back on the walk goes on by the id it had, as a placed one does by its hash. A new id made it a second enemy
+    // for a player who had stayed beside theirs.
+    struct Slept {
+        CoopActorLive::Body body{};
+        coop::protocol::ObjectId id{};
+        std::string name{};
+        bool dead = false;  // it left dead: alive again, a spawner used the same actor for its next enemy, a new one
+    };
+    std::map<std::uint64_t, Slept> slept_;
+    // The id the actor `s` had before it slept (nullopt: none, or another actor there now); forgotten once asked.
+    std::optional<coop::protocol::ObjectId> WokeAs(const Seen& s);
     std::map<std::uint64_t, std::uint32_t> away_held_;  // sweep-fix-b2: SetAwayHeld
     // log-spam-0140 (owner rc0130 game B: 15401 "away ... owner kept" lines, ~300 a minute): the game takes a far NPC
     // (its far stand-in) off the walk's list and back about once a second, so each return made a fresh Away and its
@@ -2967,6 +3146,7 @@ private:
     std::set<std::string, std::less<>> throne_dead_;
     void NoteThrones();
     std::vector<std::uint64_t> ours_now_;     // copies that became ours (TakeOursNow)
+    std::vector<std::uint64_t> ours_standing_;  // copies our AI runs now, that stood still (TakeOursStanding)
     std::vector<std::uint64_t> own_stuns_;                          // row 169 (TakeOwnStuns)
     std::map<std::uint64_t, Decided> decided_;  // by director key
     // Report 99: late encounters other games announced that we lack, held
@@ -2996,7 +3176,7 @@ private:
     // larvae-return: made ids of ours at the last Reset: the actor each was and its name.
     std::map<coop::protocol::ObjectId, std::pair<std::uint64_t, std::string>> was_ours_;
     std::uint64_t next_key_ = 1;
-    std::uint64_t made_counter_ = 0;
+    std::uint64_t made_counter_ = 0;  // the last made id's number; starts at our WELCOME's time (SetMadeBase)
     struct MadeHere {
         std::string name;
         bool elite = false;
@@ -3014,6 +3194,14 @@ private:
     // Those another game answers for that left our walk, till its OBJECT_REMOVE names who broke them (PropRemoved).
     static constexpr std::size_t kPropsLeftMax = 32;
     std::map<coop::protocol::ObjectId, PropGone> props_left_;
+    // What a prop that left our walk was broken by, as our game knows it.
+    PropGone PropLeft(const Object& o, std::uint8_t self) const;
+    // A pot's copy left our walk broken, and no player's hit is known on it: its owner's still stands.
+    bool BrokeAlone(const Object& o, const PropGone& g) const;
+    // Then the director makes it again where its owner's is now. False: often enough, or no copy of the director's.
+    bool RemakeProp(const Object& o, std::uint64_t now_us);
+    // One made by another game ended in ours, which answers for it: gone for everyone, never made here again.
+    void SayPropEnded(const PropGone& g, std::uint16_t epoch, std::vector<coop::protocol::Message>& send);
     void PropRemoved(const coop::protocol::ObjectRemove& remove, std::uint8_t self, std::uint64_t now_us,
                      std::vector<LifeWrite>& writes);
     std::set<coop::protocol::ObjectId> rogue_dead_;        // (each id's death once)
@@ -3034,10 +3222,26 @@ private:
     bool MadeRogue(const coop::protocol::ObjectId& id) const { return id.maker == self_ && self_ != 0; }
     std::uint8_t decider_ = 0;
     std::set<std::uint64_t> refused_;  // our own rolls, to delete
+    std::set<std::uint64_t> refused_sleep_;  // those of refused_ their maker wakes again (HolderSleeps)
     std::size_t refused_count_ = 0;
     // Row 231: when each boss minion name was last refused here (new actors only), and the names refused in a loop
     // (over kMinionLoopMax within kMinionLoopUs): logged once a scene, still refused.
     std::map<std::string, std::deque<std::uint64_t>, std::less<>> minion_refusals_;
+    // fix-scene-stuck-partner-0152: the running event's own cast: asked and not seen yet (name, when); seen (address,
+    // name and when asked). Both end with the event and the scene.
+    struct CastActor {
+        std::string name = {};
+        std::uint64_t asked_us = 0;
+    };
+    void ForgetEventCast(std::uint64_t now_us, std::uint64_t age_us) {
+        std::erase_if(event_cast_asked_, [&](const auto& a) { return now_us >= a.second + age_us; });
+        std::erase_if(event_cast_, [&](const auto& c) { return now_us >= c.second.asked_us + age_us; });
+    }
+    bool IsEventCast(const Seen& s, std::uint64_t now_us);
+    // Another game's enemy of this name, announced and being made here at that place, not yet bound.
+    bool AnnouncedHere(const Seen& s, std::uint64_t now_us) const;
+    std::vector<std::pair<std::string, std::uint64_t>> event_cast_asked_;
+    std::map<std::uint64_t, CastActor> event_cast_;
     std::set<std::string, std::less<>> minion_loop_;
     // Row 232: the bosses whose summoned piece we own holds our Link now (GrabbingSummoner), as last told.
     std::set<std::string, std::less<>> grabbing_;
@@ -3143,12 +3347,15 @@ private:
     };
     // fix-taken-obstacle-native-break-0152: an obstacle another player ended, loaded and in sight here when its key
     // came, ends by its own end (coop_obstacle_end.h), asked for kEndAskUs. It goes by itself; one still standing
-    // kEndUs after (a burn: one that never showed kWebBurn in kEndAskUs) is broken or deleted as before.
+    // kEndUs after (red ice: kMeltEndUs; a burn: one that never showed kWebBurn in kEndAskUs) is broken or deleted as before.
     static constexpr const char* kWebBurn = "Burn";  // what a burning web's AI plays
     static constexpr const char* kThaw = "Melt";     // Obj_Ice_A_01's own melting, 1 s before its death
     static constexpr std::uint64_t kEndAskUs = 1'000'000;
     static constexpr std::uint64_t kThawUs = 1'000'000;
     static constexpr std::uint64_t kEndUs = 6'000'000;  // (WorldSync::kDeleteUs: a crate takes 4.6 s to go by itself)
+    // Red ice stays up for its whole melt: up to 240 frames (MeltFrame of Obj_RedIce_A_06, _A_09), 8 s at 30 a
+    // second. (Read from its data; not timed in a game.)
+    static constexpr std::uint64_t kMeltEndUs = 12'000'000;
     struct Ending {
         CoopObstacleEnd::End end = CoopObstacleEnd::End::none;
         std::string name;
@@ -3171,6 +3378,8 @@ private:
     std::set<std::uint64_t> dead_;    // copies whose owner said dead kDeadGraceUs ago
     bool wake_ = true;
     std::vector<std::string> unready_;
+    std::vector<std::uint64_t> unready_actors_;  // SetUnreadyActors
+    std::vector<std::string> starter_;  // SetStarter
     bool scrubs_ready_ = true;       // SetScrubsReady (design-deku-scrubs-231-0144)
     bool scrub_hits_shared_ = true;  // SetScrubHitsShared
     bool takes_turns_ = false;  // SetTakesTurns
@@ -3202,6 +3411,7 @@ private:
     };
     std::vector<LateDamage> late_damage_;  // kLateDamageKeepUs
     std::vector<RallyIn> rally_in_;  // P-A (TakeRallyIn)
+    std::vector<std::uint64_t> knock_downs_;  // TakeKnockDowns
     // design-copy-most-life-0142 P0: the count (totals, and the window the 30 s count line said last).
     static constexpr std::uint64_t kMostHoldUs = 2'000'000;
     static constexpr std::uint64_t kMostCountUs = 30'000'000;
@@ -3222,6 +3432,9 @@ private:
     void CountMost(std::uint64_t now_us);
     BlastNear blast_near_;
     BlastNear shot_hit_near_;
+    std::vector<CoopWeakPoint::ShotEnd> shot_ends_;  // SetShotEnds
+    std::size_t shots_judged_ = 0;
+    ShotRecord shot_record_ = &CoopWeakPoint::RecordOf;
     std::size_t blast_drops_ = 0;
     std::size_t status_ticks_ = 0;  // design-enemy-status-looks P1: condition ticks kept back
 

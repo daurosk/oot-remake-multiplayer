@@ -9,8 +9,9 @@
 // path, coop_enemy_forms_game.cpp OnPad, moves it). This file opens and closes it and writes what it shows, each frame on
 // the game's thread (coop_hookshot.cpp NativeStep), from the glue's StripView:
 //  - opened (vtable slot 5, the banner's mode) when the strip opens, closed (slot 6) when it closes; never a screen
-//    not ours (found by its class's vtable AND its layout having Pa_SlideListB_00, which SimpleInfo_00 and the chat
-//    window CoopTalk_00 do not);
+//    not ours: found by its class's vtable AND its layout having our own Pa_FormSlot_00 (kOwnPane). Never by the list
+//    part Pa_SlideListB_00: the Trial's CoopRoguePick_00 is the same class on the same game layout, so once a run had
+//    made it the strip opened the shut pick page and wrote the form's name on it (fix-trial-swap-opens-picks-0152);
 //  - each slot shown when SwapView::slots has an entry for it, hidden past either end of the list; its count
 //    (N_Num_00) hidden; its picture (N_ReplaceIcon_00, fix-form-swap-screen-0144) shown for a slot with a picture: the game's
 //    own picture object (coop_native_icon.h) on the slot's Pa_ReplaceIcon_00/P_ReplaceIcon_00, named the entry's form
@@ -38,10 +39,6 @@
 namespace CoopFormSwapScreen {
 
 namespace addr {
-// "Pa_SlideListB_00" in the 1.1.1 main: at file offset 0x3d804bf of the plain main (dump/main.plain), main+ = file +
-// 0xd30 in that segment, as CoopNativeUi::addr::kNameT_Message_00 0x3d2fef3 (file 0x3d2f1c3) and kNameT_Name_00
-// 0x3cf41c6 (file 0x3cf3496). Found once there (the item choice's code names its list part).
-inline constexpr std::uint64_t kNamePa_SlideListB_00 = 0x3d811ef;
 // The game's calls this file makes, each already run in the game by another co-op screen:
 inline constexpr std::uint64_t kFindPane = 0x76e2b0;    // (layout, "name") -> pane (a part: its inner root), 0 none
                                                         //  (CoopNativeUi::addr::kPaneByName; coop_pause_tab.h kFindPane)
@@ -60,6 +57,7 @@ inline constexpr std::uint64_t kPaneAlphaAll = 0x78;   // pane+: float, its alph
 // PaShortCutSlideList_00 panes).
 std::string SlotPath(std::size_t slot);                          // "Pa_FormSlot_03"
 std::string SlotPanePath(std::size_t slot, const char* pane);    // "Pa_FormSlot_03/N_ReplaceIcon_00"
+inline constexpr const char* kOwnPane = "Pa_FormSlot_00";   // only our layout has it (how the screen is found)
 inline constexpr const char* kNamePath = "Pa_SlideListB_00/T_Text_00";
 inline constexpr const char* kArrowLeftPath = "Pa_SlideListB_00/N_Arrow_00";
 inline constexpr const char* kArrowRightPath = "Pa_SlideListB_00/N_Arrow_01";
@@ -103,9 +101,13 @@ public:
     static constexpr std::size_t kTexts = 8;
     // Then the picture objects' scratch (CoopNativeIcon: the pane name, a char* slot, one name).
     static constexpr std::size_t kIconAt = kTextsAt + kTexts * (sizeof(CoopNativeUi::Ref) + kTextBytes);
-    static constexpr std::size_t kBlockBytes = kIconAt + CoopNativeIcon::kScratchBytes;
+    // Then our own pane's name (kOwnPane), what the finder asks every layout of the class for.
+    static constexpr std::size_t kOwnAt = kIconAt + CoopNativeIcon::kScratchBytes;
+    static constexpr std::size_t kOwnBytes = 32;
+    static constexpr std::size_t kBlockBytes = kOwnAt + kOwnBytes;
 
 private:
+    bool Block(CoopNativeUi::Game& game);   // the guest block, made once
     std::uint64_t Find(CoopNativeUi::Game& game);
     std::uint64_t Path(CoopNativeUi::Game& game, std::uint64_t layout, const std::string& path);
     std::uint64_t PartLayout(CoopNativeUi::Game& game, std::uint64_t layout, const std::string& path,
@@ -130,7 +132,7 @@ private:
     bool open_ = false;           // ours is open (we opened it and have not closed it)
     std::optional<Shown> shown_;  // what it shows
     std::size_t next_text_ = 0;
-    std::uint64_t present_screen_ = 0, present_at_ms_ = 0;
+    std::uint64_t present_screen_ = 0, present_gen_ = 0, present_at_ms_ = 0;
     bool present_looked_ = false;
     std::vector<std::string> lines_;
     std::vector<std::string> said_;

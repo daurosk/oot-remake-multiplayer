@@ -332,3 +332,33 @@ TEST_CASE("torch flame: no memory for the node block: no flame, said once") {
     CHECK_FALSE(flame.Step(g, false, 0, 1033).has_value());
     CHECK(flame.TakeNotes().size() == 1);
 }
+
+// fix-trial-torch-burns-shield-0153: another player's shield may take no fire in our game.
+TEST_CASE("torch flame: a refused fire is the game's own extinguish request on every element in use, asked each frame") {
+    FakeGuest g;
+    Torch t(g, kTorch);
+    const auto request = [&](int i) { return g.Get<std::uint8_t>(t.Element(i) + f::addr::kElementExtinguish); };
+    const auto forget = [&] {  // the element's update ends: main+0x72c644
+        for (const int i : {0, 1}) g.Put<std::uint8_t>(t.Element(i) + f::addr::kElementExtinguish, 0xff);
+    };
+    forget();
+    CHECK(f::RefuseFire(g, kTorch) == 0);  // neither element is in use: nothing written
+    CHECK(request(0) == 0xff);
+    CHECK(request(1) == 0xff);
+    g.Put<std::uint16_t>(t.Element(1) + f::addr::kElementStateWord, f::addr::kElementInUse);
+    const auto before = g.bytes;
+    CHECK(f::RefuseFire(g, kTorch) == 1);
+    CHECK(request(0) == 0xff);
+    CHECK(request(1) == 0);
+    auto after = g.bytes;  // that byte only
+    after[t.Element(1) + f::addr::kElementExtinguish] = 0xff;
+    CHECK(after == before);
+    forget();
+    CHECK(f::RefuseFire(g, kTorch) == 1);  // asked again the next frame
+    CHECK(request(1) == 0);
+    forget();
+    g.Put<std::uint64_t>(t.Chem() + f::addr::kChemActor, kTorch + 8);  // another actor's component
+    CHECK(f::RefuseFire(g, kTorch) == 0);
+    CHECK(request(1) == 0xff);
+    CHECK(f::RefuseFire(g, 0x700000) == 0);  // no chemistry
+}

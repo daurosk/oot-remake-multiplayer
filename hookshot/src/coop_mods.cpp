@@ -2,6 +2,7 @@
 // is released.
 #include "coop_mods.h"
 
+#include "coop/protocol/mod_world.hpp"
 #include "coop_mods_edits.h"
 #include "hos_coop_mods.h"
 
@@ -55,7 +56,7 @@ std::vector<const Mod*> InOrder(const std::vector<Mod>& mods, const State& state
     return out;
 }
 
-constexpr const char* kPinnedNote = "Always on: use its own On setting.";
+constexpr const char* kPinnedNote = "Its own On setting is its switch.";
 
 // Longshot v4: the profile's list as our state (design-longshot4-p4 2.9 P-A): rows in reverse array order (v4: the
 // last entry wins; ours: the first row), off = "on": false, and a mods/ folder the list does not name starts off once
@@ -606,14 +607,39 @@ std::vector<Row> Loader::Rows() const {
             r.note = "This hookshot.exe was built before the mod loader: build the game again to switch or move mods.";
         } else if (BuiltState(*m) == HOS_COOP_MODS_BUILT_NAMED) {
             r.note = "Its code patches are for another version of the game: they change nothing.";
+        } else if (MatchedOffLocked(*m)) {
+            const std::string who = matched_host_.empty() ? std::string("the host") : matched_host_;
+            r.note = "Off for " + who + "'s game: it changes the game and " + who + " does not run it. It comes back on "
+                     "when you host or play alone. To keep it on, ask " + who + " to run it too.";
         } else if (!can_edit) {
             r.note = edit_why;
         } else if (pinned) {
             r.note = kPinnedNote;
+        } else if (!coop::protocol::is_seed_id(r.id) && r.id != coop::protocol::kRandoModId && !ModuleOnlyLocked(*m)) {
+            r.coop_note = CountsNote(*m);   // (a seed is the seed gate's, the kit's own pages say what they do)
         }
         rows.push_back(std::move(r));
     }
     return rows;
+}
+
+bool Loader::MatchedOffLocked(const Mod& m) const {
+    if (matched_off_.empty() || Wanted(m, state_)) {
+        return false;
+    }
+    const std::string id = IdOf(m.name);
+    return std::find(matched_off_.begin(), matched_off_.end(), id) != matched_off_.end();
+}
+
+void Loader::SetMatchedOff(std::string host, std::vector<std::string> ids) {
+    const std::lock_guard lock(mutex_);
+    matched_host_ = std::move(host);
+    matched_off_ = std::move(ids);
+}
+
+bool Loader::AnyMatchedOff() const {
+    const std::lock_guard lock(mutex_);
+    return std::any_of(mods_.begin(), mods_.end(), [&](const Mod& m) { return MatchedOffLocked(m); });
 }
 
 bool Loader::SetOn(std::string_view name, bool on, std::string* problem) {
@@ -688,6 +714,20 @@ std::optional<CoopProfileMods::Switch> Loader::SwitchOf(std::string_view name) c
         }
     }
     return CoopProfileMods::Switch{id, "mods/" + ToUtf8(m->folder.filename()), on};
+}
+
+std::vector<MatchRow> Loader::MatchRows(const std::function<bool(const std::string& id)>& host_lists) const {
+    const std::lock_guard lock(mutex_);
+    std::vector<MatchRow> out;
+    for (const Mod* m : InOrder(mods_, state_)) {
+        if (m->internal || m->folder_off || !m->listable) continue;
+        const bool listed = host_lists(m->manifest.id);
+        if (!Matched(*m, listed)) continue;
+        const bool has_any = m->has_romfs || m->has_exefs || !m->code.empty();
+        if (!listed && (!has_any || ModuleOnlyLocked(*m))) continue;
+        out.push_back({m->manifest.id, m->name, m->manifest.version, Wanted(*m, state_)});
+    }
+    return out;
 }
 
 bool Loader::AskOn(std::string_view name, bool on, std::string* problem) {
@@ -926,7 +966,7 @@ std::vector<SharedValue> Loader::SharedValues() const {
     const std::lock_guard lock(mutex_);
     std::vector<SharedValue> out;
     for (const Mod* m : InOrder(mods_, state_)) {
-        if (!Wanted(*m, state_) || m->manifest.share != Share::Everyone) {
+        if (!Wanted(*m, state_) || Counts(*m) != Share::Everyone) {
             continue;
         }
         for (const Setting& s : m->manifest.settings) {

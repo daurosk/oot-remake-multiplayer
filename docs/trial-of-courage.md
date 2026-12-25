@@ -53,6 +53,9 @@ in a game from start to end. A report with your log helps (Report a problem).
 - **Pots:** four pots stand in a closed arena, eight in Hyrule Field. They drop what any pot
   drops: rupees, hearts, or what you are short of. The broken ones are back, elsewhere, every third wave,
   never at a boss wave. With a player on an older version in the run there are none.
+  From wave 4 on, now and then one holds a power for the player who breaks it by a hit or a throw: a fairy fills
+  the life of everyone standing (a fallen player stays down), a Deku flash stuns the enemies nearby, Din's flare sets
+  them alight. At most one of the pots standing has one.
 - **Shrines** (when the host has them on): every third wave (3, 6, 9 and so on, never a boss wave) a lit torch stands far
   off in the arena. Stand by it to fill it: about 8 seconds alone, faster with others beside you. Step away and it holds
   for 3 seconds, then falls. The screen shows its name and how full it is. When it is full the torch goes out and

@@ -587,6 +587,57 @@ TEST_CASE("dbno body: getting up, a stand-up the game keeps held is played on ag
     CHECK_FALSE(c.Skip(kBsa, Req(verb::kWait, 2), false));  // the round is over: the game's own runs
 }
 
+TEST_CASE("dbno body (A278): the ground's DamageS in the gap of the up keeps our rate 0: the stand-up is played at rate 1 all the same") {
+    // Kicked while down: hearts back, verb 85 taken, and he lay there for good. The up lets the pose go on one thread,
+    // the stand-up is played on another; between them the ground verb's own slot play (no rate of its own) lands.
+    Guest g;
+    MakeAs(g, "Wait", 1.0f);
+    Crawl c;
+    c.Want(Want(false, false, true, kActor));
+    c.Skip(kBsa, Req(verb::kWait, 2), false);
+    c.Want(Want(true, false, true, kActor));
+    RunFrame(c, g, 984);
+    c.Skip(kBsa, Req(verb::kWait, 2), false);
+    REQUIRE(Verbs(RunFrame(c, g, 1000)) == std::vector<std::int32_t>{verb::kCrawl});
+    REQUIRE(Plays(RunFrame(c, g, 1100)).size() == 1);
+    c.Want(Want(false, false, true, kActor));
+    SetAs(g, "DamageS", 0.0f);  // the game's slot play main+0x2028f0: the name changes, the slot's rate stays
+    auto f = RunFrame(c, g, 2000);
+    REQUIRE(Plays(f).size() == 1);
+    CHECK(Plays(f)[0].as == "DamageLStand");
+    CHECK(Plays(f)[0].rate == 1.0f);
+    CHECK(Verbs(f) == std::vector<std::int32_t>{verb::kLDamageStandUp});
+    CHECK(ReadSlot0(g, kActor)->rate == 1.0f);
+    SetAs(g, "Wait", 1.0f);
+    CHECK(RunFrame(c, g, 2100).empty());  // over: the game's own
+    SetAs(g, "Wait", 0.0f);
+    CHECK(RunFrame(c, g, 2200).empty());  // (a rate 0 that is not ours is never touched)
+}
+
+TEST_CASE("dbno body (A278): a down that ends in an event leaves no rate 0 on our Link's slot") {
+    Guest g;
+    Crawl c;
+    MakeAs(g, "Wait", 1.0f);
+    c.Want(Want(false, false, true, kActor));
+    c.Skip(kBsa, Req(verb::kWait, 2), false);
+    c.Want(Want(true, false, true, kActor));
+    RunFrame(c, g, 984);
+    c.Skip(kBsa, Req(verb::kWait, 2), false);
+    REQUIRE(Verbs(RunFrame(c, g, 1000)) == std::vector<std::int32_t>{verb::kCrawl});
+    REQUIRE(Plays(RunFrame(c, g, 1100)).size() == 1);
+    c.Want(Want(true, true, true, kActor));
+    SetAs(g, "Wait", 0.0f);
+    CHECK(Plays(RunFrame(c, g, 1200)).empty());  // the event's own body
+    c.Want(Want(false, false, true, kActor));    // up, the event over
+    const auto f = Plays(RunFrame(c, g, 2000));
+    REQUIRE(f.size() == 1);
+    CHECK(f[0].as == "Wait");  // the game's own command, not our stand-up
+    CHECK(f[0].rate == 1.0f);
+    CHECK(ReadSlot0(g, kActor)->rate == 1.0f);
+    SetAs(g, "Wait", 1.0f);
+    CHECK(Plays(RunFrame(c, g, 2100)).empty());
+}
+
 TEST_CASE("dbno body: a refused stand-up leaves the game's own Wait to stand the adult up") {
     Guest g;
     MakeAs(g, "Wait", 1.0f);
@@ -1401,6 +1452,78 @@ TEST_CASE("dbno body: SeenBodyOf: the shown donor, never the parked real Player 
     CHECK(SeenBodyOf(0x90000, slots) == 0);  // no slot of ours
     CHECK(LiveBody(0x50000, slots));
     CHECK_FALSE(LiveBody(0, slots));
+}
+
+TEST_CASE("dbno body: the mirror boss here: a real Player copy's emitter off beside the puppet's, on again after") {
+    // fix-darklink-nonowner-idle-0152: Dark Link took player 2's real Player as his one target, never our Link.
+    constexpr std::uint64_t kReal = 0x70000, kRealEmitter = 0x72000, kTwin = 0x73000, kTwinEmitter = 0x75000;
+    Guest g;
+    Crawl c;
+    g_lists = {};
+    std::uint64_t real = kReal;
+    GivePuppet(g, kPuppet, kTable, kPuppetEmitter);
+    GivePuppet(g, kReal, 0x71000, kRealEmitter);
+    GivePuppet(g, kTwin, 0x74000, kTwinEmitter);
+    c.SetPuppetActor([](std::uint8_t n) { return n == 2 ? kPuppet : 0; }, [](std::uint64_t) { return true; });
+    c.SetRealActor([&real](std::uint8_t n) { return n == 2 ? real : 0; });
+    const auto off = [](std::uint64_t emitter) {
+        return g_lists.emitter_off.count({emitter + addr::kEmitterKeys, addr::kOurKey}) == 1;
+    };
+    // Any other boss: the puppet only, as before.
+    Crawl::Wanted w = Teammates({2}, "fighting");
+    c.Want(w);
+    RunFrame(c, g, 1000);
+    RunFrame(c, g, 1016);
+    CHECK(off(kPuppetEmitter));
+    CHECK_FALSE(off(kRealEmitter));
+    // Dark Link: both bodies.
+    w.unseen_reals = {2};
+    c.Want(w);
+    RunFrame(c, g, 1032);
+    CHECK(off(kPuppetEmitter));
+    CHECK(off(kRealEmitter));
+    CHECK(RunFrame(c, g, 1048).empty());
+    // Their real Player is another body now: the old one's key out, the new one's in.
+    real = kTwin;
+    RunFrame(c, g, 1064);
+    RunFrame(c, g, 1080);
+    CHECK_FALSE(off(kRealEmitter));
+    CHECK(off(kTwinEmitter));
+    // He is gone: both on again, then nothing is asked.
+    c.Want(Teammates({}));
+    RunFrame(c, g, 1096);
+    RunFrame(c, g, 1112);
+    CHECK(g_lists.emitter_off.empty());
+    CHECK(RunFrame(c, g, 1128).empty());
+    // Their real Player deleted while he is here: nothing is called on it.
+    c.Want(w);
+    RunFrame(c, g, 1144);
+    c.SetPuppetActor([](std::uint8_t n) { return n == 2 ? kPuppet : 0; }, [](std::uint64_t a) { return a == kPuppet; });
+    real = 0;
+    CHECK(RunFrame(c, g, 1160).empty());
+}
+
+TEST_CASE("dbno body: RealBodyOf: the player's real Player, shown or parked, never their donor or another's") {
+    using SV = CoopPuppet::Director::SlotView;
+    std::vector<SV> slots(3);
+    slots[0].number = 2;
+    slots[0].actor = 0x50000;
+    slots[0].actor_name = "CoopNative_Adult_Pvp";
+    slots[0].phase = CoopPuppet::Phase::live;
+    slots[0].parked = true;
+    slots[1].number = 34;
+    slots[1].actor = 0x60000;
+    slots[1].actor_name = "CoopPuppet_Adult_Pvp";
+    slots[1].phase = CoopPuppet::Phase::live;
+    slots[2].number = 3;  // shown by a plain puppet
+    slots[2].actor = 0x80000;
+    slots[2].actor_name = "CoopPuppet_Child";
+    slots[2].phase = CoopPuppet::Phase::live;
+    CHECK(RealBodyOf(2, slots) == 0x50000);
+    CHECK(RealBodyOf(3, slots) == 0);
+    CHECK(RealBodyOf(4, slots) == 0);
+    slots[0].phase = CoopPuppet::Phase::deleting;
+    CHECK(RealBodyOf(2, slots) == 0);
 }
 
 TEST_CASE("dbno body: a puppet without perception (no emitter) or no puppet: the game is never asked") {
@@ -3637,6 +3760,24 @@ TEST_CASE("dbno body (trial seats S2): a downed adult seat lies in the held pose
     SetAs(g, "Wait", 1.0f, kSeatActor);   // (the game's next play once it stood)
     CHECK(RunFrame(c, g, 2200).empty());
     CHECK_FALSE(c.SeatsHeld());   // (all let go: the seats' frame may end the list after a run)
+}
+
+TEST_CASE("dbno body (A278): an adult seat's up with the game's own play at our rate 0 on its slot: the stand-up at rate 1") {
+    Guest g;
+    Crawl c;
+    g_lists = {};
+    MakeAs(g, "Wait", 1.0f, kSeatActor);
+    c.WantSeats({SeatBodyOf(true, true)});
+    REQUIRE(Plays(RunFrame(c, g, 1000)).size() == 1);
+    c.WantSeats({SeatBodyOf(false, true)});
+    SetAs(g, "DamageS", 0.0f, kSeatActor);
+    const auto ups = Plays(RunFrame(c, g, 2000));
+    REQUIRE(ups.size() == 1);
+    CHECK(ups[0].as == std::string(kStandUpPose));
+    CHECK(ups[0].rate == kPlayRate);
+    SetAs(g, "Wait", 1.0f, kSeatActor);
+    CHECK(RunFrame(c, g, 2100).empty());
+    CHECK_FALSE(c.SeatsHeld());
 }
 
 TEST_CASE("dbno body (trial seats S2): a downed child seat lies in the game's Crouch, again when the game plays another, gone: nothing") {

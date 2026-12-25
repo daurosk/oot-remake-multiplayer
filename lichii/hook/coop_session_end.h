@@ -1,6 +1,8 @@
 #pragma once
 // What CoopHook::OnFrame runs each frame, and the ended session's one last frame (coop_hook.cpp). Header only, so
 // the unit tests hold it.
+#include <cstdint>
+#include <optional>
 #include <utility>
 
 namespace CoopSessionEnd {
@@ -50,6 +52,30 @@ private:
     bool had_ = false;
     Session* seen_ = nullptr;
     Session* due_ = nullptr;
+};
+
+// After the ended session's last frame: what co-op still holds on our Link (down, watching, the shield after a revive,
+// an enemy form, a possession) takes more than one frame to let go. Solo steps those parts until all of it has been
+// clean for kCleanMs. Never on without a session before it. The frame's thread.
+class CleanUp {
+public:
+    static constexpr std::uint64_t kCleanMs = 1000;
+    void Start() { on_ = true, clean_since_.reset(); }
+    void Stop() { on_ = false; }
+    bool On() const { return on_; }
+    void Step(bool clean, std::uint64_t now_ms) {
+        if (!clean) {
+            clean_since_.reset();
+        } else if (!clean_since_) {
+            clean_since_ = now_ms;
+        } else if (now_ms - *clean_since_ >= kCleanMs) {
+            on_ = false;
+        }
+    }
+
+private:
+    bool on_ = false;
+    std::optional<std::uint64_t> clean_since_;
 };
 
 // rca-mp-tab-after-host-left-0144: the parts are told `disconnected` exactly once for every way a welcomed session

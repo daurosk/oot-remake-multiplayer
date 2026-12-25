@@ -54,6 +54,7 @@ fake_install() {
     other
     printf '[Desktop Entry]\nName=Squadala\nExec=bash "%s/start-squadala.sh"\n' "$kit" >"$apps/oot-coop.desktop"
     printf '[Desktop Entry]\nName=Squadala Local Co-op\nExec=sh "%s/start-squadala-local-coop.sh"\n' "$kit" >"$apps/oot-coop-local.desktop"
+    printf '[Desktop Entry]\nName=Squadala - Report a problem\nExec=bash "%s/start-squadala.sh" --report\n' "$kit" >"$apps/oot-coop-report.desktop"
 }
 SQ=$HOME/.local/share/squadala
 un() { bash "$kit/Tools/uninstall-squadala.sh" "$@" </dev/null >"$tmp/out.txt" 2>&1; CODE=$?; }
@@ -68,7 +69,7 @@ un --yes --saves keep
 check 'keep: exit 0' [ "$CODE" = 0 ]
 check 'keep: only profile/saves is left in the home' [ "$(cd "$SQ" && find . | LC_ALL=C sort | tr '\n' ' ')" = '. ./profile ./profile/saves ./profile/saves/save ./profile/saves/save/slot_1 ' ]
 check 'keep: the save is unchanged' grep -qx my-save "$SQ/profile/saves/save/slot_1"
-check 'keep: both menu entries are gone, another stays' bash -c '[ ! -e "$1/oot-coop.desktop" ] && [ ! -e "$1/oot-coop-local.desktop" ] && [ -f "$1/other.desktop" ]' _ "$apps"
+check 'keep: the three menu entries are gone, another stays' bash -c '[ ! -e "$1/oot-coop.desktop" ] && [ ! -e "$1/oot-coop-local.desktop" ] && [ ! -e "$1/oot-coop-report.desktop" ] && [ -f "$1/other.desktop" ]' _ "$apps"
 check 'keep: the player'"'"'s Longshot, the builder cache and the kit are untouched' [ "$(theirs)" = "$before" ]
 check 'keep: says the saves are kept, where, and what it left' bash -c 'said "Your saves are kept in $1/profile/saves" && said "Your Longshot and its launcher are not changed" && said "non-Steam"' _ "$SQ"
 

@@ -10,6 +10,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 namespace CoopActorLive {
 
@@ -43,6 +44,25 @@ bool Live(std::uint64_t actor, Read&& read) {
 template <class Guest>
 bool LiveIn(Guest& guest, std::uint64_t actor) {
     return Live(actor, [&guest](std::uint64_t at, auto* out, std::size_t size) { return guest.Read(at, out, size); });
+}
+
+// Which actor stands at an address: its record and generation, what the game's own links tell actors apart by. An actor
+// that leaves the actor list asleep and comes back is the same one; another actor given its address is not.
+struct Body {
+    std::uint64_t record = 0;
+    std::uint32_t generation = 0;
+    bool operator==(const Body&) const = default;
+};
+
+// The body of the live actor at `actor`; nullopt when it is not live, or has no record yet.
+template <class Read>
+std::optional<Body> BodyOf(std::uint64_t actor, Read&& read) {
+    Body b;
+    if (!Live(actor, read) || !read(actor + kRecord, &b.record, sizeof b.record) || b.record == 0 ||
+        !read(actor + kGeneration, &b.generation, sizeof b.generation)) {
+        return std::nullopt;
+    }
+    return b;
 }
 
 }  // namespace CoopActorLive

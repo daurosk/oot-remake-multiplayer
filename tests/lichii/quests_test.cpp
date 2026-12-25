@@ -1158,9 +1158,53 @@ TEST_CASE("quests: row 1949: every step that arms the game's no-escape box is th
         CHECK_FALSE(CoopQuests::OwnStep(Q(quest), RankOf(quest, step)));
         CHECK(CoopQuests::OutOfFight(quest, host::flag_hash(step)) == host::flag_hash(step));
     }
-    // Gohma's fight reads as GoToBossRoom: the step a save made at her door holds.
-    CHECK(CoopQuests::OutOfFight(kForest, host::flag_hash("DefeatBoss")) == host::flag_hash("GoToBossRoom"));
+    // Gohma's fight reads as MeetBoss: the step a save made before her room holds (A256: GoToBossRoom is own too).
+    CHECK(CoopQuests::OutOfFight(kForest, host::flag_hash("DefeatBoss")) == host::flag_hash("MeetBoss"));
     CHECK(CoopQuests::OutOfFight(0x12345678u, 0x9u) == 0x9u);  // not a shared quest: as it is
+}
+
+// A256 (saving refused for good): at a step whose RSDB Challenge row is IsMiniGame the game's GameSafety manager
+// refuses every save. Such a step on the way to a boss, shared into another game's GameData, was saved there and gave
+// that game's manager the step at the next load, with Link far from the room that ends it.
+TEST_CASE("quests: A256: a step on the way to a boss that blocks saving is the game's own") {
+    constexpr std::uint32_t kSageForest = 0xa9632ccau;
+    constexpr std::uint32_t kStorm = 0x7a5b9537u;
+    struct Row {
+        std::uint32_t quest;
+        const char* step;
+        const char* before;  // the step a save holds, from which the game sets `step` itself
+        const char* after;   // a shared step past it
+    };
+    const std::vector<Row> rows{{kForest, "GoToBossRoom", "MeetBoss", "GoToWarpPoint"},
+                                {kSageForest, "Step06_1_1", "Step06_1_0", "Step06_1_2"},
+                                {kSageForest, "Step07", "Step06_2", "Step09"},
+                                {kStorm, "step04", "step03", "step05"}};
+    for (const Row& r : rows) {
+        CAPTURE(r.step);
+        CHECK(CoopQuests::OwnStep(Q(r.quest), RankOf(r.quest, r.step)));
+        CHECK(CoopQuests::OutOfFight(r.quest, host::flag_hash(r.step)) == host::flag_hash(r.before));
+        const auto entry = [&](const char* s) {
+            return proto::FlagEntry{Key(r.quest), proto::FlagKind::int32,
+                                    static_cast<std::uint32_t>(RankOf(r.quest, s))};
+        };
+        Game there;  // the player at the step: shown as the step before it
+        there.step(r.quest, r.step);
+        const auto shown = there.store.read(Key(r.quest));
+        REQUIRE(shown.has_value());
+        CHECK(static_cast<std::int32_t>(shown->value) == RankOf(r.quest, r.before));
+        // Not held there as in a fight: it may have left the place, and takes a shared step past it, never one below.
+        CHECK_FALSE(there.store.busy(Key(r.quest)));
+        CHECK(there.store.write(entry(r.before)));
+        CHECK(there.at(r.quest, r.step));
+        CHECK(there.store.write(entry(r.after)));
+        CHECK(there.at(r.quest, r.after));
+        Game elsewhere;  // another player: never given it, given the shared step past it
+        elsewhere.step(r.quest, r.before);
+        (void)elsewhere.store.write(entry(r.step));
+        CHECK(elsewhere.at(r.quest, r.before));
+        CHECK(elsewhere.store.write(entry(r.after)));
+        CHECK(elsewhere.at(r.quest, r.after));
+    }
 }
 
 TEST_CASE("quests: the store passes on what the ones under it know and refuse (rows 1180, 2207)") {
@@ -1182,4 +1226,29 @@ TEST_CASE("quests: the store passes on what the ones under it know and refuse (r
     CHECK(std::string(store.refusal()) == "under");
     CHECK_FALSE(store.write({host::FlagKey(CoopQuests::Quests().front().hash, 0), proto::FlagKind::int32, 1}));
     CHECK(std::string(store.refusal()).starts_with("CoopQuests::Store"));
+}
+
+TEST_CASE("quests: the Lost Dog's line says what is missing (fix-seed-lost-dog-ready-0153)") {
+    // Said in the scene the game names, which has the age in it (coop_teleport.h: "Market" is no scene).
+    CHECK(CoopQuests::InLostDogScene("Market_Child"));
+    CHECK_FALSE(CoopQuests::InLostDogScene("Market_Adult"));
+    CHECK_FALSE(CoopQuests::InLostDogScene("Market"));
+    CHECK_FALSE(CoopQuests::InLostDogScene(std::nullopt));
+    CHECK(proto::flag_hash("SubEvent_FindRichard") == CoopQuests::kLostDogLive);
+    CHECK(CoopQuests::SeedQuests().size() == 3);
+    CHECK(CoopQuests::IsSeedQuest(CoopQuests::kLostDog));
+    const std::string head =
+        "Lost Dog in the Market (at night, once Zelda's Letter was shown to the Kakariko guard): letter ";
+    const std::uint32_t not_ready = host::flag_hash("NotReady"), ready = host::flag_hash("Ready");
+    // The report's case: past the gate by the Lost Woods, the letter never shown.
+    CHECK(CoopQuests::LostDogLine({false, not_ready, not_ready, 20u * 3600u}) ==
+          head + "not shown, quest NotReady (live NotReady), night");
+    CHECK(CoopQuests::LostDogLine({true, ready, ready, 14u * 3600u}) == head + "shown, quest Ready (live Ready), day");
+    CHECK(CoopQuests::LostDogLine({true, ready, ready, 6u * 3600u - 1}) == head + "shown, quest Ready (live Ready), night");
+    CHECK(CoopQuests::LostDogLine({true, ready, ready, 18u * 3600u}) == head + "shown, quest Ready (live Ready), night");
+    // A letter shown with the quest still NotReady: our game's own manager did not move it.
+    CHECK(CoopQuests::LostDogLine({true, not_ready, not_ready, 0u}) ==
+          head + "shown, quest NotReady (live NotReady), night");
+    CHECK(CoopQuests::LostDogLine({}) == head + "not read, quest not read (live not read), the time is not read");
+    CHECK(CoopQuests::LostDogLine({true, 0x1234u, ready, 0u}) == head + "shown, quest another step (live Ready), night");
 }

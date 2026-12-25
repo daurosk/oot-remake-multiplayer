@@ -116,7 +116,7 @@ void ShowLooks(State& s, CoopPuppet::Guest& guest, std::uint64_t now_ms) {
         s.looks_any.store(false, std::memory_order_release);
         return;
     }
-    const auto link = CoopObjects::OurLinkActor();
+    const auto link = CoopObjects::OurLiveLinkActor(guest);
     const auto& director = CoopPuppet::TheDirector();
     const auto body_of = [&](std::uint8_t key) -> std::uint64_t {
         return key == 0 ? link.value_or(0) : director.LivePvpActor(key);

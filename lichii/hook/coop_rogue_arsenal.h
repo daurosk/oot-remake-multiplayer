@@ -769,10 +769,12 @@ inline constexpr std::array kRows{
         .proof = "hero-kits P2 (KitRows)", .amount = Levels{2, 3, 4, 5, 6},
         .caption = "Your kit: {amt}% magic back every {cd}", .kit = 5},
     //   power_*: design-trial-pots-and-drops-0153, what a pot's rare drop sets off once round its place (never timed: the
-    //            cooldown is only the dev command's). power_flash's look (the nut's) comes with its phase.
+    //            cooldown is only the dev command's: CoopRogueEffectsGame::FireOnce). power_flash's look is the nut's own
+    //            flash: a Deku Nut over each enemy it reaches (1 m up, as nut_burst's: it falls and lands), as many as
+    //            LiveCap has room for.
     Row{.id = "power_flash", .name = "Deku Flash", .kind = Kind::weapon, .max_level = 1, .block = Block::area,
-        .cooldown_ms = Levels{10000}, .count = Levels{32}, .radius_dm = Levels{250}, .pct = Levels{100},
-        .ages = Ages::both, .live = false, .proof = "pots-and-drops P2", .trial = true,
+        .thing = "Item_DekuNut", .cooldown_ms = Levels{10000}, .count = Levels{32}, .radius_dm = Levels{250}, .pct = Levels{100},
+        .ages = Ages::both, .live = false, .proof = "pots-and-drops P2", .lift_dm = 10, .trial = true,
         .caption = "Stuns up to {foes} foes within {area}", .area_cond = 6},
     Row{.id = "power_ember", .name = "Din's Flare", .kind = Kind::weapon, .max_level = 1, .block = Block::area,
         .cooldown_ms = Levels{10000}, .count = Levels{16}, .radius_dm = Levels{150}, .pct = Levels{100},

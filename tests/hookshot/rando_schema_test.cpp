@@ -188,6 +188,11 @@ TEST_CASE("rando schema: presets match their own values, Custom otherwise, and t
     CHECK(changed[0]->id == "open_forest");
     CHECK(Summary(s, v) == "Custom: 2 changed: Kokiri Forest: Open; Enemy health: 1.25x");
     CHECK(Summary(s, v, 1) == "Custom: 2 changed: Kokiri Forest: Open; and 1 more");
+    CHECK(Labelled(s, v, "logic_rules") == "Logic: Glitchless");  // (the default too: rando-log-full-settings-0153)
+    v["logic_rules"] = Json::Of(std::string("no_logic"));
+    CHECK(Labelled(s, v, "logic_rules") == "Logic: No logic");
+    v.erase("logic_rules");
+    CHECK(Labelled(s, v, "no_such_setting").empty());
     // a dep not holding hides a change: it is no change (the site's changed())
     Values hidden = Defaults(s);
     hidden["triforce_goal_per_world"] = Num(3);

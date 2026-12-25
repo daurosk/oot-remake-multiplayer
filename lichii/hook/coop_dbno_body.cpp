@@ -539,6 +539,11 @@ void Crawl::SetPuppetActor(PuppetActor find, ActorLive live) {
     actor_live_ = std::move(live);
 }
 
+void Crawl::SetRealActor(PuppetActor find) {
+    std::lock_guard lock(mutex_);
+    real_actor_ = std::move(find);
+}
+
 void Crawl::SetGroundOf(GroundOf ground) {
     std::lock_guard lock(mutex_);
     ground_of_ = std::move(ground);
@@ -1050,6 +1055,9 @@ std::optional<CoopPuppet::Call> Crawl::PlayOn(CoopPuppet::Guest& guest, std::uin
     // the standing pose would never finish, CoopPuppet::addr::FadeInFrames), else -1, +0x20 skip-if-same 0 (kStandUpPose is played on at
     // rate 1 to get up).
     std::array<char, addr::kTextSize> name{};
+    if (command.size() >= name.size()) {
+        return std::nullopt;  // (a command of the game's played on: a longer name does not fit our block)
+    }
     static_assert(kLyingPose.size() < addr::kTextSize && kStandUpPose.size() < addr::kTextSize &&
                   kChildLyingPose.size() < addr::kTextSize);
     std::memcpy(name.data(), command.data(), command.size());
@@ -1076,6 +1084,7 @@ std::optional<CoopPuppet::Call> Crawl::PlayOn(CoopPuppet::Guest& guest, std::uin
     pending_ = Pending::pose;
     pending_rate_ = rate;
     pending_child_ = command == kChildLyingPose;
+    pending_as_ = command;
     return c;
 }
 
@@ -1352,14 +1361,25 @@ std::optional<CoopPuppet::Call> Crawl::StepPose(CoopPuppet::Guest& guest, std::u
         pose_seen_ = slot ? slot->name : std::string("?");
         return Play(guest, kLyingPose, kHeldRate, main_base);
     }
-    if (!want_.lying && releases_left_ > 0) {
+    if (releases_left_ > 0 && want_.actor != posed_actor_) {
+        releases_left_ = 0;  // (another Link: never held)
+    }
+    if (releases_left_ > 0 && slot && !want_.event) {
         // fix-dbno-adult-pose-0144: up from the held kLyingPose by the game's own stand-up, kStandUpPose, played on;
         // again while slot 0 still shows either held (our play not landed, or the game's skip-if-same kept it).
-        if (want_.actor != posed_actor_ || !slot || !AdultLyingCommand(slot->name)) {
-            releases_left_ = 0;  // the game plays its own now (or another Link)
-        } else if (slot->rate == kHeldRate) {
+        // A278: our rate 0 outlives our pose (HeldRateLeft): it is what says the slot is still held, not the name.
+        const bool lying = AdultLyingCommand(slot->name);
+        if (!HeldRateLeft(*slot)) {
+            if (!lying) {
+                releases_left_ = 0;  // the game plays its own now
+            }
+        } else if (!want_.lying && (standing_ || lying)) {
             --releases_left_;
             return Play(guest, kStandUpPose, kPlayRate, main_base);
+        } else if (!lying) {
+            // The game's own command (a fall or a swim while down, or what an event left) stands still at our rate.
+            --releases_left_;
+            return Play(guest, slot->name, kPlayRate, main_base);
         }
     }
     return std::nullopt;
@@ -1380,7 +1400,7 @@ std::optional<CoopPuppet::Call> Crawl::Step(CoopPuppet::Guest& guest, Hold& h, P
         return std::nullopt;
     }
     if (!want_on && h.on_at != now_at) {
-        if (now_at == 0 && kind != Pending::puppet) {
+        if (now_at == 0 && kind != Pending::puppet && kind != Pending::real) {
             // Row 329 (ideas-study item 3: "impossible to hurt after the revive"): our Link's component not read this
             // frame is not a gone one: our key stays noted, and is taken out the frame it is read again. (Before, a
             // frame with no read at the up forgot the key, and our revived Link could stay invincible and unseen.)
@@ -1481,6 +1501,55 @@ std::optional<CoopPuppet::Call> Crawl::StepPuppets(CoopPuppet::Guest& guest, std
     return std::nullopt;
 }
 
+std::optional<CoopPuppet::Call> Crawl::StepReals(CoopPuppet::Guest& guest, std::uint64_t main_base) {
+    // (the lock is held; the block exists) As StepPuppets, on the real Player: never the same body (LiveSeenActor is
+    // never a real Player), so the one key of ours has one writer per emitter.
+    for (const std::uint8_t n : want_.unseen_reals) {
+        reals_.try_emplace(n);
+    }
+    for (auto it = reals_.begin(); it != reals_.end();) {
+        const std::uint8_t n = it->first;
+        Hold& h = it->second;
+        const bool want = std::find(want_.unseen_reals.begin(), want_.unseen_reals.end(), n) != want_.unseen_reals.end();
+        if (!want && h.on_at == 0) {
+            it = reals_.erase(it);
+            continue;
+        }
+        ++it;
+        if (h.tried) {
+            continue;
+        }
+        const auto emitter_of = [&guest](std::uint64_t actor) {
+            std::uint64_t table = 0, component = 0;
+            if (actor == 0 || !guest.Read(actor + CoopBossNative::addr::kActorComponents, &table, sizeof table) ||
+                table == 0 || !guest.Read(table + addr::kComponentEmitter, &component, sizeof component)) {
+                component = 0;
+            }
+            return component;
+        };
+        std::uint64_t actor = real_actor_ ? real_actor_(n) : 0;
+        std::uint64_t component = emitter_of(actor);
+        bool on = want;
+        if (h.on_at != 0 && h.on_at != component) {
+            // Another real Player now (remade, a twin) or none: our key comes out of the old one while it still lives.
+            if (h.on_actor != 0 && actor_live_ && actor_live_(h.on_actor)) {
+                actor = h.on_actor;
+                component = h.on_at;
+                on = false;
+            } else {
+                h.on_at = 0;  // (its component went with it)
+                h.on_actor = 0;
+            }
+        }
+        if (auto c = Step(guest, h, Pending::real, component, main_base, on)) {
+            pending_number_ = n;
+            pending_actor_ = actor;
+            return c;
+        }
+    }
+    return std::nullopt;
+}
+
 void Crawl::EndGoneLink(CoopPuppet::Guest& guest, std::uint64_t main_base) {
     // (the lock is held; want_.actor has no components or work this frame) Nothing of ours stays on that body: no
     // Crawl, world check, pose, steer, camera bit or stand-up is asked on it, and its components' keys went with it.
@@ -1524,6 +1593,9 @@ std::optional<CoopPuppet::Call> Crawl::Next(CoopPuppet::Guest& guest, bool after
         world_verb_ = 0;
         unseen_.tried = false;
         for (auto& [n, h] : puppets_) {
+            h.tried = false;
+        }
+        for (auto& [n, h] : reals_) {
             h.tried = false;
         }
         for (auto& [k, s] : seats_) {
@@ -1578,6 +1650,15 @@ std::optional<CoopPuppet::Call> Crawl::Next(CoopPuppet::Guest& guest, bool after
                  std::to_string(pending_number_) + "'s puppet: " + (pending_on_ ? "they are " + pending_why_ : "they are back"));
             break;
         }
+        case Pending::real: {
+            Hold& h = reals_[pending_number_];
+            h.on_at = pending_on_ ? pending_at_ : 0;
+            h.on_actor = pending_on_ ? pending_actor_ : 0;
+            Note("the game's perception emitter " + std::string(pending_on_ ? "off" : "on again") + " for player " +
+                 std::to_string(pending_number_) + "'s real Player: " +
+                 (pending_on_ ? "Dark Link is here, he fights our Link only" : "Dark Link is gone, or another body"));
+            break;
+        }
         case Pending::seat: {
             const auto it = seats_.find(pending_seat_);
             if (it == seats_.end()) {
@@ -1615,6 +1696,7 @@ std::optional<CoopPuppet::Call> Crawl::Next(CoopPuppet::Guest& guest, bool after
                 ++counts_.poses;
                 const bool first = posed_actor_ != want_.actor;
                 posed_actor_ = want_.actor;
+                releases_left_ = kMaxReleases;  // (our rate 0 is on his slot until a play sets another)
                 if (first) {
                     Note("our downed adult Link: the game's AS '" + std::string(kLyingPose) +
                          "' held at frame 0, no fade-in (lying; the crawl's own clips are the child's)");
@@ -1624,6 +1706,11 @@ std::optional<CoopPuppet::Call> Crawl::Next(CoopPuppet::Guest& guest, bool after
                 }
             } else {
                 ++counts_.releases;
+                if (pending_as_ != kStandUpPose) {
+                    Note("our Link: the game's own AS '" + pending_as_ + "' stood still at the held pose's rate 0: "
+                         "played on at rate 1");
+                    break;
+                }
                 Note("our Link up: the game's AS '" + std::string(kStandUpPose) + "' played on from the held '" +
                      std::string(kLyingPose) + "' (the game's stand-up from lying)");
             }
@@ -1720,7 +1807,10 @@ std::optional<CoopPuppet::Call> Crawl::Next(CoopPuppet::Guest& guest, bool after
         }
     }
 
-    bool puppets_held = !want_.unseen_puppets.empty();
+    bool puppets_held = !want_.unseen_puppets.empty() || !want_.unseen_reals.empty();
+    for (const auto& [n, h] : reals_) {
+        puppets_held = puppets_held || h.on_at != 0;
+    }
     for (const auto& [n, h] : puppets_) {
         puppets_held = puppets_held || h.on_at != 0;
     }
@@ -1752,6 +1842,9 @@ std::optional<CoopPuppet::Call> Crawl::Next(CoopPuppet::Guest& guest, bool after
         }
     }
     if (auto c = StepPuppets(guest, main_base)) {
+        return c;
+    }
+    if (auto c = StepReals(guest, main_base)) {
         return c;
     }
     if (auto c = StepSeats(guest, main_base)) {
@@ -2016,8 +2109,11 @@ std::optional<CoopPuppet::Call> Crawl::StepSeats(CoopPuppet::Guest& guest, std::
         }
         // Up: an adult held in kLyingPose gets up by the game's own stand-up, played on (again while slot 0 still
         // shows the held one); anything else on slot 0: the game's own plays, the down is over for the body.
-        if (s.want.adult && s.releases_left > 0 && slot && AdultLyingCommand(slot->name)) {
-            if (slot->rate == kHeldRate) {
+        // A278: also a command of the game's own that stands at our rate 0 (HeldRateLeft); a slot not read this frame
+        // is looked at again in the next one.
+        if (s.want.adult && s.releases_left > 0 && actor != 0 &&
+            (!slot || AdultLyingCommand(slot->name) || HeldRateLeft(*slot))) {
+            if (slot && HeldRateLeft(*slot)) {
                 --s.releases_left;
                 if (auto c = call(PlayOn(guest, actor, kStandUpPose, kPlayRate, main_base), Pending::pose)) {
                     pending_rate_ = kPlayRate;

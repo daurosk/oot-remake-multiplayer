@@ -638,6 +638,8 @@ class Client {
   State state() const { return state_; }
   // The player number from the last WELCOME, 0 before.
   std::uint8_t player_number() const { return player_number_; }
+  // The server's time in that same WELCOME, 0 before: made object ids count on from it (docs/objects.md).
+  std::uint64_t welcome_server_time_us() const { return welcome_server_us_; }
   // From the PINGs since the last WELCOME; nothing before the first sample.
   std::optional<std::uint64_t> round_trip_us() const { return clock_.round_trip_us(); }
   std::optional<std::int64_t> clock_offset_us() const { return clock_.offset_us(); }
@@ -761,6 +763,7 @@ class Client {
   protocol::Error last_check_error_ = protocol::Error::none;
   bool ever_welcomed_ = false;
   std::uint8_t player_number_ = 0;
+  std::uint64_t welcome_server_us_ = 0;  // set with player_number_
 
   bool address_known_ = false;
   std::uint32_t address_host_ = 0;  // ENet's form, network byte order

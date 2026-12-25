@@ -67,6 +67,7 @@ if (-not $Linker) { $Linker = if ($env:COOP_DEV_LINKER -in @('auto', 'lld', 'lin
 if ($HitJobs -lt 0) { $HitJobs = if ($env:COOP_DEV_HIT_JOBS -match '^\d+$') { [int]$env:COOP_DEV_HIT_JOBS } else { 16 } }
 if ($Legacy) { $Linker = 'link'; $HitJobs = 0 }
 if ($Linker -eq 'auto') { $Linker = if ($BuildDir -ieq (Join-Path $Root 'build-dev')) { 'link' } else { 'lld' } }
+. (Join-Path $PSScriptRoot 'linker.ps1')
 $lld = ''
 if ($Linker -eq 'lld') {
     $lld = @((Join-Path $env:ProgramFiles 'LLVM\bin\lld-link.exe'), (Get-Command lld-link.exe -ErrorAction SilentlyContinue).Source) |
@@ -149,10 +150,12 @@ try {
 
     # ---------- linker stamp: a build dir that changes linker configures again (link keeps the old stamp text) ----------
     $cacheLinker = (@(Get-Content -LiteralPath (Join-Path $BuildDir 'CMakeCache.txt') -ErrorAction SilentlyContinue) -match '^CMAKE_LINKER:' | Select-Object -First 1)
+    $msvcLink = Join-Path $env:VCToolsInstallDir 'bin\Hostx64\x64\link.exe'
+    $linkerStale = Test-BuildLinkerStale $BuildDir ($Linker -eq 'lld')
     $linkerArg = @()
     if ($Linker -eq 'lld') { $linkerArg = @("-DCMAKE_LINKER:FILEPATH=$($lld -replace '\\', '/')") }
-    elseif ($cacheLinker -match 'lld-link') { $linkerArg = @("-DCMAKE_LINKER:FILEPATH=$((Join-Path $env:VCToolsInstallDir 'bin\Hostx64\x64\link.exe') -replace '\\', '/')") }
-    $needCfg = $Reconfigure -or $depsChanged -or -not (Test-Path (Join-Path $BuildDir 'build.ninja')) -or
+    elseif ($linkerStale -or $cacheLinker -match 'lld-link') { $linkerArg = @("-DCMAKE_LINKER:FILEPATH=$($msvcLink -replace '\\', '/')") }
+    $needCfg = $Reconfigure -or $depsChanged -or $linkerStale -or -not (Test-Path (Join-Path $BuildDir 'build.ninja')) -or
         (($Linker -eq 'lld') -ne [bool]($cacheLinker -match 'lld-link'))
 
     # ---------- cache-hit jobs: a clean worktree whose tree was fully built before on this PC ----------
@@ -215,6 +218,7 @@ try {
         $cm = @('-S', $Worktree, '-B', $BuildDir, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DCOOP_BUILD_TESTS=ON',
                 "-DCMAKE_C_COMPILER_LAUNCHER=$scF", "-DCMAKE_CXX_COMPILER_LAUNCHER=$scF") + $linkerArg + $depArgs
         $t0 = $sw.Elapsed.TotalSeconds
+        if ($linkerStale) { Set-BuildLinker $BuildDir $(if ($Linker -eq 'lld') { $lld } else { $msvcLink }) }
         & cmake @cm *> $cfgLog
         if ($LASTEXITCODE) { Write-Host "dev-build: configure failed, see $cfgLog"; exit 2 }
         Set-Content $depStamp $depText

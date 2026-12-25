@@ -846,6 +846,100 @@ TEST_CASE("mods: a mod's hash follows its files' names and bytes, and stops when
     CHECK_FALSE(HashMod(mods[0], &stop));
 }
 
+TEST_CASE("mods: a mod with only looks, sound, screen or text files is the player's own without a mod.json") {
+    TempMods t("coop-mods-looks-only-test");
+    constexpr const char* kSizes = "System/Resource/ResourceSizeTable.Product.100.rsizetable.zs";
+    t.Romfs("tex", "Tex/a.bntx.zs");
+    t.Romfs("voices", "Sound/Resource/Stream/a.bwav");
+    t.Romfs("voices", kSizes);
+    t.Romfs("all kinds", "TEX/a.zs");
+    t.Romfs("all kinds", "model/a.bfres.zs");
+    t.Romfs("all kinds", "Phive/Cloth/a.zs");
+    t.Romfs("all kinds", "UI/Layout2Archive/a.zs");
+    t.Romfs("all kinds", "Mals/USen.zs");
+    t.Romfs("mixed", "Tex/a.bntx.zs");
+    t.Romfs("mixed", "RSDB/ActorInfo.Product.100.rstbl.byml.zs");
+    t.Romfs("collision", "Phive/Shape/a.zs");
+    t.Romfs("effect links", "ELink2/a.zs");
+    t.Romfs("sound links", "SLink2/a.zs");
+    t.Romfs("unknown", "Textures/a.zs");
+    t.Romfs("other system file", "System/Resource/a.byml");
+    t.Romfs("deep size table", "System/Resource/x/a.rsizetable.zs");
+    t.Romfs("patch", "Tex/a.zs");
+    fs::create_directories(t.root / "patch" / "exefs");
+    t.Romfs("code", "Tex/a.zs");
+    t.Json("code", R"({"code": "m.dll"})");
+    Put(t.root / "code" / "m.dll", "MZ");
+    t.Romfs("lost code", "Tex/a.zs");
+    t.Json("lost code", R"({"code": "gone.dll"})");
+    t.Romfs("other system's code", "Tex/a.zs");
+#ifdef _WIN32
+    t.Json("other system's code", R"({"code": {"linux": "m.so"}})");
+#else
+    t.Json("other system's code", R"({"code": {"windows": "m.dll"}})");
+#endif
+    // What Longshot 4 takes from a mod's folder beside romfs: a mod.toml's script, cheats, patches, more game files.
+    t.Romfs("script", "Tex/a.zs");
+    Put(t.root / "script" / kTomlManifestFile,
+        "id = \"me/script\"\nversion = \"1.0.0\"\nruntime = \"js\"\nentry = \"main.js\"\n");
+    t.Romfs("plain toml", "Tex/a.zs");
+    Put(t.root / "plain toml" / kTomlManifestFile, "id = \"me/plain\"\nversion = \"1.0.0\"\n");
+    for (const char* dir : {"cheats", "patches", "romfslite", "romfs_ext", "exefs_patches"}) {
+        t.Romfs(std::string("with ") + dir, "Tex/a.zs");
+        fs::create_directories(t.root / (std::string("with ") + dir) / dir);
+    }
+    fs::create_directories(t.root / "empty" / "romfs" / "Tex");
+    t.Romfs("silent json", "Tex/a.zs");
+    t.Json("silent json", R"({"name": "Silent"})");
+    t.Romfs("said everyone", "Tex/a.zs");
+    t.Json("said everyone", R"({"coop": "everyone"})");
+    t.Romfs("said own", "RSDB/a.zs");
+    t.Json("said own", R"({"coop": "own"})");
+    const auto mods = Scan(t.root);
+    const auto by = [&](const std::string& name) -> const Mod& {
+        const auto m = std::find_if(mods.begin(), mods.end(), [&](const Mod& x) { return x.name == name; });
+        REQUIRE_MESSAGE(m != mods.end(), name);
+        return *m;
+    };
+    for (const char* own : {"tex", "voices", "all kinds", "silent json", "plain toml", "said own"}) {
+        CHECK_MESSAGE(Counts(by(own)) == Share::Own, own);
+    }
+    for (const char* everyone : {"mixed", "collision", "effect links", "sound links", "unknown", "other system file",
+                                 "deep size table", "patch", "code", "lost code", "other system's code", "script",
+                                 "with cheats", "with patches", "with romfslite", "with romfs_ext", "with exefs_patches",
+                                 "empty", "said everyone"}) {
+        CHECK_MESSAGE(Counts(by(everyone)) == Share::Everyone, everyone);
+    }
+    // The log's words: why a mod counts as it does.
+    CHECK(CountsLine(by("voices")) == "looks or sound only (2 files)");
+    CHECK(CountsLine(by("tex")) == "looks or sound only (1 file)");
+    CHECK(CountsLine(by("mixed")) == "counts for everyone: rsdb/actorinfo.product.100.rstbl.byml.zs");
+    CHECK(CountsLine(by("patch")) == "counts for everyone: exefs");
+    CHECK(CountsLine(by("lost code")) == "counts for everyone: code");
+    CHECK(CountsLine(by("script")) == "counts for everyone: mod.toml's script");
+    CHECK(CountsLine(by("with cheats")) == "counts for everyone: cheats");
+    CHECK(CountsLine(by("empty")) == "counts for everyone: no game files");
+    CHECK(CountsLine(by("said own")) == "each player's own (its mod.json says so)");
+    CHECK(CountsLine(by("said everyone")) == "counts for everyone (its mod.json says so)");
+    // The Mods tab's words.
+    CHECK(CountsNote(by("tex")) == "Looks or sound only: it stays on in every game, public games too.");
+    CHECK(CountsNote(by("mixed")) == "Changes the game (rsdb): in co-op it must match the host's.");
+    CHECK(CountsNote(by("patch")) == "Changes the game (code patches): in co-op it must match the host's.");
+    CHECK(CountsNote(by("code")) == "Changes the game (code): in co-op it must match the host's.");
+    CHECK(CountsNote(by("with exefs_patches")) == "Changes the game (code patches): in co-op it must match the host's.");
+    CHECK(CountsNote(by("script")) == "Changes the game (a script): in co-op it must match the host's.");
+    CHECK(CountsNote(by("with cheats")) == "Changes the game (cheats): in co-op it must match the host's.");
+    CHECK(CountsNote(by("said everyone")) ==
+          "Changes the game (its mod.json says so): in co-op it must match the host's.");
+    CHECK(CountsNote(by("said own")) == "Yours alone (its mod.json says so).");
+    CHECK(CountsNote(by("empty")).empty());
+    // Matched to the host: a looks-only mod only when the host lists it (a host before 0.15.2 lists all it runs).
+    CHECK_FALSE(Matched(by("tex"), false));
+    CHECK(Matched(by("tex"), true));
+    CHECK(Matched(by("mixed"), false));
+    CHECK_FALSE(Matched(by("said own"), true));
+}
+
 TEST_CASE("mods: the Loader switches, moves and says when a restart is needed") {
     TempMods t("coop-mods-loader-test");
     t.Romfs("a");
@@ -1310,11 +1404,11 @@ TEST_CASE("mods: a pinned mod's row is always on (the randomizer's control mod, 
     REQUIRE(rows.size() == 1);
     CHECK(rows[0].on);
     CHECK_FALSE(rows[0].can_switch);
-    CHECK(rows[0].note == "Always on: use its own On setting.");
+    CHECK(rows[0].note == "Its own On setting is its switch.");
     CHECK(loader.SharedValues() == std::vector<SharedValue>{{"ctl", "on", "0"}});
     std::string problem;
     CHECK_FALSE(loader.SetOn("ctl", false, &problem));
-    CHECK(problem == "Always on: use its own On setting.");
+    CHECK(problem == "Its own On setting is its switch.");
     CHECK(loader.SetOn("ctl", true));
     CHECK_FALSE(loader.Current().IsOff("ctl"));
     REQUIRE(loader.Settings("ctl").size() == 1);  // its own On setting still set as before

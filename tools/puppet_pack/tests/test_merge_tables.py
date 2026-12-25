@@ -1999,9 +1999,9 @@ class MergeGameDataTest(unittest.TestCase):
         self.assertIn("room twice", self.lines[-1])
 
     # fix-rando-old-seed-merge-0144 (rows 1240, 1260): two seed folders on at one start.
-    def two_seeds(self, first, second, keep=None):
+    def two_seeds(self, first, second, keep=None, unmarked=()):
         """The setUp seed gone; `first` and `second` each add the seed's Bool 950 (+8), Character Select its Int 900;
-        `keep`: the module's merge-seed.txt. Returns the lines said (the merge's and the one-seed line)."""
+        `keep`: the module's merge-seed.txt; `unmarked`: those without coop-seed.txt. Returns the lines said (the merge's and the one-seed line)."""
         shutil.rmtree(os.path.join(self.mods, self.HAND))
         self.raws = {}
         for mod in (first, second):
@@ -2009,6 +2009,8 @@ class MergeGameDataTest(unittest.TestCase):
             seed["Data"]["Bool"].append({"Hash": byml.UInt(950), "DefaultValue": True})
             seed["MetaData"]["AllDataSaveSize"] = 108
             self.raws[mod] = self.put(os.path.join(self.mods, mod, "romfs", "GameData", GD), seed)
+            if mod in unmarked:
+                continue
             with open(os.path.join(self.mods, mod, mt.SEED_FILE), "w", encoding="utf-8") as f:
                 f.write("AT38ZZCL\n")
         if keep is not None:
@@ -2054,12 +2056,50 @@ class MergeGameDataTest(unittest.TestCase):
         self.assert_one_seed(self.two_seeds(built, "Randomizer", keep=built), "Randomizer", built, asked=True)
         self.assertTrue(os.path.isdir(os.path.join(self.mods, built)))
 
+    def test_ootrrs_own_output_folder_beside_a_built_seed_is_one_seed(self):
+        # Report 2350 (v0.15.1): OOTRR-<seed> put in by hand, without coop-seed.txt, over the kit-built seed and
+        # Character Select: both seeds add the same values, so the merge was refused and his values were missing.
+        hand, built = "OOTRR-abcdefgh2345", "randomizer-AT4RP85L-s88e2e9f9"
+        for top, low in ((hand, built), (built, hand)):
+            with self.subTest(top=top):
+                self.tearDown()
+                self.setUp()
+                with open(os.path.join(self.mods, mt.LIST_FILE), "w", encoding="utf-8", newline="\n") as f:
+                    f.write(f"coop-mods 1\non {top}\non {low}\non {self.CS}\n")   # the first row wins
+                self.assert_one_seed(self.two_seeds(low, top, keep=built, unmarked=(hand,)), top, low,
+                                     asked=top == hand)
+
+    def test_ootrrs_own_output_folder_of_another_seed_is_not_a_second_adder(self):
+        # Report 2350 as it was: two different seeds, a value both add and one each of its own ("both add the Bool
+        # value ...: the save layout would get its room twice").
+        hand, built = "OOTRR-abcdefgh2345", "randomizer-AT4RP85L-s88e2e9f9"
+        own = {hand: 960, built: 961}
+        for top, low in ((hand, built), (built, hand)):
+            with self.subTest(top=top):
+                self.tearDown()
+                self.setUp()
+                shutil.rmtree(os.path.join(self.mods, self.HAND))
+                with open(os.path.join(self.mods, mt.LIST_FILE), "w", encoding="utf-8", newline="\n") as f:
+                    f.write(f"coop-mods 1\non {top}\non {low}\non {self.CS}\n")   # the first row wins
+                for mod in (hand, built):
+                    seed = self.game_list()
+                    for h in (950, own[mod]):
+                        seed["Data"]["Bool"].append({"Hash": byml.UInt(h), "DefaultValue": True})
+                    seed["MetaData"]["AllDataSaveSize"] = 116
+                    self.put(os.path.join(self.mods, mod, "romfs", "GameData", GD), seed)
+                self.merge()
+                self.assertFalse([ln for ln in self.lines if "could not be merged" in ln], self.lines)
+                self.assertEqual(self.served(top), (
+                    {("Bool", 1): False, ("Bool", 2): False, ("Bool", 950): True, ("Bool", own[top]): True,
+                     ("Int", 3): 5, ("Int", 900): 0}, 124))
+
     def test_only_seed_names_are_seeds(self):
         # review-0144-al: a mod merely named like the randomizer is not a seed (two of them: one was left out)
         for name in ("Randomizer", "randomizer-AT38ZZCL-open", "OoT_Randomizer_0123456789abcdef", "zz_OOTRR-CUSTOM",
-                     "zz_OOTRR-test"):
+                     "zz_OOTRR-test", "OOTRR-abcdefgh2345", "ootrr-x",
+                     "contents/0400486024DEC000/OOTRR-abcdefgh2345"):
             self.assertTrue(mt.is_seed(name, os.path.join(self.mods, "none")), name)
-        for name in ("Randomizer Tracker", "randomizerHud", "OOTRR Fonts", mt.CONTROL, mt.CONTROL + "/x"):
+        for name in ("Randomizer Tracker", "randomizerHud", "OOTRR Fonts", "OOTRR", "OOTRR-", "My OOTRR-x", mt.CONTROL, mt.CONTROL + "/x"):
             self.assertFalse(mt.is_seed(name, os.path.join(self.mods, "none")), name)
 
     def assert_refused(self, why):

@@ -105,6 +105,11 @@ public:
     static constexpr std::uint64_t kStopAfterUs = 33'000;
     void Stop(const Vec3& at);
     bool Stopped() const { return stopped_; }
+    // design-boss-weak-points-0153: how fast it flew at its newest point, over its samples since `since_us` (at most the
+    // last kSpeedOverUs; one sample's own velocity swings between 0 and twice the speed). nullopt: too few of them.
+    static constexpr std::uint64_t kSpeedOverUs = 150'000;
+    static constexpr std::uint64_t kSpeedMinUs = 40'000;
+    std::optional<Vec3> EndSpeed(std::uint64_t since_us) const;
 
 private:
     std::optional<Point> last_;

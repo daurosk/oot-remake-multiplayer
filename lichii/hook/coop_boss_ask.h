@@ -10,12 +10,17 @@
 //   (the game's own node asks again every frame) for at most kHoldMaxUs; when its owner asked and the copy's flag has
 //   not risen within kForceAfterUs, the copy's flag is set (Due -> CoopBrainState::Table::ForceAsk) so its own AI
 //   starts the same scene.
+// Every wait ends in exactly one line with its reason (hold-reasons-a347): let through (Waited), or not started here
+// (Ended): our game stopped asking, the boss became ours, it is gone from our game, the session is over, the host
+// loaded a save.
 // No session (Solo): nothing is fed, the gate has no copy listed and lets every request through.
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -34,6 +39,9 @@ inline constexpr std::uint64_t kHoldDeadUs = 5'000'000;
 inline constexpr std::uint64_t kHoldArrestUs = 10'000'000;
 inline constexpr std::uint64_t kPassUs = 4'000'000;      // C1: one owner ask lets its copy's request through this long
 // (past the requester's 3 s wait for a free moment: a request still waiting is the same ask)
+// A held request is asked again every frame: one not asked for this long is over (its next ask is a new wait, with its
+// full backstop, never let through at once because of the old one's age).
+inline constexpr std::uint64_t kAskGapUs = 10'000'000;
 inline constexpr std::uint64_t kMarkUs = kOwnerAskUs;      // the owner's mark rides the boss's samples this long
 
 // One boss of the walk in our game (the glue's Publish, every frame).
@@ -55,10 +63,18 @@ enum class Verdict : std::uint8_t {
 inline constexpr std::uint64_t kGlueAskUs = 30'000'000;  // a scene our glue asks passes the gate this long
 std::string_view VerdictName(Verdict v);
 
+// Every time here is our own steady clock (CoopEvery::NowUs), never the session's server clock: the gate stamps an ask
+// on the game's thread, the object walk reads its age, and a mark aged by the other clock is never sent
+// (fix-gohma-host-no-drop-scene-0152).
 class Book {
 public:
     // Every frame (the walk's bosses, owner and copy, dead ones too: the death is asked by a dead boss).
-    void Publish(std::span<const Boss> bosses);
+    // now_us: a copy made ours whose Appear passed here unasked within kOwnerAskUs: that pass is her owner's ask.
+    void Publish(std::span<const Boss> bosses, std::uint64_t now_us = 0);
+    // fix-gohma-one-starter-0152: the live copies whose own Appear was held since the last take (its game asks it every
+    // frame): our game's AI found our Link, so she is claimed for our game while her owner's still waits
+    // (CoopObjects::Sync::NoteOwnFind). Also through the server's 15 s after a hand-over (handover_back_us).
+    std::vector<std::uint64_t> TakeHeldAppears();
     // The owner's side: our boss's flag rose.
     void OwnerRose(std::uint64_t key, std::uint64_t now_us);
     // The mark for its next sample (nothing: none within kMarkUs). fresh: another mark than the last asked.
@@ -69,16 +85,21 @@ public:
     // Our copy's own flag rose.
     void CopyRose(std::uint64_t key, std::uint64_t now_us);
     // The copies whose flag is to be set now (each owner ask at most once), with their names.
-    std::vector<Boss> Due(std::uint64_t now_us);
+    // fix-gohma-host-no-drop-scene-0152: never one whose own request this ask let through already (it plays the scene).
+    // `can` (none: always): false keeps a due copy for a later call, while its owner's ask is fresh.
+    std::vector<Boss> Due(std::uint64_t now_us, const std::function<bool(const Boss&)>& can = {});
     // Our scene glue asks for `request` itself now (coop_boss_scenes.h Actions::play: another game started it).
     void Allow(std::string_view request, std::uint64_t now_us);
     // The wrap (any game thread): our game asks for the event `request`. fix-boss-end-hold-0144: OUR boss's own request
     // of one of its scenes passes and counts as its owner's ask (as OwnerRose, at most once per kOwnerAskUs): the mark
     // then rides its samples even when its ask flag's rise was never read (Nabooru's Iron Knuckle, the thieves).
     Verdict Gate(std::string_view request, std::uint64_t now_us);
+    // Each frame, before TakeLines: ends the waits our game no longer asks for.
+    void Step(std::uint64_t now_us);
     // The gate's lines since the last take ("boss ask: ...").
     std::vector<std::string> TakeLines();
-    void Forget();
+    // Every wait still open gets its end line with `why`; the lines stay for the next TakeLines.
+    void Forget(std::string_view why = "the session is over");
 
 private:
     struct Copy {
@@ -92,6 +113,7 @@ private:
         // manager takes it); a later request of that ask is refused.
         std::uint32_t passed_seq = 0;
         std::uint64_t passed_at = 0;
+        std::uint64_t let_at = 0;  // fix-gohma-one-starter-0152: its Appear last passed without its owner's ask (0: never)
     };
     struct Owned {
         std::uint32_t seq = 0;
@@ -102,11 +124,15 @@ private:
     std::vector<Boss> bosses_;
     std::map<std::uint64_t, Copy> copies_;
     std::map<std::uint64_t, Owned> owned_;
+    std::set<std::uint64_t> held_appears_;  // TakeHeldAppears
     struct Held {
         std::uint64_t since = 0;
+        std::uint64_t last = 0;  // its last ask
+        std::vector<std::uint64_t> copies;  // its boss's copies at its first ask (a new one: a new wait)
         bool let = false;  // its "waited" line was said (once per hold)
     };
-    std::map<std::string, Held, std::less<>> held_since_;  // by setting
+    using Holds = std::map<std::string, Held, std::less<>>;
+    Holds held_since_;  // by setting
     std::map<std::string, std::uint64_t, std::less<>> allowed_;     // by setting: our glue asked it then
     std::map<std::string, std::uint32_t, std::less<>> said_;        // lines per setting and verdict (bounded)
     std::vector<std::string> lines_;
@@ -116,6 +142,8 @@ private:
     void Say(std::string line);
     // A held setting is let through: its one "waited N s" line (lock held); drop: its hold is over.
     void Waited(std::string_view setting, Verdict v, std::uint64_t now_us, bool drop);
+    // A wait is over with no scene let through (lock held): its one line, unless it was let through before. Dropped.
+    Holds::iterator Ended(Holds::iterator it, std::string_view why);
 };
 Book& TheBook();
 

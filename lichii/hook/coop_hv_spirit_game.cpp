@@ -187,7 +187,7 @@ private:
         active_ = main != 0 && s.active.load(std::memory_order_acquire);
         yield_ = active_ && s.yield.load(std::memory_order_acquire);
         hide_ = main != 0 && s.hide.load(std::memory_order_acquire);
-        link_ = main != 0 ? CoopObjects::OurLinkActor().value_or(0) : 0;
+        link_ = main != 0 ? CoopObjects::OurLiveLinkActor(guest).value_or(0) : 0;
         door_actors_ = std::move(door_actors);
         pending_ = Pending::none;
         malloc_asked_ = false;
@@ -624,7 +624,7 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<st
             const BossDoorHold hold =
                 room == nullptr ? BossDoorHold::open
                                 : HoldAtBossDoor(*room, *position, s.bosses.HeroPastDoor(*room, server_now_us, is_hero),
-                                                 CoopObjects::LastBossAlive(CoopBoss::AppearBodies(*room)));
+                                                 CoopObjects::LastBossMade(CoopBoss::AppearBodies(*room)));
             const auto to = sp::PassDoor(d, *position, velocity, hold == BossDoorHold::open);
             if (!to && hold != BossDoorHold::open && sp::PassDoor(d, *position, velocity, true) &&
                 (!g.held_line_ms || now - *g.held_line_ms >= kHeldLineMs)) {

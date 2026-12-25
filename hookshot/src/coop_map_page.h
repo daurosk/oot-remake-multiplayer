@@ -21,8 +21,11 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <tuple>
+#include <vector>
 
 #include "coop/overlay/map_icons.hpp"
+#include "coop_native_tags.h"   // Box
 #include "coop_screen_panes.h"
 #include "hos_coop_api.h"
 
@@ -82,6 +85,35 @@ struct Menu {
 };
 // None: the exe has no patch 0018. Any thread.
 std::optional<Menu> MenuState();
+// Drops from `menu` every screen that is not in the UI manager's own list now (all when the list is not readable).
+// "Running" is an update in the last 100 ms, so a screen the game has just freed still counts for some frames, and the
+// game's pane lookup on a freed layout crashes (issue 340). Every pane lookup of this file starts from a menu that went
+// through this. `read(a)`: the 8 bytes at the game's address a, 0 when not readable.
+template <class Read>
+void KeepListed(Menu& menu, std::uint64_t main, Read&& read) {
+    const std::uint64_t global = read(main + CoopNativeTags::addr::kUiManagerGot);
+    const std::uint64_t manager = global != 0 ? read(global) : 0;
+    const std::uint32_t count =
+        manager != 0 ? static_cast<std::uint32_t>(read(manager + CoopNativeTags::addr::kUiCount)) : 0;
+    const std::uint64_t list = count != 0 && count <= 512 ? read(manager + CoopNativeTags::addr::kUiScreens) : 0;
+    bool hud = false, panel = false;
+    std::array<bool, 24> kept{};
+    static_assert(std::tuple_size_v<decltype(menu.screens)> == 24);
+    for (std::uint32_t i = 0; list != 0 && i < count; ++i) {
+        const std::uint64_t s = read(list + i * 8ull);
+        if (s == 0) continue;
+        hud = hud || s == menu.hud_screen;
+        panel = panel || s == menu.panel_screen;
+        for (std::uint32_t k = 0; k < menu.screen_count && k < kept.size(); ++k) kept[k] = kept[k] || menu.screens[k] == s;
+    }
+    if (!hud) menu.hud_screen = 0;
+    if (!panel) menu.panel_screen = 0;
+    std::uint32_t n = 0;
+    for (std::uint32_t k = 0; k < menu.screen_count && k < kept.size(); ++k) {
+        if (kept[k]) menu.screens[n++] = menu.screens[k];
+    }
+    menu.screen_count = n;
+}
 
 inline constexpr std::uint64_t kHudVtable = 0x4be8300;    // main+: UIMapMenuScreen, the HUD (guest 0x84c08300)
 inline constexpr std::uint64_t kPanelVtable = 0x4be8aa0;  // main+: the panel's frame (guest 0x84c08aa0)
@@ -116,6 +148,13 @@ inline bool ShortCutShows(std::uint64_t vtable_offset, int state) {
 }
 // Any thread. None: this exe's patch 0018 does not say the running screens.
 std::optional<bool> QuickSwitchOpen(const Menu& menu);
+// A253: the game's Game Over (UIGameOverScreen, coop_native_ui.h kGameOverVtable) opening, open or closing: our Link is
+// out until the reload, whatever his Life reads. Read as QuickSwitchOpen reads its screen.
+inline constexpr std::uint64_t kGameOverVtable = 0x4be7068;
+inline bool GameOverShows(std::uint64_t vtable_offset, int state) {
+    return vtable_offset == kGameOverVtable && state >= 1 && state <= 3;
+}
+std::optional<bool> GameOverOpen(const Menu& menu);
 // Rows 63/76: asks patch 0018's hos_coop_hud_refresh (the HUD screen's own refresh at its next update) and logs the
 // HUD copy before, and after once the refresh has run. False when this Longshot has no such export.
 bool AskHudRefresh();
@@ -199,6 +238,12 @@ inline constexpr float kAgonySize = 200.0f;
 // has been found and read once (an exe without patch 0018's screens). Any
 // thread.
 std::optional<double> GameHudBottom();
+
+// The game's own HUD pieces as drawn now, for the name tags and labels to keep out of (NEXT2-202: a tag at the right
+// edge lay partly under the item box): the item box, the sub item buttons, hearts, magic, the d-pad's slots, the Stone
+// of Agony, the counters under the rupees too, the horse's carrots and the mini-game timer. Each only while its screen
+// runs and it shows (its visible bit, its alpha with its parents'). Any thread.
+std::vector<CoopNativeTags::Box> GameHudBoxes();
 
 // On the game's thread with a context that may call (hos_coop_frame's): finds
 // the map panes in the screens' layouts once (and again for a new screen),

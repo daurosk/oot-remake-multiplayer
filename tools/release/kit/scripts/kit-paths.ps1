@@ -4287,6 +4287,11 @@ function Get-KitCrashPendingDir([string]$GameDir) {
     if (Test-Path -LiteralPath (Join-Path $GameDir 'diagnostics')) { return $v4 }
     return (Join-Path $GameDir 'bug-reports\pending')
 }
+# Where the module puts the reports the player sends from the game's Report page, one folder each (coop_problem_ask.h
+# ReportsFolder; player-report.ps1 takes them): v4 and v3, whether they are there or not.
+function Get-KitPlayerReportDirs([string]$GameDir) {
+    foreach ($sub in 'diagnostics\bug-reports\coop-player', 'bug-reports\coop-player') { [System.IO.Path]::Combine($GameDir, $sub) }
+}
 
 # (fix-devlost-w5700-over-share-r2-0152, row 2147) Whether a crash record says the GPU device was lost: its first 'reason:' line is
 # 'device lost', or an unclean record's 'log_tail_device_lost:' says yes. $Name: the record's file name; only those lines are
@@ -4434,6 +4439,23 @@ function Set-KitV4VramShare([string]$ProfileDir, [int]$MB) {
     } catch { return $false }
 }
 
+# The hidden window beside every game that sends what the player reports from the game's Report page (problem-send.ps1
+# -PlayerWatch, player-report.ps1): it ends with $Process, the game's builder, which stays through a restart from the game's
+# menu. Never holds the start up or stops it. Its folder is the temp folder, so no kit folder is held open by it.
+# $script:KitPlayerWatchRun (tests): a scriptblock taking the arguments, in place of the window.
+$script:KitPlayerWatchRun = $null
+function Start-KitPlayerReportWatch($Process) {
+    try {
+        $script = Join-Path $PSScriptRoot 'problem-send.ps1'
+        if (-not $Process -or -not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'player-report.ps1') -PathType Leaf)) { return }
+        $ticks = 0
+        try { $ticks = $Process.StartTime.ToUniversalTime().Ticks } catch { }
+        $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$script`"", '-PlayerWatch', '-GamePid', "$($Process.Id)", '-GameStart', "$ticks")
+        if ($script:KitPlayerWatchRun) { [void](& $script:KitPlayerWatchRun $a); return }
+        Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList $a -WindowStyle Hidden -WorkingDirectory ([System.IO.Path]::GetTempPath()) | Out-Null
+    } catch { }
+}
+
 # Run values outlive Longshot's own restart (fix-v4-restart-runset, patch-v4 0032): the builder starts the game again
 # without LONGSHOT_SET (build-driver play.rs ONE_OFF_VARS), so the whole run list (LONGSHOT_SET's and $Set's, $Set winning)
 # also goes in LONGSHOT_KEEP, with LONGSHOT_KEEP_BASE from the profile's settings.toml (Get-KitV4KeepBase), for this start's
@@ -4481,7 +4503,9 @@ function Start-KitV4Play($Layout, [string[]]$Set = @()) {
         }
         if ($script:KitV4PlayRun) { return (& $script:KitV4PlayRun $Layout.Program $a $run) }
         if ($Layout.Cache) { $env:LONGSHOT_CACHE = $Layout.Cache }
-        return (Start-Process -FilePath $Layout.Program -ArgumentList (ConvertTo-KitArgLine $a) -WorkingDirectory $Layout.Version -RedirectStandardError $run -PassThru)
+        $played = Start-Process -FilePath $Layout.Program -ArgumentList (ConvertTo-KitArgLine $a) -WorkingDirectory $Layout.Version -RedirectStandardError $run -PassThru
+        Start-KitPlayerReportWatch $played
+        return $played
     } finally {
         foreach ($k in $had.Keys) {
             if ($null -eq $had[$k]) { Remove-Item -LiteralPath "Env:$k" -ErrorAction SilentlyContinue } else { Set-Item -LiteralPath "Env:$k" -Value $had[$k] }

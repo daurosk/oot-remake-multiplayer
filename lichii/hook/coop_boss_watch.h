@@ -53,6 +53,9 @@ struct Read {
     bool copy = false;       // another player's (its owner is not us)
     bool event = false;      // bound to an event here or in its owner's game
     bool dead = false;       // its death is said (the owner's life 0, or its owner's remove "dead")
+    // fix-darklink-takeover-restart-0152: the mirror boss (coop_boss_mirror.h, its switch on): every game runs its own AI
+    // and body, so only its life, the one thing shared, can drift.
+    bool mirror = false;
     std::optional<std::string> anim_ours, anim_owner;
     std::optional<std::int32_t> verb_ours, verb_owner;
     // rca-lizalfos-end-died-verb-drift-0144: every time the native table put this copy's brain verb back to its
@@ -159,6 +162,7 @@ inline constexpr std::uint64_t kSlotFlags = 0x120;          // u32 (bit 1: a pla
 inline constexpr std::uint64_t kSlotSinceSet = 0x124;       // f32 FrameTimeSinceTargetSet
 inline constexpr std::uint64_t kSlotKind = 0x12a;           // u8: 2 an actor target
 inline constexpr std::uint8_t kKindActor = 2;
+inline constexpr std::uint8_t kAffiliationPlayer = 3;
 inline constexpr std::uint64_t kRecordActor = 0x40;
 inline constexpr std::uint64_t kRecordGeneration = 0x48;
 // The game's own calls that put an actor in a slot (named for phase 1; nothing here calls them):
@@ -284,7 +288,7 @@ private:
 class AimContacts {
 public:
     static constexpr std::size_t kBodies = 24;
-    static constexpr std::size_t kBosses = 16;
+    static constexpr std::size_t kBosses = 40;  // the bosses first, then their shared helpers (larvae-targets)
     static constexpr std::size_t kQueue = 64;
     void Publish(std::span<const AimBody> bodies, std::span<const std::uint64_t> bosses);
     bool Holds(std::uint64_t life) const;

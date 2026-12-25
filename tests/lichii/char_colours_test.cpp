@@ -19,7 +19,8 @@ struct FakeGame {
     static constexpr std::uint64_t kActor = 0x10000, kComps = 0x11000, kComponent = 0x12000, kModel = 0x13000;
     static constexpr std::uint64_t kList = 0x14000, kUnitPtr = 0x14100, kUnit = 0x15000, kUnitVt = 0x16000;
     static constexpr std::uint64_t kCompVt = 0x17000, kObjs = 0x18000, kCell = 0x20000;
-    static constexpr std::uint64_t kFnCount = 0xF1, kFnByName = 0xF2, kFnParam = 0xF3, kFnSet = 0xF4;
+    static constexpr std::uint64_t kFnCount = kMain + 0xF10, kFnByName = kMain + 0xF20, kFnParam = kMain + 0xF30,
+                                   kFnSet = kMain + 0xF40;
     struct Mat {
         std::string name;
         std::uint8_t samplers, textures;
@@ -359,6 +360,7 @@ struct GearMem {
         };
         Put64(kActor + CoopCharColours::kActorComponents, kComps);
         Put64(kComps + CoopCharColours::kActorEquipment, kEquip);
+        Put32(kActor + CoopCharColours::kActorStateAt, 4);   // present
     }
     void Put64(std::uint64_t a, std::uint64_t v) { g.write(a, &v, 8); }
     void Put32(std::uint64_t a, std::uint32_t v) { g.write(a, &v, 4); }
@@ -496,7 +498,77 @@ TEST_CASE("char colours: a puppet gets its player's hair, eyes and clothes throu
     const Result again = Dress(f.AsGame(), s, Custom(2, 3, 0, 4, 1), false);
     CHECK(f.textures.empty());
     CHECK(again.calls == f.calls - before);
-    CHECK(again.calls == 3);   // three parameter sets (the material count is from the look-up)
+    CHECK(again.calls == 4);   // the material count asked again, three parameter sets
+}
+
+TEST_CASE("char colours: a model made again at the same address with fewer materials: never past its last") {
+    // Report 2475 (v0.15.1): kSetTexture was called on heap memory past a model's materials and jumped to a heap
+    // address. The bytes there: heap addresses 0x10564f...., which read as a clothing palette (0x56 - 0x4f = 7).
+    FakeGame f(Character());
+    State s = StateFor();
+    REQUIRE_FALSE(Dress(f.AsGame(), s, Custom(2, 3, 0, 4, 1), false).failed);
+    REQUIRE(s.units[0].materials == 5);
+    f.mats.resize(2);
+    for (std::size_t i = 2; i < 5; i++) {
+        const std::uint64_t at = FakeGame::Obj(i), rec = FakeGame::Rec(i);
+        f.mem[rec + kMatSamplers] = 0x4f;
+        f.mem[rec + kMatTextures] = 0x56;
+        for (int k = 0; k < 16; k++) f.W64(rec + kMatViews + 0x300 + 8 * k, 0);
+        for (std::uint64_t k = 0; k < 0x60; k++) f.W64(0x70000 + 8 * k, 0x10564f4b58 + 8 * k);
+        f.W64(rec + kMatViews, 0x70000);
+        f.W64(at + kObjTextureCall, 0x10564f4c68);
+    }
+    REQUIRE(ClothRow(0x4f, 0x56) == 0);
+    f.textures.clear();
+    const Result r = Dress(f.AsGame(), s, Custom(2, 3, 0, 4, 1), false);
+    CHECK_FALSE(r.failed);
+    CHECK(f.textures.empty());   // (the hair's is there already; nothing past the two materials)
+    CHECK(s.units[0].materials == 2);
+}
+
+TEST_CASE("char colours: freed model memory is never called into") {
+    SUBCASE("a material object whose own function is a heap address") {
+        FakeGame f(Character());
+        f.W64(FakeGame::Obj(2) + kObjTextureCall, 0x10564f4c68);
+        State s = StateFor();
+        const Result r = Dress(f.AsGame(), s, Custom(0, 0, 0, 4), false);
+        CHECK(r.failed);
+        CHECK(f.textures.empty());
+        CHECK_FALSE(s.units[0].looked_up);
+        f.W64(FakeGame::Obj(2) + kObjTextureCall, FakeGame::kMain + 0x34A0000);   // (a function of the game's)
+        CHECK_FALSE(Dress(f.AsGame(), s, Custom(0, 0, 0, 4), false).failed);
+        CHECK(f.textures.size() == 1);
+    }
+    SUBCASE("a unit whose virtual functions are heap addresses") {
+        FakeGame f(Character());
+        f.W64(FakeGame::kUnitVt + kUnitMaterialCount, 0x10564f4c68);
+        State s = StateFor();
+        CHECK(Dress(f.AsGame(), s, Custom(2, 3, 0, 4), false).failed);
+        CHECK(f.calls == 0);
+    }
+    SUBCASE("an actor being deleted (the menu's model as the menu closes), then there again") {
+        FakeGame f(Character());
+        Wardrobe w;
+        const std::vector<Target> t{OwnTarget(FakeGame::kActor, FakeGame::kCell, 1,
+                                              ModelColours{.custom = Custom(2, 0, 0, 4)}, 5, false, true)};
+        for (std::uint32_t state = 7; state <= 11; state++) {
+            f.W(FakeGame::kActor + kActorStateAt, &state, 4);
+            CHECK(w.Frame(f.AsGame(), t, 1000 + state, nullptr) == 0);
+        }
+        CHECK(f.calls == 0);
+        const std::uint32_t present = 4;
+        f.W(FakeGame::kActor + kActorStateAt, &present, 4);
+        CHECK(w.Frame(f.AsGame(), t, 2000, nullptr) > 0);
+        CHECK_FALSE(f.textures.empty());
+    }
+}
+
+TEST_CASE("char colours: what counts as the game's code") {
+    CHECK(IsCode(0x80020000, 0x80020000 + kSetTexture));
+    CHECK_FALSE(IsCode(0x80020000, 0x10564f4c68));
+    CHECK_FALSE(IsCode(0x80020000, 0x80020002));
+    CHECK_FALSE(IsCode(0x80020000, 0));
+    CHECK_FALSE(IsCode(0, 0x1000));
 }
 
 TEST_CASE("char colours: an option at 0 is left alone, or put back to the file's own with put_back") {

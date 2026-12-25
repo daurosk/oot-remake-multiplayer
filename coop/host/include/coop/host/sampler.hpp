@@ -75,7 +75,7 @@ inline std::uint64_t frame_aligned_us(std::uint64_t server_now_us, std::uint64_t
 // - in_menu: a game menu is in front (PlayerReading::in_menu);
 // - paused: a game menu is in front and our Link is in no event: the pause menu or the panel, which stop the game's
 //   world (a talk's choices are a menu inside an event: the world runs on);
-// - dead: our Link's life at 0 (PlayerReading::dead); unknown keeps the bit.
+// - dead: our Link's life at 0 (PlayerReading::dead) or the Game Over screen up (game_over); unknown keeps the bit.
 std::uint8_t status_bits(std::uint8_t previous, const std::optional<PlayerReading>& reading, bool title_up);
 
 // pause-run-v2 phase 3 (docs/pause-world.md, reports/design-pause-run-v2.md): which of the PLAYER_STATUS bits in `mask`

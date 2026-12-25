@@ -53,7 +53,7 @@ add_library(hookshot_coop MODULE src/coop_hookshot.cpp src/coop_draw.cpp src/coo
   src/coop_mod_screens.cpp src/coop_screen_watch.cpp src/coop_playtest.cpp src/coop_playtest_core.cpp src/coop_talk_text.cpp src/coop_form_swap_screen.cpp src/coop_native_icon.cpp
   src/coop_mods_runtime.cpp src/coop_forms_switch.cpp src/coop_rando.cpp src/coop_rando_schema.cpp src/coop_rando_tool.cpp src/coop_seed_gate.cpp src/coop_mods_tab.cpp src/coop_mods_rando_editor.cpp src/coop_mods_tab_module.cpp
   src/coop_lobby_tab.cpp src/coop_lobby_tab_module.cpp src/coop_local_start.cpp src/coop_local_start_os.cpp
-  src/coop_pause_tab.cpp src/coop_pause_tab_module.cpp src/coop_title_native.cpp src/coop_problem_ask.cpp src/coop_native_tags.cpp src/coop_map_icons.cpp
+  src/coop_pause_tab.cpp src/coop_pause_tab_module.cpp src/coop_title_native.cpp src/coop_problem_ask.cpp src/coop_player_report.cpp src/coop_report_picture.cpp src/coop_native_tags.cpp src/coop_map_icons.cpp
   src/coop_pause_world.cpp src/coop_pause_world_module.cpp src/coop_copy_ctx.cpp src/coop_copy_feel.cpp src/coop_ui_heap.cpp src/coop_event_run.cpp src/coop_event_run_module.cpp
   src/coop_auto_rejoin.cpp src/coop_lan.cpp src/coop_lan_net.cpp src/coop_room_list.cpp src/coop_room_list_text.cpp src/coop_browse.cpp src/coop_longshot_settings.cpp
   src/coop_look.cpp src/coop_look_live.cpp src/coop_look_tunic.cpp src/coop_look_paint.cpp src/coop_look_parts.cpp src/coop_look_menu.cpp src/coop_snail_custom.cpp src/coop_menu_state.cpp src/coop_map_drawn.cpp src/coop_look_view.cpp
@@ -97,6 +97,14 @@ else()
   # dlopen("hookshot_coop.so", RTLD_NOLOAD), and glibc matches a bare name to a loaded library only
   # by its SONAME. Without one they got nothing: no Multiplayer tab, chat or name tags on Linux.
   target_link_options(hookshot_coop PRIVATE -Wl,-soname,hookshot_coop.so)
+  # Only the entry points are exported (exports.map says why: the standard headers' inline and template functions
+  # are not hidden by the visibility preset above, nor by --exclude-libs below).
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # No static destructors at an exit() some library calls under the running game (the file says why).
+    target_sources(hookshot_coop PRIVATE src/coop_no_exit_destructors.cpp)
+    target_link_options(hookshot_coop PRIVATE "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/exports.map")
+    set_property(TARGET hookshot_coop APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/exports.map")
+  endif()
   # The C++ runtime inside the module (none of its symbols exported), so it loads into the game on any
   # distribution from the one it was built on (CI: Ubuntu 22.04, glibc 2.35, as Longshot's own) up,
   # whatever libstdc++ that system has.

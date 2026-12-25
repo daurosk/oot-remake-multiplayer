@@ -1777,6 +1777,17 @@ TEST_CASE("bad object messages are refused") {
   CHECK(std::get<ObjectRemove>(back).breaker == 0);
   REQUIRE(decode(named, back) == Error::none);
   CHECK(std::get<ObjectRemove>(back).breaker == 3);
+  CHECK_FALSE(std::get<ObjectRemove>(back).own_hit);
+  // By his own hit: the same bytes but the reason (hit), which a game that does not know it reads too.
+  Bytes own;
+  const ObjectRemove hit{2, test::kMadeId, 1, RemoveReason::dead, {1, 2, 3}, 3, true};
+  REQUIRE(encode(hit, own) == Error::none);
+  CHECK(own.size() == named.size());
+  REQUIRE(decode(own, back) == Error::none);
+  CHECK(std::get<ObjectRemove>(back) == hit);
+  CHECK(encode(ObjectRemove{2, test::kMadeId, 1, RemoveReason::dead, {}, 0, true}, out) == Error::bad_value);
+  CHECK(encode(ObjectRemove{2, test::kMadeId, 1, RemoveReason::gone, {}, 3, true}, out) == Error::bad_value);
+  CHECK(encode(ObjectRemove{2, test::kMadeId, 1, RemoveReason::hit, {}, 3}, out) == Error::bad_value);
   CHECK(encode(ObjectRemove{0, test::kMadeId, 0, RemoveReason::dead, {}, kMaxPlayers + 1}, out) == Error::bad_value);
   ObjectSample s{0, test::kMadeId, 0, {}};
   s.state.fuse = nan;
@@ -2470,6 +2481,31 @@ TEST_CASE("an emote has its number, channel and layout, and only a known range o
   CHECK(encode(Emote{0, 0}, out) == Error::bad_value);
   CHECK(encode(Emote{0, kMaxEmoteId + 1}, out) == Error::bad_value);
   CHECK(encode(Emote{17, 1}, out) == Error::bad_value);
+}
+
+TEST_CASE("a report offer has its number, channel and layout, and an id") {
+  CHECK(static_cast<int>(MessageType::report_offer) == 675);
+  CHECK(channel_of(MessageType::report_offer) == kChannelSession);
+  CHECK_FALSE(allowed_on_channel(MessageType::report_offer, kChannelProgress));
+  CHECK(may_send(Sender::client, MessageType::report_offer));
+  CHECK(may_send(Sender::server, MessageType::report_offer));
+  CHECK(type_name(675) == "REPORT_OFFER");
+  ReportOffer o{0, {}};
+  for (std::size_t i = 0; i < o.id.size(); ++i) o.id[i] = static_cast<std::uint8_t>(i);
+  Message n = o;
+  CHECK(check_received(n, Sender::client, kChannelSession) == Error::none);
+  CHECK(check_received(n, Sender::server, kChannelSession) == Error::wrong_sender);
+  CHECK(set_sender(n, 7));
+  CHECK(sender_of(n) == 7);
+  const Bytes b = must_encode(n);
+  REQUIRE(b.size() == kHeaderSize + 17);
+  Message back;
+  REQUIRE(decode(b, back) == Error::none);
+  CHECK(back == n);
+  Bytes out;
+  CHECK(encode(ReportOffer{0, {}}, out) == Error::bad_value);
+  o.player_number = 17;
+  CHECK(encode(o, out) == Error::bad_value);
 }
 
 TEST_CASE("a name change has its number, channel and layout, and holds a name") {

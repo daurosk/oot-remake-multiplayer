@@ -33,6 +33,7 @@
 #include "coop_pvp_native.h"
 #include "coop_rogue_effects.h"
 #include "coop_rogue_effects_game.h"
+#include "coop_rogue_effects_link_game.h"
 #include "coop_rogue_items.h"
 #include "coop_rogue_items_owner.h"
 #include "coop_rogue_level.h"
@@ -580,7 +581,7 @@ std::size_t AreaCond(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t
                     std::to_string(asked) + " enemies");
     }
     g_busy.store(!s.probes.empty() || s.cond_ask.has_value(), std::memory_order_release);   // (the probes' lines: Step)
-    return started;
+    return started + asked;
 }
 
 std::uint32_t OfPct(std::string_view of) {
@@ -600,7 +601,17 @@ std::uint8_t MadeLookBits(std::string_view parent) {
     }
     return 0;
 }
-bool Busy() { return g_busy.load(std::memory_order_acquire) || ro::Pending(); }
+bool Busy() {
+    return g_busy.load(std::memory_order_acquire) || ro::Pending() || CoopRogueEffectsLinkGame::RaisesHits();
+}
+
+bool IsOurs(std::uint64_t attacker) {
+    if (attacker == 0) return false;
+    if (CoopProjectiles::TheOwnShots().Find(attacker, CoopEvery::NowUs())) return true;
+    State& s = TheState();
+    std::lock_guard lock(s.mutex);
+    return s.pieces.contains(attacker) || (s.solo && s.shots.contains(attacker));
+}
 
 std::string Arm(std::string_view id, int level, bool dev) {
     State& s = TheState();
@@ -1064,11 +1075,19 @@ std::vector<MakeOrder> Step(CoopPuppet::Guest& guest, std::uint64_t main, std::u
             if (c.row->on_hit.on_attacker != k.guarded) {
                 continue;   // (frost_guard / nayrus_rebuke: only on a guarded strike, whose 'life' is the striker's)
             }
-            if (!s.solo) {   // (P2: the enemy owner's game rolls and starts it: OnHit's "sent with the hit" line)
-                continue;
-            }
             const auto e = s.enemies.find(k.life);
             if (e == s.enemies.end()) continue;   // (gone, or no enemy the walk counts)
+            if (!s.solo) {   // (P2: the enemy owner's game rolls and starts it: OnHit's "sent with the hit" line)
+                if (!ro::HitterStarts(k.item, CoopObjects::IsAnothersEnemy(e->second))) continue;
+                const std::pair<std::uint64_t, std::uint64_t> struck{k.life, e->second};
+                std::size_t asked = 0;
+                const std::size_t started = AreaStart(s, guest, {&struck, 1}, c.type, c.row->id, now_ms, asked);
+                if ((started != 0 || asked != 0) && Said(++s.cond_lines)) {
+                    LOG_INFO(Core, "coop: rogue: item {} cond {} on {}: {}", c.row->id, c.type,
+                             NameOf(guest, e->second), asked != 0 ? "asked its owner" : "started");
+                }
+                continue;
+            }
             const auto type = Asked(s, guest, e->second, c);   // (before the Gate: a refusal costs no cooldown)
             if (!type) continue;
             const auto cond = CoopStatus::Read(guest, e->second);

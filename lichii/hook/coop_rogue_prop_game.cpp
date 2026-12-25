@@ -75,12 +75,16 @@ Out Props::Step(const Walk& walk) {
     owner_ = walk.run.owner;
     look_ = {walk.scene, walk.link, walk.floor};
     if (list_.Scene(walk.scene)) {
+        no_floor_.clear();
         tested_.clear();  // (its unload took them; a probe cut off begins again)
         doomed_.clear();
         leaving_.clear();
         probe_ = {};
     }
-    if (walk.loaded) AfterLoad(walk, out);
+    if (walk.loaded) {
+        ++loads_;
+        AfterLoad(walk, out);
+    }
     const bool ended = std::exchange(run_on_, walk.run.on) && !walk.run.on;
     if (ended) {
         list_.DeleteAll();  // the run ended: nothing of it stays
@@ -90,11 +94,18 @@ Out Props::Step(const Walk& walk) {
     }
     for (const Prop& p : list_.Bind(walk.live)) {
         doomed_.erase(p.address);  // (a new actor where a deleted one was)
-        if (p.mode == Mode::shared && walk.session) {
+        touches_.erase(p.address);
+    }
+    list_.Keep(walk.actors, walk.held, walk.now_ms);
+    // (alone nobody is told, and nothing waits)
+    const auto in_hand = [&walk](std::uint64_t a) {
+        return (walk.lifted && walk.lifted(a)) || (walk.last_hit && walk.last_hit(a) == Hit::ours);
+    };
+    for (const Prop& p : list_.Rested(walk.session ? walk.place : nullptr, in_hand, walk.held, walk.now_ms)) {
+        if (walk.session) {
             out.share.push_back({p.address, p.actor, p.kind});
         }
     }
-    list_.Keep(walk.actors, walk.held, walk.now_ms);
     // A pot that went over the edge (thrown, pushed) never comes back: it would fall for as long as the run lasts.
     if (walk.place && walk.link) {
         std::vector<std::uint64_t> lost;
@@ -103,12 +114,18 @@ Out Props::Step(const Walk& walk) {
             const auto at = walk.place(p.address);
             if (at && (*at)[1] < std::min(p.at[1], walk.link->at[1]) - kLostM) {
                 lost.push_back(p.key);
+                if (rp::Flat(*at, p.at) < kStraightDownM) no_floor_.push_back(p.at);  // (nobody threw it)
                 out.lines.push_back("rogue: prop " + p.actor + " fell out of the arena, now at " + At(*at) +
                                     ": taken away");
             }
         }
         for (const std::uint64_t key : lost) list_.Delete(key);
     }
+    std::erase_if(look_.floor, [&](const Marker& m) {
+        return std::any_of(no_floor_.begin(), no_floor_.end(), [&](const Point& p) {
+            return rp::Flat(m.at, p) < kStraightDownM && std::abs(m.at[1] - p[1]) < kStraightDownM;
+        });
+    });
 
     // Every shared prop here: the sync's in a session, our own list's in solo.
     standing_ = walk.shared;
@@ -120,6 +137,7 @@ Out Props::Step(const Walk& walk) {
             }
         }
     }
+    Touches(walk, out);
     const bool allowed = AllowedLocked();
     if (!allowed) {
         for (const Prop& p : std::vector<Prop>(list_.All())) {
@@ -164,12 +182,20 @@ Out Props::Step(const Walk& walk) {
         if (doomed_.erase(g.address) != 0) {
             g.by = 0;  // our own delete near our Link is nobody's break (the sync cannot tell)
             g.broken = false;
+            g.struck = 0;
+        } else if (const auto t = touches_.find(g.address); g.struck == 0 && t != touches_.end() && t->second.struck) {
+            g.struck = walk.self;
+        }
+        if (g.struck != 0) {  // (a hit outranks who stood near)
+            g.by = g.struck;
+            g.broken = true;
         }
         gone_.push_back(g);
         out.lines.push_back("rogue: prop " + g.actor + " of P" + std::to_string(g.maker) + " gone at " + At(g.at) +
                             (g.broken ? ": broken by " + (g.by == 0 ? std::string("nobody known")
                                                                     : "P" + std::to_string(g.by))
-                                      : ": not broken"));
+                                      : ": not broken") +
+                            (g.struck != 0 ? " (own hit)" : ""));
     }
     for (const Event& e : events) {
         if (!e.prop.extra) {
@@ -231,6 +257,39 @@ void Props::AfterLoad(const Walk& walk, Out& out) {
     came_.clear();
 }
 
+// Every game's own pots here: did our Link hit it, or throw it? By the game's records, never by who stands near.
+void Props::Touches(const Walk& walk, Out& out) {
+    for (const Shared& s : standing_) {
+        if (s.kind != Kind::pot || s.address == 0) continue;
+        Touch& t = touches_[s.address];
+        if (t.seen_ms != 0 && walk.now_ms - t.seen_ms > kTouchKeepMs) t = {};
+        t.seen_ms = walk.now_ms;
+        if (walk.actors.contains(s.address)) {  // (one that dropped out of the walk keeps its last word)
+            if (walk.lifted && walk.lifted(s.address)) t.lifted_ms = walk.now_ms;
+            const Hit hit = walk.last_hit ? walk.last_hit(s.address) : Hit::none;
+            const bool thrown = t.lifted_ms != 0 && walk.now_ms - t.lifted_ms <= kThrownMs;
+            t.struck = hit == Hit::ours || (thrown && hit != Hit::other);
+            if (const auto life = walk.life ? walk.life(s.address) : std::nullopt) {
+                t.fell = *life <= 0 && hit == Hit::itself && !t.struck;
+            }
+        }
+        if (t.struck) out.struck.insert(s.address);
+        if (t.fell) out.fell.insert(s.address);
+    }
+    std::erase_if(touches_, [&](const auto& e) { return walk.now_ms - e.second.seen_ms > kTouchKeepMs; });
+}
+
+unsigned Props::Loads() const {
+    std::lock_guard lock(mutex_);
+    return loads_;
+}
+
+bool Props::Struck(std::uint64_t address) const {
+    std::lock_guard lock(mutex_);
+    const auto it = touches_.find(address);
+    return it != touches_.end() && it->second.struck;
+}
+
 bool Props::Busy() const {
     std::lock_guard lock(mutex_);
     return !list_.Empty() || !leaving_.empty() || ask_proof_ || ask_clear_ || run_on_;
@@ -239,7 +298,7 @@ bool Props::Busy() const {
 bool Props::KeepsFromSync(std::uint64_t address, std::string_view actor) const {
     std::lock_guard lock(mutex_);
     if (const Prop* p = list_.At(address)) {
-        return p->mode == Mode::local;
+        return p->mode == Mode::local || !p->told;  // (a pot still falling: List::Rested)
     }
     return list_.Waits(actor) &&
            std::none_of(standing_.begin(), standing_.end(), [&](const Shared& s) { return s.address == address; });
@@ -250,11 +309,13 @@ void Props::Reset() {
     list_.Reset();
     standing_.clear();
     look_ = {};
+    no_floor_.clear();
     doom_standing_.clear();
     doomed_.clear();
     leaving_.clear();
     events_.clear();
     gone_.clear();
+    touches_.clear();
     elites_.clear();
     works_.clear();
     probe_ = {};

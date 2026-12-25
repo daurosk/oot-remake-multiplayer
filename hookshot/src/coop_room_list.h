@@ -97,7 +97,7 @@ Room FromListing(std::string room, std::string host, int players, int max, int v
 // What a room's cell says: "kokiri (2/4)", "(full)", "(runs 0.13.7)" / "(newer version)" as the games on this network's rows.
 std::string CellText(const Room& r, int my_protocol);
 // The line under it, plain words: "Public game, Players 2/4, Hard" or "Needs the host's password, Players 2/4,
-// Automatic" (and "Full", "Needs an update" / "Another version"; no difficulty from an older host), as the Lobby
+// Automatic" (and "Full", "You need to update" / "The host needs to update"; no difficulty from an older host), as the Lobby
 // and Find a game both show it; then the room's tag (", Randomizer SEED (settings)", row 281) so players pick a game
 // on their seed.
 std::string DetailText(const Room& r, int my_protocol);

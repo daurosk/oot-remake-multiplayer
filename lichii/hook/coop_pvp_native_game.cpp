@@ -77,7 +77,6 @@ struct NativeHit {
     std::int32_t amount = 0;                 // what the game takes (the step's sum)
     std::optional<std::int32_t> life_after;  // our life after it
     bool refused = false;                    // its gate was closed: the game took 0
-    bool exact = false;                      // matched by the record's attacker word (else by its place)
     // fix-pvp-gate-closed-hits-0142: a closed gate's hit that carried the strike path B took (OwedTakes): the game
     // dealt `amount` with its own reaction; the replay is withdrawn (CoopObjects::CarryPvpHit).
     bool carried = false;
@@ -140,8 +139,10 @@ struct Glue {
     // Under native_mutex: the calc thread's bodies, the Life step's hits (the game thread).
     std::mutex native_mutex;
     std::vector<CoopPvpNative::NativeBody> bodies;
-    std::uint32_t hot = 0;  // BladeGate::Hot
     std::deque<NativeHit> native_hits;
+    std::uint64_t others_hits = 0;    // hits that took life and name no player's copy (an enemy's, a bomb's, ...)
+    std::uint64_t others_attacker = 0;  // the last one's attacker actor (0: the game named none)
+    std::int32_t others_took = 0;
     CoopPvpNative::OwedTakes owed;  // fix-pvp-gate-closed-hits-0142: path B's sword takes the replay has not dealt
     // Present thread only.
     CoopPvpNative::NativeLedger native_ledger;
@@ -149,6 +150,7 @@ struct Glue {
     std::uint64_t native_taken = 0;      // native hits credited this session
     std::uint64_t native_unsettled = 0;  // credits no strike settled in kCreditUs (they stay taken)
     std::uint64_t native_refused = 0;    // a copy's sword while its gate was closed: the game took 0
+    std::uint64_t others_said = 0;       // others_hits as last logged (powers of 2)
     // Gap 9: this connection's strikes judged, by outcome (each refusal logs the counts, so the owner's log shows
     // the rate).
     std::uint64_t judged = 0;
@@ -255,20 +257,19 @@ std::uint32_t BladesOpen() {
     return On() ? TheGlue().blades_open.load(std::memory_order_relaxed) : 0u;
 }
 
-void SetNativeBodies(std::vector<CoopPvpNative::NativeBody> bodies, std::uint32_t hot) {
+void SetNativeBodies(std::vector<CoopPvpNative::NativeBody> bodies) {
     Glue& g = TheGlue();
     std::lock_guard lock(g.native_mutex);
     g.bodies = std::move(bodies);
-    g.hot = hot;
 }
 
-std::int32_t OnOurLinkStep(std::uint64_t attacker, const CoopPvpNative::Vec3& from, std::int32_t sum,
-                           std::optional<std::int32_t> life_before, std::uint32_t strength) {
+std::int32_t OnOurLinkStep(std::uint64_t attacker, std::int32_t sum, std::optional<std::int32_t> life_before,
+                           std::uint32_t strength) {
     if (!On()) {
         return sum;
     }
     // Our own replay of a strike (CoopObjects::HurtOurLinkNative, the Mover) names our Link as its attacker: never
-    // a copy's hit, whatever its attacker place.
+    // a copy's hit.
     if (const auto link = CoopObjects::OurLinkActor(); link && attacker == *link) {
         return sum;
     }
@@ -290,26 +291,35 @@ std::int32_t OnOurLinkStep(std::uint64_t attacker, const CoopPvpNative::Vec3& fr
     if (g.bodies.empty()) {
         return sum;  // no _Pvp body in our game: no sword here is one of theirs
     }
-    const CoopPvpNative::NativeMatch m = CoopPvpNative::NativeHitFrom(g.bodies, attacker, from);
+    const std::uint8_t number = CoopPvpNative::NativeHitFrom(g.bodies, attacker);
+    if (number == 0) {
+        // fix-larva-hit-as-pvp-0152: an enemy's, a bomb's or a shot's own hit, or the emptied record after a hit: the
+        // game's alone, no credit, no PVP_HURT, never refused.
+        if (sum > 0) {
+            ++g.others_hits;
+            g.others_attacker = attacker;
+            g.others_took = sum;
+        }
+        return sum;
+    }
     // fix-pvp-gate-closed-hits-0142: a closed gate's hit while this player's strike is still owed carries it (one
     // reaction, one take); the take is off the books at once, so a second contact of the swing is refused as before.
     const std::uint64_t now_us = SteadyUs();
-    const auto owed = g.owed.Peek(m.number, now_us);
+    const auto owed = g.owed.Peek(number, now_us);
     const CoopPvpNative::NativeStepCall call =
-        CoopPvpNative::NativeStep(m, sum, open, g.hot, owed ? owed->amount : 0);
+        CoopPvpNative::NativeStep(number, sum, open, owed ? owed->amount : 0);
     if (call.carried) {
-        g.owed.Take(m.number, now_us);
-        CoopObjects::CarryPvpHit(m.number);  // (lock-free) the pvp_ loop withdraws the replay of it
+        g.owed.Take(number, now_us);
+        CoopObjects::CarryPvpHit(number);  // (lock-free) the pvp_ loop withdraws the replay of it
     }
     if ((call.credit || call.refused || call.carried) && g.native_hits.size() < kQueued) {
         NativeHit h;
-        h.number = m.number;
+        h.number = number;
         h.amount = call.take;
         if (life_before) {
             h.life_after = std::max(*life_before - std::max(call.take, 0), 0);
         }
         h.refused = call.refused;
-        h.exact = m.exact;
         h.carried = call.carried;
         h.owed = call.refused && owed.has_value();
         h.seq = owed ? owed->seq : 0;
@@ -455,6 +465,8 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
     Glue& g = TheGlue();
     const bool pack_pvp = g.pack_pvp.load(std::memory_order_relaxed);
     if (session == nullptr) {
+        // No PvP without a session: a stun of our Link ends now (Frame below is not reached).
+        CoopPvpStunGame::Frame(false, scene, false, false, false, std::nullopt);
         CoopPuppet::SetPvpCopies(0);
         g.blades_open.store(0, std::memory_order_relaxed);
         CoopPvpNative::TheCopyGuardFlags().Set(0);
@@ -748,9 +760,20 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
     // 0. Gap 4: the hits our Life step took from the others' copies' swords since the last frame (the game dealt
     //    them already: knockback, hurt, its own count), then each player's gate for the next ones.
     std::deque<NativeHit> natives;
+    std::uint64_t others = 0;
+    std::uint64_t others_attacker = 0;
+    std::int32_t others_took = 0;
     {
         std::lock_guard lock(g.native_mutex);
         natives.swap(g.native_hits);
+        others = g.others_hits;
+        others_attacker = g.others_attacker;
+        others_took = g.others_took;
+    }
+    if (others != g.others_said && (others & (others - 1)) == 0) {
+        g.others_said = others;
+        LOG_INFO(Core, "coop: pvp native: a hit on our Link names attacker {:#x}, no player's copy: the game's own, "
+                       "took {} ({} so far)", others_attacker, others_took, others);
     }
     for (const NativeHit& h : natives) {
         if (h.refused) {
@@ -787,9 +810,9 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
             LOG_INFO(Core, "coop: pvp native: P{}'s copy hits our Link in our game: its melee PVP_HIT is dropped from "
                            "now on", h.number);
         }
-        LOG_INFO(Core, "coop: pvp native: P{}'s copy's sword hit our Link here (matched by its {}): the game took {}, "
+        LOG_INFO(Core, "coop: pvp native: P{}'s copy's sword hit our Link here: the game took {}, "
                        "life {}; the credit waits for its strike ({} native hits so far)", h.number,
-                 h.exact ? "actor" : "place", h.amount, h.life_after ? *h.life_after : -1, g.native_taken);
+                 h.amount, h.life_after ? *h.life_after : -1, g.native_taken);
         if (h.amount > 0) {
             proto::PvpHurt hurt;  // the chat line (PVP_HURT 243, docs 5.7), at once
             hurt.attacker = h.number;

@@ -1,9 +1,10 @@
-"""`wait_until`: step the game in short chunks until a named thing happens, stopping early on trouble (hurt, death, an
+"""`wait_until`: let the game run until a named thing happens, looking every few frames and stopping early on trouble (hurt, death, an
 event, a scene change). Standard library only; the caller adds the `look`.
 
     wait_until(client, "enemy_dead", id=3)  ->  (reply, last state)
 """
 import kit_tools
+import playtest_helpers as ph
 
 WHATS = ("event_over", "scene_changed", "enemy_dead", "enemies_clear", "on_ground", "prompt", "condition")
 CHUNK = 8
@@ -61,10 +62,12 @@ def wait_until(client, what, max_frames=300, chunk=CHUNK, ident=None, condition=
     cond = kit_tools.parse_condition(condition) if what == "condition" else None
     if what == "condition" and cond is None:
         raise ValueError("condition needs `condition`")
-    first = client.state()
-    state, used, still = first, 0, 0
-    prev_y, seen = None, set()
-    while True:
+    first = None
+    still, prev_y, seen = 0, None, set()
+
+    def see(state, used):
+        nonlocal first, still, prev_y
+        first = first or state
         met, why = False, None
         if what == "event_over":
             met = state.get("event") is False
@@ -105,10 +108,9 @@ def wait_until(client, what, max_frames=300, chunk=CHUNK, ident=None, condition=
         if used >= max_frames:
             out["why"] = "not met after %d frames%s" % (used, " (%s)" % why if why else "")
             return out, state
-        n = min(chunk, max_frames - used)
-        client.step(n)
-        used += n
-        state = client.state()
+        return None
+
+    return ph.let_run(client, see, max_frames, chunk)
 
 
 def _trouble(first, now, what):

@@ -23,12 +23,14 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "coop_mods_edits.h"
+#include "coop_player_report.h"
 #include "hos_coop_menu.h"
 #include "hos_coop_menu_picture.h"
 
@@ -166,6 +168,12 @@ struct MenuCalls {
     std::function<RestartAsk()> restart_ask;
     // The window's answer to `want restart`: true = restart now (the module through the kit's start file).
     std::function<void(bool yes)> restart;
+    // design-ingame-bug-report-0153: the window's `report` (its Report a problem key was pressed in play): the picture
+    // Longshot saved, nothing when none could be taken.
+    std::function<void(std::optional<std::string> picture)> report;
+    // The small picture beside the tab's page (the Report a problem page's), nullptr none: sent as `preview` when its
+    // rev changes, and once with w 0 when it goes.
+    std::function<std::shared_ptr<const CoopPlayerReport::Preview>(int tab)> preview;
 };
 
 // The live picture's place as the window said it last (`rect`): fractions of the game's picture (y down) and its
@@ -203,6 +211,7 @@ private:
     void SendTabs(bool force, const char* type);
     void SendPage(int tab, bool force);
     void SendPicture(int tab, std::uint64_t now_ms);
+    void SendPreview(int tab);
     void Show(int tab);
     void Hide(int tab);
 
@@ -222,6 +231,7 @@ private:
     std::uint64_t picture_ms_ = 0;
     bool picture_sent_ = false;   // (picture_ms_ holds a time)
     std::uint64_t picture_rev_ = 0;
+    std::uint64_t preview_rev_ = 0;   // the preview the window has (0 none)
 };
 
 }  // namespace CoopUiIpc

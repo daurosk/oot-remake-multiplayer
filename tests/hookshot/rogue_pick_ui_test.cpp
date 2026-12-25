@@ -158,6 +158,7 @@ struct FakeGame final : nui::Game {
             Put<std::uint64_t>(x[2], kPart);
             return 1;
         }
+        if (f == At(CoopNativeIcon::addr::kAnimFind)) return x[0] == kLayout ? PaneOf(Text(x[1])) : 0;
         if (f == At(fsa::kPaneTable)) return kTable;
         if (f == At(fsa::kTablePane)) {
             const std::uint64_t p = PaneOf(last_path);
@@ -201,6 +202,11 @@ struct FakeGame final : nui::Game {
         }
         if (f == kOpenFn) Put<std::uint8_t>(x[0] + nui::addr::kScreenState, nui::addr::kStateOpen);
         if (f == kCloseFn) Put<std::uint8_t>(x[0] + nui::addr::kScreenState, 3);   // (closing: closed a frame later)
+        return 0;
+    }
+    std::map<std::uint64_t, float> stops;   // animation -> the frame it was stopped at last
+    std::optional<std::uint64_t> CallFloat(std::uint64_t f, std::uint64_t x0, float s0) override {
+        if (f == At(CoopNativeIcon::addr::kAnimStopAt)) stops[x0] = s0;
         return 0;
     }
     std::uint64_t Main() const override { return kMain; }
@@ -452,6 +458,40 @@ TEST_CASE("rogue pick ui P4: pictures made once per slot and set by name, X rero
     CHECK_FALSE(Has(lines, "rogue: pick 0 ("));
 }
 
+TEST_CASE("rogue pick ui: each card's picture at its item's own size (fix-trial-images-0152)") {
+    FakeGame g;
+    g.IconWords();
+    g.made = true;
+    g.List();
+    ru::Screen screen;
+    ru::Shown s;
+    s.slots = {true, true, true};
+    s.pictures = {"Item_DekuNut", "Weapon_Range_SlingShot", "Item_Boomerang"};
+    screen.Step(g, kOurs, s);
+    const auto at = [&](int slot) { return g.stops[PaneOf(ru::SlotPath(slot) + "/ItemPattern")]; };
+    CHECK(at(0) == 6.0f);   // (the game's own frames: f_80a96170)
+    CHECK(at(1) == 1.0f);
+    CHECK(at(2) == 3.0f);
+    s.pictures[0] = "Item_Bombchu";   // (a reroll: the new item's)
+    screen.Step(g, kOurs, s);
+    CHECK(at(0) == 5.0f);
+    CHECK(at(1) == 1.0f);
+    // no card's picture is left at frame 0, scale 1.0: far over its box
+    for (int id = 1; id < 256; ++id) {
+        for (int level = 1; level <= 3; ++level) {
+            const auto name = ru::PictureOf(static_cast<std::uint8_t>(id), level);
+            if (name.empty()) continue;
+            INFO(name);
+            CHECK(CoopNativeIcon::TileFrame(name) >= 1.0f);
+        }
+    }
+    for (const auto name : ru::kMadeNames) CHECK(CoopNativeIcon::TileFrame(name) == 1.0f);
+    CHECK(CoopNativeIcon::TileFrame("Item_Bomb") == 4.0f);
+    CHECK(CoopNativeIcon::TileFrame("Item_BombBag_Small") == 1.0f);
+    CHECK(CoopNativeIcon::TileFrame("Item_Bottle_Fairy") == 23.0f);
+    CHECK(CoopNativeIcon::TileFrame("Armor_Child_Mask_Goron") == 28.0f);
+}
+
 TEST_CASE("rogue pick ui P4: after a load the pictures are made again, with no rerolls left the heading shows") {
     FakeGame g;
     g.IconWords();
@@ -482,6 +522,23 @@ TEST_CASE("rogue pick ui P4: after a load the pictures are made again, with no r
     screen.Step(g, kOurs, s);
     CHECK_FALSE(g.visible[PaneOf("A_Guide_00")]);
     CHECK(g.visible[PaneOf("Pa_RogueLine_0")]);
+}
+
+TEST_CASE("rogue pick ui: closed after a load or the title: only the screen found again is called") {
+    FakeGame g;
+    g.made = true;
+    g.List();
+    ru::Screen screen;
+    ru::Shown s;
+    s.slots = {true, true, true};
+    screen.Step(g, kOurs, s);
+    REQUIRE(screen.IsOpen());
+    screen.Step(g, 0, std::nullopt);   // (kept-screen-close-0153: not found since: perhaps freed)
+    CHECK_FALSE(screen.IsOpen());
+    CHECK(g.To(kCloseFn).empty());
+    screen.Step(g, kOurs, std::nullopt);
+    screen.Step(g, kOurs, std::nullopt);
+    CHECK(g.To(kCloseFn).size() == 1);
 }
 
 TEST_CASE("rca-trial-levelup-crash-0144 fault 9: a heap that is not StaticScreenHeap: no make, names only") {

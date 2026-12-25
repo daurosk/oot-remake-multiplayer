@@ -34,6 +34,7 @@
 #include "coop_pose.h"  // anim-sync-all P2: CopyTarget
 #include "coop_projectiles.h"
 #include "coop_puppet.h"
+#include "coop_weak_point.h"
 
 namespace Core {
 class System;
@@ -165,6 +166,9 @@ struct Copy {
     // worked out at the present and written on later game frames a different time apart: uneven steps). Unset:
     // written where it is (an explosion's place, a copy our Link takes, enemies, drops, rides, forms).
     std::optional<Vec3> velocity;
+    // design-boss-weak-points-0153, with Act::release: the speed its rigid body is given once as the director lets go of
+    // it (it was moved by place writes, so its body has none), by the game's own call.
+    std::optional<Vec3> launch;
     // Row 414 step 2: held (`held`) in this player's hands (CoopLiftPlayer::object_hold::kPlayers: none). The
     // director makes it as the game's own bomb when that player's real Player can hold it (object_hold::
     // HeldBombIsGameBomb) and hands it to that Lifter (CoopPuppet::SetBombHolders); no place of ours while held.
@@ -176,6 +180,9 @@ struct Copy {
     // fix-trial-prop-base-run-faults-0152: a Trial of Courage prop (coop_rogue_prop_game.h), ours or another game's: made
     // in the props' own slots (Director::kPropSlots), never waiting for the wave's enemies to leave theirs.
     bool prop = false;
+    // A336: with act remove: once its actor is gone its key counts as never made, so a later show makes it again
+    // (a maker's child made by name whose place the maker's own took: that one may go first).
+    bool forget = false;
 };
 
 class Sync {
@@ -185,10 +192,17 @@ public:
     static constexpr std::uint64_t kAheadMaxUs = CoopProjectiles::Track::kAheadMaxUs;
     static constexpr std::uint64_t kCopyLifeUs = 20'000'000; // no remove came: dropped
     static constexpr float kClaimDistance = 1.5f;            // a fresh copy found on the list
+    static constexpr std::uint64_t kAskKeptUs = 5'000'000;   // an ask no longer made: its actor may still come
+    static constexpr float kAskPlaceStepM = 0.25f;           // a new place of an ask, from the one before
+    static constexpr std::size_t kAskPlaces = 64;
     static constexpr unsigned kGoneWalks = 2;
     // design-farore-puppet (Not proven 4): an OwnMade point at a scene's first walk within this of our Link is
     // where we came out of a warp (arrived), farther or Link unknown: it was already there (settled).
     static constexpr float kArrivedAtLinkM = 3.0f;
+    // fix-farore-point-far-0152: the game's WarpMgr makes the point again some frames after our first walk of a scene
+    // we come back into, at its saved place. A cast sets it at our Link, so one first seen farther than this from our
+    // Link (or with no Link) was not just set: settled.
+    static constexpr float kJustSetAtLinkM = 10.0f;
     // Phase 2: walks a copy made ours is offered to the director to let go.
     static constexpr unsigned kReleaseWalks = 30;
     static constexpr std::uint64_t kExplodeMinUs = CoopProjectiles::kExplodeMinUs;
@@ -212,6 +226,14 @@ public:
     // before the first Tick (the network thread reads it).
     void SetBombShare(bool on) { bomb_share_ = on; }
     bool BombShare() const { return bomb_share_; }
+    // design-boss-weak-points-0153, present thread, before Tick: our own King Dodongo inhaling (nullopt: not). Another
+    // player's bomb in front of his mouth is then taken with the bomb share's own hand-over (coop_weak_point.h).
+    void SetMouth(std::optional<CoopWeakPoint::Mouth> mouth) { mouth_ = std::move(mouth); }
+    // fix-king-dodongo-bomb-eaten-0152, after Tick: the live bombs taken for his mouth (asked for, then ours), for
+    // his bomb slot (coop_weak_point.h). A bomb our Link lifted is not one.
+    std::vector<CoopWeakPoint::MouthBomb> MouthBombs() const;
+    // Other players' shots that ended as a hit since the last call, each told once.
+    std::vector<CoopWeakPoint::ShotEnd> TakeShotEnds() { return std::exchange(shot_ends_, {}); }
     // Present thread, before Tick: the pouch's "Bomb" count (a stash).
     void SetPouch(std::optional<int> count, std::uint64_t now_us) { pouch_.Read(count, now_us); }
     // fix-owner5b-u4, present thread, before Tick: the pouch's "Bombchu" count (a bombchu put away).
@@ -446,6 +468,7 @@ private:
         // checks it is still the same actor).
         std::uint16_t epoch = 0;
         bool taken = false;
+        bool mouth = false;  // fix-king-dodongo-bomb-eaten-0152: taken for our boss's mouth (Remote::mouth)
         std::optional<std::uint64_t> blow_at;
         bool blown = false;
         std::uint64_t vtable = 0;
@@ -502,9 +525,32 @@ private:
         // Refused (or no answer): not asked again until its animation stops
         // saying Lifted (our Link let go of it).
         bool refused = false;
+        // design-boss-weak-points-0153: `taking` for our inhaling boss (not our Link's lift: never held here), and a
+        // take of that kind refused (not asked again for this bomb).
+        bool mouth = false;
+        bool mouth_refused = false;
+        std::uint64_t loose_at = 0;  // its owner's time of its first sample out of the hands (0: held)
+        Vec3 way{};  // its velocity when its owner's remove came (Track::Stop clears the track's)
         std::optional<coop::protocol::HandoverState> adopt;
         Vec3 Position() const { return track.Empty() ? Vec3{} : track.Last().position; }
     };
+
+    // fix-extra-bomb-at-throw-0152: a copy the director was asked for and has not reported yet (Live), by its key. Its
+    // actor can be on the game's list some walks before the report, where it was asked for: behind its owner's newest
+    // place (the show delay), so a thrown bomb's is metres away from that. Kept over a Rekey or an erase of its Remote
+    // (the director still makes what it had asked the game for, then deletes it), for kAskKeptUs after the last ask.
+    struct Ask {
+        std::string actor;
+        std::vector<Vec3> places;   // where it was asked for, oldest first (at most kAskPlaces)
+        std::uint64_t asked_us = 0;
+        std::uint64_t address = 0;  // the actor on the list taken for it, until the director's own word
+    };
+    void NoteAsk(const Copy& c, std::uint64_t now_us);
+    // The director's word on the asked copies: its actors are never ours, and a wrong guess is given back.
+    void SettleAsks(const std::map<std::uint64_t, std::uint64_t>& copies_live, std::uint64_t now_us);
+    // A new actor `s` on the list is an asked copy not reported yet (the nearest one's): noted as such.
+    bool ClaimAsked(const Seen& s);
+    void ForgetGuess(std::uint64_t key, Ask& ask);
 
     void Apply(std::uint64_t now_us);
     // Issue 169: a copy that starts or stops being held gets a new key.
@@ -519,6 +565,8 @@ private:
     // handed copy, and a sample of our own for an answer.
     void Bombs(std::uint8_t self, std::uint64_t now_us, std::vector<coop::protocol::Message>& send);
     void Adopt(std::uint64_t now_us);
+    // design-boss-weak-points-0153: BOMB_TAKE for the copies in front of our inhaling boss.
+    void MouthTakes(std::uint64_t now_us, std::vector<coop::protocol::Message>& send);
     coop::protocol::ObjectState StateOf(const Own& m, std::uint64_t now_us) const;
     std::optional<float> FuseOf(const Own& m, std::uint64_t now_us) const;
 
@@ -528,6 +576,7 @@ private:
     std::map<std::uint64_t, Own> mine_;  // by address
     std::map<coop::protocol::ObjectId, Remote> copies_;
     std::set<std::uint64_t> copy_addresses_;
+    std::map<std::uint64_t, Ask> asks_;  // by key
     std::uint64_t counter_ = 0;
     std::uint64_t next_key_ = 1;
     CoopProjectiles::FuseClock fuse_;  // kept across scenes: the game's fuse
@@ -606,6 +655,10 @@ private:
 
     // Phase 2 (bomb share).
     std::atomic<bool> bomb_share_{false};
+    std::optional<CoopWeakPoint::Mouth> mouth_;               // SetMouth
+    std::uint64_t mouth_at_ = 0;                              // the last walk with one
+    std::map<std::uint64_t, Vec3> launches_;                  // copy key -> Copy::launch, while in releasing_
+    std::vector<CoopWeakPoint::ShotEnd> shot_ends_;           // TakeShotEnds
     std::vector<coop::protocol::Message> bomb_inbox_;  // under inbox_mutex_
     CoopBombShare::Takes takes_;
     CoopBombShare::PouchWatch pouch_;
@@ -719,12 +772,39 @@ public:
     // drawn 0 ms" for every shot in a Water Temple session. Now kShotSlots of them are kept for the shot lane
     // (ShotLane: the spawn sync's own copies), and the long-lived kinds keep their 16.
     static constexpr std::size_t kShotSlots = 4;
-    static constexpr std::size_t kCopySlots = 16 + kShotSlots;  // every kind but the props
+    static constexpr std::size_t kCopySlots = 16 + kShotSlots;  // the shared enemies and the shot lane
     // fix-trial-prop-base-run-faults-0152: a Trial wave's enemies held all 16 for the whole wave, so game 2 made 45 of
     // the 90 chests and pots it was told of. The props (Copy::prop) have slots of their own, as many as one player may
     // have standing (spawn_guard's trial_prop), and take none of the others'. An empty slot costs a frame nothing.
     static constexpr std::size_t kPropSlots = 16;
-    static constexpr std::size_t kSlots = kCopySlots + kPropSlots;
+    // fix-trial-powers-0152: a Trial wave's enemies of the other game held all 16 for the whole wave, so nothing the
+    // powers make came in a guest's game (Spin Burst: 4 of 4 blasts "not made in 5000 ms"), and a drop, another
+    // player's horse or form and our own form waited behind the same enemies. Each of these has slots of its own (LaneOf).
+    //   kRunnerSlots: the Effect Runner's made actors and the others' circling ones, CoopRogueEffects::kCapAll (12)
+    //                 at once, and 4 for those the game is still taking away.
+    //   kBodySlots:   rides, forms and form copies: one a player (protocol kMaxPlayers).
+    //   kDropSlots:   CHOICE: as many as every kind together had before.
+    static constexpr std::size_t kRunnerSlots = 16;
+    static constexpr std::size_t kBodySlots = 16;
+    static constexpr std::size_t kDropSlots = 16;
+    static constexpr std::size_t kSlots = kCopySlots + kPropSlots + kRunnerSlots + kBodySlots + kDropSlots;
+    enum class Lane : std::uint8_t { shot, enemy, prop, runner, body, drop };
+    static constexpr Lane LaneOf(std::uint64_t key, bool prop) {
+        return prop                     ? Lane::prop
+               : ShotLane(key)          ? Lane::shot
+               : (key >> 63 & 1u) != 0  ? Lane::enemy
+               : (key >> 62 & 1u) != 0  ? Lane::drop
+               : (key >> 57) == 1       ? Lane::runner
+                                        : Lane::body;
+    }
+    // The slots of a lane that shares none (0: the shots and the enemies, which share kCopySlots).
+    static constexpr std::size_t OwnSlots(Lane lane) {
+        return lane == Lane::prop     ? kPropSlots
+               : lane == Lane::runner ? kRunnerSlots
+               : lane == Lane::body   ? kBodySlots
+               : lane == Lane::drop   ? kDropSlots
+                                      : 0;
+    }
     // The shot lane: the spawn sync's copies (shots, thrown bombs, lures, Farore's point, cast fields, hit carriers),
     // keyed by its own counter with no kind bit. Every other kind (enemies 63, drops 62, rides 61, forms 59, form
     // copies 58, the run's own 57, rogue enemies 56) has a key bit of 56-63 set; those never take the last
@@ -790,7 +870,8 @@ public:
     std::map<std::uint64_t, std::uint64_t> Live() const;  // key to actor
     // True while a long-lived copy (an enemy) would wait for a slot: the test of the create step itself. A copy being
     // made counts, a prop of any game does not (its slots are its own; its key alone does not say it is a prop).
-    bool EnemySlotsFull() const;
+    // Any thread: the calc thread says it each frame and at each create (slots_ is its own, under no lock).
+    bool EnemySlotsFull() const { return enemy_slots_full_.load(std::memory_order_relaxed); }
     // anim-sync-all P2: the live copies another player's poses drive (Copy::pose_of of the last SetInput), as
     // CoopPose targets (order: the key; Sync's keys grow, so the newest shot of one model wins, B2).
     std::vector<CoopPose::CopyTarget> PoseTargets() const;
@@ -878,6 +959,7 @@ private:
         bool prop = false;    // Copy::prop: in the props' share
         bool reflected = false;  // row 177: our Link sent this shot copy back (said once)
         int hits_noted = 0;      // row 177: its hit lists logged (at most 3 times, when not empty)
+        bool launched = false;  // Copy::launch was given (or could not be) once
         std::uint64_t let_go_since_ms = 0;  // row 414 step 2: its delete waits for a holder's Lifter to let go
         // design-copy-giveup-retry-0141
         int tries = 0;                     // create calls made for this key in this round (1: the first)
@@ -892,7 +974,7 @@ private:
         std::uint64_t loading_said_ms = 0;  // played_ms at which "still loading" is said next
         bool link_gap = false;             // our Link left the world (same scene) while it was being made
     };
-    enum class Pending { none, malloc, create, take, drop, remove, search, emit };
+    enum class Pending { none, malloc, create, take, drop, remove, search, emit, launch };
 
     void NewFrame(CoopPuppet::Guest& guest, std::uint64_t now_ms);
     std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest, std::uint64_t now_ms);
@@ -906,6 +988,8 @@ private:
     // live copy with a Copy::effect not played yet.
     std::optional<CoopPuppet::Call> NextEmit(CoopPuppet::Guest& guest);
     std::optional<CoopPuppet::Call> EmitCall(CoopPuppet::Guest& guest, std::size_t i);
+    // Copy::launch: OneShotPhysicsRigidBodySetVelocityMps's own call for the live copy of slot `i`.
+    std::optional<CoopPuppet::Call> LaunchCall(CoopPuppet::Guest& guest, std::size_t i, const Vec3& speed);
     std::uint64_t NameCellOf(CoopPuppet::Guest& guest, const std::string& name);
     std::uint64_t ELinkUser(CoopPuppet::Guest& guest, std::uint64_t actor) const;
     // The SLink user (the sound's: XLink component + 0x78), or 0.
@@ -923,8 +1007,9 @@ private:
                                              std::uint64_t manager, std::uint64_t create_default,
                                              std::uint64_t now_ms, int tries);
 
-    std::size_t UsedCopySlots(bool shots) const;  // slots busy with no prop in them, with or without the shot lane's
-    bool LongLivedFull() const;                   // (both: mutex_ held)
+    std::size_t UsedCopySlots(bool shots) const;  // slots busy with a shared enemy, with or without the shot lane's
+    bool LongLivedFull() const;                   // (both: the calc thread only)
+    std::atomic<bool> enemy_slots_full_{false};   // EnemySlotsFull
 
     Log log_;
     std::function<void(std::uint64_t key)> on_made_;  // SetOnMade

@@ -59,7 +59,9 @@ public:
         if (!v) failed = true;
         return v;
     }
-    std::uint64_t Virtual(std::uint64_t object, std::uint64_t offset) const { return R64(R64(object) + offset); }
+    std::uint64_t Virtual(std::uint64_t object, std::uint64_t offset) const {
+        return CoopCharColours::Method(g_, object, offset);   // (0 when it is no code: no call)
+    }
 
     // The unit's by-name call (+0xd0 a material, +0xe0 a parameter of `mat`) with the name in the cell. -1: none.
     std::int16_t ByName(std::uint64_t unit, std::uint64_t offset, std::uint64_t name, std::optional<std::int16_t> mat) {

@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <optional>
 #include <set>
 #include <span>
@@ -286,7 +287,7 @@ private:
             }
             if (why.empty()) {
                 done_.insert(taken.name);
-                joined_.insert(taken.name);
+                joined_.insert_or_assign(taken.name, taken.player);
                 last_joined_from_ = taken.player;
                 notes_.push_back("player " + std::to_string(taken.player) + " started the story cutscene " +
                                  taken.name +
@@ -305,8 +306,17 @@ public:
     // Log lines since the last call.
     std::vector<std::string> TakeNotes();
     std::size_t Waiting() const { return pending_.size(); }
+    // Another player's start of `name` in `scene` still waits here.
+    bool WaitsIn(std::string_view name, std::string_view scene) const {
+        return Waits(std::string(name), std::string(scene));
+    }
     // The starter of the cutscene Next last returned (story-skip-together: its STORY_END skips ours).
     std::uint8_t LastJoinedFrom() const { return last_joined_from_; }
+    // The player whose start of `name` runs or ran here this visit; nothing: not joined (our own, or not here).
+    std::optional<std::uint8_t> JoinedFrom(const std::string& name) const {
+        const auto it = joined_.find(name);
+        return it != joined_.end() ? std::optional(it->second) : std::nullopt;
+    }
 
 private:
     struct Pending {
@@ -351,7 +361,7 @@ private:
     std::string scene_;
     std::vector<Pending> pending_;
     std::set<std::string> done_;    // asked, sent or played here this visit
-    std::set<std::string> joined_;  // asked because another player started it
+    std::map<std::string, std::uint8_t> joined_;  // asked because another player started it, and who
     std::set<std::string> passed_;  // judged and not joined this visit: said again (Heard) it is ignored
     std::uint8_t last_joined_from_ = 0;
     std::vector<std::string> notes_;
@@ -492,9 +502,16 @@ private:
 // 1 in the starter's save or the starter leaves the scene. Every other start is
 // over with its event: said on, a player who comes in later would play a scene
 // long gone (the Water Temple's old water level, a dead Meg). Joiner::Heard is
-// the other side. Pure.
+// the other side.
+// A fight outlives its starter (boss-story-leavers): once the starter left the
+// scene nobody said it, and the next player to come in started a second one. So
+// a game that joined such a start keeps it too, silent while it hears anybody's
+// word of it, and says it on after kTakeOverUs without one. Our player number
+// staggers the games, so one takes it over and the others hear that one. Pure.
 using CoopSceneHold::kRepeatUs;
 inline constexpr std::uint64_t kStayUs = 6'000'000;
+inline constexpr std::uint64_t kTakeOverUs = 8'000'000;      // past the starter's next word (kStayUs)
+inline constexpr std::uint64_t kTakeOverRankUs = 1'000'000;  // more for each player number
 inline constexpr std::size_t kSaidMax = 8;  // starts said again at most (the oldest goes)
 
 class Sayer {
@@ -509,6 +526,12 @@ public:
     void Visit(const std::string& scene);
     // Our start `name` went to the others (DUNGEON_EVENT); `place`: our Link (not read: the first place read).
     void Sent(const std::string& name, std::optional<Vec3> place, std::uint64_t now_us);
+    // Our game ran `name`, a start of player `from` (joined, or held and then ours): kept silent if it leaves a fight.
+    void Joined(const std::string& name, std::uint8_t from, std::optional<Vec3> place, std::uint64_t now_us);
+    // STORY_RUNS: another game says `name` in `scene`: ours, if not our own start, is silent (again).
+    void Heard(const std::string& name, const std::string& scene, std::uint64_t now_us);
+    // Our player number (0: not known).
+    void Self(std::uint8_t number) { self_ = number; }
     // The session began anew or ended.
     void Forget() { starts_.clear(); }
     // Once a frame: the word to send now, if any (at most one). `running`: our game runs an event (nothing: not
@@ -529,8 +552,13 @@ private:
         bool ran = false;     // our game was seen running an event since
         bool known = false;   // a fight: its end flag was read this frame
         unsigned count = 0;
+        std::uint8_t from = 0;       // joined from that player (0: our own start)
+        bool silent = false;         // another game says it
+        std::uint64_t heard_us = 0;  // ... its last word (or our join)
     };
+    void Add(Start s);  // the newest start: the one whose event runs now
     std::string scene_;
+    std::uint8_t self_ = 0;
     std::vector<Start> starts_;  // oldest first
     std::vector<std::string> notes_;
 };

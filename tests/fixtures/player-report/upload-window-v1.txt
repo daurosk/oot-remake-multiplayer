@@ -1,0 +1,15 @@
+Squadala! problem report: player report 7b1e9d04c2a84f6e9a3c5d8f0e6b2a41
+Kit at send: kit: Squadala-v0.15.3-windows (release v0.15.3)      Module: ? (protocol ?)
+Addresses, names, codes and passwords are masked (as collect-logs masks them). Sent by the kit.
+Kind: crash      Picture: no      About: -
+Where: Squadala window, room ?, at ?, ?, form ?, paused no
+Session: ?, ? players, slot ?, seed no
+Said: The game closed while I opened the map with <name>. It should have shown the map! My address is <lan-1> by the way.
+Log: the last 7 lines before the report (masked):
+[hos host] coop: build v0.15.3, protocol 47
+[hos sead::MainThread] coop: on, server <lan-1>:27510, name '<name>', join password set
+[hos host] coop: player 2 '<name>' joined
+[hos Presentation Thread] coop: door: Door_Shutter_3 of <name>: shut, not opened after the fight
+[hos host] mem: commit of 65536 bytes failed (error 1455)
+[hos sead::MainThread] coop: player report 5f0c2a7be19d4c3f8a61d2e4b7093c15 sent to the kit
+[hos sead::MainThread] coop: door: a line after the report, never sent

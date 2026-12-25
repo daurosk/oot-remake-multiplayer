@@ -150,9 +150,9 @@ enum class LabelFate : std::uint8_t {
 struct Box {
     float left = 0.0f, right = 0.0f, bottom = 0.0f, top = 0.0f;   // on the layout's canvas (centre 0, y up)
 };
-// (mod API v5) `labels` nearest first, after the tags: the same checks and Avoid as a tag (Avoid whenever keep_out
-// has a box), parts on down from where the tags stopped; `fates` (optional) gets one LabelFate per label. With no
-// labels the plan is exactly the tags' alone.
+// (mod API v5) `labels` nearest first, after the tags: the same checks and Avoid as a tag, parts on down from where
+// the tags stopped; `fates` (optional) gets one LabelFate per label. With no labels the plan is exactly the tags'
+// alone.
 std::vector<PartTag> PlanParts(const std::vector<Spot>& far_to_near, float width, float height,
                                const std::vector<Box>& keep_out = {}, const std::vector<Spot>& labels = {},
                                std::vector<LabelFate>* fates = nullptr);
@@ -162,17 +162,25 @@ std::vector<PartTag> PlanParts(const std::vector<Spot>& far_to_near, float width
 // (pane+0x58 / +0x5c, docs/game-ui.md), taken around its place. Nothing for a matrix or size that is not finite, no
 // size, or a box larger than the canvas (not believable: it would keep every tag out).
 std::optional<Box> PaneBox(const float m[12], float w, float h);
+// The same for a part of a pane: `w` x `h` around (`x`, `y`) in the pane's own units (a pane as wide as the picture
+// whose pieces lie in one corner of it: the d-pad's).
+std::optional<Box> PaneBox(const float m[12], float x, float y, float w, float h);
 
 // A tag's balloon, measured on rc17's hand shot 368-A-moves-A.png (1280 x 720, so x3 on the canvas): the balloon of
-// "B" is 70 x 42 px with its tail (210 x 126), its letters the size of the party HUD's line (coop_party_hud.h
-// kLabelEm). Where the tag's point sits on its balloon is not read (the part's N_Position_00), so a tag keeps a whole
-// balloon's height clear above AND below its point, half its width (plus kTagMargin) on each side.
-inline constexpr float kTagWidthOne = 210.0f, kTagHeight = 126.0f, kTagEm = 45.0f, kTagMargin = 24.0f;
+// "B" is 70 x 42 px with its tail (210 x 126), its letters T_Text_00's 54 units an em (its layout, and
+// a 16-letter name's pictures of 2026-12-23: 948 for its letters, 1082 with the balloon's ends).
+// The balloon is not centred on the tag's point: it starts just right of it and grows to the right, all of it above
+// the point. PaBalloonMessage_00: N_Position_00 (-10, 78) and N_Loop_00 (7, 16) in it, then the base W_CommonBase_00,
+// anchored at its left, middle height, 256 x 176 with an empty rim round the 210 x 126 that shows.
+inline constexpr float kTagWidthOne = 210.0f, kTagHeight = 126.0f, kTagEm = 54.0f, kTagMargin = 24.0f;
+inline constexpr float kTagLeft = 20.0f, kTagBottom = 31.0f;   // from the point to the balloon's left end and bottom
 // The balloon's width for a name (kTagWidthOne for "B", wider by the name's width in the game's font).
 float TagWidth(const std::string& name);
-// Where a tag's point goes so its balloon is clear of every box: unchanged when it already is; else moved out of the
-// box it is in across that box's nearest side that keeps the point on the picture (`half`: PictureHalf) and out of
-// the other boxes (a few rounds, for boxes next to each other). Nothing (the tag left out) when no such place is found.
+// What a tag's balloon takes round its point (the point at 0, 0), kTagMargin more on every side.
+Box TagReach(const std::string& name);
+// Where a tag's point goes so its balloon is whole on the picture (`half`: PictureHalf) and clear of every box:
+// unchanged when it already is; else moved in from the edge, and out of the boxes to the nearest point that keeps the
+// balloon on the picture and out of all of them. Nothing (the tag left out) when there is no such place.
 std::optional<std::array<float, 2>> Avoid(const std::string& name, const std::array<float, 2>& at,
                                           const std::vector<Box>& keep_out,
                                           std::array<float, 2> half = {addr::kHalfWidth, addr::kHalfHeight});

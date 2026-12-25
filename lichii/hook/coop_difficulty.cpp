@@ -117,6 +117,11 @@ Choice WithSlider(const Choice& now, Slider slider, int steps) {
     return c;
 }
 
+// The bosses' values are said when scaled, or when the host's boss values differ from the enemies'.
+static bool SaysBosses(const Choice& choice, const Values& values) {
+    return choice.auto_scale || values.boss_hp_pct != values.hp_pct || values.boss_damage_pct != values.damage_pct;
+}
+
 std::string Describe(const Choice& choice, const Values& values, std::size_t players) {
     std::string line(PresetName(choice.preset));
     if (choice.auto_scale) {
@@ -124,12 +129,26 @@ std::string Describe(const Choice& choice, const Values& values, std::size_t pla
     }
     line += ": life " + std::to_string(values.hp_pct) + "%, damage " + std::to_string(values.damage_pct) +
             "%, enemies " + std::to_string(values.count_pct) + "%";
-    // (said when scaled, or when the host's boss values differ from the enemies')
-    if (choice.auto_scale || values.boss_hp_pct != values.hp_pct || values.boss_damage_pct != values.damage_pct) {
+    if (SaysBosses(choice, values)) {
         line += "; bosses: life " + std::to_string(values.boss_hp_pct) + "%, damage " +
                 std::to_string(values.boss_damage_pct) + "%";
     }
     return line;
+}
+
+std::vector<std::string> Notices(const Choice& choice, const Values& values, std::size_t players) {
+    std::string line = "Difficulty: " + std::string(PresetName(choice.preset));
+    if (choice.auto_scale) {
+        line += ", " + std::to_string(players) + (players == 1 ? " player" : " players");
+    }
+    std::vector<std::string> out{line + ": life " + std::to_string(values.hp_pct) + "%, damage " +
+                                 std::to_string(values.damage_pct) + "%, enemies " +
+                                 std::to_string(values.count_pct) + "%"};
+    if (SaysBosses(choice, values)) {
+        out.push_back("Bosses: life " + std::to_string(values.boss_hp_pct) + "%, damage " +
+                      std::to_string(values.boss_damage_pct) + "%");
+    }
+    return out;
 }
 
 std::string FormatChoice(const Choice& choice) {
@@ -1014,7 +1033,9 @@ bool Extras::Remake(const std::vector<Original>& walk, std::uint16_t count_pct, 
         reloaded_ = true;                       // (what is owed still is from the load before)
     } else if (reloaded_) {
         owed_.clear();
-        if (count_pct != planned_pct_ && by_address_.empty()) {
+        // (not with one still asleep: forgotten, it would wake beside the new ones as a second enemy)
+        if (count_pct != planned_pct_ && by_address_.empty() &&
+            std::none_of(extras_.begin(), extras_.end(), [](const Extra& e) { return e.asleep; })) {
             return true;
         }
     }
@@ -1026,13 +1047,14 @@ bool Extras::Remake(const std::vector<Original>& walk, std::uint16_t count_pct, 
         for (unsigned i = 0; i < planned_[o.hash]; ++i) {
             const std::uint64_t hash = ExtraHash(o.hash, i);
             const auto e = std::find_if(extras_.begin(), extras_.end(), [&](const Extra& x) { return x.hash == hash; });
-            if (e == extras_.end() || (e->address != 0 && !e->gone)) {
+            if (e == extras_.end() || (e->address != 0 && (!e->gone || e->asleep))) {
                 continue;  // its actor is still here: never made twice
             }
             e->key = next_key_++;
             e->asked_ms = now_ms;
             e->address = 0;
             e->gone = false;
+            e->body.reset();
             ++remade_;
         }
     }
@@ -1047,22 +1069,42 @@ void Extras::Bind(const std::map<std::uint64_t, std::uint64_t>& live) {
                 by_address_.erase(e.address);
             }
             e.address = it->second;
+            e.body.reset();  // (another actor: Keep reads its own)
             by_address_[e.address] = Bound{e.hash, e.name};
         }
     }
 }
 
-void Extras::Keep(const std::vector<std::uint64_t>& actors) {
-    if (by_address_.empty()) {
+void Extras::Keep(const std::vector<std::uint64_t>& actors, const BodyAt& body_at) {
+    if (by_address_.empty() &&
+        std::none_of(extras_.begin(), extras_.end(), [](const Extra& e) { return e.asleep; })) {
         return;
     }
     std::vector<std::uint64_t> seen = actors;
     std::sort(seen.begin(), seen.end());
     for (Extra& e : extras_) {
-        if (e.address != 0 && !e.gone && !std::binary_search(seen.begin(), seen.end(), e.address)) {
+        if (e.address == 0 || (e.gone && !e.asleep)) {
+            continue;
+        }
+        const bool here = std::binary_search(seen.begin(), seen.end(), e.address);
+        if (here && !e.gone) {
+            if (!e.body && body_at) {
+                e.body = body_at(e.address);
+            }
+            continue;
+        }
+        const bool same = e.body && body_at && body_at(e.address) == e.body;
+        if (here && same) {
+            e.gone = false;  // awake again
+            e.asleep = false;
+            by_address_[e.address] = Bound{e.hash, e.name};
+            continue;
+        }
+        if (!e.gone) {
             e.gone = true;
             by_address_.erase(e.address);
         }
+        e.asleep = same;
     }
 }
 

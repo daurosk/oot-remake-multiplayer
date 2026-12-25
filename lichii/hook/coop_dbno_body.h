@@ -114,6 +114,7 @@
 #include <vector>
 
 #include "coop_boss_native.h"
+#include "coop_native_player.h"
 #include "coop_puppet.h"
 
 namespace CoopDbno::Body {
@@ -277,6 +278,13 @@ struct AsSlot {
     float frame = 0.0f;
     float rate = 1.0f;
 };
+// A278 (kicked while down: hearts back, verb 85 taken, and he lay there for good): whether slot 0 still runs at our held
+// pose's rate 0. Only the game's play request (kPlayAs, main+0x2022a0: [slot+0xd4] = [request+0x14]) sets a slot's
+// rate. The slot play under it (main+0x2028f0), which the Player's own state steps call straight, takes no rate and
+// leaves the slot's. So a 'DamageS' of the ground verb between the frame that lets the pose go and our stand-up's play
+// (two threads) takes the name off the slot and keeps rate 0, and the DamageLStand that LDamageStandUp then plays
+// stands still at frame 0. Every up can meet it, not only a kick.
+inline bool HeldRateLeft(const AsSlot& slot) { return slot.rate == kHeldRate; }
 // The actor's AS controller ([[[actor+0x270]+0x40]+0x18]+0x18, CoopPuppet::addr::kControllerPath), or 0: the x0 of
 // the game's slot play main+0x2028f0 (patch 0059) for that actor.
 std::uint64_t ReadAsController(CoopPuppet::Guest& guest, std::uint64_t actor);
@@ -417,6 +425,16 @@ inline bool LiveBody(std::uint64_t actor, const std::vector<CoopPuppet::Director
 inline std::uint64_t SeenBodyOf(std::uint64_t seen, const std::vector<CoopPuppet::Director::SlotView>& slots) {
     return LiveBody(seen, slots) ? seen : 0;
 }
+// fix-darklink-nonowner-idle-0152: player n's real Player here, shown or parked (Wanted::unseen_reals); 0: none live.
+inline std::uint64_t RealBodyOf(std::uint8_t number, const std::vector<CoopPuppet::Director::SlotView>& slots) {
+    for (const auto& slot : slots) {
+        if (slot.number == number && slot.actor != 0 && slot.phase == CoopPuppet::Phase::live &&
+            CoopNativePlayer::IsPlayerActor(slot.actor_name)) {
+            return slot.actor;
+        }
+    }
+    return 0;
+}
 
 // Our Link's crawl, shield and unseen. Want() from the frame; Skip() from the
 // action verb wrap (a game thread); Next() from the calc-thread caller.
@@ -440,6 +458,11 @@ public:
             std::string why;
         };
         std::vector<Unseen> unseen_puppets;
+        // fix-darklink-nonowner-idle-0152: the players whose REAL PLAYER here is unseen too, while the mirror boss
+        // (Dark Link) is: his brain picks its target by perception, once, and the pack gives a real Player copy the
+        // player's emitter as well (native_copy.py), so in one game he took another player's copy, parked or not, and
+        // never our Link. The puppet's own key (above) is never on a real Player. Every other boss: as before.
+        std::vector<std::uint8_t> unseen_reals;
     };
     void Want(const Wanted& w);
     // Player n's body enemies see in our game (0: none). The calc thread, as Next (the module: SeenBodyOf on the
@@ -449,6 +472,8 @@ public:
     using PuppetActor = std::function<std::uint64_t(std::uint8_t number)>;
     using ActorLive = std::function<bool(std::uint64_t actor)>;
     void SetPuppetActor(PuppetActor find, ActorLive live = {});
+    // Player n's real Player here, shown or parked (0: none), for Wanted::unseen_reals (the module: RealBodyOf).
+    void SetRealActor(PuppetActor find);
     // Any thread (row 177): player n's puppet is unseen in our game now (Wanted::unseen_puppets).
     bool PuppetUnseen(std::uint8_t number) const;
 
@@ -758,7 +783,7 @@ public:
 
 private:
     enum class Pending : std::uint8_t { none, malloc, crawl, stand, shield, unseen, puppet, pose, steer, world, world_ask,
-                                        seat };
+                                        seat, real };
     // downed-ledge-0122 (the lock is held): while our Crawl is his action (crawling_, either age), the game's own
     // Swim / Fall / Slide checks (kWorldChecks) once a frame, in its order, up to the first yes; a yes asks that
     // verb on his slot (Ask), and taken it is handled as a kPassVerbs verb the game let through (Skip): the crawl
@@ -784,6 +809,8 @@ private:
                                          std::uint64_t main_base, bool want);
     // A downed teammate's puppet's emitter, or none this frame.
     std::optional<CoopPuppet::Call> StepPuppets(CoopPuppet::Guest& guest, std::uint64_t main_base);
+    // A real Player copy's emitter while the mirror boss is here (Wanted::unseen_reals), or none this frame.
+    std::optional<CoopPuppet::Call> StepReals(CoopPuppet::Guest& guest, std::uint64_t main_base);
     void Note(std::string line);
     // The adult's lying pose this frame: play it held, or on to get up.
     std::optional<CoopPuppet::Call> StepPose(CoopPuppet::Guest& guest, std::uint64_t main_base);
@@ -884,7 +911,8 @@ private:
     bool pose_tried_ = false;          // this frame's pose step done
     float pending_rate_ = 0.0f;        // the play call in flight
     std::uint64_t posed_actor_ = 0;    // the actor the pose was last held on (0: none)
-    int releases_left_ = 0;            // plays at kPlayRate still allowed (getting up)
+    std::string pending_as_;           // ... and its command
+    int releases_left_ = 0;            // plays at kPlayRate still allowed since the pose was last held (getting up)
     bool standing_ = false;            // an adult up from the pose: LDamageStandUp asked, the game's own skipped
     int up_asks_ = 0;
     std::string pose_seen_;            // what slot 0 played when the pose was played again (the log)
@@ -926,6 +954,7 @@ private:
     Hold shield_;
     Hold unseen_;
     std::map<std::uint8_t, Hold> puppets_;  // by player number: their puppet's emitter
+    std::map<std::uint8_t, Hold> reals_;    // by player number: their real Player's emitter (Wanted::unseen_reals)
     // fix-puppet-menu-stuck-0144: why each puppet held unseen was said to be (its off note), so a new reason while it
     // stays unseen is said too (one held "in a menu" for minutes then named only that first reason).
     std::map<std::uint8_t, std::string> unseen_said_;
@@ -950,6 +979,7 @@ private:
     int pending_seat_ = 0;                  // the seat call in flight (Pending::seat) ...
     Pending pending_seat_kind_ = Pending::none;   // ... and what it is: shield, unseen or pose
     PuppetActor puppet_actor_;
+    PuppetActor real_actor_;
     ActorLive actor_live_;
     GroundOf ground_of_;
     std::uint8_t pending_number_ = 0;  // the puppet hold call in flight

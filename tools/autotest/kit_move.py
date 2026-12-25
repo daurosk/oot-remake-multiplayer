@@ -20,12 +20,14 @@ and `shoot` aims by turning the view with a stick until the target sits under th
 whose own flight already points within 4 degrees and 0.5 m of the target sideways onto its line; the flight's way
 and speed stay the game's.
 """
+import json
 import math
+import time
 
 import playtest_client as pc
 import playtest_helpers as ph
 
-VERBS = ("shoot", "climb", "push", "jump")
+VERBS = ("shoot", "climb", "push", "jump", "return_balls")
 MAX_FRAMES = 600
 CHUNK = 8                 # frames per push of the stick between looks
 STUCK_LOOKS = 4           # this many looks in a row without progress: stuck
@@ -52,6 +54,10 @@ AT_LAND_M = 0.15          # jump: this near `land_y` (or one steady look) and at
 DRAW_FRAMES = 60          # ZR held to take the item out and draw (docs/testing.md, the slingshot scenario: 60, then 30)
 HOLD_FRAMES = 30
 RELEASE_FRAMES = 2
+AWAY = (["ZR", "Y"], 10)      # Y with ZR still down puts a drawn item away; B there fires it (seen 12-23, a seed each time)
+THROW = (["ZR", "B"], 4)      # the boomerang leaves with B while ZR is down; letting ZR go only lowers it (seen 12-23)
+CUE_FRAMES = 900          # how long a drawn shot waits for its cue
+CUE_LOOK = 2
 WATCH_FRAMES = 40         # after the release, the shot has this long to reach the target
 WATCH_LOOK = 4
 RETICLE = (0.0, 0.028)    # the slingshot's reticle on the screen (x right, y up, -1..1): about pixel 640,350 of 720p
@@ -65,6 +71,10 @@ AIM_SETTLE = 40           # frames at most, ZR held and no stick, waiting for th
 AIM_COAST_MAX = 0.97      # the largest share kept a frame that the coast's rest is worked out with
 AIM_STEADY = (2, 0.02)    # this many frames in a row whose move changed by at most this share: a steady drift
 AIM_STILL = 0.001         # the target's move on the screen in a frame below this: the view stopped
+SHOOT_BUDGET_S = 45.0     # shoot answers within about this: a tool client gives up on a call at 60 s
+SHOOT_LATE_S = 3.0        # a call begun in time may still take this long past the budget
+SHOOT_AWAY_S = 4.0        # and putting the item away this long
+SHOOT_PART = 60           # a longer hold is sent in parts of this many frames, the time looked at before each
 
 ITEMS = {                 # the name a tester types -> (the `assign` name, the ammo item or None)
     "slingshot": ("SlingShot", "Item_DekuSeed"),
@@ -74,6 +84,10 @@ ITEMS = {                 # the name a tester types -> (the `assign` name, the a
     "longshot": ("Longshot", None),
     "bomb": ("Bomb", "Item_Bomb"),
     "nut": ("DekuNut", "Item_DekuNut"),
+    # the elemental arrows are items of the button too (they also cost magic: none left, nothing fires)
+    "fire_arrow": ("FireArrow", ("Item_Arrow_Normal", "Item_Arrow")),
+    "ice_arrow": ("IceArrow", ("Item_Arrow_Normal", "Item_Arrow")),
+    "light_arrow": ("LightArrow", ("Item_Arrow_Normal", "Item_Arrow")),
 }
 
 
@@ -174,8 +188,9 @@ def on_screen(view, point):
     return (c[0] / c[3], -y if view.get("y_down") else y)
 
 
-def _aim_error(client, point):
-    st = _st(client)
+def _aim_error(client, point, reply=None):
+    """`reply`: an `input` reply, whose own state (the end of its frames) saves a second look at the game."""
+    st = pc.game_of(reply) if isinstance((pc.game_of(reply or {}) or {}).get("view"), dict) else _st(client)
     s = on_screen(st.get("view"), point)
     return st, (None if s is None else (s[0] - RETICLE[0], s[1] - RETICLE[1]))
 
@@ -214,9 +229,8 @@ def move_stick(view, yaw, strength=1.0):
 def _turn(client, which, x, y, frames):
     stick = _stick_of(x, y)
     if which == "right":
-        client.input(None, ["ZR"], frames, rstick=stick)
-    else:
-        client.input(stick, ["ZR"], frames)
+        return client.input(None, ["ZR"], frames, rstick=stick)
+    return client.input(stick, ["ZR"], frames)
 
 
 def _settle(client, point, out, err):
@@ -224,12 +238,12 @@ def _settle(client, point, out, err):
     the stick: a look before it stops reads part of the last turn as the next one's). A steady drift (AIM_STEADY) counts
     as stopped; a coast slows by more than 2 % a frame, even one that keeps 0.95 of its speed. It waits at most
     AIM_SETTLE frames. Returns (state, error), the error None when the target left the screen."""
-    st, last, run, ratio = None, None, 0, None
+    st, last, run, ratio, still = None, None, 0, None, 0
     frames, share = AIM_STEADY
     for _ in range(AIM_SETTLE):
-        client.input(None, ["ZR"], 1)
+        r = client.input(None, ["ZR"], 1)
         out["frames"] += 1
-        st, now = _aim_error(client, point)
+        st, now = _aim_error(client, point, r)
         if now is None:
             return st, None
         v = (now[0] - err[0], now[1] - err[1])
@@ -237,7 +251,8 @@ def _settle(client, point, out, err):
         r = _coast_ratio(last, v)
         same = r is not None and (ratio is None or abs(r - ratio) < 0.05)   # the same slowing as the frame before
         ratio = r if same else None
-        if math.hypot(*v) < AIM_STILL:
+        still = still + 1 if math.hypot(*v) < AIM_STILL else 0
+        if still >= 2:   # (one still frame can be the last view read again: the renderer had not finished the new one)
             break
         run = run + 1 if last and math.hypot(v[0] - last[0], v[1] - last[1]) <= share * math.hypot(*last) else 0
         if run >= frames:
@@ -261,6 +276,60 @@ def _coast_ratio(last, v):
     return b / a
 
 
+def learn_sticks(client, point, out):
+    """Which stick turns the view while drawing, and how far: (why not or None, the error on the screen now, gains,
+    "right" or "left"). `gains`: the screen move per frame for a full stick right and for a full stick up."""
+    aim = out["aim"]
+    st, err = _aim_error(client, point)
+    if err is None:
+        return ("no camera view in the state" if not isinstance(st.get("view"), dict)
+                else "the target is behind the camera while drawing"), None, None, None
+    aim["error_start"] = [round(err[0], 3), round(err[1], 3)]
+    gains, which = None, None
+    strength, frames = AIM_PROBE
+    st, err = _settle(client, point, out, err)
+    if err is None:
+        return ("the target left the screen while drawing"), None, None, None
+    for name in ("right", "left"):
+        g = []
+        for x, y in ((strength, 0.0), (0.0, strength)):
+            r = _turn(client, name, x, y, frames)
+            out["frames"] += frames
+            st, now = _aim_error(client, point, r)
+            if now is not None:
+                st, now = _settle(client, point, out, now)   # the whole turn, coast included, and none left over
+            if now is None:
+                return ("the target left the screen while learning the %s stick" % name), None, None, None
+            g.append(((now[0] - err[0]) / (strength * frames), (now[1] - err[1]) / (strength * frames)))
+            err = now
+        if max(abs(v) for row in g for v in row) * strength * frames >= AIM_MOVED:
+            gains, which = g, name
+            break
+    if gains is None:
+        return ("neither stick turned the view while drawing (the target stayed at %.3f %.3f)" % err), None, None, None
+    aim["stick"] = which
+    aim["gains"] = [[round(v, 4) for v in row] for row in gains]
+    (ax, ay), (bx, by) = gains
+    det = ax * by - bx * ay
+    if abs(det) < 1e-9:
+        return ("the %s stick turns the view only one way (gains %s)" % (which, aim["gains"])), None, None, None
+    return None, err, gains, which
+
+
+def stick_for(gains, err, frames):
+    """The stick (x, y), at most 1 long, whose turn over `frames` frames takes the error `err` away."""
+    (ax, ay), (bx, by) = gains
+    det = ax * by - bx * ay
+    wx, wy = -err[0] / frames, -err[1] / frames
+    x, y = (wx * by - bx * wy) / det, (ax * wy - wx * ay) / det
+    n = math.hypot(x, y)
+    if n > 1.0:
+        return x / n, y / n
+    if 0 < n < AIM_MIN:
+        return x / n * AIM_MIN, y / n * AIM_MIN
+    return x, y
+
+
 def aim_view(client, point, out):
     """With ZR held (drawing), turn the view the way a player aims until `point` sits under the reticle. Which stick
     turns it and which way is learnt first: each axis of the right stick, then the left, is pushed a little and the
@@ -268,57 +337,18 @@ def aim_view(client, point, out):
     stick by how far the target is from the reticle, and again waits for the view to stop before it looks.
     Returns None when aimed, else why not. Fills out["aim"] with the sticks, the steps and the last error."""
     aim = out["aim"]
-    st, err = _aim_error(client, point)
-    if err is None:
-        return ("no camera view in the state" if not isinstance(st.get("view"), dict)
-                else "the target is behind the camera while drawing")
-    aim["error_start"] = [round(err[0], 3), round(err[1], 3)]
-    gains, which = None, None
-    strength, frames = AIM_PROBE
-    st, err = _settle(client, point, out, err)
-    if err is None:
-        return "the target left the screen while drawing"
-    for name in ("right", "left"):
-        g = []
-        for x, y in ((strength, 0.0), (0.0, strength)):
-            _turn(client, name, x, y, frames)
-            out["frames"] += frames
-            st, now = _aim_error(client, point)
-            if now is not None:
-                st, now = _settle(client, point, out, now)   # the whole turn, coast included, and none left over
-            if now is None:
-                return "the target left the screen while learning the %s stick" % name
-            g.append(((now[0] - err[0]) / (strength * frames), (now[1] - err[1]) / (strength * frames)))
-            err = now
-        if max(abs(v) for row in g for v in row) * strength * frames >= AIM_MOVED:
-            gains, which = g, name
-            break
-    if gains is None:
-        return "neither stick turned the view while drawing (the target stayed at %.3f %.3f)" % err
-    aim["stick"] = which
-    aim["gains"] = [[round(v, 4) for v in row] for row in gains]
-    (ax, ay), (bx, by) = gains          # the screen move per frame for a full stick right (a) and up (b)
-    det = ax * by - bx * ay
-    if abs(det) < 1e-9:
-        return "the %s stick turns the view only one way (gains %s)" % (which, aim["gains"])
+    why, err, gains, which = learn_sticks(client, point, out)
+    if why:
+        return why
     for step in range(AIM_STEPS):
         aim["error"] = [round(err[0], 3), round(err[1], 3)]
         aim["steps"] = step
         if math.hypot(*err) <= AIM_TOL:
             return None
-        # The stick (x, y) whose screen move over AIM_FRAMES takes the error away: solve gains * (x, y) = -err.
-        wx = -err[0] / AIM_FRAMES
-        wy = -err[1] / AIM_FRAMES
-        x = (wx * by - bx * wy) / det
-        y = (ax * wy - wx * ay) / det
-        n = math.hypot(x, y)
-        if n > 1.0:
-            x, y = x / n, y / n
-        elif n < AIM_MIN:
-            x, y = x / n * AIM_MIN, y / n * AIM_MIN
-        _turn(client, which, x, y, AIM_FRAMES)
+        x, y = stick_for(gains, err, AIM_FRAMES)
+        r = _turn(client, which, x, y, AIM_FRAMES)
         out["frames"] += AIM_FRAMES
-        st, now = _aim_error(client, point)
+        st, now = _aim_error(client, point, r)
         if now is not None:
             st, now = _settle(client, point, out, now)
         if now is None:
@@ -348,24 +378,156 @@ def _judge(before, after):
     return None, None
 
 
+class _OutOfTime(Exception):
+    pass
+
+
+class _Timed:
+    """A shot's client with a wall-clock limit: a call that would run frames past it raises instead, so shoot can put the
+    item away and answer. (Aiming looks frame by frame, and in a two-game session each frame runs on both games.)"""
+
+    def __init__(self, client, budget_s, clock):
+        self.client, self.clock = client, clock
+        self.end = clock() + budget_s
+
+    def __getattr__(self, name):
+        return getattr(self.client, name)
+
+    def _check(self):
+        if self.clock() >= self.end:
+            raise _OutOfTime()
+
+    def left(self):
+        return self.end + SHOOT_LATE_S - self.clock()
+
+    def state(self, *args, **kw):
+        self._check()
+        return self.client.state(*args, **kw)
+
+    def world(self, *args, **kw):
+        self._check()
+        return self.client.world(*args, **kw)
+
+    def act(self, *args, **kw):
+        self._check()
+        return self.client.act(*args, **kw)
+
+    def input(self, stick=None, buttons=(), frames=1, rstick=None):
+        while frames > SHOOT_PART:
+            self._check()
+            self.client.input(stick, buttons, SHOOT_PART, rstick)
+            frames -= SHOOT_PART
+        self._check()
+        return self.client.input(stick, buttons, frames, rstick)
+
+    def move(self, *args, **kw):
+        self._check()
+        return self.client.move(*args, **kw)
+
+    def step(self, *args, **kw):
+        self._check()
+        return self.client.step(*args, **kw)
+
+
+def _bridges(client):
+    """The bridge clients under the wrappers (a recorded route, a watched exit, two games in step)."""
+    if isinstance(client, pc.Client):
+        return [client]
+    inner = [v for k, v in getattr(client, "__dict__", {}).items() if k in ("client", "primary", "other")]
+    return [b for c in inner for b in _bridges(c)]
+
+
+def _cut_short(client, out, released, why, bridges, clock):
+    """The answer of a shot that ended early: the item is put away, or the shot already fired is left unjudged. A game
+    that does not answer that either is let go (its connection is closed), so it is never left held."""
+    end = clock() + SHOOT_AWAY_S
+    for b in bridges:
+        b.max_wait = lambda: end - clock()
+    try:
+        if not released:
+            client.input(None, *AWAY)   # put it away: no half-drawn item is left behind
+            client.step(4)
+            out["frames"] += AWAY[1] + 4
+        st = _st(client)
+    except (OSError, ValueError, pc.BridgeError) as e:
+        for b in bridges:
+            b.close()
+        out["no_answer"] = True
+        st = {}
+        why += "; then the game did not answer (%s: %s): the connection was closed, so the game is not held" % (
+            e.__class__.__name__, e)
+    if released:
+        return _out(out, "fired", why + ", after the shot (not judged)", st)
+    return _out(out, "not fired", why, st)
+
+
+def _in_time(client, run, budget_s, clock):
+    """`run(timed client, progress)` of a shot, ended within about `budget_s`: past it, or when a call fails, the item
+    is put away (`_cut_short`). `progress`: `out` as it grows, `released` once the shot left."""
+    progress = {"out": None, "released": False}
+    timed, bridges = _Timed(client, budget_s, clock), _bridges(client)
+    for b in bridges:
+        b.max_wait = timed.left
+    try:
+        out = run(timed, progress)
+    except (_OutOfTime, OSError, json.JSONDecodeError, pc.BridgeError) as e:
+        out = progress["out"]
+        if out is None:   # (nothing was begun: the error itself says it)
+            if isinstance(e, _OutOfTime):
+                raise TimeoutError("%g s passed (budget_s) before the first look" % budget_s) from e
+            raise
+        if isinstance(e, _OutOfTime) or clock() >= timed.end:
+            why = "%g s passed (budget_s) after %d frames" % (budget_s, out["frames"])
+            if not progress["released"]:
+                why += "; raise budget_s, or shoot again (the camera stays near the target)"
+        else:
+            why = "a call to the game failed after %d frames (%s: %s)" % (out["frames"], e.__class__.__name__, e)
+        out = _cut_short(client, out, progress["released"], why, bridges, clock)
+    finally:
+        for b in bridges:
+            b.max_wait = None
+    if out["result"] == "fired" and not ITEMS[out["item"]][1]:
+        out["result"] = "not shown"   # nothing counts this item, so nothing says that it left Link
+        out["reason"] += "; %s has no ammo count: not shown that it left Link (take a picture)" % out["item"]
+    out["why"] = out["reason"]
+    return out
+
+
 def shoot(client, item, ident=None, name=None, at=None, assist=False, tilt_frames=0, draw_frames=DRAW_FRAMES,
-          hold_frames=HOLD_FRAMES, watch_frames=WATCH_FRAMES):
-    """Take out `item` (slingshot, bow, boomerang, hookshot, longshot, bomb, nut: put on ZR with `assign`) and aim it
+          hold_frames=HOLD_FRAMES, watch_frames=WATCH_FRAMES, cue=None, cue_frames=CUE_FRAMES, delay_frames=0,
+          budget_s=SHOOT_BUDGET_S, clock=time.monotonic):
+    """Take out `item` (slingshot, bow, fire_arrow, ice_arrow, light_arrow, boomerang, hookshot, longshot, bomb, nut: put on ZR with `assign`) and aim it
     the way a player does: turn Link to the target and tap ZL (the camera goes behind him), hold ZR to draw
     (`draw_frames`), then turn the view with a stick until the target sits under the reticle (`aim_view`, read from
-    the state's `view`), hold `hold_frames`, check the aim once more, let go to fire, and watch the target for
-    `watch_frames`. A target the view cannot reach is not fired at: B puts the item away and the reason is said.
+    the state's `view`), hold `hold_frames`, check the aim once more, let go to fire (the boomerang: B), and watch the target for
+    `watch_frames`. A target the view cannot reach is not fired at: Y puts the item away and the reason is said.
     `tilt_frames` (+ up the stick, - down) tilts by hand after the aim, for a target that needs an arc.
 
     The target: an actor `ident` (+ `name`) from the world list, or a point `at` [x, y, z] (then nothing can be judged
     beyond `fired`). Results: `hit` (its life fell, it died or left the list), `changed` (another field it shows changed),
-    `miss` (the ammo went down or the item left, the target did not change), `fired` (a point target, or an item with no
-    ammo count: it left Link, nothing to judge), `not fired` (the ammo did not move: no ammo, a help box opened, the item
+    `miss` (the ammo went down or the item left, the target did not change), `fired` (a point target, or the
+    watch was cut short: NOT a hit, nothing judged it), `not shown` (an item with no ammo count, and the target kept its
+    life: nothing says that it even left Link), `not fired` (the ammo did not move: no ammo, a help box opened, the item
     is not Link's), `not aimed` (the view could not be turned onto it: no view, neither stick turned it, it left the
     screen, too far), or a stop reason (gone before the shot, no world list, scene changed, event, hurt). `aim` has
     the yaw and pitch from Link to the target, the stick that turned the view, the turns it took and the last `error`
     on the screen (x, y from the reticle; 1 is the screen's half). `assist` only nudges the last bit: the shot is
-    moved sideways onto the target's line when its flight already points within 4 degrees of it."""
+    moved sideways onto the target's line when its flight already points within 4 degrees of it.
+
+    It answers within about `budget_s` seconds of wall time, however slow the games are: past it the item is put away
+    (`not fired`), or after the let-go the shot is left unjudged (`fired`). The same when a call is refused or gets no
+    reply; a game that does not answer at all is let go (`no_answer`). `why` is the `reason` again.
+
+    `cue` (a call that says whether the moment has come) times the let-go: once aimed, ZR stays held and the view is
+    kept on the target until `cue()` is true, then `delay_frames` more, then the shot. No cue in `cue_frames`: Y puts
+    the item away, `not fired`."""
+    return _in_time(client, lambda timed, progress: _shoot(
+        timed, progress, item, ident, name, at, assist, tilt_frames, draw_frames, hold_frames, watch_frames, cue,
+        cue_frames, delay_frames), budget_s, clock)
+
+
+def _shoot(client, progress, item, ident, name, at, assist, tilt_frames, draw_frames, hold_frames, watch_frames, cue,
+           cue_frames, delay_frames):
     key = str(item or "").strip().lower()
     if key not in ITEMS:
         raise ValueError("item: one of %s" % ", ".join(ITEMS))
@@ -373,14 +535,14 @@ def shoot(client, item, ident=None, name=None, at=None, assist=False, tilt_frame
     if (ident is None) == (at is None):
         raise ValueError("shoot: give the target as `id` (+ `name`) or as `at` [x, y, z], one of them")
     st = _st(client)
-    out = _base(st)
+    out = progress["out"] = _base(st)
     out.update(item=key, assist=bool(assist), target=None, aim=None)
     link = _pos(st)
     if link is None:
         return _out(out, "not fired", pc.no_position_reason(st), st)
     actor = None
     if ident is not None:
-        actor, w = ph._look(client, ident)
+        actor, w = ph.look_near(client, ident)
         stop = ph._no_list(w)
         if stop:
             return _out(out, "not fired", stop, st)
@@ -439,17 +601,49 @@ def shoot(client, item, ident=None, name=None, at=None, assist=False, tilt_frame
         if not tilt_frames and (err is None or math.hypot(*err) > AIM_TOL):   # the line through the target, once more
             why = "the aim drifted off before the let-go (%s)" % (
                 "off the screen" if err is None else "%.3f %.3f from the reticle" % err)
+    if not why and cue is not None:
+        waited, seen_cue = 0, cue()
+        while not seen_cue and waited < cue_frames and not why and not watch.stop(_st(client)):
+            client.input(None, ["ZR"], CUE_LOOK)
+            out["frames"] += CUE_LOOK
+            waited += CUE_LOOK
+            seen_cue = cue()
+            if not seen_cue:
+                if actor is not None and waited % (CUE_LOOK * 4) == 0:   # a target that moves is followed
+                    now, _ = ph.look_near(client, ident)
+                    if now is not None and isinstance(now.get("pos"), (list, tuple)) and len(now["pos"]) >= 3:
+                        point = now["pos"]
+                _, err = _aim_error(client, point)
+                if err is None or math.hypot(*err) > AIM_TOL:
+                    why = aim_view(client, point, out)
+        out["cue"] = {"seen": bool(seen_cue), "waited_frames": waited, "delay_frames": delay_frames}
+        if seen_cue:
+            why = None
+            if delay_frames:
+                client.input(None, ["ZR"], delay_frames)
+                out["frames"] += delay_frames
+        elif not why and not watch.stop(_st(client)):
+            why = "the cue did not come in %d frames" % waited
+            client.input(None, *AWAY)
+            client.step(4)
+            out["frames"] += AWAY[1] + 4
+            return _out(out, "not fired", why, _st(client))
     st = _st(client)
     stop = watch.stop(st)
     if stop:
         return _out(out, "not fired", stop + (" (a help box?)" if stop == "event" else "") + " while aiming", st)
     if why:
-        client.input(None, ["ZR", "B"], 4)   # put it away: no shot at a target the view is not on
+        client.input(None, *AWAY)   # put it away: no shot at a target the view is not on
         client.step(4)
-        out["frames"] += 8
+        out["frames"] += AWAY[1] + 4
         st = _st(client)
         return _out(out, "not aimed", why, st)
+    if key == "boomerang":
+        client.input(None, *THROW)
+        progress["released"] = True
+        out["frames"] += THROW[1]
     client.input(None, [], RELEASE_FRAMES)
+    progress["released"] = True
     out["frames"] += RELEASE_FRAMES
     used = out["frames"]
 
@@ -460,7 +654,7 @@ def shoot(client, item, ident=None, name=None, at=None, assist=False, tilt_frame
         seen += n
         st = _st(client)
         if actor is not None:
-            now, w = ph._look(client, ident)
+            now, w = ph.look_near(client, ident)
             stop = ph._interrupted(st, watch.scene, w)
             if stop:
                 out["frames"] = used + seen
@@ -488,10 +682,313 @@ def shoot(client, item, ident=None, name=None, at=None, assist=False, tilt_frame
         return _out(out, "not fired", "the ammo did not go down (%s %s): the item did not leave Link" %
                     ("/".join(_names(ammo_item)), ammo_after), st)
     if actor is None or not ammo_item:
-        return _out(out, "fired", "nothing to judge" if actor is None else
-                    "the item has no ammo count; the target did not change", st)
-    return _out(out, "miss", "the ammo went down (%s -> %s); the target did not change in %d frames" %
+        return _out(out, "fired", "a point: hit not judged" if actor is None else
+                    "the target did not change", st)
+    return _out(out, "miss", "the ammo went down (%s -> %s); the target did not change in %d frames: no hit seen" %
                 (ammo_before, ammo_after, seen), st)
+
+
+# --- return_balls -----------------------------------------------------------------------------------------------------
+
+BALLS = ("_Bullet_LightBall", "_Bullet_ChargeLightBall")   # the boss balls a sword sends back (IsRallyBall)
+BALL_AIM_M = 1.5          # a ball whose line passes this close to Link's chest is aimed at him
+BALL_REACH_M = 2.5        # the sword meets a ball this far from his chest
+BALL_LEAD = 6             # the sword button goes down this many frames before the ball is in reach
+BALL_WATCH = 45           # frames after a swing for the ball to turn back, hit or go by
+BALL_WATCH_LOOK = 4       # ... looking every this many frames
+BALL_BY = 3               # looks in a row that see it flying on behind him before it counts as gone by
+BALL_NEARER = 0.6         # a ball on its way: this share of the frames left before the swing runs at once
+BALL_LOOK_S = 1.0         # the games run free at most this long between two whole-list looks ...
+BALL_SEEN_LOOK_S = 0.25   # ... with a ball in the room that is not coming at him (held up, or another player's) ...
+BALL_SOONEST_S = 0.1      # ... and at least this long
+BALL_FRAMES = 3600        # one minute at 60 frames a second: budget_s ends most calls
+BALL_GONE = 3             # looks without the swung ball (and none coming back) before it counts as gone
+BALL_TURN_AGAIN = 30      # frames after a turn that did not take (Link knocked down, in a swing) before the next try
+BALL_FACE_OFF = 30.0      # degrees off the boss, no ball about: he moved, Link turns to him again
+BALL_BUDGET_S = 45.0      # as shoot: the answer comes before a tool client gives up
+CHEST_M = 1.0             # Link's chest over his place (which is at his feet)
+
+
+def ball_eta(pos, vel, link, reach_m=BALL_REACH_M, aim_m=BALL_AIM_M):
+    """Frames until a ball at `pos`, moving `vel` (metres a frame), is within `reach_m` of the chest of Link at `link`;
+    0 when it is already. None: it is not coming at him (standing, moving away, or its line passes more than `aim_m`
+    from him: another player's ball)."""
+    d = (link[0] - pos[0], link[1] + CHEST_M - pos[1], link[2] - pos[2])
+    speed = math.sqrt(sum(v * v for v in vel))
+    if speed < 1e-4:
+        return None
+    along = sum(a * v for a, v in zip(d, vel)) / speed        # metres to the point of its line nearest him
+    if along <= 0:
+        return None
+    far2 = sum(a * a for a in d)
+    off = math.sqrt(max(0.0, far2 - along * along))           # how far its line passes him
+    if off > aim_m:
+        return None
+    if far2 <= reach_m * reach_m:
+        return 0.0
+    return max(0.0, (along - math.sqrt(max(0.0, reach_m * reach_m - off * off))) / speed)
+
+
+def _toward(pos, vel, link):
+    """Whether something at `pos` moving `vel` is getting nearer Link's chest."""
+    return (link[0] - pos[0]) * vel[0] + (link[1] + CHEST_M - pos[1]) * vel[1] + (link[2] - pos[2]) * vel[2] > 0
+
+
+class _Balls:
+    """The rally balls of the world list, each with its speed from the last two walks that moved on."""
+
+    def __init__(self, client, clock=time.monotonic):
+        self.client, self.clock, self.seen, self.frame, self.stop = client, clock, {}, None, None
+        self.rows, self.shots = [], {}   # the last list; every `_Bullet_` of it so far: {name: [how many, nearest m]}
+        self.flying = set()
+        self.state, self.others, self.held = {}, None, 0.0   # (held: the seconds the last look took, the games held)
+
+    def look(self):
+        """Reads the list. Returns the state of the same frame (the same read: a second one would hold the game again)."""
+        begin = self.clock()
+        r = self.client.world()
+        w = r.get("world") or {}
+        self.state = r.get("state") or _st(self.client)
+        self.held = self.clock() - begin
+        self.stop = ph._no_list(w)
+        if self.stop:
+            return self.state
+        self.others = w.get("other_count")
+        self.frame, walk = r.get("frame"), w.get("frame")
+        seen, self.rows, flying, link = {}, w.get("actors") or [], set(), _pos(self.state)
+        for a in self.rows:
+            p = a.get("pos")
+            if "_Bullet_" in str(a.get("name") or "") and isinstance(p, (list, tuple)) and len(p) >= 3 and link:
+                got = self.shots.setdefault(a["name"], [0, None])
+                got[0] += a.get("id") not in self.flying
+                near = round(math.dist(p[:3], link), 1)
+                got[1] = near if got[1] is None else min(got[1], near)
+                flying.add(a.get("id"))
+            if not str(a.get("name") or "").endswith(BALLS) or not isinstance(p, (list, tuple)) or len(p) < 3:
+                continue
+            old = self.seen.get(a.get("id"))
+            if old is None:
+                seen[a.get("id")] = {"name": a["name"], "pos": list(p), "walk": walk, "from": None, "vel": None}
+            elif walk is not None and old["walk"] is not None and walk > old["walk"]:
+                vel = [(p[i] - old["pos"][i]) / (walk - old["walk"]) for i in range(3)]
+                seen[a.get("id")] = {"name": a["name"], "pos": list(p), "walk": walk, "from": old["walk"], "vel": vel}
+            else:
+                seen[a.get("id")] = old
+        self.seen, self.flying = seen, flying
+        return self.state
+
+    def now(self, b):
+        """Where the ball is at the game's frame now (the walk that read it can be a few frames old)."""
+        late = self.frame - b["walk"] if self.frame is not None and b["walk"] is not None else 0
+        return [b["pos"][i] + b["vel"][i] * max(0, late) for i in range(3)]
+
+    def next(self, link, reach_m):
+        """(frames until in reach, id, ball) of the ball coming at Link that is there first, or None."""
+        best = None
+        for i, b in self.seen.items():
+            if b["vel"] is None:
+                continue
+            eta = ball_eta(self.now(b), b["vel"], link, reach_m)
+            if eta is not None and (best is None or eta < best[0]):
+                best = (eta, i, b)
+        return best
+
+
+def _pass(client, frames):
+    """Lets `frames` frames pass inside the time limit: both games of a pair at the same time."""
+    client._check()
+    (getattr(client, "together", None) or client.step)(frames)
+
+
+def _after_swing(client, out, balls, ident, vel_in, watch, life0):
+    """What became of the swung ball: (returned | missed | hit, why). A stop reason: (None, why)."""
+    swung_at, gone, by, used = balls.frame, 0, 0, 0
+    while used < BALL_WATCH:
+        _pass(client, BALL_WATCH_LOOK)
+        used += BALL_WATCH_LOOK
+        out["frames"] += BALL_WATCH_LOOK
+        st = balls.look()
+        life, link = _life(st), _pos(st)
+        if life0 is not None and life is not None and life < life0:
+            return "hit", "life %s -> %s" % (life0, life)
+        stop = watch.stop(st)
+        if stop:
+            return None, stop
+        if balls.stop or link is None:
+            return None, balls.stop or pc.no_position_reason(st)
+        passed = False
+        for i, b in balls.seen.items():
+            v = b["vel"]
+            if v is None or b["from"] is None or b["from"] < swung_at or math.dist(b["pos"], link) > 12:
+                continue   # (a speed read partly from before the swing says nothing about it)
+            away = not _toward(b["pos"], v, link)
+            back = sum(x * y for x, y in zip(v, vel_in)) < 0
+            if away and back:
+                return "returned", "it turned back"
+            passed = passed or (away and i == ident)
+        by = by + 1 if passed else 0
+        if by >= BALL_BY:
+            return "missed", "it went by"
+        gone = 0 if ident in balls.seen else gone + 1
+        if gone >= BALL_GONE:
+            return "missed", "it left the list before a turn was seen"
+    return "missed", "no turn seen in %d frames" % used
+
+
+class _Wait:
+    """The wait for a ball with the games running at full speed. The running game's `state` counts the actors the list
+    does not name (`other_count`: the balls are among them) but does not list them, so a whole-list look, which holds
+    the game, is taken only when that count rose, or after BALL_LOOK_S (a ball already seen that is not on its way to
+    our Link: sooner). The games run at least as long as a look holds them."""
+
+    def __init__(self, client, balls, clock, sleep):
+        self.client, self.balls, self.clock, self.sleep = client, balls, clock, sleep
+        self.frames, self.seconds, self.life_lost = 0, 0.0, 0
+
+    def run(self, frames, stop):
+        """Runs until a look is due, at most `frames` frames or until `stop(state)`. Returns the frames that ran."""
+        begin, first = self.clock(), self.balls.frame
+        held = self.balls.held   # the last look only: not the swing and the turn before it
+        low = [self.balls.others]
+        longest = max(BALL_SEEN_LOOK_S if self.balls.seen else BALL_LOOK_S, held)
+        soonest = max(BALL_SOONEST_S, 1.5 * held)
+
+        last = [first]
+
+        def done(st):
+            ran, now = self.clock() - begin, st.get("frame")
+            last[0] = now if now is not None else last[0]
+            self.client._check()   # (past budget_s: out of the wait, the games held again)
+            if stop(st) or ran >= longest or (first is not None and now is not None and now - first >= frames):
+                return True
+            count = (st.get("world") or {}).get("other_count")
+            if count is None:
+                return False
+            rose = low[0] is not None and count > low[0]
+            low[0] = count if low[0] is None else min(low[0], count)
+            return rose and ran >= soonest
+
+        try:
+            ph.free_run(self.client, done, sleep=self.sleep)
+        finally:
+            ran = max(0, (last[0] or 0) - (first or 0))
+            self.frames += ran
+            self.seconds += self.clock() - begin + held
+        return ran
+
+    def report(self):
+        return {"frames": self.frames, "seconds": round(self.seconds, 1),
+                "fps": round(self.frames / self.seconds, 1) if self.seconds > 0 else None,
+                "life_lost": self.life_lost}
+
+
+def return_balls(client, ident, name=None, count=1, max_frames=BALL_FRAMES, lead_frames=BALL_LEAD,
+                 reach_m=BALL_REACH_M, budget_s=BALL_BUDGET_S, clock=time.monotonic, sleep=time.sleep):
+    """Send a boss's balls back the way a player does: turn to the boss (`ident`, `name`) with the stick, wait for a
+    ball coming at OUR Link, and press the sword (Y) `lead_frames` before it is `reach_m` from his chest; then watch
+    what becomes of it. Until `count` balls, `max_frames` frames or `budget_s` seconds. Only the stick and the button:
+    nothing is written and no hit is forced. The games run at full speed until a ball comes (`waited`: the frames, the
+    seconds and the frames a second of that, looks included, and `life_lost`: life Link lost with no entry in
+    `balls`), then in steps that get shorter, single frames only just before the swing. `balls`: one entry a ball,
+    `result` returned (it turned back), hit (Link lost life) or missed (it went by, left the list or never turned),
+    with the swing's distance, frames to reach and `faced` (Link had been turned to the boss). A turn that does not take
+    (Link lies on the floor after a hit) never ends the call: it goes on watching for balls and turns again
+    BALL_TURN_AGAIN frames later. `turns_failed` counts them, `turn_failed` says how the last one ended. With no ball
+    about he turns again when the boss went more than BALL_FACE_OFF degrees off. `shots`: every boss shot the looks saw,
+    {name: [how many, nearest metres]}: none counted in `balls` but some here were another player's, or no rally balls."""
+    st = _st(client)
+    out = _base(st)
+    out.update(balls=[], returned=0, missed=0, hit=0, turns_failed=0)
+    raw = client
+    client = _Timed(client, budget_s, clock)
+    balls = _Balls(client, clock)
+    wait = _Wait(client, balls, clock, sleep)
+
+    def done(result, why):
+        end = _st(raw)
+        lost_waiting(_life(end))
+        out["waited"], out["shots"] = wait.report(), balls.shots
+        return _out(out, result, why, end)
+
+    def lost_waiting(now):
+        if life is not None and now is not None and now < life:
+            wait.life_lost += life - now
+
+    def count_as(result, why, **more):
+        out["balls"].append(dict(more, result=result, why=why, frame=out["frames"]))
+        out[result] += 1
+
+    if _pos(st) is None:
+        return _out(out, "stopped", pc.no_position_reason(st), st)
+    watch = _Watch(st, hurt_ok=True)
+    faced, coming, turn_at = False, None, 0
+    life = _life(st)
+    try:
+        while len(out["balls"]) < count:
+            if out["frames"] >= max_frames:
+                return done("time", "max_frames (%d) passed" % max_frames)
+            client._check()
+            st = balls.look()
+            stop = balls.stop or watch.stop(st)
+            if stop:
+                return done("stopped", stop)
+            link = _pos(st)
+            if link is None:
+                return done("stopped", pc.no_position_reason(st))
+            now_life = _life(st)
+            if coming is not None and life is not None and now_life is not None and now_life < life:
+                count_as("hit", "life %s -> %s before the swing" % (life, now_life), ball=coming)
+                faced, coming, life = False, None, now_life
+                continue
+            lost_waiting(now_life)
+            life = now_life
+            found = balls.next(link, reach_m)
+            coming = found[2]["name"] if found else None
+            fresh = any(b["vel"] is None for b in balls.seen.values())   # (a new ball: its next place gives its speed)
+            boss = next((a for a in balls.rows if a.get("id") == ident and a.get("pos")), None)
+            if faced and found is None and boss and st.get("facing") is not None and abs(
+                    (pc.yaw_to(link, boss["pos"][0], boss["pos"][2]) - st["facing"] + 180.0) % 360.0 - 180.0) > BALL_FACE_OFF:
+                faced = False
+            # No turning with a ball at hand, or with one that may be.
+            if not faced and not fresh and out["frames"] >= turn_at and (
+                    found is None or found[0] > 4 * lead_frames):
+                f = ph.face(client, ident, name)
+                out["frames"] += (f.get("turn") or {}).get("frames", 0)
+                if f["faced"]:
+                    faced, turn_at = True, out["frames"] + BALL_TURN_AGAIN
+                elif f["reason"].startswith("still "):   # (turn_to's pushes did not take)
+                    out["turns_failed"] += 1
+                    out["turn_failed"], turn_at = f["reason"], out["frames"] + BALL_TURN_AGAIN
+                else:
+                    return done("stopped", "facing the boss: " + f["reason"])
+                continue
+            if found is not None and found[0] <= lead_frames:
+                eta, i, b = found
+                swing = {"ball": b["name"], "eta_frames": round(eta, 1), "faced": faced,
+                         "swing_distance_m": round(math.dist(balls.now(b), (link[0], link[1] + CHEST_M, link[2])), 2)}
+                client.input(None, ["Y"], 2)
+                out["frames"] += 2
+                result, why = _after_swing(client, out, balls, i, b["vel"], watch, life)
+                if result is None:
+                    return done("stopped", why + " after a swing (that ball is not judged)")
+                count_as(result, why, **swing)
+                faced, coming, life = False, None, _life(balls.state)
+                continue
+            if found is not None:   # on its way: most of what is left at once, then less, then frame by frame
+                n = max(1, int((found[0] - lead_frames) * BALL_NEARER))
+            elif fresh:
+                n = 2
+            elif hasattr(raw, "resume"):
+                left = max_frames - out["frames"]
+                out["frames"] += wait.run(left if faced else min(left, max(1, turn_at - out["frames"])), watch.stop)
+                continue
+            else:
+                n = 3               # (a client that cannot let the game run)
+            _pass(client, n)
+            out["frames"] += n
+    except _OutOfTime:
+        return done("time", "%g s passed (budget_s); call it again for the balls left" % budget_s)
+    return done("done", "%d returned, %d missed, %d hit" % (out["returned"], out["missed"], out["hit"]))
 
 
 # --- climb ------------------------------------------------------------------------------------------------------------
@@ -635,7 +1132,7 @@ def push(client, ident, distance_m=None, name=None, yaw=None, max_frames=MAX_FRA
     out.update(moved_m=0.0, block=None, grab={"prompt": None, "held": False})
     if distance_m is None:
         distance_m = (1 if steps is None else steps) * PUSH_STEP_LEN_M
-    a, w = ph._look(client, ident)
+    a, w = ph.look_near(client, ident)
     stop = ph._no_list(w)
     if stop:
         return _out(out, "stuck", stop, st)
@@ -728,7 +1225,7 @@ def push(client, ident, distance_m=None, name=None, yaw=None, max_frames=MAX_FRA
         """A and the stick are up: wait for the block to come to rest, then measure it."""
         client.step(LET_GO_FRAMES)
         out["frames"] += LET_GO_FRAMES
-        b, _ = ph._look(client, ident)
+        b, _ = ph.look_near(client, ident)
         if not ph._gone(b, name) and b.get("pos"):
             out["moved_m"] = round(moved_now(b["pos"]), 2)
             out["block"]["to"] = b["pos"]
@@ -738,7 +1235,7 @@ def push(client, ident, distance_m=None, name=None, yaw=None, max_frames=MAX_FRA
 
     still, last_moved = 0, 0.0
     while True:
-        a, w = ph._look(client, ident)
+        a, w = ph.look_near(client, ident)
         st = _st(client)
         stop = ph._interrupted(st, watch.scene, w) or watch.stop(st)
         if stop:

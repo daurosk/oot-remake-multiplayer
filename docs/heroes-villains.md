@@ -22,7 +22,8 @@ in a session. One page, three parts turned by its Page row:
   played again the same way.
 
 It cannot be on together with Race mode. A guest sees the same page with the host's values, fixed. Solo play never
-needs the page. The host can also type `/hv start`, `/hv start alone` or `/hv stop`.
+needs the page. The host can also type `/hv start`, `/hv start alone` or `/hv stop`; a start the
+check refuses says the first reason, and a guest who types one reads that only the host can.
 
 **What a player can do** (the spirit's climbing and text boxes, the hidden Link and the longer kind list are in from
 0.14.3):

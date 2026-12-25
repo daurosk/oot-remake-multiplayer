@@ -945,11 +945,7 @@ inline constexpr std::uint32_t kBladeSlot = 0;          // EquipmentUser slot 0:
 inline constexpr std::uint64_t kBladeAgainMs = 250;     // a sword's layer asked again this often (the equip sets 7)
 inline constexpr std::uint64_t kCreditUs = 2'000'000;   // a native hit waits this long for its strike
 inline constexpr std::uint64_t kNetPaidUs = 1'000'000;  // after a strike path B took: that player's sword refused
-inline constexpr float kNativeFromM = 1.0f;             // a hit's attacker place this near a copy's body is its
 inline constexpr std::size_t kCreditsPerPlayer = 16;
-// The game puts a new layer on a sensor at its next physics step after main+0x8d52f0 returned (main+0x8d53c0 only
-// marks it pending, flag 0x1000): two frames at 30 fps cover it.
-inline constexpr std::uint64_t kLayerLandMs = 67;
 
 // When player n's copy's sword may hit our Link in our game.
 struct GateInput {
@@ -965,50 +961,32 @@ inline bool GateOpen(const GateInput& in) {
 // The layer player n's copy's sword gets: the enemy's while the gate is open, else what the game gives a Player.
 inline std::uint32_t BladeLayer(bool open) { return open ? kLayerEnemyAttack : kLayerPlayerAttack; }
 
-// One `_Pvp` body of another player in our game, as the calc thread read it (its actor, the actor in its slot 0,
-// its place). A player has up to two (the shown one and the parked twin or donor).
+// One `_Pvp` body of another player in our game, as the calc thread read it (its actor, the actor in its slot 0). A
+// player has up to two (the shown one and the parked twin or donor).
 struct NativeBody {
     std::uint8_t number = 0;
     std::uint64_t actor = 0;
     std::uint64_t sword = 0;
-    Vec3 at{};
 };
 
-// Whose a new hit on our Link is: `exact` when the hit's attacker (CoopHitReplay::ResolveAttacker of the record's
-// handle) is a body or its sword; else the nearest body within kNativeFromM of the record's attacker place.
-struct NativeMatch {
-    std::uint8_t number = 0;
-    bool exact = false;
-};
-inline NativeMatch NativeHitFrom(const std::vector<NativeBody>& bodies, std::uint64_t attacker, const Vec3& from) {
-    if (attacker != 0) {
-        for (const NativeBody& b : bodies) {
-            if (b.number != 0 && (attacker == b.actor || attacker == b.sword)) return {b.number, true};
-        }
-    }
-    NativeMatch best;
-    if (!Finite(from)) return best;
-    float best_m = kNativeFromM;
+// Whose copy a new hit on our Link is: the player whose body or sword the game names as the hit's attacker
+// (CoopHitReplay::ResolveAttacker of the record's handle), else 0. Never told by the attacker's place
+// (fix-larva-hit-as-pvp-0152): a Gohma larva that bit our Link within 1 m of P2's copy was credited to P2, and so was
+// the emptied record the step after any hit (no attacker, RecordHasAttack).
+inline std::uint8_t NativeHitFrom(const std::vector<NativeBody>& bodies, std::uint64_t attacker) {
+    if (attacker == 0) return 0;
     for (const NativeBody& b : bodies) {
-        if (b.number == 0 || !Finite(b.at)) continue;
-        const float m = Distance(from, b.at);
-        if (m <= best_m) {
-            best_m = m;
-            best = {b.number, false};
-        }
+        if (b.number != 0 && (attacker == b.actor || attacker == b.sword)) return b.number;
     }
-    return best;
+    return 0;
 }
 
-// What our Link's Life step does with a new hit (`sum` the frame's damage the game is about to take):
-// - nobody's: untouched;
+// What our Link's Life step does with a new hit (`sum` the frame's damage the game is about to take; `number` from
+// NativeHitFrom):
+// - nobody's (an enemy's, a bomb's, a shot's, the emptied record): untouched, whatever the gates;
 // - a copy's hit while its gate is open: taken as the game counted it, and noted as credit;
-// - a copy's hit while its gate is closed but its sword can still be on the enemy layer (`hot_bits`, BladeGate::Hot:
-//   the layer we last asked is 8, or our 7 has not landed yet): refused, sum 0 (the game still plays the reaction,
-//   takes nothing). Matched by its sword or body (the actor the game takes from the record's attacker handle,
-//   CoopHitReplay::ResolveAttacker; the raw +0x240 word is a handle, never the actor), or by place alone;
-// - a place match of a player whose sword is surely on 7 (gate closed, nothing pending): an enemy's hit beside its
-//   copy, untouched. An exact word match while closed is refused all the same.
+// - a copy's hit while its gate is closed (its sword can still be on the enemy layer until our 7 has landed):
+//   refused, sum 0 (the game still plays the reaction, takes nothing).
 // - fix-pvp-gate-closed-hits-0142: a hit that would be refused while that player has a path-B take still OWED
 //   (`owed` > 0, OwedTakes: its strike came first, its replay not taken yet) and the game counted it (sum > 0)
 //   CARRIES that take: the game's own hit deals the strike's amount with its own reaction, once. The caller takes the
@@ -1019,18 +997,14 @@ struct NativeStepCall {
     bool refused = false;
     bool carried = false;
 };
-inline NativeStepCall NativeStep(const NativeMatch& m, std::int32_t sum, std::uint32_t open_bits,
-                                 std::uint32_t hot_bits, std::int32_t owed = 0) {
+inline NativeStepCall NativeStep(std::uint8_t number, std::int32_t sum, std::uint32_t open_bits,
+                                 std::int32_t owed = 0) {
     // A negative sum is a heal or a raise (pvp-feel's one heal path, CoopActorEvents::HealInStep, writes it as life
     // after us): never a copy's touch, never ours to change.
-    if (m.number == 0 || m.number > proto::kMaxPlayers || sum < 0) return {sum, false, false};
-    const std::uint32_t bit = 1u << m.number;
-    if ((open_bits & bit) != 0) return {sum, true, false};
-    if (m.exact || (hot_bits & bit) != 0) {
-        if (owed > 0 && sum > 0) return {owed, false, false, true};
-        return {0, false, true};
-    }
-    return {sum, false, false};
+    if (number == 0 || number > proto::kMaxPlayers || sum < 0) return {sum, false, false};
+    if ((open_bits & (1u << number)) != 0) return {sum, true, false};
+    if (owed > 0 && sum > 0) return {owed, false, false, true};
+    return {0, false, true};
 }
 
 // fix-pvp-gate-closed-hits-0142: per player, the sword take path B decided last (DecidePathB took it, the replay is
@@ -1169,19 +1143,6 @@ public:
     }
     void Called(const Blade& b, std::uint64_t now_ms) {
         asked_[{b.sword, b.set}] = Asked{b.number, b.layer, now_ms};
-    }
-    // Bit n: one of player n's live swords may still be on the enemy layer: the layer we last asked for it is 8, or
-    // our ask for 7 has not had kLayerLandMs to land. A sword never asked has the game's own 7.
-    std::uint32_t Hot(const std::vector<Blade>& live, std::uint64_t now_ms) const {
-        std::uint32_t hot = 0;
-        for (const Blade& b : live) {
-            const auto it = asked_.find({b.sword, b.set});
-            if (b.number == 0 || b.number > proto::kMaxPlayers || it == asked_.end()) continue;
-            const Asked& a = it->second;
-            const bool landing = now_ms >= a.at_ms && now_ms - a.at_ms < kLayerLandMs;
-            if (a.layer == kLayerEnemyAttack || landing) hot |= 1u << b.number;
-        }
-        return hot;
     }
     // The layer last asked for that sword, if any.
     std::optional<std::uint32_t> LastAsked(std::uint64_t sword, std::uint64_t set) const {

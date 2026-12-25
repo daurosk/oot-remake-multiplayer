@@ -212,6 +212,7 @@ add_executable(coop_tests
   lichii/boss_beaten_test.cpp
   lichii/core_switches_test.cpp
   lichii/boss_native_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_boss_native.cpp
+  lichii/painting_ride_test.cpp
   lichii/copy_delay_test.cpp
   lichii/copy_awake_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_copy_awake.cpp
   lichii/copy_look_test.cpp
@@ -244,6 +245,8 @@ add_executable(coop_tests
   lichii/boss_look_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_boss_look.cpp
   lichii/boss_guard_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_boss_guard.cpp
   lichii/boss_ask_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_boss_ask.cpp
+  lichii/weak_point_log_test.cpp
+  lichii/weak_point_test.cpp
   lichii/rush_end_test.cpp
   lichii/teleport_test.cpp
   lichii/heroes_villains_test.cpp
@@ -289,6 +292,7 @@ add_executable(coop_tests
   lichii/move_probe_test.cpp
   lichii/move_state_test.cpp
   lichii/cct_gate_test.cpp
+  lichii/target_hold_test.cpp
   lichii/shared_scenes_test.cpp
   lichii/scene_hold_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_scene_hold.cpp
   lichii/scrubs_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_scrubs.cpp
@@ -354,7 +358,9 @@ add_executable(coop_tests
   lichii/room_objects_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_room_objects.cpp
   lichii/switch_share_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_switch_share.cpp
   lichii/torch_flame_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_torch_flame.cpp
+  lichii/switch_look_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_switch_look.cpp
   lichii/obstacle_end_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_obstacle_end.cpp
+  lichii/time_block_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_time_block.cpp
   lichii/caller_orders_test.cpp
   lichii/call_note_test.cpp
   lichii/horse_call_test.cpp
@@ -434,6 +440,7 @@ target_sources(coop_tests PRIVATE hookshot/module_test.cpp hookshot/draw_test.cp
   hookshot/joint_log_test.cpp
   hookshot/step_memory_log_test.cpp
   hookshot/scene_heap_log_test.cpp
+  hookshot/copies_heap_log_test.cpp
   hookshot/ui_heap_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_ui_heap.cpp
   hookshot/pause_world_module_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_pause_world_module.cpp
   hookshot/copy_ctx_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_copy_ctx.cpp
@@ -501,6 +508,8 @@ target_sources(coop_tests PRIVATE hookshot/module_test.cpp hookshot/draw_test.cp
   hookshot/pause_tab_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_pause_tab.cpp
   hookshot/title_native_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_title_native.cpp
   hookshot/problem_ask_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_problem_ask.cpp
+  hookshot/player_report_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_player_report.cpp
+  hookshot/report_picture_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_report_picture.cpp
   hookshot/stuck_load_test.cpp
   hookshot/auto_press_test.cpp
   hookshot/navi_glow_test.cpp
@@ -542,6 +551,15 @@ if(NOT WIN32)   # the module's Linux clipboard (wl-copy, xclip, xsel), tried wit
   target_sources(coop_tests PRIVATE hookshot/local_start_os_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_local_start_os.cpp)
   target_link_libraries(coop_tests PRIVATE ${CMAKE_DL_LIBS})   # (coop_host_sym.cpp's dlsym, as the module's)
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")   # exit() under the running game: the module's statics stay (report 2416)
+  add_executable(exit_statics_test hookshot/exit_statics_test.cpp)
+  target_link_libraries(exit_statics_test PRIVATE ${CMAKE_DL_LIBS})
+  add_library(exit_statics_module MODULE hookshot/exit_statics_module.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_no_exit_destructors.cpp)
+  add_library(exit_statics_plain MODULE hookshot/exit_statics_module.cpp)   # (without it: the test sees the difference)
+  add_test(NAME exit_statics_kept COMMAND exit_statics_test $<TARGET_FILE:exit_statics_module> 0)
+  add_test(NAME exit_statics_plain_module COMMAND exit_statics_test $<TARGET_FILE:exit_statics_plain> 1)
 endif()
 if(WIN32)   # the Squadala window's pipe DACL (coop_ui_ipc_os.cpp)
   target_link_libraries(coop_tests PRIVATE advapi32)

@@ -164,7 +164,7 @@ inline std::optional<Replay> Accept(const proto::HorseHit& m, std::uint8_t self,
 namespace CoopHorseHitGame {
 
 bool On();
-// Calc thread, once a frame (CoopObjects' PublishLives): player n's horse copy's Life component at [n] (0 none). The
+// Calc thread, once a frame (CoopObjects' PublishHorseLives): player n's horse copy's Life component at [n] (0 none). The
 // game's Life step holds these alive and notes their hits (CoopHorseHit::TheLives, TheSteps).
 void SetCopyLives(const std::array<std::uint64_t, coop::protocol::kMaxPlayers + 1>& lives);
 // The player whose horse copy has this Life component (0 none).

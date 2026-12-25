@@ -44,6 +44,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hookshot  # noqa: E402  (the same folder)
 import kit_tools  # noqa: E402
+import kit_needs  # noqa: E402
 import lanes  # noqa: E402  (the same folder; it brings tools/hookshot/hs.py)
 import session_activity  # noqa: E402  (a client of a game's bridge keeps the idle watchdog off)
 
@@ -250,6 +251,8 @@ def runner_argv(a, games, port, pipe, d):
         argv.append("--host-in-game")   # (hookshot.py run refuses it with --server, and without --script-b)
         if getattr(a, "b_joins_in_game", False):
             argv.append("--b-joins-in-game")   # (B co-op off at its start: it joins from its own page, live.py join)
+    if getattr(a, "allow_unlinked", False):
+        argv.append("--allow-unlinked")
     argv += ["--port", str(port), "--out", d, "--name", "live", "--pipe", pipe, "--keep-open", "--every", "0",
              "--password", SERVER_PASSWORD, "--scenario-timeout", str(a.boot_timeout)]
     if a.no_restore:
@@ -507,6 +510,10 @@ def snapshot(b):
     for k in ("pos", "facing", "camera", "life", "max_life", "rupees", "age", "event", "loading", "prompt"):
         if k in g:
             out[k] = g[k]
+    # what is up over the game: a shot never shows a mod's window (co-op's pages on Longshot v4), these say it is there
+    over = r.get("overlays") or {}
+    if over.get("ui_focus") or over.get("menu_open"):
+        out["overlays"] = {k: over.get(k) for k in ("menu_open", "ui_focus", "focus")}
     return out
 
 
@@ -552,6 +559,21 @@ def state(a):
     return kit_tools.StateHistory(os.path.join(d, "state-history.json")).reply(out, getattr(a, "since", None))
 
 
+def older_module(s, x, script):
+    """Why game x cannot run this script: a line its module is too old to know (kit_needs); None when it can, or when
+    no line needs a newer one."""
+    needs, port = kit_needs.script_needs(script), s["games"][x].get("playtest_port")
+    if not needs or not port:
+        return None
+    c = playtest_client.Client(port, timeout=5.0, hold=False)
+    try:
+        kit_needs.refuse_older(c, needs, "this script")
+    except ValueError as e:
+        return str(e)
+    finally:
+        c.close()
+
+
 def do(a):
     d = os.path.abspath(a.session)
     s = open_session(d)
@@ -565,6 +587,9 @@ def do(a):
         return {"error": "game %s is not in this session (it has %s)" % (x, " and ".join(session_tags(s)))}
     if not s["games"][x]["commands"] and any(st.kind in hookshot.MODULE_ONLY for st in steps):
         raise attached_lacks(x, "commands file", "commands")
+    why = older_module(s, x, a.script)
+    if why:
+        return {"error": why}
     b = bridge(s, x)
     err = None
     try:
@@ -757,13 +782,43 @@ def plan(d, what, why):
     return s
 
 
+def quit_attached(d, a, quit, wait, clock, sleep, gone=None):
+    """An attached session has no process id: the game is asked to quit over its control pipe, and is closed once
+    nothing answers there. It cannot be killed or started again from here."""
+    if a.kill:
+        return {"error": ATTACHED + "it has no process to kill (quit_game without `kill` asks the game to close)"}
+    s = load(d)
+    if a.player not in s["games"]:
+        return {"error": "game %s is not in this session" % a.player}
+    try:
+        quit(s, a.player)
+    except Exception as e:
+        return {"error": "quit not reached (%s): close the game where it was started" % e}
+    gone = gone or pipe_gone
+    end = clock() + wait
+    while not gone(s, a.player):
+        if clock() >= end:
+            return {"error": "quit asked, but the game still answers after %d s: close it where it was started" % wait}
+        sleep(0.5)
+    plan(d, a.player, "quit")
+    return {"player": a.player, "how": "asked to quit, and it closed (attached session: start it again where it was started, not with `relaunch`)"}
+
+
+def pipe_gone(s, x):
+    try:
+        bridge(s, x, timeout=1.0).close()
+        return False
+    except OSError:
+        return True
+
+
 def quit_one(a, alive=None, quit=None, killer=None, wait=QUIT_WAIT, clock=time.monotonic, sleep=time.sleep):
     """Closes one game in the middle of a session (asked to quit, or `--kill`ed as a crash would end it)."""
     alive = alive or lanes.hs.pid_alive
     quit, killer = quit or quit_game, killer or kill
     d = os.path.abspath(a.session)
     if open_session(d).get("attached"):
-        return {"error": ATTACHED + "close the game where it was started"}
+        return quit_attached(d, a, quit, wait, clock, sleep)
     if open_session(d).get("booted") is False:   # (a quit now fails start's boot script and closes the session)
         return {"error": STILL_BOOTING}
     if a.player not in session_tags(load(d)):
@@ -1685,6 +1740,9 @@ def main(argv=None):
     st.add_argument("--boot-timeout", type=int, default=900)
     st.add_argument("--allow-pack-diff", action="store_true",
                     help="start even when the two homes' puppet packs differ (default: SETUP-FAIL, kit_pack.py)")
+    st.add_argument("--allow-unlinked", action="store_true",
+                    help="start even when the two games are not in one session after the boot (a guest kept out on "
+                         "purpose; default: SETUP-FAIL, hookshot.py wait_linked)")
     st.add_argument("--display", help="the monitor the game windows go to, by device name (default $%s, else %s): "
                                       "tools/autotest/placement.py" % (hookshot.placement.ENV,
                                                                        hookshot.placement.DEFAULT_DISPLAY))

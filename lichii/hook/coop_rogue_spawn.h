@@ -106,6 +106,10 @@ std::vector<RogueFieldExit> FieldExits();
 // point each kLearnEveryM from the newest, the newest kLearnedMost kept; another scene forgets them.
 class Spots {
 public:
+    // Each walk, before the points are read: another scene's are forgotten, also while nothing is learned yet.
+    void Scene(std::string_view scene);
+    // (Learn, Watch: only while our Link stands in 'scene', CoopTeleport::LinkHome: a load names the new scene while
+    // the old one still stands.)
     void Learn(std::string_view scene, const Point& grounded);
     // The arena table's markers (none in P0) then the learned points.
     std::vector<Marker> Candidates(std::span<const Marker> table = {}) const;
@@ -128,7 +132,6 @@ private:
         std::uint64_t steady_ms = 0;  // its height held since
         std::uint64_t seen_ms = 0;
     };
-    void Scene(std::string_view scene);
     std::string scene_;
     std::deque<Point> learned_;
     std::map<std::uint64_t, Track> tracks_;

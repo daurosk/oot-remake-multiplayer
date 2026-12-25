@@ -133,6 +133,126 @@ TEST_CASE("teleport: the grounded place is where Link last stood on its feet") {
     CHECK(g.Last()->x == doctest::Approx(8.0f));
 }
 
+TEST_CASE("teleport: a Link of the scene before is not in the new one, though it is named (first shrine elsewhere)") {
+    // Run t1-trial-2030, the arena's load: "scene BarinadeStage, at -46.1 118.4 15.3, event false" for over a second.
+    CoopTeleport::LinkHome home;
+    Grounded g;
+    std::uint64_t t = 0;
+    const auto frames = [&](const char* scene, std::uint64_t link, std::uint32_t id, const Vec& at) {
+        for (int i = 0; i < 12; ++i, t += kS / 10) {
+            Local l = At(scene, at.x, at.y, at.z);
+            if (l.scene->empty()) l.scene.reset();
+            home.Look(t);
+            l.not_here = !home.Here(scene, link, id);
+            g.Add(l, t);
+        }
+    };
+    const Vec old{-46.1f, 118.4f, 15.3f}, arena{42.4f, 102.0f, -98.1f};
+    frames("KokiriForest_Child", 0x10, 0xbd, old);
+    REQUIRE(g.Scene() == "KokiriForest_Child");
+    frames("", 0x10, 0xbd, old);              // (the load: no name)
+    frames("BarinadeStage", 0x10, 0xbd, old);  // the arena's name, the old Link
+    CHECK(g.Scene() == "KokiriForest_Child");  // nothing taken for the arena
+    frames("BarinadeStage", 0, 0, old);        // he is gone, only the copied place is left
+    CHECK(g.Scene() == "KokiriForest_Child");
+    frames("BarinadeStage", 0x10, 0x3c0, arena);  // the new Link, at the old one's address
+    REQUIRE(g.Scene() == "BarinadeStage");
+    CHECK(g.Last()->x == doctest::Approx(42.4f));
+    // Home and in again, and a reload of the arena: each its own Link.
+    frames("KokiriForest_Child", 0x10, 0x3c0, arena);
+    CHECK(g.Scene() == "BarinadeStage");
+    frames("KokiriForest_Child", 0x20, 0x568, old);
+    CHECK(g.Scene() == "KokiriForest_Child");
+    CHECK(home.Here("KokiriForest_Child", 0x20, 0x600));
+    // Made while the scene has no name yet: the first name is his.
+    CHECK_FALSE(home.Here("", 0x30, 0x868));
+    CHECK(home.Here("BarinadeStage", 0x30, 0x868));
+    // Not read for a moment during the load, then the old one again: still not the new scene's.
+    CoopTeleport::LinkHome gap;
+    CHECK(gap.Here("A", 1, 7));
+    CHECK_FALSE(gap.Here("B", 1, 7));
+    CHECK_FALSE(gap.Here("B", 0, 0));
+    CHECK_FALSE(gap.Here("B", 1, 0));
+    CHECK_FALSE(gap.Here("B", 1, 7));
+    CHECK(gap.Here("B", 1, 8));
+    // Not asked over a load (left the session, walked on alone, hosted again): the Link there now is that scene's.
+    CHECK(gap.Here("C", 1, 9));
+    // Split screen: each Link is known by itself, whichever a walk lists last while the load takes them away.
+    CoopTeleport::LinkHome seats;
+    CHECK(seats.Here("A", 1, 7));
+    CHECK(seats.Here("A", 2, 8));
+    CHECK_FALSE(seats.Here("B", 1, 7));
+    CHECK_FALSE(seats.Here("B", 2, 8));
+    CHECK(seats.Here("B", 1, 20));
+    CHECK_FALSE(seats.Here("B", 2, 8));
+    for (std::uint32_t id = 30; id < 60; ++id) CHECK(seats.Here("B", 1, id));
+}
+
+TEST_CASE("teleport: a load may keep our Link: the same actor and id, gone and back, is the new scene's (always busy)") {
+    // m1-0405, game B: Player_Adult 0x1050ceac58 id 0x43d goes in the load (no name) and is back in the training ground.
+    CoopTeleport::LinkHome home;
+    Grounded g;
+    std::uint64_t t = kS;
+    Local l;
+    const auto frames = [&](const char* scene, std::uint64_t link, std::uint32_t id, const Vec& at, int n = 12) {
+        for (int i = 0; i < n; ++i, t += kS / 10) {
+            l = At(scene, at.x, at.y, at.z);
+            if (l.scene->empty()) l.scene.reset();
+            home.Look(t);
+            l.not_here = !home.Here(scene, link, id);
+            g.Add(l, t);
+        }
+    };
+    const Vec temple{-7.0f, 74.7f, -64.8f}, ground{-1.8f, 102.7f, 11.0f};
+    frames("ForestTemple", 0x10, 0x43d, temple);
+    REQUIRE(CoopTeleport::AnswerFor(l, g).accept);
+    frames("", 0, 0, temple);
+    frames("GerudoTrainingGround", 0x10, 0x43d, ground);
+    const auto a = CoopTeleport::AnswerFor(l, g);
+    REQUIRE(a.accept);
+    CHECK(a.target.position[1] == doctest::Approx(102.7f));
+    // Named before he goes, too: the old one is not the new scene's until he was gone.
+    frames("KokiriForest_Child", 0x10, 0x43d, ground);
+    CHECK_FALSE(CoopTeleport::AnswerFor(l, g).accept);
+    CHECK(std::string(CoopTeleport::AnswerFor(l, g).why).find("not this scene's") != std::string::npos);
+    frames("KokiriForest_Child", 0, 0, ground, 4);
+    frames("KokiriForest_Child", 0x10, 0x43d, temple);
+    CHECK(CoopTeleport::AnswerFor(l, g).accept);
+    // One look without him is no load, however long the hitch around it.
+    frames("Market_Child", 0x10, 0x43d, temple, 3);
+    t += kS;
+    frames("Market_Child", 0, 0, temple, 1);
+    t += kS;
+    frames("Market_Child", 0x10, 0x43d, temple, 3);
+    CHECK(l.not_here);
+    // Never for good: seen there all the time, it is his scene.
+    frames("Market_Child", 0x10, 0x43d, temple, 110);
+    CHECK(CoopTeleport::AnswerFor(l, g).accept);
+    // A slow PC freezes in a load, the old Link there before and after: still the old one, by no rule the new scene's.
+    frames("Lake_Child", 0x10, 0x43d, temple, 3);
+    t += 4 * kS;
+    frames("Lake_Child", 0x10, 0x43d, temple, 10);
+    CHECK(l.not_here);
+    t += 8 * kS;
+    frames("Lake_Child", 0x10, 0x43d, temple, 10);
+    CHECK(l.not_here);
+    // Not asked over a load (no session): the Link there now is that scene's.
+    t += 11 * kS;
+    frames("Graveyard_Child", 0x10, 0x43d, ground);
+    CHECK(CoopTeleport::AnswerFor(l, g).accept);
+    // Split screen: both kept, in one look each time.
+    CoopTeleport::LinkHome seats;
+    for (int i = 0; i < 5; ++i, t += kS / 10) {
+        seats.Look(t);
+        CHECK(seats.Here("A", 1, 7));
+        CHECK(seats.Here("A", 2, 8));
+    }
+    for (int i = 0; i < 5; ++i, t += kS / 10) seats.Look(t);
+    seats.Look(t);
+    CHECK(seats.Here("B", 1, 7));
+    CHECK(seats.Here("B", 2, 8));
+}
+
 TEST_CASE("teleport: the answer is refused when busy, in a boss fight or not grounded") {
     Grounded g;
     Local here = At("Kokiri", 3.0f, 0.0f, 4.0f);
@@ -2508,6 +2628,71 @@ TEST_CASE("map ask: the party's pause holds the world: nothing is asked nor coun
     CHECK(a.asks() == 1);
 }
 
+// A357: a game menu left open for longer than kBusyFrames dropped the ask (the Trial's arena, a carried player's map
+// change): it waits for the menu to shut, as /teleport does, at most Trip::kMenuWaitUs a stretch.
+TEST_CASE("map ask: a game menu left open holds the ask until it shuts, before and after the ask") {
+    using CoopTeleport::MapAsk;
+    MapAsk a;
+    std::uint64_t t = 10 * kS;
+    Local l = At("Kakariko", 1, 2, 3);
+    l.link = true;
+    bool none = true;
+    const auto run = [&](int seconds) {
+        for (int i = 0; i < 60 * seconds; ++i) {
+            t += 16'667;
+            none = none && a.Tick(l, true, t) == MapAsk::Act::none;
+        }
+    };
+    a.WantRelayed("BarinadeStage", "BarinadeStage", "Kakariko", t);
+    l.menu = true;
+    run(120);
+    CHECK(none);
+    CHECK(a.phase() == MapAsk::Phase::held);
+    // The menu's time is not the hold's either: a frame in another player's hands after it does not end the ask.
+    l.menu = false;
+    l.in_hands = true;
+    run(1);
+    CHECK(none);
+    CHECK(a.phase() == MapAsk::Phase::held);
+    l.in_hands = false;
+    t += 16'667;
+    REQUIRE(a.Tick(l, true, t) == MapAsk::Act::ask);
+    a.Asked(t);
+    // A menu that opened just as we asked: not a refusal, no ask used up under it.
+    l.menu = true;
+    run(60);
+    CHECK(none);
+    CHECK(a.phase() == MapAsk::Phase::asked);
+    CHECK(a.asks() == 1);
+    l.menu = false;
+    MapAsk::Act act = MapAsk::Act::none;
+    const std::uint64_t shut = t;
+    while (act == MapAsk::Act::none && t - shut < 10 * kS) {
+        t += 16'667;
+        act = a.Tick(l, true, t);
+    }
+    CHECK(act == MapAsk::Act::again);
+}
+
+TEST_CASE("map ask: a menu reading stuck at true ends the ask after the menu wait") {
+    using CoopTeleport::MapAsk;
+    MapAsk a;
+    std::uint64_t t = 10 * kS;
+    const std::uint64_t t0 = t;
+    Local l = At("Kakariko", 1, 2, 3);
+    l.link = true;
+    l.menu = true;
+    a.Want("BarinadeStage", "BarinadeStage", false, t);
+    MapAsk::Act act = MapAsk::Act::none;
+    while (act == MapAsk::Act::none && t - t0 < 2 * CoopTeleport::Trip::kMenuWaitUs) {
+        t += 16'667;
+        act = a.Tick(l, true, t);
+    }
+    CHECK(act == MapAsk::Act::failed);
+    CHECK(t - t0 >= CoopTeleport::Trip::kMenuWaitUs);
+    CHECK(a.why() == "no free frame for 5 s (a game menu is in front)");
+}
+
 TEST_CASE("load under way: from the ask to the arrival event's end, a stray reservation of the game's for 30 s at most") {
     CoopTeleport::LoadUnderway u;
     std::uint64_t t = 10 * kS;
@@ -2570,4 +2755,220 @@ TEST_CASE("Adult Link taken with another pick owed, or while another player stil
         CHECK(arrived);
         CHECK(starter.writes() > 0);
     }
+}
+
+// warp-held-softlock: the map change event asked while another player's Lifter holds our Link never ended (black).
+TEST_CASE("map ask: in another player's hands held, the lift let go, asked once our Link stands") {
+    using namespace CoopTeleport;
+    MapAsk a;
+    HandsGate hands;
+    std::uint64_t t = 10 * kS, steps = 1;
+    a.Want("StalfosStage", "StalfosStage", false, t);
+    Local l = At("Kakariko", 1, 2, 3);
+    l.link = true;
+    for (int i = 0; i < 600; ++i) {   // longer than kBusyFrames: the hold uses no ask and no busy frame up
+        t += 16'667;
+        l.in_hands = hands.Tick(true, GameHold{true, ++steps}, t);
+        CHECK(a.Tick(l, true, t) == MapAsk::Act::none);
+        CHECK(LetGoWanted(l, a.phase() == MapAsk::Phase::held, false));
+    }
+    const std::uint64_t out = t;      // let go: it falls and lands first
+    MapAsk::Act act = MapAsk::Act::none;
+    while (act == MapAsk::Act::none && t < out + 5 * kS) {
+        t += 16'667;
+        l.in_hands = hands.Tick(false, GameHold{false, ++steps}, t);
+        act = a.Tick(l, true, t);
+    }
+    CHECK(act == MapAsk::Act::ask);
+    CHECK(t - out >= HandsGate::kStandUs);
+    CHECK(t - out < HandsGate::kStandUs + kS / 10);
+    CHECK_FALSE(LetGoWanted(l, true, false));
+}
+
+TEST_CASE("map ask: hands that never let go: given up with the reason, never asked in them") {
+    using namespace CoopTeleport;
+    MapAsk a;
+    std::uint64_t t = 10 * kS;
+    a.Want("StalfosStage", "StalfosStage", false, t);
+    Local l = At("Kakariko", 1, 2, 3);
+    l.link = true;
+    l.in_hands = true;
+    CHECK(a.Tick(l, true, t + MapAsk::kHoldUs - 1) == MapAsk::Act::none);
+    CHECK(a.Tick(l, true, t + MapAsk::kHoldUs) == MapAsk::Act::failed);
+    CHECK(a.why().find("another player's hands") != std::string::npos);
+}
+
+TEST_CASE("hands gate: our lift is over, but the game has not let go yet (review of warp-held-softlock)") {
+    using namespace CoopTeleport;
+    std::uint64_t t = 10 * kS;
+    {   // The main thread stands still after the lift's end: no step, no drop, however long.
+        HandsGate h;
+        CHECK(h.Tick(true, GameHold{true, 100}, t));
+        for (int i = 0; i < 300; ++i) CHECK(h.Tick(false, GameHold{false, 100}, t += 16'667));
+        for (std::uint64_t s = 101; s < 100 + HandsGate::kStandSteps; ++s) CHECK(h.Tick(false, GameHold{false, s}, ++t));
+        CHECK_FALSE(h.Tick(false, GameHold{false, 100 + HandsGate::kStandSteps}, ++t));
+    }
+    {   // A Lifter that never lets go: in the hands for as long; the copy gone: the stand time from there.
+        HandsGate h;
+        std::uint64_t s = 1;
+        CHECK(h.Tick(true, GameHold{true, s}, t));
+        for (int i = 0; i < 600; ++i) CHECK(h.Tick(false, GameHold{true, ++s}, t += 16'667));
+        const std::uint64_t gone = t;
+        while (h.Tick(false, GameHold{false, ++s}, t += 16'667)) REQUIRE(t < gone + 5 * kS);
+        CHECK(t - gone >= HandsGate::kStandUs);
+    }
+    for (const std::optional<GameHold>& none : {std::optional<GameHold>{}, std::optional<GameHold>{GameHold{}}}) {
+        HandsGate h;   // no session, or nothing reads the game: the stand time alone
+        CHECK_FALSE(h.Tick(false, none, t));
+        CHECK(h.Tick(true, none, t));
+        CHECK(h.Tick(false, none, t + HandsGate::kStandUs - 1));
+        CHECK_FALSE(h.Tick(false, none, t + HandsGate::kStandUs));
+    }
+}
+
+TEST_CASE("let go: only for a map change that could be asked now") {
+    using namespace CoopTeleport;
+    Local l = At("Kakariko", 1, 2, 3);
+    CHECK_FALSE(LetGoWanted(l, true, true));   // no hands
+    l.in_hands = true;
+    CHECK_FALSE(LetGoWanted(l, false, false));
+    CHECK(LetGoWanted(l, true, false));
+    CHECK(LetGoWanted(l, false, true));
+    for (bool Local::* busy : {&Local::event, &Local::menu, &Local::loading_banc, &Local::world_held}) {
+        Local b = l;
+        b.*busy = true;
+        CHECK_FALSE(LetGoWanted(b, true, true));
+    }
+}
+
+TEST_CASE("teleport: in another player's hands the map change event is asked once they are empty") {
+    Trip trip(true);
+    Local held = At("KakarikoVillage_Child", 0, 0, 0);
+    held.in_hands = true;
+    trip.Start(2, "Saria", held, 0);
+    auto a = trip.Accepted(2, Target("Graveyard_Child", -35, 98, 8), held, kS);
+    REQUIRE(a.scene);
+    CHECK_FALSE(a.start_event);
+    for (std::uint64_t t = kS + kS / 2; t < 6 * kS; t += kS / 2) {
+        CHECK_FALSE(trip.Tick(held, t).start_event);
+    }
+    Local free = held;
+    free.in_hands = false;
+    CHECK(trip.Tick(free, 6 * kS).start_event);
+    CHECK_FALSE(trip.Tick(free, 6 * kS + kS / 2).start_event);
+}
+
+// carried-warp-269: the game's own teleport while another player held our Link: black for ever.
+TEST_CASE("held: the game's own events are refused in the hands, only a map change until our Link stands") {
+    using namespace CoopTeleport;
+    CHECK(HeldRefuses(HeldNow::hands, kMapChangeEvent));
+    CHECK(HeldRefuses(HeldNow::hands, "Demo_Story"));
+    CHECK(HeldRefuses(HeldNow::landing, kMapChangeEvent));
+    CHECK_FALSE(HeldRefuses(HeldNow::landing, "DmF_SY_FallDown"));   // thrown into a pit: the game's void-out
+    CHECK_FALSE(HeldRefuses(HeldNow::free, kMapChangeEvent));
+    CHECK(AskerRepeats("DmF_SY_FallDown"));
+    CHECK_FALSE(AskerRepeats("Demo_Story"));
+}
+
+TEST_CASE("held: the game's map change is relayed once, and dropped when the game changes the map itself") {
+    using namespace CoopTeleport;
+    const std::uint64_t t = 10 * kS;
+    Local l = At("HyruleField_Adult", 1, 2, 3);
+    l.link = true;
+    l.in_hands = true;
+    MapAsk a;
+    a.WantRelayed("KokiriForest_Adult", "Start", "HyruleField_Adult", t);
+    CHECK(a.Tick(l, true, t + 1) == MapAsk::Act::none);
+    CHECK(LetGoWanted(l, a.phase() == MapAsk::Phase::held, false));
+    l.in_hands = false;
+    CHECK(a.Tick(l, true, t + 2) == MapAsk::Act::ask);
+    for (int i = 0; i < 4; ++i) {
+        MapAsk b;
+        b.WantRelayed("KokiriForest_Adult", "Start", "HyruleField_Adult", t);
+        Local g = l;
+        if (i == 0) g.loading_banc = true;
+        if (i == 1) g.load_pending = true;
+        if (i == 2) g.reserved_banc = "KokiriForest_Adult";
+        if (i == 3) g.scene = "KokiriForest_Adult";
+        CHECK(b.Tick(g, true, t + 1) == MapAsk::Act::overtaken);
+        CHECK_FALSE(b.active());
+        CHECK_FALSE(b.why().empty());
+    }
+    MapAsk own;   // our own ask still waits for a load to end
+    own.Want("KokiriForest_Adult", "Start", false, t);
+    l.loading_banc = true;
+    CHECK(own.Tick(l, true, t + 1) == MapAsk::Act::none);
+    CHECK(own.active());
+}
+
+TEST_CASE("held: another event is asked again once our Link stands, else dropped with a reason") {
+    using namespace CoopTeleport;
+    Local l = At("HyruleField_Adult", 1, 2, 3);
+    l.link = true;
+    l.in_hands = true;
+    HeldAsk ask;
+    ask.name = "Demo_Story";
+    ask.args.push_back({"Who", "Saria", false});
+    ask.starter = 0x1234;
+    HeldAsks h;
+    CHECK(h.Keep(ask, "HyruleField_Adult", kS));
+    CHECK_FALSE(h.Keep(ask, "HyruleField_Adult", kS));   // its asker asks every frame
+    CHECK_FALSE(h.Tick(l, false, 2 * kS).ask);
+    l.in_hands = false;
+    CHECK_FALSE(h.Tick(l, true, 2 * kS).ask);            // a map change goes first
+    const auto act = h.Tick(l, false, 2 * kS);
+    REQUIRE(act.ask);
+    CHECK(act.ask->starter == 0x1234);
+    REQUIRE(act.ask->Find("Who") != nullptr);
+    CHECK(*act.ask->Find("Who")->text == "Saria");
+    CHECK(h.empty());
+
+    CHECK(h.Keep(ask, "HyruleField_Adult", kS));         // its asker asked again and was heard
+    CHECK(h.Taken("Demo_Story"));
+    CHECK(h.empty());
+    CHECK(h.Keep(ask, "KakarikoVillage_Adult", kS));     // another map now
+    CHECK(h.Tick(l, false, 2 * kS).dropped.size() == 1);
+    CHECK(h.Keep(ask, "HyruleField_Adult", kS));
+    l.event = true;
+    CHECK(h.Tick(l, false, kS + HeldAsks::kMostUs - 1).dropped.empty());
+    CHECK(h.Tick(l, false, kS + HeldAsks::kMostUs).dropped.size() == 1);
+}
+
+TEST_CASE("held: an event kept after the frame read its time, or under a held world or a menu, is not dropped") {
+    using namespace CoopTeleport;
+    Local l = At("HyruleField_Adult", 1, 2, 3);
+    l.link = true;
+    l.in_hands = true;
+    HeldAsk ask;
+    ask.name = "Demo_Story";
+    HeldAsks h;
+    CHECK(h.Keep(ask, "HyruleField_Adult", kS + 1));   // the game's thread, between the frame's clock and its Tick
+    CHECK(h.Tick(l, false, kS).dropped.empty());
+    CHECK_FALSE(h.empty());
+    l.world_held = true;
+    CHECK(h.Tick(l, false, 3 * HeldAsks::kMostUs).dropped.empty());
+    l.world_held = false;
+    l.menu = true;
+    CHECK(h.Tick(l, false, 6 * HeldAsks::kMostUs).dropped.empty());
+    l.menu = false;
+    l.in_hands = false;
+    CHECK(h.Tick(l, false, 6 * HeldAsks::kMostUs + 1).ask);
+}
+
+TEST_CASE("held: every refused event lets the lift go, kept or not, until our Link is out of the hands") {
+    using namespace CoopTeleport;
+    Local l = At("HyruleField_Adult", 1, 2, 3);
+    l.link = true;
+    l.in_hands = true;
+    HeldAsks h;
+    CHECK_FALSE(h.LetGo());
+    h.Refused();   // not kept: not all of it was read, no room, or its asker repeats it
+    CHECK(h.empty());
+    CHECK(h.LetGo());
+    h.Tick(l, false, kS);
+    CHECK(h.LetGo());
+    CHECK(LetGoWanted(l, h.LetGo(), false));
+    l.in_hands = false;
+    h.Tick(l, false, 2 * kS);
+    CHECK_FALSE(h.LetGo());   // a later lift is not ended for it
 }

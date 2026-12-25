@@ -102,6 +102,24 @@ install, an id older than `auto-intake.json` keeps, or a row a person moved) get
 loads. Kits send notes only from 0.14.1, so redeploy the bot (pull + restart `run-bot.ps1` or the logon task) before
 that release: an older bot files a note as its own 0-problem row.
 
+**Player reports (0.15.3).** A report the player sent from the game's own Report page (docs/problem-reports.md, "A report
+from the game"): `problem-report.txt` with the first line `Squadala! problem report: player report <report id>`, and
+`picture.png` when the player left the picture on. What differs from an automatic report:
+
+- Its row is `NEW (player)` and goes to the **top** of the tracker's table: what it was about, the words, the place.
+- 900 KB at most (the picture 800 KB). The picture must be a plain 8-bit RGB PNG of at most 640x360 with only `IHDR`,
+  `IDAT` and `IEND` chunks and exactly its own pixel data; anything else is refused.
+- The picture is saved beside the report and only named in the row. The bot never posts it, nor the zip that holds it:
+  it can show a name or anything else on that screen. The dev channel gets the words and `problem-report.txt`.
+- Its own limits: 3 an hour and 10 a day per install, beside the automatic ones (the per-address and overall ones count both).
+- The same install, scene and "About" again within 30 minutes joins the first row (`+1 at ...`), its files numbered `-2`,
+  `-3` in the same folder. `auto-intake.json` keeps these rows (`players`); an older file still loads.
+- A report whose `About:` names another player's report (a player of the same game added theirs, docs/protocol.md
+  "Problem reports together") joins that report's row whatever its place and kind: `+1 from another player (auto-...)`.
+  A bot from before this files it as a row of its own.
+
+Redeploy the bot before the first kit that sends them: an older bot refuses the picture.
+
 The kit holds no secret (no webhook, no token): what keeps
 strangers' uploads small and few is these checks.
 
@@ -133,4 +151,5 @@ reports and try again later.
 
 `python tools/discord-bot/tests/test_report_core.py -v` and `python tools/discord-bot/tests/test_intake_core.py -v`
 (no network, no discord.py needed; CI runs them). With aiohttp + discord.py installed, test_intake_core also runs the
-upload handler on a 127.0.0.1 port (report, then its note).
+upload handler on a 127.0.0.1 port (report, then its note; player reports). The player report they read is the golden one
+in `tests/fixtures/player-report/`.

@@ -5,9 +5,9 @@
   "spec": {
     "items": [
       "Weapon_Sword_Master",
+      "Weapon_Shield_Mirror",
       "Weapon_Shield_Hylian",
-      "bow",
-      "Weapon_Shield_Mirror"
+      "bow"
     ],
     "hearts": 16,
     "max_hearts": 16,

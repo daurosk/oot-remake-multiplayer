@@ -2,6 +2,10 @@
 // design-boss-rally-0151 P-C (header).
 #include "coop_boss_rally.h"
 #include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <utility>
 
 namespace CoopBossRally {
@@ -10,8 +14,160 @@ std::uint8_t NextPick(std::span<const std::uint8_t> fit, std::uint8_t returner, 
     return fit.empty() ? returner : fit[random % fit.size()];
 }
 
-bool HasRally(std::string_view boss) {
-    return boss == "Enemy_DungeonBoss_PhantomGanon" || boss == "Enemy_DungeonBoss_Ganondorf";
+bool FinalVolleyOn() {
+    static const bool on = [] {
+        const char* v = std::getenv("LICHII_COOP_BOSS_FINAL_VOLLEY");
+        return v != nullptr && std::string_view(v) == "1";
+    }();
+    return on;
+}
+
+void OurReturns::Note(std::uint64_t ball, bool by_owner, std::uint64_t now_ms) {
+    std::erase_if(balls_, [now_ms](const auto& b) { return now_ms - b.second > kKeepMs; });
+    std::erase_if(theirs_, [now_ms](const auto& b) { return now_ms - b.second > kTheirsGapMs; });
+    if (ball == 0) {
+        return;
+    }
+    const bool ours = balls_.contains(ball);
+    if (!ours && (by_owner || theirs_.contains(ball))) {
+        theirs_[ball] = now_ms;
+        return;
+    }
+    balls_[ball] = now_ms;
+}
+
+bool OurReturns::Ours(std::uint64_t ball) const {
+    return balls_.contains(ball);
+}
+
+bool OurReturns::Hit(std::uint64_t boss, std::uint64_t attacker, std::uint64_t now_ms) const {
+    return std::any_of(balls_.begin(), balls_.end(), [&](const auto& b) {
+        return now_ms - b.second <= kKeepMs && (attacker == 0 || attacker == boss || attacker == b.first);
+    });
+}
+
+namespace {
+std::atomic<bool> g_pass_holds{false};
+}  // namespace
+
+bool PassHolds() { return g_pass_holds.load(std::memory_order_relaxed); }
+
+void BallPass::Balls(std::span<const std::array<float, 3>> shot, std::uint64_t now_ms) {
+    if (!shot.empty()) {
+        shot_.assign(shot.begin(), shot.end());
+        ball_ms_ = now_ms;
+    }
+}
+
+std::vector<std::pair<std::uint64_t, bool>> BallPass::Bodies(std::span<const Body> shown,
+                                                            const std::function<bool(std::uint64_t)>& known,
+                                                            std::uint64_t now_ms) {
+    const bool flies = ball_ms_ != 0 && now_ms - ball_ms_ <= kKeepMs;
+    std::erase_if(near_ms_, [&](const auto& e) { return !known(e.first) || now_ms - e.second > kListMs; });
+    std::vector<std::pair<std::uint64_t, bool>> out;
+    bool any = false;
+    for (const Body& b : shown) {
+        if (b.actor == 0 || !known(b.actor) ||
+            std::any_of(out.begin(), out.end(), [&b](const auto& o) { return o.first == b.actor; })) {
+            continue;
+        }
+        if (flies && (!b.at || std::any_of(shot_.begin(), shot_.end(), [&b](const std::array<float, 3>& s) {
+                          return std::hypot(s[0] - (*b.at)[0], s[1] - (*b.at)[1], s[2] - (*b.at)[2]) <= kNearM;
+                      }))) {
+            near_ms_[b.actor] = ball_ms_;  // (when the walk saw it there, not now: no longer than kKeepMs after it)
+        }
+        const auto near = near_ms_.find(b.actor);
+        const bool hold = near != near_ms_.end() && now_ms - near->second <= kKeepMs;
+        any = any || hold;
+        out.emplace_back(b.actor, hold);
+    }
+    for (const auto& [actor, at_ms] : near_ms_) {
+        const std::uint64_t a = actor;
+        if (std::none_of(out.begin(), out.end(), [a](const auto& o) { return o.first == a; })) {
+            out.emplace_back(a, false);  // (held once, shown no more: let go)
+        }
+    }
+    g_pass_holds.store(any, std::memory_order_relaxed);
+    return out;
+}
+
+void BallPass::Forget() {
+    ball_ms_ = 0;
+    shot_.clear();
+    near_ms_.clear();
+    g_pass_holds.store(false, std::memory_order_relaxed);
+}
+
+void ReturnWatch::Applied(std::uint64_t boss, std::uint8_t from, std::uint64_t ball, std::uint64_t now_ms) {
+    std::erase_if(open_, [boss](const Open& o) { return o.boss == boss; });  // (one ball, its newest return)
+    Open o;
+    o.boss = boss;
+    o.from = from;
+    o.ball = ball;
+    o.at_ms = now_ms;
+    open_.push_back(o);
+}
+
+std::vector<ReturnWatch::Lost> ReturnWatch::See(
+    std::span<const Ball> balls, const std::function<std::optional<std::array<float, 3>>(std::uint64_t)>& place,
+    std::uint64_t now_ms) {
+    std::vector<Lost> due;
+    std::erase_if(open_, [&](Open& o) {
+        const auto say = [&](const std::string& what) {
+            char m[96];
+            std::snprintf(m, sizeof m, "%llu ms after it, first %.1f m, last %.1f m from him",
+                          static_cast<unsigned long long>(now_ms - o.at_ms), static_cast<double>(o.first),
+                          static_cast<double>(o.last));
+            notes_.push_back("P" + std::to_string(o.from) + "'s return: " + what + " (" + m + ")");
+        };
+        const auto him = place(o.boss);
+        if (!him) {
+            return true;
+        }
+        if (!o.lost) {
+            const auto ball = std::find_if(balls.begin(), balls.end(),
+                                           [&o](const Ball& b) { return o.ball != 0 && b.actor == o.ball; });
+            if (ball != balls.end()) {
+                o.last = std::hypot(ball->at[0] - (*him)[0], ball->at[1] - (*him)[1], ball->at[2] - (*him)[2]);
+                if (o.first < 0.0f) {
+                    o.first = o.last;
+                }
+                if (o.nearest < 0.0f) {
+                    o.nearest = o.last;
+                } else if (o.last < o.nearest - kNearerM) {
+                    o.nearest = o.last;
+                    o.nearer_ms = now_ms;
+                }
+                if (o.last <= kReachM) {
+                    say("the ball reached him: his own parry or fall");
+                    due.push_back({o.boss, o.from, true});
+                    return true;
+                }
+                if (now_ms - std::max(o.at_ms, o.nearer_ms) > kGiveUpMs) {
+                    say("the ball still flies and came no nearer to him: his fall is asked");
+                    due.push_back({o.boss, o.from, false});
+                    return true;
+                }
+                return false;
+            }
+            say(o.first < 0.0f ? "the ball was gone already when it came: his fall is asked when it would reach him"
+                               : "the ball ended before it reached him: his fall is asked when it would reach him");
+            o.lost = true;
+        }
+        if (now_ms - o.at_ms < kFlightMs) {
+            return false;
+        }
+        due.push_back({o.boss, o.from, false});
+        return true;
+    });
+    return due;
+}
+
+bool Rally::BallHit(std::string_view boss, float metres, std::uint64_t now_ms) const {
+    std::lock_guard lock(mutex_);
+    const auto it = bosses_.find(boss);
+    return it != bosses_.end() && it->second.ball_ms != 0 && now_ms - it->second.ball_ms <= kBallHitMs &&
+           metres > kBallHitM;
 }
 
 void FirstPick::Ball(std::uint64_t boss) { state_[boss] = {}; }
@@ -87,6 +243,11 @@ void Rally::NotHeld(std::string_view boss, std::uint8_t player) {
     if (const auto one = std::find(done.begin(), done.end(), player); one != done.end()) {
         done.erase(one);  // (one ball's: another of theirs that was ended still counts)
     }
+}
+
+bool PutsBack(const Rally::Frame& rally, std::span<const std::uint8_t> fit, bool holds) {
+    return rally.locked && !rally.returner && rally.target && !holds &&
+           std::find(fit.begin(), fit.end(), *rally.target) != fit.end();
 }
 
 Rally::Frame Rally::See(std::string_view boss, std::uint64_t now_ms) {

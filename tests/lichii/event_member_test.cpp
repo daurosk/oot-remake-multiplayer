@@ -313,6 +313,93 @@ TEST_CASE("event member: log fold remembers at most kMax kinds, past it every li
     CHECK(fold.End() == 1);
 }
 
+TEST_CASE("event member: fix-scene-stuck-partner-0152 a cast entry whose one request was refused is lost, no other is") {
+    using namespace CoopEventMember;
+    constexpr std::uint64_t kEvent = 0x80'0000, kCast = 0x81'0000, kEntries = 0x82'0000, kE = 0x83'0000, kN = 0x86'0004;
+    Memory m;
+    CHECK(LostCast(m.Reader(), 0).empty());
+    CHECK(LostCast(m.Reader(), kEvent).empty());
+    m.Put(kEvent + kEventCast, kCast);
+    m.Put(kCast + kCastCount, 4);
+    m.Put(kCast + kCastReady, 0);
+    m.Put(kCast + kCastEntries, kEntries);
+    const auto entry = [&](std::uint64_t i, std::uint64_t state, std::uint64_t flags, std::uint64_t request) {
+        const std::uint64_t at = kE + i * 0x1000;
+        m.Put(kEntries + 8 * i, at);
+        m.Put(at + kEntryName, kN);  // (not 8-byte aligned, as the game's are)
+        m.Put(at + kEntryState, state);
+        m.Put(at + kEntryFlags, flags);
+        m.Put(at + kEntryRequest, request);
+    };
+    m.Put(kN - 4, 0x676d'0000'0000ull);  // "mg" at +4
+    entry(0, 5, 0x15004, 0);         // here
+    entry(1, 0, 0x10002, 0);         // asked, no request: never (the log of 2026-12-25)
+    entry(2, 0, 0x10002, 0x90'0000);  // asked, being made
+    entry(3, 0, 0x4001, 0);          // nothing asked yet
+    const auto lost = LostCast(m.Reader(), kEvent);
+    REQUIRE(lost.size() == 1);
+    CHECK(lost[0].entry == kE + 0x1000);
+    CHECK(GateEngineReady(kEntryNoActor));
+    m.Put(kCast + kCastReady, 1);
+    CHECK(LostCast(m.Reader(), kEvent).empty());
+
+    CastWatch watch;
+    CHECK_FALSE(watch.Due(kEvent, true, 1'000'000));
+    CHECK_FALSE(watch.Due(kEvent, true, 1'000'000 + kCastLostUs - 1));
+    CHECK(watch.Due(kEvent, true, 1'000'000 + kCastLostUs));
+    CHECK_FALSE(watch.Due(kEvent, true, 9'000'000));  // once an event
+    CHECK_FALSE(watch.Due(kEvent + 8, true, 10'000'000));
+    CHECK_FALSE(watch.Due(kEvent + 8, false, 12'000'000));  // it came
+    CHECK_FALSE(watch.Due(kEvent + 8, true, 14'000'000));   // from the start again
+}
+
+TEST_CASE("event member: fix-scene-stuck-partner-0152 a scene that plays normally is never cut, one whose actor cannot come goes on") {
+    using namespace CoopEventMember;
+    constexpr std::uint64_t kEvent = 0x80'0000, kCast = 0x81'0000, kEntries = 0x82'0000, kE = 0x83'0000;
+    Memory m;
+    m.Put(kEvent + kEventCast, kCast);
+    m.Put(kCast + kCastCount, 2);
+    m.Put(kCast + kCastReady, 0);
+    m.Put(kCast + kCastEntries, kEntries);
+    m.Put(kEntries, kE);
+    m.Put(kEntries + 8, kE + 0x1000);
+    const auto entry = [&](std::uint64_t i, std::uint64_t state, std::uint64_t flags, std::uint64_t request) {
+        m.Put(kE + i * 0x1000 + kEntryState, state);
+        m.Put(kE + i * 0x1000 + kEntryFlags, flags);
+        m.Put(kE + i * 0x1000 + kEntryRequest, request);
+    };
+    // As the frame does it: a look every half second; returns when it let go, 0 for never.
+    CastWatch watch;
+    std::uint64_t now = 1'000'000;
+    const auto play = [&](std::uint64_t event, std::uint64_t for_us) -> std::uint64_t {
+        for (const std::uint64_t from = now; now < from + for_us; now += 500'000) {
+            if (watch.Due(event, !LostCast(m.Reader(), event).empty(), now)) return now - from;
+        }
+        return 0;
+    };
+    // Its actor takes a whole minute to load (its request stands), waits for a found one (state 4), then plays long.
+    entry(0, 5, 0x15004, 0);
+    entry(1, 0, 0x10002, 0x90'0000);
+    CHECK(play(kEvent, 60'000'000) == 0);
+    entry(1, 4, 0x4001, 0);
+    CHECK(play(kEvent, 60'000'000) == 0);
+    // Between the request taken in and the actor bound: a moment only.
+    entry(1, 0, 0x10002, 0);
+    CHECK(play(kEvent, 1'000'000) == 0);
+    entry(1, 5, 0x14002, 0);
+    m.Put(kCast + kCastReady, 1);
+    CHECK(play(kEvent, 300'000'000) == 0);
+    // Playing, whatever its entries hold later: not touched.
+    entry(1, 0, 0x10002, 0);
+    CHECK(play(kEvent, 300'000'000) == 0);
+    // The log's scene: asked, no request, never ready. Let go after 3 s, once.
+    m.Put(kCast + kCastReady, 0);
+    CHECK(play(kEvent, 60'000'000) == kCastLostUs);
+    for (const auto& l : LostCast(m.Reader(), kEvent)) m.Put(l.entry + kEntryState, kEntryNoActor);
+    CHECK(LostCast(m.Reader(), kEvent).empty());
+    CHECK(play(kEvent, 60'000'000) == 0);
+}
+
 TEST_CASE("event member: row 483 the event's start gate and its cast entries, for the 30 s line") {
     using namespace CoopEventMember;
     constexpr std::uint64_t kEvent = 0x80'0000, kCast = 0x81'0000, kEntries = 0x82'0000;

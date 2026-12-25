@@ -140,7 +140,8 @@ public:
     // The host's new join password while hosting (the pause menu's Session view): players who join from now on
     // need it, players already in stay in; the invite code is made again. 1: taken (the host thread sets it at its
     // next round; the status' password and message say when); 0: not hosting or not a password (message says why).
-    int SetPassword(const char* password);
+    // `reason`: message's words when 0 (fixed texts, never the password: they may be logged).
+    int SetPassword(const char* password, std::string* reason = nullptr);
     // Stops what start/join began and waits until its thread ended (its goodbye out, its server closed): the game's
     // exit, the module's hos_coop_leave, tests. Safe when idle; twice is fine.
     void Leave();

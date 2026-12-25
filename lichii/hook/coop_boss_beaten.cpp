@@ -2,6 +2,7 @@
 #include "coop_boss_beaten.h"
 
 #include <algorithm>
+#include <atomic>
 #include <utility>
 #include <variant>
 
@@ -313,6 +314,9 @@ std::vector<Write> Apply::Check(const std::optional<std::string>& scene, bool pl
                 out.push_back(Write{room, b.hash, false, *alive ? 1u : 0u, b.name, true});
             }
         }
+        for (const std::uint32_t flag : TrapFlagsToClear(set->quest, *step, read)) {
+            out.push_back(Write{room, flag, false, 0u, "ShutIn", true});  // A256: her door trap ready again
+        }
     }
     // Row 159: a boss alive in the host's save whose quest is each game's own: quest and Bools back together.
     for (auto it = rewinds_.begin(); it != rewinds_.end();) {
@@ -343,7 +347,7 @@ std::vector<Write> Apply::Check(const std::optional<std::string>& scene, bool pl
         if (!InBeatenRange(*set, *step)) {
             continue;  // alive in ours too, or our quest went on past it (we took the warp on): ours stays
         }
-        // Row 1949: the step a save made before the fight holds, not the fight's own (Get_StoneOfForest GoToBossRoom,
+        // Row 1949: the step a save made before the fight holds, not the fight's own (Get_StoneOfForest MeetBoss,
         // not DefeatBoss): a fight step outside the boss room arms the game's NoEscape box ("Cannot exit right
         // now." and a warp into the boss room); the boss's own appear event sets it when the fight starts again.
         const std::uint32_t back = CoopQuests::OutOfFight(set->quest, set->below.back());
@@ -353,6 +357,9 @@ std::vector<Write> Apply::Check(const std::optional<std::string>& scene, bool pl
             if (alive_value && now && (*now != 0) != *alive_value) {
                 out.push_back(Write{room, b.hash, false, *alive_value ? 1u : 0u, b.name, true});
             }
+        }
+        for (const std::uint32_t flag : TrapFlagsToClear(set->quest, back, read)) {
+            out.push_back(Write{room, flag, false, 0u, "ShutIn", true});  // A256: her door trap ready again
         }
         // Two bosses of one quest (Ganondorf and Ganon, both alive in the host's save): one write, the earlier step.
         const auto same = std::find_if(out.begin(), out.end(),
@@ -423,6 +430,20 @@ AliveBits AliveInSave(const std::function<std::optional<std::uint32_t>(std::uint
     bits.known &= coop::protocol::kBossAliveMask;
     bits.alive &= bits.known;
     return bits;
+}
+
+std::optional<bool> BeatenInGame(std::uint8_t room,
+                                 const std::function<std::optional<std::uint32_t>(std::uint32_t)>& read_enum) {
+    const BeatenSet* set = ForRoom(room);
+    const std::optional<std::uint32_t> step = set != nullptr ? read_enum(set->quest) : std::nullopt;
+    if (!step) {
+        return std::nullopt;
+    }
+    if (std::find(set->below.begin(), set->below.end(), *step) != set->below.end()) {
+        return false;
+    }
+    const CoopQuests::Quest* quest = CoopQuests::Find(set->quest);
+    return quest != nullptr && CoopQuests::Rank(*quest, *step) ? std::optional<bool>(true) : std::nullopt;
 }
 
 void HostAliveBox::Put(const coop::protocol::BossAlive& m) {
@@ -553,7 +574,7 @@ std::optional<std::uint32_t> SavedFightStep(std::uint32_t quest,
     const std::uint32_t out = CoopQuests::OutOfFight(quest, *step);
     if (out == *step) return std::nullopt;  // not one of the quest's own (fight) steps
     for (const BeatenSet& s : kSets) {
-        if (s.quest != quest || s.below.empty() || s.below.back() != *step) continue;
+        if (s.quest != quest || std::find(s.below.begin(), s.below.end(), *step) == s.below.end()) continue;
         for (const BeatenBool& b : s.bools) {
             const std::string_view name(b.name);
             if (!b.value || !StartsWith(name, "HavePlayedEvent.") || EndsWith(name, "_BossIn")) continue;
@@ -562,6 +583,58 @@ std::optional<std::uint32_t> SavedFightStep(std::uint32_t quest,
         }
     }
     return out;
+}
+
+std::vector<std::uint32_t> TrapFlagsToClear(std::uint32_t quest, std::uint32_t step,
+                                            const std::function<std::optional<std::uint32_t>(std::uint32_t)>& read) {
+    std::vector<std::uint32_t> out;
+    for (const BeatenSet& s : kSets) {
+        if (s.quest != quest || std::find(s.below.begin(), s.below.end(), step) == s.below.end()) continue;
+        const CoopBoss::Room* room = CoopBoss::RoomByIndex(s.room);
+        const std::string_view flag = room != nullptr ? CoopBoss::ShutInFlag(*room) : std::string_view();
+        if (flag.empty()) continue;
+        for (const std::uint32_t hash : {coop::protocol::flag_hash(flag),
+                                         coop::protocol::flag_hash("HavePlayedEvent." + std::string(flag))}) {
+            const std::optional<std::uint32_t> now = read(hash);
+            if (now && *now != 0) out.push_back(hash);
+        }
+    }
+    return out;
+}
+
+std::optional<std::uint32_t> KeptFightStep(std::uint32_t quest, std::optional<std::uint32_t> saved,
+                                           std::optional<std::uint32_t> live) {
+    if (!saved || !live || *saved == *live) return std::nullopt;
+    if (CoopQuests::OutOfFight(quest, *live) == *live) return std::nullopt;    // the manager is in no fight
+    if (CoopQuests::OutOfFight(quest, *saved) != *saved) return std::nullopt;  // the save holds a fight: SavedFightStep
+    const CoopQuests::Quest* q = CoopQuests::Find(quest);
+    if (q == nullptr || !CoopQuests::Rank(*q, *saved)) return std::nullopt;    // a value read in the middle of a load
+    return saved;
+}
+
+namespace {
+std::atomic<std::uint64_t> g_load_check_until{0};  // 0: no check open
+}
+
+void ArmLoadCheck(std::uint64_t now_us) {
+    g_load_check_until.store(now_us + kLoadCheckUs, std::memory_order_relaxed);
+}
+
+void EndLoadCheck() {
+    g_load_check_until.store(0, std::memory_order_relaxed);
+}
+
+bool LoadCheckOpen(std::uint64_t now_us) {
+    const std::uint64_t until = g_load_check_until.load(std::memory_order_relaxed);
+    return until != 0 && now_us < until;
+}
+
+bool RefuseNoEscape(std::string_view event, std::uint64_t now_us) {
+    return event == "OutOfNoEscapeArea" && LoadCheckOpen(now_us);
+}
+
+bool EventEndsCheck(bool still, std::uint64_t now_us) {
+    return !(still && LoadCheckOpen(now_us));
 }
 
 bool WriteTo(const GameIo& io, const Write& w) {

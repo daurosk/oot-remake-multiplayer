@@ -16,11 +16,13 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "coop_menu_state.h"
 #include "coop_pause_menu.h"
+#include "coop_player_report.h"
 #include "hos_coop_menu.h"
 #include "hos_coop_menu_picture.h"
 
@@ -75,6 +77,9 @@ void WantClose();
 void WantMultiplayerTab();
 // One of co-op's tabs shows in Longshot's menu now (HOS_COOP_MENU_SHOW .. _HIDE). Any thread, no co-op lock.
 bool TabShown();
+// One of co-op's tabs shows in the Squadala window now, whichever: the party list, which lies where the window is, waits
+// (fix-bugreport-page-look-0152). Any thread, no co-op lock.
+bool WindowShown();
 
 // The window's keys and characters (Unicode) while the tab types into a
 // field: true when taken. Hookshot's own keys (F1, Insert) are never taken.
@@ -84,6 +89,13 @@ bool KeysTaken();
 // The Squadala window's text field (design-longshot4-ui row 0022, coop_ui_ipc_codec.h `text`): the field typed into on
 // `tab`'s row `row` set to this text whole. false: that row is not the one being typed into now. Any thread.
 bool SetText(int tab, int row, const std::vector<std::uint32_t>& text);
+// design-ingame-bug-report-0153: the window's Report a problem key was pressed in play; `picture`: the PNG Longshot saved
+// (UTF-8), nothing when none could be. The next Tick opens the page (or closes it, when it shows). Any thread.
+void ReportKey(std::optional<std::string> picture);
+// The report's small picture for the window, while its page shows on `tab`; nullptr none. Any thread, no co-op lock.
+std::shared_ptr<const CoopPlayerReport::Preview> ReportPreview(int tab);
+// The end of co-op: the report's own thread joined (a request half written is finished first).
+void StopReports();
 
 // The menu opened on the tab at this page (the title's rows, Minus at the
 // title): Host hosts at once, Join pastes a code already copied.
@@ -92,7 +104,8 @@ void Open(CoopPauseMenu::Page page);
 // page without the overlay; the title shows NativeView's rows on its buttons and sends its presses through
 // NativeInput (HOS_COOP_MENU_* events: they act as the overlay's, Settle included); Key and Char type into a field as
 // the overlay's. CloseNative when the title leaves the page (its Back).
-void OpenNative(CoopPauseMenu::Page page);
+// `title`: the title's own pages (Menu::SetTitle). false: the - menu's Multiplayer tab, which shows the pause pages.
+void OpenNative(CoopPauseMenu::Page page, bool title);
 bool NativeInput(int event, int arg = 0, int arg2 = 0);
 CoopPauseMenu::View NativeView();
 bool NativeOpen();
@@ -126,8 +139,8 @@ std::string PageNote();
 std::string PageSays(std::uint64_t* gen);
 // The page's own actions, through the menu's requests and its rules: hosting at once with the kit's settings (its
 // room name, relay, port, approval), as the menu's Host does; and leaving (or stopping hosting), as its Leave does.
-// Co-op that came with the game's start (ByLauncher) is neither started nor stopped (PageSays why). A Host refused or
-// failed: PageSays why.
+// Leave ends co-op that came with the game's start (ByLauncher) too, for this run; Host is refused while that is in a
+// game. A Host refused or failed: PageSays why.
 void HostNow();
 void LeaveNow();
 // Co-op came with the game's start (Host.bat, Join.bat, coop.ini): the page's rows open the menu instead.
@@ -174,8 +187,8 @@ bool SetRelay(const std::string& relay);
 std::string RoomName();
 bool SetRoomName(const std::string& name);
 // The host's new join password while hosting (CoopHostMenu::Menu::SetPassword; "" makes a random one): kept with the
-// room name when Host made the last one. False: not taken (the status' message says why). Never logged.
-bool SetJoinPassword(const std::string& typed);
+// room name when Host made the last one. False: not taken (the status' message says why, `why` too). Never logged; `why` may be.
+bool SetJoinPassword(const std::string& typed, std::string* why = nullptr);
 // The page's "Games on this network": join the game at that address and port, with `password` (the Join view's,
 // "" none). Refused or failed: PageSays why.
 void JoinLanNow(const std::string& address, std::uint16_t port, const std::string& password);

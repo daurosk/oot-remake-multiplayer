@@ -159,6 +159,7 @@ enum class Kind {
     hurt,    // test only: our own Link hit for N quarter hearts (the game's own hit)
     hit,     // test only: the nearest actor of that name hit by our Link for N of its life (its Life step)
     verb,    // test only (row 287): the boss of that name that is OURS runs an action verb (the game's own request)
+    bossvar, // test only: a blackboard key of OUR boss held at a value (CoopBrainState::Table::ForceVar)
     stun,    // test only: our copy of the nearest boss of that name says its owner a stun (DAMAGE 0)
     drop,    // test only (row 178): the nearest boss of that name that is OURS moved N m straight down
     setflag, // test only: an Int or Bool flag of this game set to a value (issue 130: shop-buy)
@@ -211,6 +212,23 @@ std::string WarpProblem(std::string_view scene, std::string_view start);
 // loaded (Link is nowhere: the title, a load), which the line says in words instead of "scene ?".
 std::string WarpGiveUpLine(std::string_view target, double seconds, const std::optional<std::string>& scene);
 
+// carried-warp-269: a test warp's wait for its scene, on a clock of its own: it outlives the script that asked it (the
+// script is one step long, so the warp was written once and forgotten, with no line when a Game Over's reload wrote over
+// it). Every kAgainS the request is written again, never while a load runs (#197); past kGiveUpS it is given up.
+class WarpWait {
+public:
+    static constexpr double kAgainS = 0.5;
+    static constexpr double kGiveUpS = 90.0;
+    enum class Act : std::uint8_t { none, done, again, give_up };
+    WarpWait(std::string scene, double now) : scene_(std::move(scene)), since_(now), asked_(now) {}
+    Act Tick(const std::optional<std::string>& scene, bool loading, double now);
+    double Waited(double now) const { return now - since_; }
+
+private:
+    std::string scene_;
+    double since_, asked_;
+};
+
 // Reads a script. On a bad line returns nothing and sets `error` to
 // "line N: why".
 std::optional<Script> Parse(std::string_view text, std::string& error);
@@ -222,9 +240,17 @@ bool ParseTimeOfDay(std::string_view text, std::uint32_t& seconds);
 
 // The kinds the play-test bridge's `act` command may run (hookshot/src/coop_playtest.cpp): kill, hit, hurt, place, face,
 // aim, wear, dress, assign, chat, menu, setflag, setenum, verb (row 287: a boss move the harness cannot bring about,
-// queued like kill). The rest of what a script can do has its own bridge command or makes no sense while the game is
+// queued like kill), bossvar (a boss's next attack forced through its own blackboard). The rest of what a script can do has its own bridge command or makes no sense while the game is
 // held (wait, hold, press, goto, toward, sync, mark, dump, warp, give, stun, drop).
 const std::vector<Kind>& ActKinds();
+// A bossvar step's words after the actor, "KEY VALUE FRAMES" (VALUE a whole int32, true or false; FRAMES 1 to 1200):
+// nothing for anything else.
+struct BossVar {
+    std::string key;
+    std::int32_t value = 0;
+    std::uint32_t frames = 1;
+};
+std::optional<BossVar> ReadBossVar(std::string_view text);
 // The word a script line starts with for this kind ("kill", "goto", ...; a timed step: "timed").
 const char* KindWord(Kind kind);
 // Empty when every step of `script` is one of `allowed`; else "line N: WORD is not allowed here (allowed: ...)". The check is
@@ -451,11 +477,14 @@ bool SetEnumHash(Core::System& system, std::string_view name, std::uint32_t valu
 // CoopPauseMenu::PageWord in ctest too, tests/hookshot/pause_menu_test.cpp).
 // `menu WORD`: "customize" opens the Customize page, "close" closes the menu, "host" hosts through the Host page's Host
 // row, "paste" joins with the clipboard's code, "leave" leaves as the Leave row does, "main" opens the Multiplayer page
-// (row 170; the same as `menu open main`).
-inline constexpr std::array<std::string_view, 6> kMenuWords{"customize", "close", "host", "paste", "leave", "main"};
+// (row 170; the same as `menu open main`), "report" does what the window's Report a problem key (F7) asks the module, with
+// <game>/screenshots/system/squadala/report.png as its picture when that file is there, "window" opens the Squadala
+// window (Longshot's own window on co-op's tab), which a key only opens with the game's window in front.
+inline constexpr std::array<std::string_view, 8> kMenuWords{"customize", "close", "host",   "paste",
+                                                            "leave",     "main",  "report", "window"};
 // `menu open PAGE` (B #138, port-g7): any page of the Multiplayer tab opened, nothing pressed, as the title's rows open
 // them (CoopPause::Open). The words are CoopPauseMenu::PageWord's, the same the bridge state's menu.coop.page shows.
-inline constexpr std::array<std::string_view, 30> kMenuPages{
+inline constexpr std::array<std::string_view, 31> kMenuPages{
     "main", "host", "join", "local", "settings", "commands", "customize", "find",
     // design-menu-ux 3.1 (G2b): the tree's new pages (CoopPauseMenu::Menu::Open walks each from the page above it).
     // Not the question page: only a row asks one (Menu::Open has no way to it on its own).
@@ -465,7 +494,9 @@ inline constexpr std::array<std::string_view, 30> kMenuPages{
     // CoopPauseMenu::PageWord by tests/hookshot/pause_menu_test.cpp (ctest) as well as the python test above.
     "address", "find-options", "custom-difficulty", "hv-setup", "hv-rules",
     // design-rogue-core P1b: Game modes > Trial of Courage; design-trial-feats-0153: its Feats
-    "trial", "trial-feats"};
+    "trial", "trial-feats",
+    // design-ingame-bug-report-0153: Report a problem
+    "report"};
 // The menu step's doer: the Hookshot module sets it (coop_pause.cpp TestMenu): a kMenuWords word, or "open PAGE".
 // True when asked. Unset (the emulator): the step logs that it is not here.
 using MenuOpener = std::function<bool(const std::string& page)>;

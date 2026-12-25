@@ -102,6 +102,30 @@ std::optional<Command> ParseCommand(std::string_view text) {
     return Command::bad;
 }
 
+std::string NotHostLine(Command c) {
+    switch (c) {
+    case Command::start:
+    case Command::start_alone: return "Only the host can start Heroes vs Villains.";
+    case Command::stop: return "Only the host can stop Heroes vs Villains.";
+    case Command::bad: break;
+    }
+    return {};
+}
+
+std::string FirstFail(const proto::HvPreflight& p, std::uint8_t flags, std::uint8_t self,
+                      const std::function<std::string(std::uint8_t)>& name_of) {
+    for (const auto& c : p.players) {
+        if (c.player == self && c.bits != 0) return proto::hv_check_line(proto::hv_first_bit(c.bits), "", true);
+    }
+    std::uint8_t session = p.session;
+    if ((flags & proto::kHvSetupTestAlone) != 0) session &= static_cast<std::uint8_t>(~proto::kHvSessionAlone);
+    if (session != 0) return proto::hv_session_line(static_cast<std::uint8_t>(proto::hv_first_bit(session)));
+    for (const auto& c : p.players) {
+        if (c.bits != 0) return proto::hv_check_line(proto::hv_first_bit(c.bits), name_of(c.player), false);
+    }
+    return {};
+}
+
 std::vector<std::string> OwnLines(const proto::HvPreflight& p, std::uint8_t self) {
     std::vector<std::string> out;
     for (const auto& c : p.players) {

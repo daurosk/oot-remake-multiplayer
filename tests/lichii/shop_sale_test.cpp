@@ -318,6 +318,36 @@ TEST_CASE("seed prizes: each lands only where the game's own flow could have set
     for (const auto& f : kSeedGifts) CHECK(SeedGiftWaits(f.hash, SeedGiftHere{}) == (f.hash != kTreasureCleared));
 }
 
+TEST_CASE("seed marks: OOTRR's tracker marks, on no other list, shared only when merged (fix-seed-tracker-marks-0153)") {
+    const auto items = coop::host::item_shared_flags();
+    std::optional<coop::host::SharedFlags> base;
+    CoopShopSale::MergeGifts(base);
+    CoopShopSale::MergeSeedGifts(base);
+    for (const auto& f : CoopShopSale::kSeedMarks) {
+        CHECK_MESSAGE(proto::flag_hash(std::string(f.name)) == f.hash, f.name);
+        CHECK(CoopShopSale::IsSeedMark(f.hash));
+        CHECK_FALSE(CoopShopSale::IsGift(f.hash));
+        CHECK_FALSE(CoopShopSale::IsSeedGift(f.hash));
+        // The base game's lists: unchanged.
+        CHECK_FALSE(base->contains(FlagKey(f.hash, std::uint16_t{0})));
+        CHECK_FALSE(items.contains(FlagKey(f.hash, std::uint16_t{0})));
+        CHECK(CoopStory::Find(f.hash) == nullptr);
+        for (const auto& d : CoopDungeon::Flags()) CHECK(d.hash != f.hash);
+    }
+    CHECK_FALSE(CoopShopSale::IsSeedMark(proto::flag_hash("Get_MagicBeans")));  // the seller's price follows it
+    CHECK(CoopShopSale::MergeSeedMarks(base) == CoopShopSale::kSeedMarks.size());
+    CHECK(CoopShopSale::MergeSeedMarks(base) == 0);
+    for (const auto& f : CoopShopSale::kSeedMarks) CHECK(base->contains(FlagKey(f.hash, std::uint16_t{0})));
+}
+
+TEST_CASE("seed marks: another player's mark waits only while our Link is in an event") {
+    for (const auto& f : CoopShopSale::kSeedMarks) {
+        CHECK(CoopShopSale::SeedMarkWaits(f.hash, true));
+        CHECK_FALSE(CoopShopSale::SeedMarkWaits(f.hash, false));
+    }
+    CHECK_FALSE(CoopShopSale::SeedMarkWaits(kOther, true));
+}
+
 TEST_CASE("fairy gifts: another player's gift waits only while our Link is in an event") {
     CHECK(CoopShopSale::GiftWaits(0xbc9cec9b, true));
     CHECK_FALSE(CoopShopSale::GiftWaits(0xbc9cec9b, false));

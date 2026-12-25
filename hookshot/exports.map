@@ -1,0 +1,16 @@
+# The Linux module's exports (hookshot/CMakeLists.txt, --version-script): the entry points the game looks up by name
+# (dlsym: tests/hookshot/load_module.c lists them) and nothing else.
+#
+# Why (reports 2362-2364): CXX_VISIBILITY_PRESET hidden does not hide what the standard headers give default
+# visibility, and --exclude-libs hides only what comes from an archive. v0.15.1's module exported 918 names: its
+# 48 entry points, 864 inline and template functions of the C++ library compiled into our own objects (26 of them
+# std::string members any libstdc++.so.6 also has) and 6 "unique" objects. A name exported that way is looked up
+# again when the module is loaded, in the game's program and every library loaded with it before ours (a preloaded
+# overlay's libstdc++, say): our calls to it could then run another compiler's copy on our objects, different on
+# each player's PC. Local names are bound inside the module at link time, on every PC the same.
+{
+  global:
+    hos_coop_*;
+  local:
+    *;
+};

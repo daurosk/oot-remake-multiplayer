@@ -205,3 +205,54 @@ TEST_CASE("save first: the new slot of a folder: by its own time, also a new one
     CHECK(fs::path(got->first).filename() == "slot_00");
     CHECK_FALSE(NewSlot((dir / "none").string(), {}).has_value());
 }
+
+// fix-rejoin-from-boss-room-0152: in a boss room every Join asked the save again and was refused again, so a player who
+// left there never got back to their friends.
+TEST_CASE("a join after a refused save: asked where the game does not save, never the same refusal again") {
+    // The boss room: the gate refuses with a player state until the wait gives up; the player's next Join asks.
+    Run boss;
+    boss.gate = Gate::other;
+    const What what = boss.For(120000).what;
+    CHECK(what == What::refused_none);
+    CHECK(RefusedBy(what, false) == Refused::place);
+    CHECK(AfterRefusal(Refused::place, false, std::nullopt, 5000) == NextJoin::ask);
+    CHECK(RefusedBy(What::refused_held, false) == Refused::place);
+    // The game saved since (a door out of that room): it saves where Link is now, so that is asked again.
+    CHECK(AfterRefusal(Refused::place, false, 1000, 5000) == NextJoin::save);
+    // A while later in the same room (the fight won, nothing saved since): the save is tried again, never "go without".
+    CHECK(AfterRefusal(Refused::place, false, std::nullopt, kRefusalKeptMs) == NextJoin::ask);
+    CHECK(AfterRefusal(Refused::place, false, std::nullopt, kRefusalKeptMs + 1) == NextJoin::save);
+    CHECK(AfterRefusal(Refused::off, false, std::nullopt, kRefusalKeptMs + 1) == NextJoin::ask);
+    // Autosave off: "Save in System, then Join again" does what it says; an old save asks.
+    CHECK(RefusedBy(What::refused_off, false) == Refused::off);
+    CHECK(RefusedBy(What::refused_off, true) == Refused::off);
+    CHECK(AfterRefusal(Refused::off, false, std::nullopt, 5000) == NextJoin::ask);
+    CHECK(AfterRefusal(Refused::off, false, 5000, 5000) == NextJoin::saved);
+    CHECK(AfterRefusal(Refused::off, false, kHandSaveMs + 1, 5000) == NextJoin::ask);
+    // What the player can end: the open menu, an enemy form.
+    CHECK(RefusedBy(What::refused_menu, false) == Refused::passing);
+    CHECK(RefusedBy(What::refused_none, true) == Refused::passing);
+    CHECK(AfterRefusal(Refused::passing, false, std::nullopt, 5000) == NextJoin::save);
+    // A drop's try never asks and never goes without the save.
+    for (const Refused why : {Refused::passing, Refused::place, Refused::off}) {
+        CHECK(AfterRefusal(why, true, std::nullopt, 5000) == NextJoin::save);
+        CHECK(AfterRefusal(why, true, 1000, 5000) == NextJoin::save);
+    }
+}
+
+TEST_CASE("the question's last save: the folder's newest slot, its age in words") {
+    using std::chrono::seconds;
+    const auto now = kThen + seconds(100000);
+    CHECK_FALSE(LastSaveOf({}, now).any);
+    const LastSave s = LastSaveOf({{"slot_00", now - seconds(90)}, {"slot_01", now - seconds(4000)}}, now);
+    REQUIRE(s.age_ms.has_value());
+    CHECK(*s.age_ms == 90000);
+    CHECK(LastSaveWords(s) == "Your last save is 1 minute old.");
+    CHECK(LastSaveWords({}) == "You have no save to go back to.");
+    CHECK(LastSaveWords({true, 59999}) == "Your last save is under a minute old.");
+    CHECK(LastSaveWords({true, 119 * 60000}) == "Your last save is 119 minutes old.");
+    CHECK(LastSaveWords({true, 120 * 60000}) == "Your last save is 2 hours old.");
+    CHECK(LastSaveWords({true, 48ULL * 3600000}) == "Your last save is 2 days old.");
+    // (dated ahead of the PC's clock: nothing is said of its age)
+    CHECK(LastSaveWords(LastSaveOf({{"slot_00", now + seconds(60)}}, now)).empty());
+}

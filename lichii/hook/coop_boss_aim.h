@@ -8,6 +8,7 @@
 // One decision maker: only the boss OWNER's game picks; a copy's game only shows the same pick (its copy boss faces
 // that player) and takes the hits aimed at its own Link. No session (Solo): nothing here is called.
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -92,6 +93,10 @@ inline constexpr std::string_view kSteeredAllBosses[] = {
     "Enemy_DungeonBoss_Morpha_Tentacle",
     // Mid-bosses: only the common enemy nodes (TargetIsValid / IsDefeated / IsInaccessible) and their events.
     "Enemy_MiddleBoss_BigOcto",
+    // meg-wipe-0153 / fix-meg-height-0152: nothing is ever set on her (KeepsOwnTarget: a slot 0 set from outside starts
+    // LandBattle anew, which waits for good for her living doubles to go). Her own search does pick other players'
+    // bodies, so she is in this list for the rest of it: such a body stays at its player's place (FIGHT KEEP,
+    // HoldsTargetBody) and her hits on it go to that player's game.
     "Enemy_MiddleBoss_Poe_Meg",
     "Enemy_MiddleBoss_FlareDancer",  // IsCheckPlayerAttackOnly is a param of her hookshot-hit sensor (false)
     // QueryTargetIsSameTarget (sameness) and the pair's CoopSwitch read places; ContactSurfaceMaterial is physics.
@@ -141,6 +146,7 @@ inline std::optional<Candidate> FromPlace(std::uint8_t player, bool unfightable,
 struct Mood {
     std::optional<std::uint8_t> hitter;  // who hit it within kHitterUs (0 = our Link)
     std::uint64_t hit_at = 0;            // when that hit was (Policy tells a new hit from an old one by it)
+    std::uint64_t newest_at = 0;         // the last hit by anybody, one who waits for a turn too (0: not known)
     bool stunned = false;                // its own stun animation plays (IsStunFor): the nearest, not the hitter
     std::optional<std::uint8_t> volley;  // a boss with a ball rally: its random pick (CoopBossRally::FirstPick)
     // The final volley (bit n: player n, bit 0 our Link): not one of those it still waits for, so being close does not
@@ -154,8 +160,14 @@ struct Pick {
     bool changed = false;  // another player than the frame before (or the first pick)
     Why why = Why::nearest;
     bool close = false;  // T1b: the close rule took this pick (within kCloseM, the last pick farther): the gate lets it in at once
+    // A helper's changed pick, why (its log line): its first; whoever hit it; the player it had may not be chosen now (in
+    // an event, loading, down, away, no body here); that player is past kAreaM; one move to the player with fewer.
+    enum class Moved : std::uint8_t { none, first, hit, out, far, even };
+    Moved moved = Moved::none;
+    bool hit_new = false;  // a helper's: whoever it goes at has just hit it (it may have gone at them already)
 };
 std::string_view WhyName(Why why);
+std::string_view MovedName(Pick::Moved moved);
 
 // The owner's rule, per boss: the nearest player in the area, kept until another is kHysteresisM nearer.
 class Policy {
@@ -185,11 +197,51 @@ private:
         std::uint32_t close = 0;             // bit n: player n is close
         std::optional<std::pair<std::uint8_t, std::uint64_t>> hit;  // the last hit seen (who, Mood::hit_at)
         bool hit_leads = false;  // that hit came after the last player who took the pick by coming close
+        std::uint64_t came_after = 0;  // Mood::newest_at when that player came close
     };
     std::map<std::uint64_t, State> state_;
 };
 
 float Distance(const coop::protocol::Vec3& a, const coop::protocol::Vec3& b);
+
+// larvae-targets: the small enemies a boss makes in its fight (parts of its group, all run by the boss's owner). Their
+// own search takes the first Link it sees and keeps them, so a whole brood goes at one player. The owner's game
+// shares them out among the players in the fight (HelperShare) and puts each one's player in its Target slot 0 as a
+// steered boss's (same gate, same ActorLink::Set, same samples for the pick and the hits). They are no steered boss:
+// no keeper, no refill, no fight place, no watch lines. Only with another player here: alone the game's own choice.
+// N4 (docs/boss-multiplayer.md): both read their target's place, distance and validity only (the baby's
+// IsPlayerInteracted is its bomb pick, as King Dodongo's). Barinade's jellyfish and arms and Big Octo's bubbles have
+// no Target slot in their AI, Meg's dummies use theirs to go round with her: nothing to share out.
+// The babies of King Dodongo's own fight are Enemy_DungeonBoss_Dodongo_SpawnBabyDodongo (run NEXT2-193: they dig out,
+// run and bite); Enemy_BabyDodongo is the same small enemy of the rooms, listed for a fight that has one.
+inline constexpr std::string_view kSharedHelpers[] = {"Enemy_Gohma_Larva", "Enemy_BabyDodongo",
+                                                     "Enemy_DungeonBoss_Dodongo_SpawnBabyDodongo"};
+bool SharedHelper(std::string_view actor);
+
+// Who each helper goes at: whoever hit it within kHitterUs; else the player it has, while they may be chosen (ok, within
+// kAreaM); else the one with the fewest helpers, the nearest of those. When two players' numbers differ by 2 or more
+// (a player came back, a hit is old) one helper a frame moves to the player with fewer. A hitter's pick is `close`: the
+// gate lets it in at once (the hit cut what it did, and a wait of kGateDwellUs is as long as the hit counts).
+class HelperShare {
+public:
+    struct Helper {
+        std::uint64_t key = 0;
+        coop::protocol::Vec3 at{};
+        std::vector<Candidate> candidates;
+        std::optional<std::uint8_t> hitter;  // Mood::hitter
+    };
+    // One frame, every helper of ours at once; the picks in the same order (none: nobody may be chosen). A helper not
+    // listed is forgotten.
+    std::vector<std::optional<Pick>> Choose(std::span<const Helper> helpers);
+    void Forget() {
+        last_.clear();
+        hit_.clear();
+    }
+
+private:
+    std::map<std::uint64_t, std::uint8_t> last_;
+    std::map<std::uint64_t, std::uint8_t> hit_;  // helper -> the hitter it goes at (Pick::hit_new)
+};
 
 // bongo-poison-idle (NEXT2-160 flaws 1 and 2): a boss with a stage (Bongo Bongo) gets one pick per attack, made right
 // after the last attack ended. His pause between two attacks is about 4 s, as long as kGateDwellUs: a change that waited
@@ -250,10 +302,18 @@ private:
 // Behind boss_steer_all with the phase 1b list.
 inline constexpr std::uint64_t kIdleUs = 15'000'000;
 inline constexpr std::uint64_t kIdleAvoidUs = 10'000'000;
+inline constexpr std::uint64_t kIdleFlyUs = 30'000'000;  // fix-phantom-return-stall-0152 (Keeper::Seen::flies)
+// fix-phantom-return-fall-r2-0152 (g173-pg B, 12 min: he waited 107, 71, 48, 32 s between attacks). 10 of his 13 waits
+// were at another player's copy (never solo), so that wait ends sooner; and a put-back no attack follows (3 of 10:
+// B 46471, 59522, 60799, the last two some 5 s after the stall check's re-choice) is made again after kIdleFlyAgainUs,
+// not a whole kIdleFlyUs later (7 of 10 put-backs were followed by an attack within a second). Our Link's own wait
+// stays kIdleFlyUs: a solo flight is judged as before.
+inline constexpr std::uint64_t kIdleFlyCopyUs = 20'000'000;
+inline constexpr std::uint64_t kIdleFlyAgainUs = 8'000'000;
 inline constexpr std::uint64_t kLostUs = 3'000'000;
 // design-boss-twinrova-ganondorf-0144 phase G1 (a player's Ganondorf stood minutes with nobody to go at): a steered boss
 // in its fight never stays without an actor in slot 0. Lost for kLostUs = refill (Said::refill: Steer puts a player
-// back with the game's own SetTargetInfo), again every kRefillUs while it lasts; judged by the slot, never by
+// back with the game's own set-from-actor), again every kRefillUs while it lasts; judged by the slot, never by
 // stillness. Not while quiet (an event, its stun). The permission risk (coop_boss_native.h KeepsLinkAsAttacker, N2):
 // a second idle at the same player's copy with no act at it since the first keeps that copy out for kIdleAvoidLongUs.
 // An act at a player = its sign changed or a hit while slot 0 named that player for kAimSettledUs (the walk carries
@@ -272,25 +332,64 @@ std::optional<std::uint8_t> RefillWho(bool our_link_up, const std::optional<Pick
 // main+0x9df6c0, which copies src's ActorLink (+0x08, bound only while its generation holds), its id (+0x00, checked
 // against the actor's +0x458) and its +0x20..+0xdf (affiliation +0xdf). Read from the main dump with capstone. Our src
 // is a block of our own (the game's malloc, once): the image of a slot the game's own clear leaves (+0xa4/+0xb4/
-// +0xc4 1.0f, +0xd0..+0xdb -1, +0xdd 2, +0xde 1), affiliation 3 (Player: the clear's own value, the perception
-// path's), kind 2, the actor's id, an unbound link (generation -1), which ActorLink::Set (link, actor, 0: no hold)
-// then binds. Two calls, two frames: Set, then SetTargetInfo. One ask at a time; each step waits for its call.
+// +0xc4 1.0f, +0xd0..+0xd7 -1, +0xdd 2, +0xde 1), affiliation 3 (Player: the clear's own value, the perception
+// path's), kind 2, the actor's id at +0x00 and again at +0xd8 (the perception path writes both, main+0x88f2c8 and
+// main+0x88f190; the game's "is this actor the slot's target", main+0x30612e0, compares +0xd8), an unbound link
+// (generation -1), which ActorLink::Set (link, actor, 0: no hold) then binds. Two calls, two frames: Set, then SetTargetInfo. One ask at a time; each step waits for its call.
+//
+// fix-phantom-target-set-r7-0152 (gate run gbc7-pgA, 2026-12-24: Phantom Ganon flew 5 min with 0 attacks, no ball
+// and no fall needed). Neither of our two writes was the game's set of an actor target:
+// - Steer and the rally wrote the slot's ActorLink alone (ActorLink::Set on slot+0x08). The slot's id (+0x00) and its
+//   +0xd8 stayed the old actor's. The game's slot update (main+0x37b140) first asks main+0x37a9e0: the link's actor
+//   has +0x458 equal to the slot's +0x00. False: it only adds the frame's time to +0xc8 (main+0x37b350), for good.
+//   IsTargetInfoUpToDate (main+0x2aee698) is "+0xc8 is 0", and his flight node 59 waits on it.
+// - main+0x9dfe50 is a COPY of another slot's target info (its last places, +0xc8, +0xd8, +0x12c | 4), not a set; from
+//   our blank block it left a slot that the lane saw never updated again (places 0 0 0, +0x12c 4).
+// The game's own set, as its AI nodes call it (main+0x28c381c, 0x2b214e4, 0x88ef70) and its update itself
+// (main+0x37f2d4): main+0x88efe0 (slot, const ActorLink* of the new target, const options*). It clears the slot
+// (main+0x891ca0), copies the link, takes the id from the link's actor (+0x458), kind 2, +0xd0 / +0xd4 / +0xd8,
+// the affiliation from the actor's own side, and runs the update once with time 0, which stores the places and
+// makes +0xc8 0 (main+0x37eac0). The link must not be the slot's own: the clear unbinds that first (main+0x891dd8)
+// and the set then returns with an empty slot. So the link is our block's, bound by ActorLink::Set as before.
+// The options are the game's own constant its update passes (main+0x4d414a0: 00 01 00 00, u32 1, 1.0f): the +0xdd /
+// +0xde of a cleared slot and bit 0 of +0x12c, as the lane read them while he attacked (+0x12c 0x1).
+// Every write of slot 0 of ours goes this way now: Steer, the rally's next pick and put back, the refill.
+// King Dodongo's bomb slot (coop_weak_point.h) keeps the copy: his inhale only asks that slot which bomb, and that call
+// is the one seen working in the game.
 inline constexpr std::uint64_t kMalloc = 0x14c6c90;          // main+, as coop_boss_native.h
 inline constexpr std::uint64_t kSetFromTargetInfo = 0x9dfe50;  // main+, CoopBossWatch::aim_addr
+inline constexpr std::uint64_t kSetTargetActor = 0x88efe0;    // main+: (slot, const ActorLink*, const options*)
+inline constexpr std::uint64_t kSetTargetOptions = 0x4d414a0; // main+: the options the game's own update passes
 inline constexpr std::uint64_t kActorId = 0x458;              // u32: the id a slot's +0x00 names (main+0x9df8d4)
 inline constexpr std::uint64_t kActorGeneration = 0x18;       // u32: what a bound link's generation equals
-inline constexpr std::size_t kScratchSize = 0x130;            // one Target slot
+inline constexpr std::size_t kScratchOptions = 0x130;         // in our block: our own options of the set, after the slot
+inline constexpr std::size_t kScratchSize = 0x138;            // our block: one Target slot, the options (8 bytes read)
 inline constexpr std::uint64_t kStepUs = 1'000'000;           // a step whose call never came back is dropped
 struct RefillCall {
     std::uint64_t function = 0;  // absolute
     std::array<std::uint64_t, 3> x{};
 };
-std::array<std::uint8_t, kScratchSize> ScratchImage(std::uint32_t actor_id);
+// A261 (an Iron Knuckle given our Link went on striking the floor where he stood at that moment): with the follow bit
+// the tick of the slots (main+0xd4680) renews the places only while a sense of the enemy has the actor: the one the
+// options name, or one of the slot's others. Senses are at [[actor+0x270]+0x330]+0x40, 8 bytes each. 0 is the system
+// sense, which every perception makes (main+0x2e6508c); 1 is sight, made only with UseSight (main+0x2e65094): an Iron
+// Knuckle, a Lizalfos and Morpha have none, and asked for sight their place was never renewed.
+// So an enemy with sight gets the game's own options (sense 1: kSetTargetOptions), one without gets sense 0, and one
+// with no perception follows the actor unseen (+0xdc bit 2, the options' third byte): a place that never moves is no
+// target.
+inline constexpr std::uint64_t kSlotsBeforeFirst = 0x28;    // slot 0 - this: the target component; its actor at +0x18
+inline constexpr std::uint64_t kOwnerActor = 0x18;
+inline constexpr std::uint64_t kActorComponents = 0x270;
+inline constexpr std::uint64_t kComponentPerception = 0x330;
+inline constexpr std::uint64_t kPerceptionSenses = 0x40;    // sense 0's pointer, then sight's (0: none)
+std::array<std::uint8_t, kScratchSize> ScratchImage(std::uint32_t actor_id, bool unseen);
 class Refiller {
 public:
     using Read = std::function<bool(std::uint64_t, void*, std::size_t)>;
     using Write = std::function<bool(std::uint64_t, const void*, std::size_t)>;
     enum class Step : std::uint8_t { none, malloc, link, set };
+    // copies: the last step is kSetFromTargetInfo from our block (King Dodongo's bomb slot), else kSetTargetActor.
+    explicit Refiller(bool copies = false) : copies_(copies) {}
     // fix-crash-gohma-fight-update-0152: what an ask's boss and player are in the frame a step runs: the boss's slot 0
     // (0: it is not a live boss of this frame's reads) and the player's actor (0: none live).
     struct Now {
@@ -299,14 +398,22 @@ public:
     using Resolve = std::function<Now(std::uint64_t boss, std::uint8_t player)>;
     // Put player's actor in slot (a boss's slot 0) for boss; replaces an ask not yet linked (never one whose call is in
     // flight: that call's answer is the old ask's).
-    void Ask(std::uint64_t boss, std::uint64_t slot, std::uint8_t player, std::uint64_t actor, std::uint64_t now_us);
+    // True when the ask was taken.
+    bool Ask(std::uint64_t boss, std::uint64_t slot, std::uint8_t player, std::uint64_t actor, std::uint64_t now_us);
+    // fix-phantom-target-set-r7-0152: no ask waits and no call of one is in flight: the next Ask is the only one, so
+    // the first asker of a frame keeps its turn (as the one game call a frame did before).
+    bool Free() const { return !ask_ && pending_ != Step::link && pending_ != Step::set; }
     // This frame's call, or none (no ask, a call in flight). said gets a line to log, when there is one. The ask lives
     // for frames, its addresses do not: each step runs only while `resolve` gives the same slot and actor again, so a
     // scene change, the title or a save load drops it.
     std::optional<RefillCall> Next(std::uint64_t main, std::uint64_t now_us, const Resolve& resolve, const Read& read,
                                    const Write& write, std::string* said = nullptr);
     void Done(std::uint64_t result);  // the call of this frame came back (x0)
+    // What the enemy whose slot 0 this is follows its target with (kPerceptionSenses).
+    enum class Follow : std::uint8_t { sight, system, unseen };
+    static Follow FollowOf(std::uint64_t slot, const Read& read);
     Step Pending() const { return pending_; }
+    std::uint64_t AskedActor() const { return ask_ ? ask_->actor : 0; }  // 0: no ask
     std::uint64_t Block() const { return block_; }
     std::uint32_t Refilled() const { return refilled_; }
     void Forget() {  // the block stays (one per session)
@@ -320,6 +427,8 @@ private:
         std::uint8_t player = 0;
         bool linked = false;
     };
+    bool copies_ = false;
+    Follow follow_ = Follow::sight;  // the linked ask's
     std::optional<AskOf> ask_;
     Step pending_ = Step::none;
     std::uint64_t pending_at_ = 0;
@@ -327,19 +436,96 @@ private:
     std::uint32_t refilled_ = 0;
 };
 
+// A253 (an Iron Knuckle taken over from a dead player stood in 'Wait' for good): an enemy our game took over in a
+// fight went at its old owner's body; when that player is down or gone its slot 0 names nobody it can fight, and its AI
+// asks its wait for ever. Without a target it can fight for kLostUs while our Link is up and within kTakenNearM: our
+// Link is put in slot 0 (Refiller), at most kTakenRefills times a loss. Once it held a good target for kTakenSettledUs
+// it is its own AI's again: an enemy that loses sight of the players later goes home as in the game.
+// A261 (an Iron Knuckle struck a dead player's body for 44 s with our Link beside it, then waited when that player
+// went on): a slot 0 that names a player who cannot fight is a loss for EVERY enemy of ours in a fight, however long
+// it is ours, settled or not, and as often as it goes back to the body. Once it named one, an empty slot after it (the
+// player went on) counts as a loss too, until it settles on a good target.
+inline constexpr float kTakenNearM = 20.0f;
+inline constexpr int kTakenRefills = 3;
+inline constexpr std::uint64_t kTakenSettledUs = 10'000'000;
+class TakenWatch {
+public:
+    enum class Slot : std::uint8_t { good, nobody, unfit };  // slot 0: a live actor, none, a player who cannot fight
+    // Its slot 0 this frame. `taken`: ours by a hand-over in a fight (else an enemy we had all along: only a body
+    // counts). `may_ask`: the Refiller is free (else the refill waits, not counted). True: put our Link in it now.
+    bool See(std::uint64_t enemy, std::uint64_t now_us, Slot slot, bool link_near, bool taken, bool may_ask);
+    bool Watches(std::uint64_t enemy) const { return state_.contains(enemy); }
+    void Keep(std::span<const std::uint64_t> enemies);  // enemies not listed are forgotten
+    void Forget() { state_.clear(); }
+
+private:
+    struct State {
+        std::uint64_t good_at = 0, lost_at = 0, refill_at = 0;  // 0: not
+        int refills = 0;
+        bool settled = false;
+        bool body = false;  // A261: it named a player who cannot fight, and has not settled since
+    };
+    std::map<std::uint64_t, State> state_;
+};
+
+// NEXT2-274 case 1 (an Iron Knuckle hit from 3 m stood in 'Wait' and never struck): another player's real Player, the
+// body its slot 0 names, is parked 500 m up while their donor shows an action. It is kept in place while an enemy of
+// ours goes at it (CoopPuppet::SetAimedPlayers); where it must be parked all the same (within 3 m of our Link, a
+// cutscene, a carry) the slot names a body no enemy can reach: as a player who cannot fight (TakenWatch::Slot::unfit).
+inline constexpr float kParkedAwayM = 250.0f;
+inline bool ParkedAway(const coop::protocol::Vec3& enemy, const coop::protocol::Vec3& target) {
+    return target[1] - enemy[1] > kParkedAwayM;
+}
+
+// NEXT2-274 case 2 (hit from 14 m, the same Knuckle got up and went at our Link): an enemy of ours with nobody in slot
+// 0 that another player's hit wakes goes at that player, as the game's enemies do at the Link who hit them. Its own AI
+// takes any body it perceives first; the hitter is then put in the slot once. An enemy that had a target when the hit
+// came keeps its own AI's choice. Hit: the objects walk; the rest: the aim walk (a mutex).
+class WokenBy {
+public:
+    static constexpr std::uint64_t kWaitUs = 1'000'000;   // its AI has this long to choose by itself
+    static constexpr std::uint64_t kForgetUs = 5'000'000;  // no body of the hitter to go at for this long: left alone
+    void Hit(std::uint64_t enemy, std::uint8_t player, std::uint64_t now_us);
+    // Its slot 0 this frame: `empty`, or the player it names (0: our Link). `may_ask`: the Refiller is free and the
+    // hitter's body stands at their place. The player to put in slot 0 now, once a hit.
+    std::optional<std::uint8_t> See(std::uint64_t enemy, std::uint64_t now_us, bool empty, std::uint8_t names,
+                                    const std::function<bool(std::uint8_t player)>& may_ask);
+    std::uint32_t Hitters() const;  // the players whose hit waits (bit n = player n): their body stays in place
+    void Keep(std::span<const std::uint64_t> enemies);
+    void Forget();
+
+private:
+    struct State {
+        bool empty = false;       // slot 0 named nobody when last seen
+        std::uint8_t hitter = 0;  // 0: no hit waits
+        std::uint64_t at = 0;
+    };
+    mutable std::mutex mutex_;
+    std::map<std::uint64_t, State> state_;
+};
+WokenBy& TheWokenBy();
+
 class Keeper {
 public:
     struct Seen {
         std::uint64_t sign = 0;        // its animation + brain verb + life this frame (any change = it acts)
-        bool hit = false;              // it hit someone or was hit (the aim board's hitter, a contact)
+        // It hit someone (a contact). Not a hit on it: one it does not answer is no act of its own, and a boss stuck at
+        // one player would never be given another while the players hit it (a hit that takes life changes the sign).
+        bool hit = false;
         bool actor_target = false;     // slot 0 holds an actor (kind 2) whose link still holds
         std::optional<std::uint8_t> aimed;  // whom the policy has it go at now
         std::uint8_t kind = 0;         // slot 0's kind byte (said with a loss)
         std::optional<coop::protocol::Vec3> at;  // its place (moved kMovedM = it acts)
         bool quiet = false;            // G1: an event runs or it is stunned: no refill (the loss clock restarts)
+        // fix-phantom-return-stall-0152: its wait between attacks is a flight (Phantom Ganon's 'Fly', Ganondorf): a
+        // change of place is no act, and it idles only after kIdleFlyUs (its longest flight seen was 16 s). That
+        // flight waits on the game's attack permission for its target (coop_boss_native.h KeepsLinkAsAttacker); he
+        // flew 6 min at one target with no attack and no idle line, as he never stood still (g5ae-pg A 37047-59940).
+        bool flies = false;
     };
     struct Said {
         bool idle = false;
+        std::uint64_t idle_us = 0;     // idle: the wait that was judged (kIdleUs, or a flight's: kIdleFly*)
         std::optional<std::uint8_t> avoided;  // idle: whom it stops going at for kIdleAvoidUs
         bool lost = false;
         std::uint64_t lost_us = 0;
@@ -356,6 +542,7 @@ public:
 
 private:
     struct State {
+        bool fly_pushed = false;       // fix-phantom-return-fall-r2-0152: a flight's put-back with no act since
         std::uint64_t sign = 0;
         std::uint64_t active_at = 0;
         std::optional<std::uint8_t> avoid;
@@ -402,6 +589,11 @@ public:
         bool close = false;                  // T1b: the pick is within kCloseM (Pick::close)
         bool own_target = false;             // KeepsOwnTarget: never set
         bool drop = false;                   // StageDrops: slot 0 holds a player who may not be its target
+        // larvae-targets-2: a shared helper in a game that refuses its AI's choice of another player while slot 0 holds
+        // ours (coop_target_hold.h). Its AI empties the slot and chooses again about once a second, so its choice neither
+        // starts nor restarts the wait (else our first Set never came, and with it no hold): only our own Set does.
+        bool held = false;
+        bool other = false;                  // with held: slot 0 holds no player (the bomb a baby eats): left alone
     };
     // reassert: set (b) above, our pick again over the game's own write.
     enum class Verdict : std::uint8_t { none, set, held_attack, held_dwell, reassert };
@@ -430,6 +622,16 @@ private:
     std::uint32_t game_choices_ = 0;
 };
 std::string_view VerdictName(TargetGate::Verdict v);
+
+// fix-gohma-retry-freeze-0152: a boss that still waits for its fight (Gohma on the ceiling: a pre-battle animation as
+// CoopObjects::LastBossPreBattle reads it, and no life lost) is not steered: slot 0 is her own search's, on her owner's
+// game and on every copy. Her wait watches slot 0: an actor put there from outside ends it at once with no find, so
+// no Appear is asked and nobody gets her drop (gohma-1d8-run5 B15872-15873, gohma-4313-dieretry1 A31752-31759: 'slot 0
+// set to P2's copy', then out of her wait in the same frames), and on a copy the same Set reads as its own AI's find
+// and claims her (dieretry1 A28705-28706 and six more: her owner changed every few seconds). Not read: not waiting.
+constexpr bool WaitsForFight(std::optional<bool> pre_battle, std::optional<bool> hurt) noexcept {
+    return pre_battle == true && hurt != true;
+}
 
 // design-boss-darklink-morpha-0144 phase C1: Morpha and her tentacles go at every player on land.
 // - LandOnly: her QueryTargetIsSwim (LandBattle actionseq.root [4]) picks her attack from her target's swimming, which a
@@ -462,8 +664,13 @@ std::optional<std::string_view> FollowsRoot(std::string_view actor);
 // The order to pick in, as indexes into `actors`: every part that follows a root comes after all other actors, so its
 // root's pick of this frame is known (the walk lists actors by address: a hand can come before its body).
 std::vector<std::size_t> RootsFirst(std::span<const std::string_view> actors);
-// Slot 0 is its own search's, never set by us (Morpha's tentacle).
+// Slot 0 is its own search's, never set by us (Morpha's tentacle, Meg).
 bool KeepsOwnTarget(std::string_view actor);
+// fix-meg-height-0152: a boss of ours whose own search may hold another player's real-Player copy for the whole fight:
+// that copy is never lifted out of sight while she holds it (CoopPuppet::SetFightPlaces). She and her doubles stand
+// around her target's place: with it parked 500 m up they fought up there, out of everybody's reach.
+inline constexpr std::string_view kMeg = "Enemy_MiddleBoss_Poe_Meg";
+bool HoldsTargetBody(std::string_view actor);
 // Morpha's body (asked for her alone) while her NowTentacleAttack is the Spin (grab): our Link only. Not read: false.
 bool KeepsOurLink(std::string_view actor, std::optional<std::int32_t> now_attack);
 // Bongo Bongo's hands: the server keeps both in the body's owner's game (boss_parts_follow_root), where each hand's own
@@ -538,6 +745,8 @@ private:
 
 // The owner's picks and hits (calc thread) for the object walk's samples, and the copy side's received picks and
 // hits for our Link (the walk's Apply). One mutex.
+// Every time here is our own steady clock (CoopEvery::NowUs), never the session's server clock (the object walk's
+// now_us): Steer stamps and reads with the steady one (fix-boss-aim-clock-mix-0153).
 class Board {
 public:
     struct Given {
@@ -564,9 +773,11 @@ public:
     std::optional<coop::protocol::BossAim> Out(std::uint64_t boss, std::uint64_t now_us, bool* fresh);
     void KeepOwned(std::span<const std::uint64_t> bosses);
     // Phase 2 (owner side, the object walk): a hit on our boss by a player (0 = our Link), and its stun now.
+    // The hitter keeps the boss for kHitterUs before another player's hit takes it over (the newest one waits): players
+    // who hit in turns do not trade the pick at every hit, in the samples and so in the copies' games too.
     void HitBy(std::uint64_t boss, std::uint8_t player, std::uint64_t now_us);
     void Stunned(std::uint64_t boss, bool stunned);
-    Mood MoodOf(std::uint64_t boss, std::uint64_t now_us) const;
+    Mood MoodOf(std::uint64_t boss, std::uint64_t now_us);  // (a waiting hitter whose turn it is takes over)
     // Copy side: the owner's component on the sample of our copy at `copy`. Hits for `self` not taken yet are kept for
     // TakeOurs; the pick is kept for AimedAt.
     // `owner`: the player whose sample carried it (its seqs are that game's own: another owner starts the count anew).
@@ -595,8 +806,14 @@ private:
     struct Marks {
         std::uint8_t hitter = 0;
         std::uint64_t hit_at = 0;  // 0: no hit
+        std::uint64_t since = 0;   // when `hitter` took over (a whole turn from here, however long its hit waited)
+        std::uint8_t next = 0;     // another player who hit it since
+        std::uint64_t next_at = 0;  // 0: none waits
         bool stunned = false;
     };
+    static bool Counts(std::uint64_t at, std::uint64_t now_us);  // within kHitterUs
+    static bool HasTurn(const Marks& m, std::uint64_t now_us) { return Counts(std::max(m.hit_at, m.since), now_us); }
+    static void TakeOver(Marks& m, std::uint64_t now_us);
     std::map<std::uint64_t, Marks> marks_;
     std::vector<Given> ours_;
     // Hit seqs rise across every boss and never restart in this game (an Owned entry is dropped whenever its boss

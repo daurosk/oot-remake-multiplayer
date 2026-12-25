@@ -39,7 +39,7 @@ struct FakeGame final : ui::Game {
     // The text box the game's pane setter writes: it keeps the text's pointer at +0xf0 (f_80459680), or a copy's
     // (copy_to) when a game kept its own.
     std::uint64_t set_box = 0, copy_to = 0;
-    bool keep_size = true;   // the SetSize call keeps the size it is given (false: a game that does not)
+    bool keep_size = true;   // the pane keeps the size it was given (false: a game that puts another there)
 
     bool Read(std::uint64_t a, void* out, std::size_t n) override {
         auto* o = static_cast<std::uint8_t*>(out);
@@ -63,9 +63,13 @@ struct FakeGame final : ui::Game {
             if (text == 0) Read(x[2], &text, sizeof text);   // (the Ref's first word)
             Put<std::uint64_t>(set_box + ui::addr::kBoxText, text);
         }
-        if (f == kMain + ui::addr::kPaneSetSize && keep_size) {   // (the game's SetSize: the size kept at +0x58)
-            float size[2] = {};
-            if (Read(x[1], size, sizeof size)) Write(x[0] + ui::addr::kPaneSizeAt, size, sizeof size);
+        if (f == kMain + 0x152b220) {   // (the game's SetSize: w, h in s0, s1, which this call does not give: 0)
+            const float size[2] = {};
+            Write(x[0] + ui::addr::kPaneSizeAt, size, sizeof size);
+        }
+        if (f == kMain + ui::addr::kPaneSizeDirty && !keep_size) {
+            const float size[2] = {};
+            Write(x[0] + ui::addr::kPaneSizeAt, size, sizeof size);
         }
         if (f == kMain + ui::addr::kPaneByName && !panes.empty()) {
             const auto p = panes.find({x[0], x[1]});
@@ -1184,10 +1188,16 @@ TEST_CASE("native ui: a line of ours goes across the screen on the widened banne
         const float text[2] = {2100.0f, 86.0f}, frame[2] = {1880.0f, 136.0f};
         w.g.Write(kPane + ui::addr::kPaneSizeAt, text, sizeof text);
         w.g.Write(kFrame + ui::addr::kPaneSizeAt, frame, sizeof frame);
+        constexpr std::uint64_t kCapture = 0x98500000, kStrip = 0x98600000;
+        w.g.panes[{kLayout, kNames + 8}] = kCapture;
+        w.g.panes[{kLayout, kNames + 21}] = kStrip;
+        for (const std::uint64_t pane : {kCapture, kStrip}) w.g.Put<float>(pane + ui::addr::kPaneSizeAt, 2606.0f);
         CHECK(ui::BannerWidth() == ui::kBannerWidth);
         ui::Banner b;
         CHECK_FALSE(b.Step(w.g, w.ring, std::nullopt, 0));   // (shut: the panes looked for, nothing widened)
         CHECK(w.g.Text(kNames) == "W_Bg_00");
+        CHECK(w.g.Text(kNames + 8) == "C_Capture_00");
+        CHECK(w.g.Text(kNames + 21) == "P_Capture_00");
         CHECK(w.g.Get<float>(kPane + ui::addr::kPaneSizeAt) == 2100.0f);
         CHECK(ui::BannerWidth() == ui::kBannerWideWidth);
         // The owner's line: one page on the wide line (it was two at kBannerWidth, the first ending "the ...").
@@ -1202,6 +1212,11 @@ TEST_CASE("native ui: a line of ours goes across the screen on the widened banne
             CHECK(w.g.Get<float>(kFrame + ui::addr::kPaneSizeAt) == doctest::Approx(1880.0f + tw - 2100.0f));
             CHECK(w.g.Get<float>(kFrame + ui::addr::kPaneSizeAt) <= 0.95f * 3840.0f);
             CHECK(w.g.Get<float>(kFrame + ui::addr::kPaneSizeAt + 4) == 136.0f);   // (the height its own)
+            // The game told of both, once each.
+            const auto told = w.g.CallsTo(At(ui::addr::kPaneSizeDirty));
+            REQUIRE(told.size() == 2);
+            CHECK(told[0].x[0] == kPane);
+            CHECK(told[1].x[0] == kFrame);
             // A load while ours is wide (no banner screen), then the same banner object back: the panes still at our
             // wide size are not taken as their own (review on top): the game's own line still gets 2100 / 1880 back.
             const auto vt = w.g.Get<std::uint64_t>(kBanner);
@@ -1213,12 +1228,59 @@ TEST_CASE("native ui: a line of ours goes across the screen on the widened banne
             b.Step(w.g, w.ring, std::nullopt, 1100);
             CHECK(w.g.Get<float>(kPane + ui::addr::kPaneSizeAt) == 2100.0f);
             CHECK(w.g.Get<float>(kFrame + ui::addr::kPaneSizeAt) == 1880.0f);
+            CHECK(w.g.CallsTo(At(ui::addr::kPaneSizeDirty)).size() == 4);   // (told of these too)
         } else {
             // Not kept: both their own size, and the line stays the game's width from now on.
             CHECK(ui::BannerWidth() == ui::kBannerWidth);
             CHECK(w.g.Get<float>(kPane + ui::addr::kPaneSizeAt) == 2100.0f);
             CHECK(w.g.Get<float>(kFrame + ui::addr::kPaneSizeAt) == 1880.0f);
         }
+    }
+    ui::ResetBannerWidth();
+}
+
+// The name tags keep out of the banner by its frame: T_Text_00 lies in the capture at the layout's middle, so its place
+// is not the banner's (a tag showed behind the line, seen in the game 2026-12-23). Found before any line of ours too.
+TEST_CASE("native ui: the banner's place is its frame's, never its text pane's") {
+    ui::ResetBannerWidth();
+    World w;
+    constexpr std::uint64_t kFrame = 0x98400000, kNames = 0x9a000000;
+    w.g.returns[At(ui::addr::kMalloc)] = kNames;
+    w.g.panes[{kLayout, At(ui::addr::kNameT_Text_00)}] = kPane;
+    w.g.panes[{kLayout, kNames}] = kFrame;
+    CHECK(ui::BannerFrame(w.g, ui::BannerScreen(w.g)) == kFrame);
+    CHECK(w.g.Text(kNames) == "W_Bg_00");
+    CHECK(ui::BannerFrame(w.g, ui::BannerScreen(w.g)) == kFrame);
+    CHECK(w.g.CallsTo(At(ui::addr::kMalloc)).size() == 1);   // (the names once)
+    CHECK(ui::BannerFrame(w.g, 0) == 0);
+    ui::ResetBannerWidth();
+}
+
+// The banner's line is drawn through C_Capture_00 and P_Capture_00: at the game's own 1700 (no pack, an older one) a wide
+// line was cut at both ends (seen in the game 2026-12-23), so nothing is widened and a line keeps the game's width.
+TEST_CASE("native ui: the banner is not widened when the strip its line is drawn on has no room") {
+    for (const float strip : {1700.0f, 2606.0f}) {   // (C_Capture_00; P_Capture_00 at the game's own in both)
+        CAPTURE(strip);
+        ui::ResetBannerWidth();
+        World w;
+        constexpr std::uint64_t kFrame = 0x98400000, kNames = 0x9a000000, kCapture = 0x98500000, kStrip = 0x98600000;
+        w.g.returns[At(ui::addr::kMalloc)] = kNames;
+        w.g.panes[{kLayout, At(ui::addr::kNameT_Text_00)}] = kPane;
+        w.g.panes[{kLayout, kNames}] = kFrame;
+        w.g.panes[{kLayout, kNames + 8}] = kCapture;
+        w.g.panes[{kLayout, kNames + 21}] = kStrip;
+        const float text[2] = {2100.0f, 86.0f}, frame[2] = {1880.0f, 136.0f};
+        w.g.Write(kPane + ui::addr::kPaneSizeAt, text, sizeof text);
+        w.g.Write(kFrame + ui::addr::kPaneSizeAt, frame, sizeof frame);
+        w.g.Put<float>(kCapture + ui::addr::kPaneSizeAt, strip);
+        w.g.Put<float>(kStrip + ui::addr::kPaneSizeAt, 1700.0f);
+        ui::Banner b;
+        CHECK_FALSE(b.Step(w.g, w.ring, std::nullopt, 0));
+        REQUIRE(b.Show(w.g, w.ring, Line("", "Wolf got the Deku Nuts", 0), 1000));
+        CHECK(ui::BannerWidth() == ui::kBannerWidth);
+        CHECK(w.g.Get<float>(kPane + ui::addr::kPaneSizeAt) == 2100.0f);
+        CHECK(w.g.Get<float>(kFrame + ui::addr::kPaneSizeAt) == 1880.0f);
+        CHECK(w.g.CallsTo(At(ui::addr::kPaneSizeDirty)).empty());
     }
     ui::ResetBannerWidth();
 }

@@ -1219,33 +1219,18 @@ TEST_CASE("the - strip: a name of the game's its fade never showed is shown, onc
   CHECK_FALSE(NameStuck(2, 5000, 7.0f, 0.0f));
 }
 
-TEST_CASE("the - strip's tabs: one compact row by their words, centred where the game's were") {
+TEST_CASE("the - strip's tabs: one game step apart, centred where the game's were") {
   // (four game tabs 400 apart from x -600: Characters, Key Items, Threads of Time, Map; then Multiplayer, Lobby, Mods)
-  const std::vector<float> w = {280.0f, 250.0f, 313.0f, 159.0f, 325.0f, 201.0f, 180.0f};
-  const std::vector<float> x = TabRowX(-600.0f, 400.0f, 4, w);
+  const std::vector<float> x = TabRowX(-600.0f, 400.0f, 4, 7);
   REQUIRE(x.size() == 7);
-  // the game's tightest gap: 400 - (250 + 313) / 2 = 118.5; every pair that far apart word to word, and (row 357) the
-  // wider of the two clear of the other's lit box (one step wide): 200 + its half + 10
-  const auto apart = [](float a, float b) { return std::max((a + b) / 2 + 118.5f, 200.0f + std::max(a, b) / 2 + 10.0f); };
-  for (std::size_t i = 1; i < x.size(); ++i) CHECK(x[i] - x[i - 1] == doctest::Approx(apart(w[i - 1], w[i])));
+  for (std::size_t i = 1; i < x.size(); ++i) CHECK(x[i] - x[i - 1] == doctest::Approx(400.0f));
   CHECK((x.front() + x.back()) / 2 == doctest::Approx(0.0f));   // centred on the game's -600..600
-  // narrower than one step apart each (the 0.11.9 kit's row): 6 steps would be 2400
-  CHECK(x.back() - x.front() < 6 * 400.0f);
-  // a word not drawn yet: one step to its neighbours, the rest as before
-  std::vector<float> w2 = w;
-  w2[5] = 0.0f;
-  const std::vector<float> y = TabRowX(-600.0f, 400.0f, 4, w2);
-  CHECK(y[5] - y[4] == doctest::Approx(400.0f));
-  CHECK(y[6] - y[5] == doctest::Approx(400.0f));
-  CHECK(y[4] - y[3] == doctest::Approx(apart(159.0f, 325.0f)));
-  // no game word known: every tab one step apart (the old row)
-  const std::vector<float> z = TabRowX(-400.0f, 400.0f, 3, std::vector<float>(6, 0.0f));
+  // (three game tabs: no Characters tab)
+  const std::vector<float> z = TabRowX(-400.0f, 400.0f, 3, 6);
+  REQUIRE(z.size() == 6);
   for (std::size_t i = 1; i < z.size(); ++i) CHECK(z[i] - z[i - 1] == doctest::Approx(400.0f));
   CHECK((z.front() + z.back()) / 2 == doctest::Approx(0.0f));
-  // words wider than the game's step: the gap never below a tenth of a step
-  const std::vector<float> v = TabRowX(0.0f, 100.0f, 2, {150.0f, 150.0f, 150.0f});
-  CHECK(v[1] - v[0] == doctest::Approx(160.0f));
-  CHECK(TabRowX(0.0f, 100.0f, 3, {}).empty());
+  CHECK(TabRowX(0.0f, 100.0f, 3, 0).empty());
 }
 
 TEST_CASE("pause tab (row 199): the menu is up while the tab strip is open or opening and fresh") {
@@ -2166,9 +2151,9 @@ TEST_CASE("pause tab: one cursor a page, the frame on the one row or line lit or
     CHECK(c.frame_row == -1);
     CHECK(c.frame_line == 3);
     CHECK(c.list);
-    for (int r = 0; r < kRows; ++r) CHECK(MinusRowAlpha(c, r) == 0.45f);
+    for (int r = 0; r < kRows; ++r) CHECK(MinusRowAlpha(c, r) == (r == c.open_row ? 1.0f : 0.7f));
     // Nothing picked in the list (or past its panes): no frame anywhere rather than one on what is not lit.
-    CHECK(CursorAt(2, all, true, -1) == PageCursor{-1, -1, true});
+    CHECK(CursorAt(2, all, true, -1) == PageCursor{-1, -1, true, 2});
     CHECK(CursorAt(2, all, true, kCursorLines).frame_line == -1);
     CHECK(CursorAt(2, all, true, kCursorLines - 1).frame_line == kCursorLines - 1);
     // The same inputs, the same cursor: the frames and the alphas set from it agree at every update.
@@ -2179,19 +2164,23 @@ TEST_CASE("pause tab: the - page's list's alphas come from the same pick as its 
     const std::uint32_t pickable = (1u << 1) | (1u << 2) | (1u << 3);   // three games; the heading (0) and a note (4) not
     // The rows have the pad: the heading a little dim, a line of text dim, the lines that can be picked bright.
     CHECK(MinusLineAlpha(0, pickable, -1, false) == 0.7f);
-    CHECK(MinusLineAlpha(4, pickable, -1, false) == 0.55f);
+    CHECK(MinusLineAlpha(4, pickable, -1, false) == 0.8f);
     CHECK(MinusLineAlpha(2, pickable, -1, false) == 1.0f);
     // The list has the pad on line 2: it bright, the other games dimmed; the framed line is that same one.
     CHECK(MinusLineAlpha(2, pickable, 2, true) == 1.0f);
-    CHECK(MinusLineAlpha(1, pickable, 2, true) == 0.45f);
-    CHECK(MinusLineAlpha(3, pickable, 2, true) == 0.45f);
+    CHECK(MinusLineAlpha(1, pickable, 2, true) == 0.8f);
+    CHECK(MinusLineAlpha(3, pickable, 2, true) == 0.8f);
+    // (only a row that cannot be used now is dim; the picked one can still be read: a guest on the host's rules)
+    CHECK(MinusLineAlpha(3, pickable, 2, true, 1u << 3) == 0.45f);
+    CHECK(MinusLineAlpha(2, pickable, 2, true, 1u << 2) == 0.7f);
+    CHECK(MinusLineAlpha(2, pickable, 2, false, 1u << 2) == 0.45f);
     CHECK(CursorAt(0, 1u, true, 2).frame_line == 2);
     // A field's keys (nothing in `pickable`): the key picked bright, as its frame.
     CHECK(MinusLineAlpha(5, 0, 5, true) == 1.0f);
-    CHECK(MinusLineAlpha(6, 0, 5, true) == 0.55f);
+    CHECK(MinusLineAlpha(6, 0, 5, true) == 0.8f);
     // A heading that can be picked (co-op's menu's): as any line.
     CHECK(MinusLineAlpha(0, 1u, 0, true) == 1.0f);
-    CHECK(MinusLineAlpha(0, 1u, 1, true) == 0.45f);
+    CHECK(MinusLineAlpha(0, 1u, 1, true) == 0.8f);
 }
 
 TEST_CASE("pause tab: the frames given back to the game after the list show only where its cursor is now (review-01112-h)") {
@@ -2328,6 +2317,45 @@ TEST_CASE("pause tab: co-op's menu's list says its count when it scrolls (row 36
     CHECK(foot.name.find('<') == std::string::npos);
     CHECK(foot.value.starts_with("< 1 of "));
     CHECK(foot.value.ends_with(" >"));
+}
+
+// A293: the Multiplayer tab's tree and the Lobby tab hand no page name (tab -1). Their heading was the count alone, all of
+// it was taken for the count's tail, the foot's name came out empty and MapLines showed no foot: 8 rows, 6 in view, and
+// nothing said there were more.
+TEST_CASE("pause tab: a list with no page name says its count at the foot too (A293)") {
+    using CoopPauseMenu::Row;
+    using CoopPauseMenu::RowKind;
+    CoopPauseMenu::View m;
+    for (int i = 0; i < 7; ++i) m.rows.push_back(Row{"Part " + std::to_string(i), "", RowKind::kAction});
+    MenuList ml = FrameMenuLines(m, -1, 0, true, 7);
+    CHECK(BottomHeading(ml.lines[0], false).name.empty());   // (all 7 in view: no foot)
+    m.rows.push_back(Row{"Part 7", "", RowKind::kAction});   // (a row added while the page is open)
+    for (const char* language : {"en", "zh-Hans", "zh-Hant"}) {
+        CAPTURE(language);
+        CoopI18n::ForceLanguage(language);
+        ml = FrameMenuLines(m, -1, 0, true, 7);
+        ml.lines[0] = BottomHeading(ml.lines[0], false);
+        CHECK(ml.lines[0].name == CoopI18n::Tr("Page"));
+        CHECK(ml.lines[0].value == (std::string(language) == "en" ? "< 1 of 2 >" : "< 1/2 >"));
+        const FrameMap map = MapLines(ml.lines, false, true, false);
+        CHECK(map.line_pane[0] == CoopTabLayout::kSlots - 1);   // (shown, on the foot's pane)
+    }
+    CoopI18n::ForceLanguage(nullptr);
+}
+
+TEST_CASE("pause tab: a long list's page number is that of the row the pad is on (A304)") {
+    using CoopPauseMenu::Row;
+    using CoopPauseMenu::RowKind;
+    CoopPauseMenu::View m;
+    for (int i = 0; i < 40; ++i) m.rows.push_back(Row{"Row " + std::to_string(i), "", RowKind::kAction});
+    int top = 0;
+    for (int sel = 0; sel < 40; ++sel) {
+        m.selected = sel;
+        const MenuList ml = MenuLines(m, -1, top, true, 6);
+        top = ml.top;
+        const std::string want = "< " + std::to_string(sel / 6 + 1) + " of 7 >";
+        CHECK_MESSAGE(ml.lines[0].name.find(want) != std::string::npos, ml.lines[0].name << " for row " << sel);
+    }
 }
 
 // fix-local-coop-not-offered-ingame-0143: a note of co-op's menu draws as a note (no strip, no right arrow), not as a
@@ -2539,9 +2567,9 @@ TEST_CASE("pause tab (owner6): in co-op's own menus' lists the frame goes only o
     CHECK(FramedLine(-1, pickable, false) == -1);
     // (owner6 review: the bright line is the framed one: a heading the menu reports picked is neither framed nor lit)
     CHECK(MinusLineAlpha(0, pickable, FramedLine(0, pickable, true), true) == 0.7f);
-    CHECK(MinusLineAlpha(3, pickable, FramedLine(3, pickable, true), true) == 0.55f);
+    CHECK(MinusLineAlpha(3, pickable, FramedLine(3, pickable, true), true) == 0.8f);
     CHECK(MinusLineAlpha(1, pickable, FramedLine(1, pickable, true), true) == 1.0f);
-    CHECK(MinusLineAlpha(2, pickable, FramedLine(1, pickable, true), true) == 0.45f);
+    CHECK(MinusLineAlpha(2, pickable, FramedLine(1, pickable, true), true) == 0.8f);
 }
 
 TEST_CASE("pause tab: the footer's A key hides when the game lays it on a shown key of its own (row 339b safety)") {
@@ -2601,19 +2629,18 @@ TEST_CASE("pause tab (row 355 c): a value box's own bit is the first opening's, 
 
 TEST_CASE("pause tab (row 357): no tab's word runs under a neighbour's lit box") {
   // rc11 hand shot 06-minus-map-tabs-A, in px at 1280 (step 153, the lit box as wide): Characters 105, Key Items 95,
-  // Threads of Time 150, Map 45, Multiplayer 110, Lobby 60, Mods 55. Packed by the words alone, Map sat 128 from
-  // Threads: its lit box began 51 right of Threads' centre, the word's half is 75 ("Threads of T").
+  // Threads of Time 150, Map 45, Multiplayer 110, Lobby 60, Mods 55. Packed by widths, Map sat 128 (later 114)
+  // from Threads: its lit box began 51 right of Threads' centre, the word's half is 75 ("Threads of T").
   const std::vector<float> w = {105.0f, 95.0f, 150.0f, 45.0f, 110.0f, 60.0f, 55.0f};
   const float step = 153.0f;
-  const std::vector<float> x = TabRowX(0.0f, step, 4, w);
+  const std::vector<float> x = TabRowX(0.0f, step, 4, static_cast<int>(w.size()));
   REQUIRE(x.size() == w.size());
   for (std::size_t i = 1; i < x.size(); ++i) {
     // (either lit: the other's word ends before the box's edge)
     CHECK(x[i] - step / 2 >= x[i - 1] + w[i - 1] / 2);
     CHECK(x[i - 1] + step / 2 <= x[i] - w[i] / 2);
   }
-  // still a compact row, never wider than the game's one step apart each, centred where the game's four were
-  CHECK(x.back() - x.front() <= 6 * step);
+  // centred where the game's four were
   CHECK((x.front() + x.back()) / 2 == doctest::Approx(3 * step / 2));
 }
 
@@ -2727,6 +2754,44 @@ TEST_CASE("pause tab (design-menu-ux G3a): the Multiplayer tab's buttons are the
     CHECK(b.menu_row == std::array<int, kRows>{-1, -1, -1, -1, -1});
 }
 
+// A293: TreeRows drops what comes after the fifth row, so the first page never has more, whatever shows.
+TEST_CASE("pause tab: every row of the Multiplayer tab's first page has a button (A293)") {
+    CoopPauseMenu::Session over;   // (out of the game, still in the friend's save)
+    over.title_row = true;
+    for (const CoopPauseMenu::Session& s : {CoopPauseMenu::Session{}, over, TreeHosting()}) {
+        for (const bool model : {false, true}) {
+            CAPTURE(s.title_row);
+            CAPTURE(model);
+            CoopPauseMenu::Menu m = TreeMenu(s);
+            if (model) m.SetModels({"SSLink"}, "");
+            CoopPauseMenu::Menu::ReportState report;   // (Report a problem: Settings' row, no button of its own)
+            report.here = true;
+            m.SetReport(report);
+            const auto page = m.view().rows;
+            const auto rows = TreeRows(m.view()).rows;
+            const auto has = [&rows](const char* row) { return std::find(rows.begin(), rows.end(), row) != rows.end(); };
+            CHECK(page.size() <= static_cast<std::size_t>(kRows));
+            CHECK(has("Settings"));
+            CHECK(has("Local co-op"));
+            CHECK(has("Title screen") == s.title_row);
+            CHECK(has("Customize Link") == !s.title_row);
+        }
+    }
+    // Beside Title screen, Customize Link is on Settings > You, and Back from it goes there.
+    CoopPauseMenu::Menu m = TreeMenu(over);
+    m.Open(CoopPauseMenu::Page::kSetYou);
+    const auto you = m.view().rows;
+    CHECK(std::any_of(you.begin(), you.end(), [](const CoopPauseMenu::Row& r) { return r.name == "Customize Link"; }));
+    m.Open(CoopPauseMenu::Page::kCustomize);
+    REQUIRE(m.page() == CoopPauseMenu::Page::kCustomize);
+    m.Press(CoopPauseMenu::Input::kBack);
+    CHECK(m.page() == CoopPauseMenu::Page::kSetYou);
+    CoopPauseMenu::Menu plain = TreeMenu({});
+    plain.Open(CoopPauseMenu::Page::kCustomize);
+    plain.Press(CoopPauseMenu::Input::kBack);
+    CHECK(plain.page() == CoopPauseMenu::Page::kMain);
+}
+
 TEST_CASE("pause tab (design-menu-ux G3a): the list is the page of the button under the cursor, the page A opens") {
     for (const CoopPauseMenu::Session& s : {CoopPauseMenu::Session{}, TreeHosting()}) {
         const CoopPauseMenu::Menu m = TreeMenu(s);
@@ -2800,6 +2865,61 @@ TEST_CASE("pause tab (design-menu-ux G3a): the list is the page of the button un
     CHECK(lin.lines[static_cast<std::size_t>(lin.picked + 1)].name == "Start the games");
     CHECK(lin.selectable[static_cast<std::size_t>(lin.picked + 1)]);
     for (int j = 0; j < lin.picked; ++j) CHECK_FALSE(lin.selectable[static_cast<std::size_t>(j + 1)]);
+}
+
+// TreeRows drops what comes after the fifth row: Report a problem was the fifth, and Settings had no button.
+TEST_CASE("pause tab: Report a problem takes no button of the Multiplayer tab: Settings keeps its own") {
+    for (const CoopPauseMenu::Session& s : {CoopPauseMenu::Session{}, TreeHosting()}) {
+        CoopPauseMenu::Menu m = TreeMenu(s);
+        const auto before = TreeRows(m.view()).rows;
+        CoopPauseMenu::Menu::ReportState report;
+        report.here = true;
+        for (const char* with : {"", "Zelda"}) {   // (its own row, or the one for another player's report)
+            report.with = with;
+            m.SetReport(report);
+            const auto rows = TreeRows(m.view()).rows;
+            CHECK(rows == before);
+            CHECK(std::find(rows.begin(), rows.end(), "Settings") != rows.end());
+        }
+    }
+}
+
+// More than five rows to pick on the first page: TreeRows drops the last, which is Settings.
+TEST_CASE("pause tab: Settings has its button with a custom model, a report and the Title screen row, and no row is dropped") {
+    CoopPauseMenu::Session left, guest;   // (out of a friend's game, still in their save; in a friend's game)
+    left.title_row = true;
+    guest.state = CoopPauseMenu::Session::State::kJoined;
+    guest.players = 2;
+    for (const CoopPauseMenu::Session& s : {CoopPauseMenu::Session{}, left, TreeHosting(), TreeHosting({"Zelda"}), guest}) {
+        for (const char* worn : {"", "SSLink"}) {   // (the model chosen is worn, or waits for a restart)
+            for (const bool model : {false, true}) {
+                CAPTURE(s.title_row);
+                CAPTURE(s.hosting);
+                CAPTURE(model);
+                CoopPauseMenu::Menu m = TreeMenu(s);
+                if (model) m.SetModels({"SSLink"}, worn);
+                CoopPauseMenu::Menu::ReportState report;
+                report.here = true;
+                m.SetReport(report);
+                std::vector<std::string> buttons;
+                for (const std::string& b : TreeRows(m.view()).rows) {
+                    if (!b.empty()) buttons.push_back(b);
+                }
+                std::vector<std::string> page;
+                for (const CoopPauseMenu::Row& r : m.view().rows) page.push_back(r.name);
+                CHECK(buttons == page);
+                CHECK(buttons.back() == "Settings");
+                const auto on = [&m](CoopPauseMenu::Page p, const char* name) {
+                    m.Open(p);
+                    const auto rows = m.view().rows;
+                    return std::any_of(rows.begin(), rows.end(), [name](const CoopPauseMenu::Row& r) { return r.name == name; });
+                };
+                CHECK(on(CoopPauseMenu::Page::kSetYou, "Model") == model);
+                CHECK(on(CoopPauseMenu::Page::kSetYou, "Customize Link") == s.title_row);
+                CHECK(on(CoopPauseMenu::Page::kSettings, "Report a problem"));
+            }
+        }
+    }
 }
 
 TEST_CASE("pause tab (design-menu-ux G3a): Left in the list goes to the buttons only on a row Left does not change") {

@@ -26,6 +26,7 @@ std::uint64_t Decimetres(float v) {
     return static_cast<std::uint64_t>(static_cast<std::int64_t>(std::lround(v * 10.0f)));
 }
 constexpr std::uint64_t kPlaceSalt = 0x706f7473u;
+constexpr std::uint64_t kPowerSalt = 0x706f7772u;
 
 std::string PotName(std::size_t i) { return "rogue: pot " + std::to_string(i + 1); }
 
@@ -61,6 +62,31 @@ std::vector<Point> PotPlaces(std::uint64_t seed, unsigned set, const Ground& gro
         out.push_back(at);
     }
     return out;
+}
+
+// ---- the powers ----
+
+const char* PowerName(Power p) {
+    switch (p) {
+    case Power::fairy: return "fairy";
+    case Power::flash: return "flash";
+    case Power::ember: return "ember";
+    case Power::none: break;
+    }
+    return "none";
+}
+
+std::optional<std::size_t> PowerPot(std::uint64_t seed, unsigned set, std::size_t n) {
+    if (set <= SetOf(1)) return std::nullopt;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (Mix(Mix(seed ^ kPowerSalt, set), i + 1) % kPowerOneIn == 0) return i;
+    }
+    return std::nullopt;
+}
+
+Power PowerOf(std::uint64_t seed, unsigned set, bool hurt) {
+    if (hurt) return Power::fairy;
+    return (Mix(seed ^ kPowerSalt, set) & 1u) != 0 ? Power::flash : Power::ember;
 }
 
 // ---- the value ----
@@ -133,6 +159,9 @@ void Pots::OnValue(std::span<const std::uint8_t> body) {
 std::vector<std::string> Pots::Step(rg::Props& props, const Frame& f) {
     std::vector<std::string> lines;
     props.Use(Kind::pot);
+    const unsigned loads = props.Loads();
+    if (loads_ && *loads_ != loads) loaded_ms_ = f.now_ms;
+    loads_ = loads;
     const auto shared = props.Standing();
     std::vector<rg::Shared> standing;
     std::copy_if(shared.begin(), shared.end(), std::back_inserter(standing),
@@ -147,7 +176,14 @@ std::vector<std::string> Pots::Step(rg::Props& props, const Frame& f) {
         (void)props.TakeEvents(Kind::pot);
         (void)props.TakeGone(Kind::pot);
         for (const Broken& e : std::exchange(heard_, {})) {
-            if (e.by == f.self && f.self != 0) ++by_me_;
+            const bool ours = e.by == f.self && f.self != 0;
+            const auto what = static_cast<Power>(e.content);
+            const bool power = what == Power::fairy || what == Power::flash || what == Power::ember;
+            if (ours) ++by_me_;
+            if (!power) continue;
+            if (ours) ++powers_me_;
+            gifts_.push_back({what, e.by, ours});
+            lines.push_back(std::string("rogue: power drop ") + PowerName(what) + " by P" + std::to_string(e.by));
         }
     }
     return lines;
@@ -176,7 +212,7 @@ void Pots::Own(rg::Props& props, const std::vector<rg::Shared>& standing, const 
             break;
         case rg::Event::What::gone:
             if (!f.session) {
-                Settle(static_cast<std::size_t>(it - slots_.begin()), f.self, true, f, lines);
+                Settle(static_cast<std::size_t>(it - slots_.begin()), f.self, true, props.Struck(e.prop.address), f, lines);
             } else {
                 it->is = Is::left;
                 it->left_ms = f.now_ms;
@@ -190,13 +226,18 @@ void Pots::Own(rg::Props& props, const std::vector<rg::Shared>& standing, const 
         if (it != slots_.end()) {
             const auto prop = props.Find(it->key);
             if (prop && prop->deleting) continue;   // (our own delete: the helper's event says so)
-            Settle(static_cast<std::size_t>(it - slots_.begin()), g.by, g.broken && g.by != 0, f, lines);
+            Settle(static_cast<std::size_t>(it - slots_.begin()), g.by, g.broken && g.by != 0, g.struck != 0, f, lines);
         }
     }
     for (std::size_t i = 0; i < slots_.size(); ++i) {
         Slot& s = slots_[i];
         if (s.is == Is::left) {
-            if (f.now_ms - s.left_ms >= kWordMs) Settle(i, 0, false, f, lines);
+            if (f.now_ms - s.left_ms < kWordMs) continue;
+            if (loaded_ms_ != 0 && s.left_ms <= loaded_ms_ + kWordMs) {
+                s = Slot{.is = Is::wanted, .remakes = s.remakes};   // (it went with the load: nobody broke it)
+            } else {
+                Settle(i, 0, false, false, f, lines);
+            }
         } else if (s.key != 0 && !props.Find(s.key)) {
             s = Slot{.is = Is::wanted, .remakes = s.remakes};   // (the arena was loaded again: nobody broke it)
         } else if (s.is == Is::stands && s.key == 0 &&
@@ -234,6 +275,7 @@ void Pots::Refill(const Frame& f, std::vector<std::string>& lines) {
     if (set == 0 || set == wire_.set) return;
     wire_.set = static_cast<std::uint16_t>(set);
     wire_.made = static_cast<std::uint8_t>(slots_.size());
+    wire_.powers = PowerPot(f.run.seed, set, slots_.size()) ? 1 : 0;
     std::size_t asked = 0;
     for (std::size_t i = 0; i < slots_.size(); ++i) {
         Slot& s = slots_[i];
@@ -281,17 +323,21 @@ void Pots::Place(rg::Props& props, const Frame& f) {
     }
 }
 
-void Pots::Settle(std::size_t i, std::uint8_t by, bool known, const Frame& f, std::vector<std::string>& lines) {
+void Pots::Settle(std::size_t i, std::uint8_t by, bool known, bool hit, const Frame& f,
+                  std::vector<std::string>& lines) {
     Slot& s = slots_[i];
     // Gone before it had settled: it broke by itself as it landed, whoever the sync names (the one who stood near).
     const std::uint64_t stood = (s.is == Is::left ? s.left_ms : f.now_ms) - s.bound_ms;
-    if (s.bound_ms != 0 && stood < kSettleMs && s.remakes < kRemakes) {
+    // (a player's own hit on one just made is a break like any other)
+    if (!hit && s.bound_ms != 0 && stood < kSettleMs && s.remakes < kRemakes) {
         lines.push_back(PotName(i) + " broke by itself " + std::to_string(stood) + " ms after it was made: made again");
         s = Slot{.is = Is::wanted, .remakes = s.remakes + 1};
         ++shuffle_;
         return;
     }
-    known = known && (s.bound_ms == 0 || stood >= kSettleMs);
+    known = known && (hit || s.bound_ms == 0 || stood >= kSettleMs);
+    // (one that a refill found gone was of the set before)
+    const bool holds = !s.again && wire_.powers != 0 && PowerPot(f.run.seed, wire_.set, slots_.size()) == i;
     if (s.again) {
         s = Slot{.is = Is::wanted};
     } else {
@@ -300,11 +346,21 @@ void Pots::Settle(std::size_t i, std::uint8_t by, bool known, const Frame& f, st
     }
     lines.push_back(PotName(i) + (!known ? " gone, nobody known broke it"
                                          : " broken by " + (by == 0 ? std::string("our Link") : "P" + std::to_string(by))));
+    if (holds && !(known && hit)) lines.push_back(PotName(i) + " held a power: no player's hit broke it, so it is lost");
+    if (holds) wire_.powers = 0;
     if (!known) return;
-    if (by == f.self) {
-        ++by_me_;
-    } else {
-        untold_.push_back({0, static_cast<std::uint8_t>(i), by, 0});
+    const bool ours = by == f.self;
+    const Power what = holds && hit ? PowerOf(f.run.seed, wire_.set, f.hurt) : Power::none;
+    if (ours) ++by_me_;
+    if (what != Power::none) {
+        if (ours) ++powers_me_;
+        gifts_.push_back({what, by, ours});
+        lines.push_back(std::string("rogue: power drop ") + PowerName(what) + " by " +
+                        (by == 0 ? std::string("our Link") : "P" + std::to_string(by)));
+    }
+    // (our own break is news to the others only with a power in it)
+    if (!ours || (what != Power::none && f.session)) {
+        untold_.push_back({0, static_cast<std::uint8_t>(i), by, static_cast<std::uint8_t>(what)});
     }
 }
 

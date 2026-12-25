@@ -4,7 +4,9 @@
 #include <doctest/doctest.h>
 
 #include <array>
+#include <cmath>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <optional>
 #include <string>
@@ -1591,6 +1593,7 @@ TEST_CASE("boss rally P-A: a copy says its Link's return with the owner's record
     FakeGuest g;
     CopyShot(t, g);  // the owner's record 2 is our 7
     MapRecord(g, kLightBall, 7, kBall);
+    CHECK_FALSE(t.SentBackByOwner(g, kBall));
     CHECK(t.OurReturn(g, kBall, 3.0f, 1200));
     CHECK_FALSE(t.OurReturn(g, kBall, 3.0f, 1210));  // said already
     const auto out = t.TakeReturns();
@@ -1624,6 +1627,7 @@ TEST_CASE("boss rally P-A: a copy makes the owner's reflect, ends it at its boss
     // Our walk's return of the owner's ball is not said back to it.
     MapRecord(g, kLightBall, 7, kBall);
     CHECK_FALSE(t.OurReturn(g, kBall, 0.0f, 1150));
+    CHECK(t.SentBackByOwner(g, kBall));  // fix-phantom-ganon-rally-0152: its hit is not ours
     // Still 4 m out: flies on. At 1 m from the boss: ended here with its sleep.
     At(g, kBoss, 0.0f);
     At(g, kBall, 4.0f);
@@ -1640,6 +1644,190 @@ TEST_CASE("boss rally P-A: a copy makes the owner's reflect, ends it at its boss
     sleep.kind = Kind::sleep;
     t.Receive(kBoss, List(8, {PrepareShot(5, kLightBall, 2), ShootShot(6, kLightBall, 2), reflect, sleep}));
     CHECK_FALSE(t.Step(g, false, 0, kMain, 1400));
+}
+
+// fix/boss-rally-fable-0152: the returner's own ball flew through the boss copy and out of the arena: it was ended only
+// after the owner's reflect had come, and only within 1.5 m of his root, while the ball flies at his body 2 m higher.
+TEST_CASE("boss rally: the ball our own Link sent back ends at our boss copy, with no reflect of the owner's") {
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    CopyShot(t, g);  // the owner's record 2 is our 7
+    MapRecord(g, kLightBall, 7, kBall);
+    At(g, kBoss, 0.0f);
+    At(g, kBall, 12.0f);
+    CHECK(t.OurReturn(g, kBall, 1.0f, 1200));
+    CHECK_FALSE(t.SentBackByOwner(g, kBall));  // ours: its hit on the copy stays our hit
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 1210));
+    At(g, kBall, 4.0f);
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 1300));
+    At(g, kBall, 1.0f);
+    const auto call = t.Step(g, false, 0, kMain, 1400);
+    REQUIRE(call);
+    CHECK(call->function == kMain + addr::kSleep);
+    CHECK(call->x[2] == 7);
+    CHECK_FALSE(t.Step(g, true, 1, kMain, 1400));
+    CHECK(t.GetCounts().reflect_ended == 1);
+}
+
+// review-fable-boss-rally-0152: his parry shoots the same record again with no prepare (game run pg-548b: one ball actor
+// through three parries).
+TEST_CASE("boss rally: the owner's parry of a ball we ended at our boss makes it again here") {
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    CopyShot(t, g);  // the owner's record 2 is our 7
+    MapRecord(g, kLightBall, 7, kBall);
+    At(g, kBoss, 0.0f);
+    At(g, kBall, 1.0f);
+    CHECK(t.OurReturn(g, kBall, 1.0f, 1200));
+    REQUIRE(t.Step(g, false, 0, kMain, 1210));  // ended at our boss
+    CHECK_FALSE(t.Step(g, true, 1, kMain, 1210));
+    t.Receive(kBoss, List(7, {PrepareShot(5, kLightBall, 2), ShootShot(6, kLightBall, 2), ShootShot(7, kLightBall, 2)}));
+    std::optional<CoopPuppet::Call> call;
+    for (std::uint64_t ms = 1300; !call && ms < 1400; ms += 10) {
+        call = t.Step(g, false, 0, kMain, ms);
+    }
+    REQUIRE(call);
+    CHECK(call->function == kMain + addr::kPrepare);
+    call = t.Step(g, true, 7, kMain, 1400);  // our record 7 again
+    if (!call) {
+        call = t.Step(g, false, 0, kMain, 1410);
+    }
+    REQUIRE(call);
+    CHECK(call->function == kMain + addr::kShoot);
+    CHECK_FALSE(t.Step(g, true, 1, kMain, 1410));
+    // It flies away from him: not ended. Our Link's next return of it is said, with the new shoot's seq.
+    At(g, kBall, 3.0f);
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 1500));
+    (void)t.TakeReturns();
+    CHECK(t.OurReturn(g, kBall, 1.0f, 1600));
+    const auto out = t.TakeReturns();
+    REQUIRE(out.size() == 1);
+    CHECK(out[0].rally.seq == 7);
+}
+
+TEST_CASE("boss rally: a parry's shoot of a ball still flying here lets it go at a player, not ended as past the boss") {
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    CopyShot(t, g);
+    MapRecord(g, kLightBall, 7, kBall);
+    At(g, kBoss, 0.0f);
+    At(g, kBall, 3.0f);
+    CHECK(t.OurReturn(g, kBall, 1.0f, 1200));
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 1210));
+    t.Receive(kBoss, List(7, {PrepareShot(5, kLightBall, 2), ShootShot(6, kLightBall, 2), ShootShot(7, kLightBall, 2)}));
+    const auto call = t.Step(g, false, 0, kMain, 1300);
+    REQUIRE(call);
+    CHECK(call->function == kMain + addr::kShoot);
+    CHECK_FALSE(t.Step(g, true, 1, kMain, 1300));
+    At(g, kBall, 5.0f);
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 1400));
+    CHECK(t.OurReturn(g, kBall, 1.0f, 1500));  // said again
+}
+
+TEST_CASE("boss rally: a ball is at the boss near his root, over it, or once it flies past him") {
+    const std::array<float, 3> him{10.0f, 70.0f, -60.0f};
+    const auto at = [&him](float dx, float dy, float dz) {
+        return std::array<float, 3>{him[0] + dx, him[1] + dy, him[2] + dz};
+    };
+    float nearest = 1.0e9f;
+    CHECK_FALSE(Table::AtBoss(at(12.0f, 2.0f, 0.0f), him, nearest));
+    CHECK_FALSE(Table::AtBoss(at(7.0f, 2.0f, 0.0f), him, nearest));
+    CHECK(Table::AtBoss(at(1.0f, 0.5f, 0.0f), him, nearest));  // near his root
+    nearest = 1.0e9f;
+    CHECK(Table::AtBoss(at(0.5f, 2.5f, 1.0f), him, nearest));  // over his root, at his body (2.7 m from the root)
+    nearest = 1.0e9f;
+    CHECK_FALSE(Table::AtBoss(at(0.5f, 6.0f, 0.0f), him, nearest));  // far over him
+    CHECK_FALSE(Table::AtBoss(at(0.5f, -2.0f, 0.0f), him, nearest)); // under the floor he stands on
+    // It flies past him 3 m to the side: ended when it is farther again.
+    nearest = 1.0e9f;
+    CHECK_FALSE(Table::AtBoss(at(4.0f, 2.0f, 3.0f), him, nearest));
+    CHECK_FALSE(Table::AtBoss(at(0.0f, 2.0f, 3.0f), him, nearest));
+    CHECK_FALSE(Table::AtBoss(at(-0.5f, 2.0f, 3.0f), him, nearest));
+    CHECK(Table::AtBoss(at(-2.0f, 2.0f, 3.0f), him, nearest));
+    // A ball that never came near (it flies at a player 10 m from him) is not ended.
+    nearest = 1.0e9f;
+    CHECK_FALSE(Table::AtBoss(at(8.0f, 0.0f, 0.0f), him, nearest));
+    CHECK_FALSE(Table::AtBoss(at(10.0f, 0.0f, 0.0f), him, nearest));
+    float nan = 1.0e9f;
+    CHECK_FALSE(Table::AtBoss({std::nanf(""), 0.0f, 0.0f}, him, nan));
+}
+
+// fix-shield-nut-not-back-0152: a plain enemy's shot a shield sends back (a Deku Scrub's nut, an Octorok's rock).
+namespace {
+std::vector<Member> GuardPart(Role role, std::uint8_t owner = 2) {
+    return {Member{kBoss, role, owner, "Enemy_Scrub_Deku", true}};
+}
+}  // namespace
+
+TEST_CASE("guard shot: the ball our own Link sent back flies on into our copy, whatever the owner's does") {
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    CopyShot(t, g);  // the owner's record 2 is our 7
+    t.Publish(GuardPart(Role::copy));
+    MapRecord(g, kLightBall, 7, kBall);
+    At(g, kBoss, 0.0f);
+    At(g, kBall, 4.0f);
+    CHECK(t.OurReturn(g, kBall, 1.0f, 1200));
+    REQUIRE(t.TakeReturns().size() == 1);
+    Shot reflect = ShootShot(7, kLightBall, 2);
+    reflect.kind = Kind::reflect;
+    Shot sleep = ShootShot(8, kLightBall, 2);
+    sleep.kind = Kind::sleep;
+    t.Receive(kBoss, List(8, {PrepareShot(5, kLightBall, 2), ShootShot(6, kLightBall, 2), reflect, sleep}));
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 1210));
+    At(g, kBall, 1.0f);  // at the scrub: its hit on our copy is the one that counts
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 1300));
+    CHECK_FALSE(t.SentBackByOwner(g, kBall));
+    CHECK(t.GuardCopyOf(g, kBall) == kBoss);  // the copy that answers the hit (fix-shield-nut-r3-0152)
+    CHECK(t.GuardCopyOf(g, kBall + 0x10) == 0);
+    t.Publish(std::vector<Member>{Member{kBoss, Role::copy, 2, "Enemy_Scrub_Deku_Brothers", true}});
+    CHECK(t.GuardCopyOf(g, kBall) == 0);  // (coop_scrubs gives their hit to our manager)
+    CHECK(t.GetCounts().reflect_ended == 0);
+}
+
+TEST_CASE("guard shot: the owner's ball another player sent back flies back and ends before the enemy") {
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    OwnerShot(t, g);
+    t.Publish(GuardPart(Role::owner, 1));
+    MapRecord(g, kLightBall, 2, kBall);
+    namespace R = CoopShotReflect::addr;
+    const std::uint64_t record = g.Get<std::uint64_t>(g.Get<std::uint64_t>(kShooter + R::kShooterMap) + R::kEntryRecords) +
+                                 2 * R::kRecordSize;
+    g.Put<std::uint8_t>(record + R::kRecordState, 2);  // in flight
+    CHECK(t.ApplyReturn(kBoss, {kLightBall, 2, 2, 1.0f}, 3, std::nullopt, 2000) == Table::Verdict::applied);
+    t.Picked(kBoss);
+    auto call = t.Step(g, false, 0, kMain, 2010);
+    REQUIRE(call);
+    CHECK(call->function == kMain + CoopShotReflect::addr::kRequestChangeStateReflected);
+    CHECK(t.SentBackByOwner(g, kBall));  // (asked, its answer not read yet)
+    CHECK_FALSE(t.Step(g, true, 1, kMain, 2010));
+    CHECK(t.SentBackByOwner(g, kBall));  // its hit is not our own Link's
+    CHECK(t.GuardCopyOf(g, kBall) == 0);  // (our own enemy: its own AI runs anyway)
+    g.Put<std::uint8_t>(record + R::kRecordState, 4);
+    g.Put<std::uint8_t>(record + R::kRecordAsked, 0);
+    g.Put<std::uint8_t>(record + R::kRecordHasAsked, 0);
+    At(g, kBoss, 0.0f);
+    At(g, kBall, 8.0f);
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 2100));
+    At(g, kBall, 1.0f);
+    g.Put<std::uint8_t>(record + R::kRecordState, 2);  // the enemy's next shot in that record: never ended
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 2200));
+    g.Put<std::uint8_t>(record + R::kRecordState, 4);
+    call = t.Step(g, false, 0, kMain, 2300);
+    REQUIRE(call);
+    CHECK(call->function == kMain + addr::kSleep);
+    CHECK(call->x[2] == 2);
+    CHECK_FALSE(t.Step(g, true, 1, kMain, 2300));
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 2310));  // once
+    const auto shots = t.OwnerShots(kBoss, 2320);
+    REQUIRE(shots);
+    CHECK(shots->recent.back().kind == Kind::sleep);  // the copies' end with it
 }
 
 // Row 2207 (Barinade: "the game refused our prepare of key 0xf9cc0b80"; the same for every boss with a Shooter).
@@ -1659,6 +1847,61 @@ void RecordIs(FakeGuest& g, std::int32_t index, std::uint8_t state, int asked = 
 constexpr std::uint64_t kNone = ~std::uint64_t{0};  // prepare's -1
 
 }  // namespace
+
+// fix-phantom-only-flies-r4-0152 (581b5f208, B owner: '- ...LightBall' at 21038, the return 'made' at 21072, then no
+// attack in 5.5 min): the game's reflect request writes its asked state into any record (main+0x3036470), also one
+// whose ball has gone to sleep, and his attack is picked only while his one ball is at rest. A return that comes
+// after its ball ended asks nothing of the record; it is still listed, so a copy whose ball flies sends it back.
+TEST_CASE("fix-phantom-only-flies-r4-0152: a return whose ball is not in flight asks no reflect of its record") {
+    struct Case {
+        std::uint8_t state = 0;
+        int asked = -1;
+        bool flies = false;
+    };
+    for (const Case& k : {Case{0, -1, false}, Case{1, -1, false}, Case{2, 0, false}, Case{2, -1, true},
+                          Case{4, -1, true}}) {
+        CAPTURE(static_cast<int>(k.state));
+        CAPTURE(k.asked);
+        Table t;
+        t.SetOn(true);
+        FakeGuest g;
+        OwnerShot(t, g);
+        RecordIs(g, 2, k.state, k.asked);
+        CHECK(t.ApplyReturn(kBoss, {kLightBall, 2, 2, 1.0f}, 3, 2, 2000) == Table::Verdict::applied);
+        t.Picked(kBoss);
+        const auto call = t.Step(g, false, 0, kMain, 2010);
+        if (k.flies) {
+            REQUIRE(call);
+            CHECK(call->function == kMain + CoopShotReflect::addr::kRequestChangeStateReflected);
+            CHECK(t.GetCounts().reflect_not_flying == 0);
+            continue;
+        }
+        CHECK_FALSE(call);
+        CHECK(t.GetCounts().reflect_not_flying == 1);
+        CHECK(t.GetCounts().reflect_made == 0);
+        CHECK_FALSE(t.Step(g, false, 0, kMain, 2020));  // not asked later either
+        const auto shots = t.OwnerShots(kBoss, 2030);
+        REQUIRE(shots);
+        REQUIRE_FALSE(shots->recent.empty());
+        CHECK(shots->recent.back().kind == Kind::reflect);  // the copies still get the return
+        CHECK(t.ApplyReturn(kBoss, {kLightBall, 2, 2, 1.0f}, 2, 2, 2040) == Table::Verdict::repeat);
+    }
+}
+
+// A copy: the owner's reflect of a record with no ball in flight here is not asked of the game either.
+TEST_CASE("fix-phantom-only-flies-r4-0152: a copy asks no reflect of a record whose ball does not fly here") {
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    CopyShot(t, g);  // the owner's record 2 is our 7
+    RecordIs(g, 7, 0);
+    Shot reflect = ShootShot(7, kLightBall, 2);
+    reflect.kind = Kind::reflect;
+    t.Receive(kBoss, List(7, {reflect}));
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 1100));
+    CHECK(t.GetCounts().reflect_not_flying == 1);
+    CHECK(t.GetCounts().reflect_made == 0);
+}
 
 TEST_CASE("row 2207: a refused prepare is asked again once a frame, its shoot waits, another record's call does not") {
     Table t;
@@ -1998,4 +2241,204 @@ TEST_CASE("row 2297: our record made for another of the owner's records is no mo
     CHECK_FALSE(m.Local(kLightBall, 0));
     CHECK(m.Local(kLightBall, 1) == 7);
     CHECK(m.Owner(kLightBall, 7) == 1);
+}
+
+// fix-rally-ball-origin-0152 (game run t22, Phantom Ganon, the other game's ball "at 0.00 0.00 0.00" after each parry):
+// the owner's game makes his parry as prepare + shoot of the ball in flight, and that prepare names no socket and has
+// no place (the game takes none for a bullet that is awake). Ours is asleep by then: the game would wake it at 0 0 0.
+namespace {
+constexpr std::uint64_t kNoName = 0x6000000;  // a name that is "" (the fake reads 0 there)
+
+Shot ParryPrepare(std::uint32_t seq, std::uint32_t key, std::int32_t index) {
+    Shot s = PrepareShot(seq, key, index);
+    s.asked = index;
+    s.tail.fill(0);
+    return s;
+}
+
+// Our caller's calls for the next 100 ms, each answered with `result`.
+std::vector<CoopPuppet::Call> Calls(Table& t, FakeGuest& g, std::uint64_t from_ms, std::uint64_t result) {
+    std::vector<CoopPuppet::Call> out;
+    for (std::uint64_t ms = from_ms; ms < from_ms + 100; ms += 10) {
+        auto call = t.Step(g, false, 0, kMain, ms);
+        while (call) {
+            out.push_back(*call);
+            call = t.Step(g, true, result, kMain, ms);
+        }
+    }
+    return out;
+}
+
+std::array<float, 3> PlaceIn(FakeGuest& g, const CoopPuppet::Call& prepare) {
+    return g.Get<std::array<float, 3>>(prepare.x[1] + addr::kPrepareTail);
+}
+}  // namespace
+
+TEST_CASE("rally ball origin: PlaceUnset is a prepare at 0 0 0, SetPlace gives it a place and a plain 3x3") {
+    Shot s = ParryPrepare(1, kLightBall, 0);
+    CHECK(PlaceUnset(s));
+    CHECK_FALSE(PlaceUnset(PrepareShot(1, kLightBall, 0)));  // 3.25
+    CHECK_FALSE(PlaceUnset(ShootShot(1, kLightBall, 0)));
+    SetPlace(s, {1.0f, 2.0f, 3.0f});
+    CHECK_FALSE(PlaceUnset(s));
+    std::array<float, 12> v{};
+    std::memcpy(v.data(), s.tail.data(), sizeof v);
+    CHECK(v == std::array<float, 12>{1.0f, 2.0f, 3.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f});
+    // A 3x3 the owner set stays.
+    Shot turned = ParryPrepare(1, kLightBall, 0);
+    const float half = 0.5f;
+    std::memcpy(turned.tail.data() + 12, &half, sizeof half);
+    SetPlace(turned, {1.0f, 2.0f, 3.0f});
+    std::memcpy(v.data(), turned.tail.data(), sizeof v);
+    CHECK(v[3] == 0.5f);
+    CHECK(v[7] == 0.0f);
+}
+
+TEST_CASE("rally ball origin: his parry's prepare of a ball we ended at our boss is made where it ended, not at 0 0 0") {
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    g.Put<std::uint64_t>(kParams + addr::kPrepareName, kNoName);
+    CopyShot(t, g);  // the owner's record 2 is our 7
+    RecordIs(g, 7, 4);
+    At(g, kBoss, 20.0f);
+    At(g, kBall, 21.0f);
+    CHECK(t.OurReturn(g, kBall, 1.0f, 1200));
+    REQUIRE(t.Step(g, false, 0, kMain, 1210));  // ended at our boss
+    CHECK_FALSE(t.Step(g, true, 1, kMain, 1210));
+    RecordIs(g, 7, 0);
+    At(g, kBall, 0.0f);  // (asleep: where the game keeps it says nothing)
+    t.Receive(kBoss, List(8, {PrepareShot(5, kLightBall, 2), ShootShot(6, kLightBall, 2), ParryPrepare(7, kLightBall, 2),
+                              ShootShot(8, kLightBall, 2)}));
+    const auto calls = Calls(t, g, 1300, 7);
+    REQUIRE(calls.size() == 2);
+    CHECK(calls[0].function == kMain + addr::kPrepare);
+    CHECK(PlaceIn(g, calls[0]) == std::array<float, 3>{21.0f, 0.0f, 0.0f});
+    CHECK(g.Get<float>(calls[0].x[1] + addr::kPrepareTail + 12) == 1.0f);  // the plain 3x3
+    CHECK(calls[1].function == kMain + addr::kShoot);
+    CHECK(t.GetCounts().placed == 1);
+    CHECK(Noted(t, "no place of its own, made here at 21.00 0.00 0.00 (where it was last seen here at him)"));
+}
+
+TEST_CASE("rally ball origin: a ball that ended far from our boss is made at our boss for his parry") {
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    g.Put<std::uint64_t>(kParams + addr::kPrepareName, kNoName);
+    CopyShot(t, g);
+    RecordIs(g, 7, 4);
+    At(g, kBoss, 20.0f);
+    At(g, kBall, 29.0f);  // sent back 9 m from him, and it bursts there in this game
+    CHECK(t.OurReturn(g, kBall, 1.0f, 1200));
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 1210));
+    RecordIs(g, 7, 0);
+    t.Receive(kBoss, List(8, {PrepareShot(5, kLightBall, 2), ShootShot(6, kLightBall, 2), ParryPrepare(7, kLightBall, 2),
+                              ShootShot(8, kLightBall, 2)}));
+    const auto calls = Calls(t, g, 1300, 7);
+    REQUIRE_FALSE(calls.empty());
+    CHECK(calls[0].function == kMain + addr::kPrepare);
+    CHECK(PlaceIn(g, calls[0]) == std::array<float, 3>{20.0f, 0.0f, 0.0f});
+    CHECK(Noted(t, "(our boss's place)"));
+}
+
+TEST_CASE("rally ball origin: a ball that burst here at the player is made where it left our boss, not at his root") {
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    g.Put<std::uint64_t>(kParams + addr::kPrepareName, kNoName);
+    CopyShot(t, g);
+    RecordIs(g, 7, 2);
+    At(g, kBoss, 20.0f);
+    std::uint64_t ms = 1200;
+    for (const float x : {22.0f, 24.0f, 29.0f}) {  // out from him, to the player
+        At(g, kBall, x);
+        CHECK_FALSE(t.Step(g, false, 0, kMain, ms += 10));
+    }
+    RecordIs(g, 7, 0);  // burst there before the owner's reflect came
+    t.Receive(kBoss, List(8, {PrepareShot(5, kLightBall, 2), ShootShot(6, kLightBall, 2), ParryPrepare(7, kLightBall, 2),
+                              ShootShot(8, kLightBall, 2)}));
+    const auto calls = Calls(t, g, 1300, 7);
+    REQUIRE(calls.size() == 2);
+    CHECK(calls[0].function == kMain + addr::kPrepare);
+    CHECK(PlaceIn(g, calls[0]) == std::array<float, 3>{22.0f, 0.0f, 0.0f});
+}
+
+TEST_CASE("rally ball origin: a copy that never saw the ball (joined in the volley) makes his parry's ball at our boss") {
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    g.Put<std::uint64_t>(kParams + addr::kPrepareName, kNoName);
+    StartedCopy(t, g, 6);
+    At(g, kBoss, 20.0f);
+    t.Receive(kBoss, List(8, {ParryPrepare(7, kLightBall, 2), ShootShot(8, kLightBall, 2)}));
+    const auto call = RunNext(t, g, 7, 1300);
+    REQUIRE(call);
+    CHECK(call->function == kMain + addr::kPrepare);
+    CHECK(PlaceIn(g, *call) == std::array<float, 3>{20.0f, 0.0f, 0.0f});
+}
+
+TEST_CASE("rally ball origin: a prepare with a place of its own, or on a named socket, is made as the owner sent it") {
+    SUBCASE("its own place") {
+        Table t;
+        t.SetOn(true);
+        FakeGuest g;
+        g.Put<std::uint64_t>(kParams + addr::kPrepareName, kNoName);
+        StartedCopy(t, g, 6);
+        At(g, kBoss, 20.0f);
+        t.Receive(kBoss, List(7, {PrepareShot(7, kLightBall, 2)}));
+        const auto call = RunNext(t, g, 7, 1300);
+        REQUIRE(call);
+        CHECK(PlaceIn(g, *call) == std::array<float, 3>{3.25f, 0.0f, 0.0f});
+        CHECK(t.GetCounts().placed == 0);
+    }
+    SUBCASE("a named socket: the game puts it there") {
+        Table t;
+        t.SetOn(true);
+        FakeGuest g;
+        g.Put<std::uint64_t>(kParams + addr::kPrepareName, kNoName);
+        g.Put<char>(kNoName, 'H');
+        StartedCopy(t, g, 6);
+        At(g, kBoss, 20.0f);
+        t.Receive(kBoss, List(7, {ParryPrepare(7, kLightBall, 2)}));
+        const auto call = RunNext(t, g, 7, 1300);
+        REQUIRE(call);
+        CHECK(PlaceIn(g, *call) == std::array<float, 3>{0.0f, 0.0f, 0.0f});
+        CHECK(t.GetCounts().placed == 0);
+    }
+}
+
+TEST_CASE("rally ball origin: with no place read here either, the ball is not made") {
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    g.Put<std::uint64_t>(kParams + addr::kPrepareName, kNoName);
+    StartedCopy(t, g, 6);
+    At(g, kBoss, std::numeric_limits<float>::quiet_NaN());
+    t.Receive(kBoss, List(7, {ParryPrepare(7, kLightBall, 2)}));
+    for (const auto& call : Calls(t, g, 1300, 7)) {
+        CHECK(call.function != kMain + addr::kPrepare);
+    }
+    CHECK(t.GetCounts().not_placed == 1);
+    CHECK(t.GetCounts().placed == 0);
+    CHECK(Noted(t, "has no place and our boss's was not read: not made"));
+}
+
+TEST_CASE("rally ball origin: our own AI's prepare that carries the owner's gets the place too") {
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    g.Boss(kBoss, kShooter);
+    t.Publish(Part(Role::copy));
+    At(g, kBoss, 20.0f);
+    t.Receive(kBoss, List(1, {}));
+    t.Receive(kBoss, List(2, {ParryPrepare(2, kLightBall, 4)}));
+    CHECK_FALSE(t.Step(g, false, 0, kMain, 1000));  // no block: our caller cannot make it
+    g.Prepare(kParams, kLightBall, 3, 0.0f);
+    g.Put<std::uint64_t>(kParams + addr::kPrepareName, kNoName);
+    Seen seen;
+    const Answer a = t.OnCall(ReaderOf(g), Kind::prepare, kShooter, kParams, 0, false, &seen, WriterOf(g));
+    CHECK_FALSE(a.skip);
+    CHECK(seen.carry);
+    CHECK(g.Get<std::array<float, 3>>(kParams + addr::kPrepareTail) == std::array<float, 3>{20.0f, 0.0f, 0.0f});
+    CHECK(t.GetCounts().placed == 1);
 }

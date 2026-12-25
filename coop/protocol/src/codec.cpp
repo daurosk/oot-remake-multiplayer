@@ -1817,10 +1817,14 @@ Error encode_body(const ObjectRemove& m, Writer& w) {
     return Error::bad_value;
   }
   if (!all_finite(m.position) || !valid_player_or_self(m.breaker)) return Error::bad_value;
+  if (m.own_hit ? (m.breaker == 0 || m.reason != RemoveReason::dead)
+                : (m.breaker != 0 && m.reason == RemoveReason::hit)) {
+    return Error::bad_value;  // (reason hit with a breaker is how own_hit is written)
+  }
   w.u8(m.player_number);
   write_object_id(m.id, w);
   w.u16(m.epoch);
-  w.u8(static_cast<std::uint8_t>(m.reason));
+  w.u8(static_cast<std::uint8_t>(m.own_hit ? RemoveReason::hit : m.reason));
   for (float f : m.position) w.f32(f);
   if (m.breaker != 0) w.u8(m.breaker);
   return Error::none;
@@ -3207,6 +3211,10 @@ Error decode_body(Reader& r, ObjectRemove& m) {
   if (r.left() != 0) {
     COOP_READ(r.u8(m.breaker));
     if (m.breaker == 0 || !valid_player_or_self(m.breaker)) return Error::bad_value;  // (0 is never written)
+    if (m.reason == RemoveReason::hit) {
+      m.reason = RemoveReason::dead;
+      m.own_hit = true;
+    }
   }
   return Error::none;
 }
@@ -4308,6 +4316,26 @@ Error decode_body(Reader& r, Emote& m) {
   COOP_READ(r.u8(m.player_number));
   COOP_READ(r.u8(m.id));
   return check_emote(m);
+}
+
+// REPORT_OFFER: u8 player, 16 x u8 id (never all zero).
+Error check_report_offer(const ReportOffer& m) {
+  const bool none = std::all_of(m.id.begin(), m.id.end(), [](std::uint8_t b) { return b == 0; });
+  return !valid_player_or_self(m.player_number) || none ? Error::bad_value : Error::none;
+}
+
+Error encode_body(const ReportOffer& m, Writer& w) {
+  COOP_TRY(check_report_offer(m));
+  w.u8(m.player_number);
+  for (const std::uint8_t b : m.id) w.u8(b);
+  return Error::none;
+}
+
+Error decode_body(Reader& r, ReportOffer& m) {
+  m = ReportOffer{};
+  COOP_READ(r.u8(m.player_number));
+  for (std::uint8_t& b : m.id) COOP_READ(r.u8(b));
+  return check_report_offer(m);
 }
 
 // BOSS_HEART: u8 player, u8 boss (0 to 15), u8 given (0, 1), u32 max life (1 to 80).
@@ -6074,6 +6102,7 @@ MessageType type_of(const Message& message) {
       MessageType::lobby_bans, MessageType::lobby_ban_edit,
       MessageType::malice_state, MessageType::raise_ask,
       MessageType::save_offer, MessageType::save_offer_answer, MessageType::kill_owed,
+      MessageType::report_offer,
   };
   static_assert(std::size(kTypes) == std::variant_size_v<Message>);
   return kTypes[message.index()];
@@ -6220,6 +6249,7 @@ std::string type_name(std::uint16_t type) {
     case MessageType::story_end: return "STORY_END";
     case MessageType::story_runs: return "STORY_RUNS";
     case MessageType::whisper: return "WHISPER";
+    case MessageType::report_offer: return "REPORT_OFFER";
     case MessageType::event_ring: return "EVENT_RING";
     case MessageType::peer_offer: return "PEER_OFFER";
     case MessageType::peer_link: return "PEER_LINK";
@@ -6337,6 +6367,7 @@ bool allowed_on_channel(MessageType type, std::uint8_t channel) {
     case MessageType::player_life:
     case MessageType::chat:
     case MessageType::whisper:
+    case MessageType::report_offer:
     case MessageType::event_ring:
     case MessageType::peer_offer:
     case MessageType::peer_link:
@@ -6532,6 +6563,7 @@ bool may_send(Sender from, MessageType type) {
     case MessageType::player_life:
     case MessageType::chat:
     case MessageType::whisper:
+    case MessageType::report_offer:
     case MessageType::event_ring:
     case MessageType::hv_setup:
     case MessageType::pickup_share:
@@ -6679,7 +6711,7 @@ auto* player_field(M& message) {
                       std::is_same_v<T, HorseHit> || std::is_same_v<T, PossessAsk> ||
                       std::is_same_v<T, PossessState> || std::is_same_v<T, PlayerName> ||
                       std::is_same_v<T, MaliceState> || std::is_same_v<T, RaiseAsk> ||
-                      std::is_same_v<T, Whisper> || std::is_same_v<T, EventRing> ||
+                      std::is_same_v<T, Whisper> || std::is_same_v<T, EventRing> || std::is_same_v<T, ReportOffer> ||
                       std::is_same_v<T, FlagDigest> || std::is_same_v<T, FlagDigestAsk> ||
                       std::is_same_v<T, PickupShare> || std::is_same_v<T, SaveOffer>) {
           field = &m.player_number;
@@ -6784,6 +6816,7 @@ Error decode(std::span<const std::uint8_t> bytes, Message& out) {
     case MessageType::player_status: return decode_as<PlayerStatus>(body, out);
     case MessageType::chat: return decode_as<Chat>(body, out);
     case MessageType::whisper: return decode_as<Whisper>(body, out);
+    case MessageType::report_offer: return decode_as<ReportOffer>(body, out);
     case MessageType::event_ring: return decode_as<EventRing>(body, out);
     case MessageType::peer_offer: return decode_as<PeerOffer>(body, out);
     case MessageType::peer_link: return decode_as<PeerLink>(body, out);

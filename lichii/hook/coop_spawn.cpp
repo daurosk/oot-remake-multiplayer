@@ -90,6 +90,17 @@ float Distance(const Vec3& a, const Vec3& b) {
     return std::sqrt(x * x + y * y + z * z);
 }
 
+// From `p` to the nearest point between `a` and `b`.
+float DistanceToLeg(const Vec3& a, const Vec3& b, const Vec3& p) {
+    float along = 0.0f, length2 = 0.0f;
+    for (int i = 0; i < 3; ++i) {
+        along += (p[i] - a[i]) * (b[i] - a[i]);
+        length2 += (b[i] - a[i]) * (b[i] - a[i]);
+    }
+    const float t = length2 > 0.0f ? std::clamp(along / length2, 0.0f, 1.0f) : 0.0f;
+    return Distance({a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t}, p);
+}
+
 bool Finite(const Vec3& v) {
     return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
 }
@@ -274,6 +285,7 @@ void Sync::Reset() {
     mine_.clear();
     copies_.clear();
     copy_addresses_.clear();
+    asks_.clear();
     local_.clear();
     impacts_.clear();  // issue 166: the old scene's sparks
     carriers_.clear();
@@ -284,6 +296,8 @@ void Sync::Reset() {
     fields_.clear();
     takes_.Clear();
     releasing_.clear();
+    launches_.clear();
+    mouth_at_ = 0;
     blow_own_.clear();
     reflect_asks_.clear();
     announce_.Reset();
@@ -347,6 +361,7 @@ void Sync::Apply(std::uint64_t now_us) {
             // Issue 169: pulled out of the bag, so held from its first sample.
             r.held = Explodes(s->actor) && s->state.state &&
                      (*s->state.state & proto::object_state::held) != 0;
+            r.loose_at = r.held ? 0 : s->state.time.server_time_us;
             r.held_path.Add({s->state.time.server_time_us, *s->state.position, {}});
             r.animation = s->state.animation;
             r.animation_at = s->state.time.server_time_us;
@@ -382,6 +397,7 @@ void Sync::Apply(std::uint64_t now_us) {
                 const bool held = (*p->state.state & proto::object_state::held) != 0;
                 if (held != r.held) {
                     Rekey(r, held);
+                    r.loose_at = held ? 0 : p->state.time.server_time_us;
                 }
             }
             r.held_path.Add({p->state.time.server_time_us, *p->state.position, {}});
@@ -395,6 +411,7 @@ void Sync::Apply(std::uint64_t now_us) {
                 continue;
             }
             Remote& r = it->second;
+            r.way = r.track.Empty() ? Vec3{} : r.track.Last().velocity;
             r.track.Stop(Finite(g->position) ? g->position : r.Position());
             r.removed = g->reason;
             r.got_us = now_us;
@@ -444,6 +461,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             copy_addresses_.insert(c.address);
         }
     }
+    SettleAsks(copies_live, now_us);
     for (auto& [id, r] : copies_) {
         if (const auto it = copies_live.find(r.key); it != copies_live.end() && it->second != 0) {
             r.address = it->second;
@@ -460,6 +478,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
     }
     if (bomb_share_) {
         Adopt(now_us);  // phase 2: a handed copy becomes ours before the walk
+        MouthTakes(now_us, send);
     }
 
     std::set<std::uint64_t> on_list;
@@ -532,13 +551,16 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             // (bomb-putaway-0131, the game's own word: Director::LiftedByUs), or the copy's own animation says
             // Lifted while its owner's does not, beside our own Link, its place known.
             for (auto& [id, r] : copies_) {
-                if (r.address != s.address) {
+                if (r.address != s.address || !r.live) {  // (not on a guess: it may be our own bomb in our hands)
                     continue;
                 }
                 const bool lifted = CoopBombShare::TakenByOurLift(
                     lifted_by_us_.count(r.key) != 0,
                     s.animation ? CoopProjectiles::HeldByAnimation(s.animation->name) : std::nullopt, r.held,
                     CoopBombShare::NearOurLink(link_, s.position));
+                if (lifted) {
+                    r.mouth = false;  // in our Link's hands now, whatever our boss asked for (MouthTakes)
+                }
                 if (!lifted) {
                     r.refused = false;
                 } else if (!r.removed && !r.taking && !r.refused && !r.adopt) {
@@ -704,18 +726,8 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         // A copy the director made but has not reported yet: the nearest
         // unclaimed copy of that name. Trial of Courage P1b: never one our Effect Runner made (ours, below).
         const bool runner = runner_made_.count(s.address) != 0;
-        bool claimed = false;
-        for (auto& [id, r] : copies_) {
-            if (enemy_shot || rock || s.flower || runner) {
-                break;  // (row 332: a lifted bomb flower is ours, never another player's copy)
-            }
-            if (r.address == 0 && r.actor == s.name && Distance(r.Position(), s.position) < kClaimDistance) {
-                r.address = s.address;
-                copy_addresses_.insert(s.address);
-                claimed = true;
-                break;
-            }
-        }
+        // (row 332: a lifted bomb flower is ours, never another player's copy)
+        bool claimed = !enemy_shot && !rock && !s.flower && !runner && ClaimAsked(s);
         for (Carrier& c : carriers_) {  // issue 166: made, not reported yet
             if (!claimed && !runner && !enemy_shot && !s.flower && c.address == 0 && c.actor == s.name &&
                 Distance(c.position, s.position) < kClaimDistance) {
@@ -759,6 +771,17 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         if (const auto first = first_own_.find(s.address); first != first_own_.end()) {
             out.flags |= first->second;  // design-farore-puppet: was there at the first walk (else: just set)
             first_own_.erase(first);
+        } else if (OwnMade(s.name)) {
+            // fix-farore-point-far-0152: made again by the game after the first walk (kJustSetAtLinkM), not just set.
+            const bool known = link_ && Finite(*link_) && Finite(s.position);
+            const float away = known ? Distance(*link_, s.position) : -1.0f;
+            if (!known || away > kJustSetAtLinkM) {
+                out.flags |= proto::object_spawn::settled;
+                char line[160];
+                std::snprintf(line, sizeof(line), "%s after the first walk, our Link %.1f m away (-1: not known): settled",
+                              s.name.c_str(), double(away));
+                own_notes_.emplace_back(line);
+            }
         }
         out.state.time = {now_us, 0};
         out.state.position = s.position;
@@ -857,7 +880,8 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                                   Hex(m.id.value) + " put away after " + std::to_string(lived / 1000) +
                                   " ms: picked up (no explosion)");
         } else if (out.reason == proto::RemoveReason::exploded && CoopProjectiles::Find(m.name)->fused &&
-                   !m.flower) {
+                   !m.flower && !(mouth_at_ != 0 && now_us - mouth_at_ < 1'000'000)) {
+            // (not one gone while our King Dodongo sucks bombs in: eaten, its life is no fuse)
             fuse_.Lived(lived);  // the game's fuse, for our next bombs' copies
         }
         if (bomb_share_) {
@@ -904,6 +928,9 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         }
         const bool explode =
             !r.in_our_round && (due || (r.removed && *r.removed == proto::RemoveReason::exploded));
+        if (explode && r.mouth) {
+            r.taking = false;  // it went off at its thrower's before it was ours: blown there, as without the take
+        }
         if (explode && r.held) {
             // Issue 169: it went off in the owner's hands. The held stand-in
             // cannot explode: the game's own bomb is made there, then blown.
@@ -964,7 +991,8 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             c.holder = r.player;  // row 414 step 2
         }
         c.yields_to_lift =
-            CoopBombShare::YieldsToLift(bomb_share_, r.actor, r.held, r.taking, r.refused, r.removed.has_value());
+            CoopBombShare::YieldsToLift(bomb_share_, r.actor, r.held, r.taking && !r.mouth, r.refused,
+                                        r.removed.has_value());
         if (r.animation) {
             proto::Animation a = *r.animation;
             // As late as its place (issue 85): a flying hook's tip is shown `behind` late (Track::Shown above),
@@ -979,7 +1007,8 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             a.frame = CoopObjects::FrameAfter(a.frame, a.rate, age);
             c.animation = std::move(a);
         }
-        if (r.taking) {
+        // (taken for our boss's mouth: it flies on along its owner's path until it is ours, Adopt)
+        if (r.taking && !r.mouth) {
             // Phase 2: our Link holds it now (the game's lift); not pulled back
             // to the owner's place, nor its animation played over the lift.
             c.place = false;
@@ -1002,6 +1031,10 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             ++landed_;
             // ai-stuns: it is shown reaching the spot kBehindUs late; a stun there is the thrower's.
             CoopProjectiles::TheShotHits().Add(r.Position(), r.got_us + behind);
+            // design-boss-weak-points-0153 phase 2: told at once; our boss judges it (CoopObjects::Sync::JudgeShots).
+            if (shot_ends_.size() < CoopWeakPoint::ShotEnds::kKeep) {
+                shot_ends_.push_back({it->first, r.player, info->kind, r.Position(), CoopWeakPoint::Unit(r.way)});
+            }
         }
         if (hit && landing && r.effect.empty() && hit_effects_ == HitEffectMode::copy &&
             now_us >= r.got_us + behind && !CoopProjectiles::HitEffect(info->kind).empty()) {
@@ -1091,6 +1124,9 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             ++it;
             continue;
         }
+        if (!made && !r.live && c.act != Act::remove) {  // (made once and gone: the director makes no other of its key)
+            NoteAsk(c, now_us);
+        }
         copies.push_back(std::move(c));
         ++it;
     }
@@ -1099,6 +1135,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
     for (auto it = releasing_.begin(); it != releasing_.end();) {
         const auto live = copies_live.find(it->first);
         if (live == copies_live.end() || live->second == 0 || ++it->second > kReleaseWalks) {
+            launches_.erase(it->first);
             it = releasing_.erase(it);
             continue;
         }
@@ -1106,6 +1143,9 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         c.key = it->first;
         c.actor = "Item_Bomb";
         c.act = Act::release;
+        if (const auto launch = launches_.find(it->first); launch != launches_.end()) {
+            c.launch = launch->second;
+        }
         c.place = false;
         copies.push_back(std::move(c));
         ++it;
@@ -1267,6 +1307,13 @@ void Sync::Bombs(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                 continue;
             }
             it->second.adopt = *handed;
+            if (Remote& r = it->second; r.mouth && handed->state.position && Finite(*handed->state.position)) {
+                // Its owner's last word on where it flew; and time to reach the mouth (kMouthFuseUs).
+                r.track.Add({handed->state.time.server_time_us, *handed->state.position,
+                             handed->state.velocity.value_or(Vec3{})});
+                r.blow_at = std::max(CoopBombShare::BlowAt(handed->state).value_or(0),
+                                     now_us + CoopWeakPoint::kMouthFuseUs);
+            }
             it->second.epoch = handed->epoch;
             bomb_notes_.push_back("bomb #" + Hex(handed->id.value) + " handed to us (epoch " +
                                   std::to_string(handed->epoch) + (asked ? ", lifted" : ", its owner left") +
@@ -1297,7 +1344,13 @@ void Sync::Bombs(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             spawn.actor = m.name;
             spawn.flags = proto::object_spawn::projectile;
             spawn.state = StateOf(m, now_us);
-            spawn.state.state = proto::object_state::held;  // it was lifted
+            // It was lifted: held, until its new owner's first sample. Not when the new owner's puppet is known to
+            // stand away from it: their boss took it (coop_weak_point.h), it lies or flies where ours was.
+            const auto taker = std::find_if(puppet_places_.begin(), puppet_places_.end(),
+                                            [&](const auto& p) { return p.first == owner->owner; });
+            const bool lifted = taker == puppet_places_.end() ||
+                                !(Distance(taker->second, m.position) > 2.0f * CoopBombShare::kTakeReachM);
+            spawn.state.state = lifted ? proto::object_state::held : std::uint8_t{0};
             bomb_notes_.push_back("our bomb #" + Hex(m.id.value) + " is P" + std::to_string(owner->owner) +
                                   "'s now (epoch " + std::to_string(owner->epoch) + ")" +
                                   (m.vtable != 0 ? ": ours deleted" : ": no vtable, ours not deleted"));
@@ -1309,6 +1362,7 @@ void Sync::Bombs(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             if (const auto c = copies_.find(answer->id); c != copies_.end()) {
                 c->second.taking = false;
                 c->second.refused = true;
+                c->second.mouth_refused = c->second.mouth_refused || c->second.mouth;
                 c->second.epoch = answer->epoch;
             }
             bomb_notes_.push_back("lift of bomb #" + Hex(answer->id.value) + " refused (" +
@@ -1319,11 +1373,41 @@ void Sync::Bombs(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
         if (const auto c = copies_.find(id); c != copies_.end()) {
             c->second.taking = false;
             c->second.refused = true;
+            c->second.mouth_refused = c->second.mouth_refused || c->second.mouth;
         }
         bomb_notes_.push_back("lift of bomb #" + Hex(id.value) + ": no answer, dropped");
     }
     if (auto share = announce_.Due(now_us)) {
         send.emplace_back(*share);
+    }
+}
+
+// design-boss-weak-points-0153 phase 1: our King Dodongo inhales and another player's bomb, out of their hands and made
+// here as the game's own Item_Bomb, is in front of his mouth: BOMB_TAKE, as for a lift, once its flight was seen
+// (kFlightSeenUs). It flies on along its thrower's path until it is ours (Adopt), then on its own with that speed, so his own
+// inhale can pull it.
+void Sync::MouthTakes(std::uint64_t now_us, std::vector<proto::Message>& send) {
+    if (!mouth_) {
+        return;
+    }
+    mouth_at_ = now_us;
+    for (auto& [id, r] : copies_) {
+        if (!CoopBombShare::IsBomb(r.actor) || r.address == 0 || r.held || r.removed || r.taking || r.adopt ||
+            r.mouth_refused || r.explode_once_made || r.blasted || r.track.Empty() ||
+            (r.track.Last().time_us < r.loose_at + CoopWeakPoint::kFlightSeenUs && now_us < r.loose_at + 500'000) ||
+            !CoopWeakPoint::InFront(*mouth_, r.Position())) {
+            continue;
+        }
+        if (auto take = takes_.Lifted(id, r.epoch, now_us)) {
+            send.emplace_back(*take);
+            r.taking = true;
+            r.mouth = true;
+            char at[96];
+            std::snprintf(at, sizeof at, "%.1f m from him", double(CoopWeakPoint::Apart(mouth_->at, r.Position())));
+            bomb_notes_.push_back("P" + std::to_string(r.player) + "'s bomb #" + Hex(id.value) +
+                                  " before our inhaling King Dodongo, " + at + ": BOMB_TAKE epoch " +
+                                  std::to_string(r.epoch));
+        }
     }
 }
 
@@ -1342,9 +1426,26 @@ void Sync::Adopt(std::uint64_t now_us) {
             ++it;
             continue;
         }
-        if (r.address == 0) {
+        if (r.address == 0 || !r.live) {  // (not on a guess: the director's own word on its actor)
             ++it;
             continue;
+        }
+        std::optional<Vec3> launch;
+        if (r.mouth) {
+            // design-boss-weak-points-0153: the copy is shown `behind` late; it is ours once it is shown where its
+            // thrower let go of it, so nothing jumps. It was moved by place writes: its body gets the flight's speed.
+            const std::uint64_t behind = std::max(CoopProjectiles::Track::kBehindUs, CoopShowDelay::Us(r.player));
+            if (now_us < r.track.Last().time_us + behind) {
+                ++it;
+                continue;
+            }
+            launch = r.track.EndSpeed(r.loose_at);
+            if (!launch) {
+                launch = r.track.Last().velocity;
+            }
+            if (!CoopWeakPoint::FlightSpeed(*launch)) {
+                launch.reset();  // it lies still, or no speed a throw has
+            }
         }
         Own m;
         m.id = it->first;
@@ -1356,8 +1457,9 @@ void Sync::Adopt(std::uint64_t now_us) {
         m.rotation = r.rotation;
         m.epoch = r.adopt->epoch;
         m.taken = true;
-        m.held = m.sent_held = r.taking;
-        m.blow_at = CoopBombShare::BlowAt(r.adopt->state);
+        m.mouth = r.mouth;
+        m.held = m.sent_held = r.taking && !r.mouth;  // (taken for our boss's mouth: in nobody's hands)
+        m.blow_at = r.mouth ? r.blow_at : CoopBombShare::BlowAt(r.adopt->state);
         if (!m.blow_at) {
             m.blow_at = r.blow_at;  // the owner's last word on its fuse
         }
@@ -1365,7 +1467,12 @@ void Sync::Adopt(std::uint64_t now_us) {
         bomb_notes_.push_back("bomb #" + Hex(m.id.value) + " is ours now" +
                               (m.blow_at ? ", goes off in " +
                                                std::to_string(CoopBombShare::FuseLeft(*m.blow_at, now_us)) + " s"
-                                         : std::string(", unlit")));
+                                         : std::string(", unlit")) +
+                              (launch ? ", flies on at " + std::to_string(Distance(*launch, Vec3{})) + " m/s" : ""));
+        if (launch) {
+            m.velocity = *launch;
+            launches_[r.key] = *launch;
+        }
         copy_addresses_.erase(r.address);
         releasing_[r.key] = 0;
         mine_[r.address] = std::move(m);
@@ -1376,6 +1483,96 @@ void Sync::Adopt(std::uint64_t now_us) {
 bool Sync::HasBombchuCopy() const {
     return std::any_of(copies_.begin(), copies_.end(),
                        [](const auto& e) { return CoopBombShare::IsBombchu(e.second.actor); });
+}
+
+void Sync::NoteAsk(const Copy& c, std::uint64_t now_us) {
+    Ask& ask = asks_[c.key];
+    ask.actor = c.actor;
+    ask.asked_us = now_us;
+    if (!Finite(c.position) || (!ask.places.empty() && Distance(ask.places.back(), c.position) < kAskPlaceStepM)) {
+        return;
+    }
+    if (ask.places.size() >= kAskPlaces) {
+        ask.places.erase(ask.places.begin());
+    }
+    ask.places.push_back(c.position);
+}
+
+void Sync::ForgetGuess(std::uint64_t key, Ask& ask) {
+    copy_addresses_.erase(ask.address);
+    for (auto& [id, r] : copies_) {
+        if (r.key == key && r.address == ask.address) {
+            r.address = 0;
+        }
+    }
+    ask.address = 0;
+}
+
+void Sync::SettleAsks(const std::map<std::uint64_t, std::uint64_t>& copies_live, std::uint64_t now_us) {
+    std::set<std::uint64_t> reported;
+    for (auto it = asks_.begin(); it != asks_.end();) {
+        Ask& ask = it->second;
+        if (ask.address != 0 && copy_addresses_.count(ask.address) == 0) {
+            ForgetGuess(it->first, ask);  // off the game's list before the director's word: the copy may still come
+        }
+        const auto live = copies_live.find(it->first);
+        const bool made = live != copies_live.end() && live->second != 0;
+        if (made) {
+            reported.insert(live->second);
+        }
+        if (made || now_us - ask.asked_us > kAskKeptUs) {
+            if (ask.address != 0 && !(made && live->second == ask.address)) {
+                ForgetGuess(it->first, ask);  // another actor's: looked at again this walk
+            }
+            it = asks_.erase(it);
+            continue;
+        }
+        ++it;
+    }
+    for (auto& [key, ask] : asks_) {
+        if (ask.address != 0 && reported.count(ask.address) != 0) {
+            ForgetGuess(key, ask);  // it is that copy's
+        }
+    }
+    copy_addresses_.insert(reported.begin(), reported.end());
+}
+
+bool Sync::ClaimAsked(const Seen& s) {
+    auto best = asks_.end();
+    float best_m = kClaimDistance;
+    for (auto it = asks_.begin(); it != asks_.end(); ++it) {
+        const Ask& ask = it->second;
+        if (ask.address != 0 || ask.actor != s.name || ask.places.empty()) {
+            continue;
+        }
+        // Anywhere on the way it was asked for along, and on to its owner's newest place (the director carries it on
+        // between two walks).
+        std::vector<Vec3> way = ask.places;
+        for (const auto& [id, r] : copies_) {
+            if (r.key == it->first && !r.track.Empty() && Finite(r.Position())) {
+                way.push_back(r.Position());
+            }
+        }
+        float away = Distance(way.front(), s.position);
+        for (std::size_t i = 1; i < way.size(); ++i) {
+            away = std::min(away, DistanceToLeg(way[i - 1], way[i], s.position));
+        }
+        if (away < best_m) {
+            best = it;
+            best_m = away;
+        }
+    }
+    if (best == asks_.end()) {
+        return false;
+    }
+    best->second.address = s.address;
+    copy_addresses_.insert(s.address);
+    for (auto& [id, r] : copies_) {
+        if (r.key == best->first) {
+            r.address = s.address;
+        }
+    }
+    return true;
 }
 
 void Sync::Rekey(Remote& r, bool held) {
@@ -1663,6 +1860,21 @@ std::set<std::uint64_t> Director::RogueAddresses(const std::map<std::uint64_t, s
     return out;
 }
 
+std::vector<CoopWeakPoint::MouthBomb> Sync::MouthBombs() const {
+    std::vector<CoopWeakPoint::MouthBomb> out;
+    for (const auto& [address, m] : mine_) {
+        if (m.mouth && !m.blown && !m.held && address != 0) {
+            out.push_back({address, static_cast<std::uint64_t>(m.id.value), true});
+        }
+    }
+    for (const auto& [id, r] : copies_) {
+        if (r.mouth && (r.taking || r.adopt) && !r.removed && !r.held && !r.blasted && r.address != 0) {
+            out.push_back({r.address, static_cast<std::uint64_t>(id.value), false});
+        }
+    }
+    return out;
+}
+
 std::set<std::uint64_t> Sync::EffectCopyAddresses() const {
     std::set<std::uint64_t> out;
     for (const auto& [id, r] : copies_) {
@@ -1680,17 +1892,14 @@ std::map<std::uint64_t, std::uint64_t> Director::Live() const {
 
 std::size_t Director::UsedCopySlots(bool shots) const {
     return std::size_t(std::count_if(slots_.begin(), slots_.end(), [&](const Slot& s) {
-        return s.key != 0 && !s.prop && (shots || !ShotLane(s.key));
+        if (s.key == 0) return false;
+        const Lane lane = LaneOf(s.key, s.prop);
+        return lane == Lane::enemy || (shots && lane == Lane::shot);
     }));
 }
 
 bool Director::LongLivedFull() const {
     return UsedCopySlots(true) >= kCopySlots || UsedCopySlots(false) >= kCopySlots - kShotSlots;
-}
-
-bool Director::EnemySlotsFull() const {
-    std::lock_guard lock(mutex_);
-    return LongLivedFull();
 }
 
 std::vector<CoopPose::CopyTarget> Director::PoseTargets() const {
@@ -1849,6 +2058,8 @@ std::optional<CoopPuppet::Call> Director::Step(CoopPuppet::Guest& guest, bool af
                 Say("block at " + Hex(result));
             }
             break;
+        case Pending::launch:
+            break;  // the game's own call, no answer; its slot is let go of next
         case Pending::create:
             slot.call_result = result;  // design-copy-giveup-retry-0141 phase 0: the call's answer, for its line
             break;
@@ -2522,6 +2733,14 @@ void Director::NewFrame(CoopPuppet::Guest& guest, std::uint64_t now_ms) {
                given_up_.count(key) == 0 &&
                std::none_of(slots_.begin(), slots_.end(), [key](const Slot& s) { return s.key == key; });
     });
+    for (const Copy& c : copies_) {  // A336 (Copy::forget): out of its slot, whichever way it went
+        if (c.forget && c.act == Act::remove &&
+            std::none_of(slots_.begin(), slots_.end(), [&c](const Slot& s) { return s.key == c.key; })) {
+            started_.erase(c.key);
+            remade_.erase(c.key);
+            given_up_.erase(c.key);
+        }
+    }
     // Row 392: followed copies (Copy::velocity) no longer wanted or followed: they start again when they are.
     std::erase_if(follow_, [this](const auto& f) {
         const Copy* c = Wanted(f.first);
@@ -2877,6 +3096,7 @@ void Director::NewFrame(CoopPuppet::Guest& guest, std::uint64_t now_ms) {
             making[c.key] = Making::queued;
         }
     }
+    enemy_slots_full_.store(LongLivedFull(), std::memory_order_relaxed);
     std::lock_guard lock(mutex_);
     making_ = std::move(making);
     live_ = std::move(live);
@@ -2900,6 +3120,40 @@ bool Director::OurLifterHolds(CoopPuppet::Guest& guest, const std::optional<Coop
     }
     lifted.insert(slot.key);
     return true;
+}
+
+std::optional<CoopPuppet::Call> Director::LaunchCall(CoopPuppet::Guest& guest, std::size_t i, const Vec3& speed) {
+    namespace rb = CoopLiftPlayer::rigid_body_velocity;
+    const Slot& slot = slots_[i];
+    std::uint64_t vtable = 0, body = slot.taken, body_vtable = 0;
+    if (!ReadValue(guest, slot.taken, vtable) || vtable != slot.vtable) {
+        return std::nullopt;
+    }
+    for (const std::uint64_t offset : rb::kChain) {
+        if (body == 0 || !ReadValue(guest, body + offset, body)) {
+            body = 0;
+        }
+    }
+    if (body != 0) {
+        ReadValue(guest, body, body_vtable);
+    }
+    // The slot's create argument is free once the copy is live (NextPlay).
+    const std::array<float, 4> words{speed[0], speed[1], speed[2], 0.0f};
+    if (!CoopLiftPlayer::RigidBodyStillOk(true, base_, body, body_vtable) ||
+        !guest.Write(SlotBase(i), words.data(), sizeof words)) {
+        Say(slot.actor + ": copy " + std::to_string(slot.key) + " let go with no speed: its rigid body was not read");
+        return std::nullopt;
+    }
+    CoopPuppet::Call c;
+    c.function = base_ + rb::kSetNextLinearVelocity;
+    c.x[0] = body;
+    c.x[1] = SlotBase(i);
+    c.x[2] = 0;
+    char text[80];
+    std::snprintf(text, sizeof text, " let go at %.1f %.1f %.1f m/s", double(speed[0]), double(speed[1]),
+                  double(speed[2]));
+    Say(slot.actor + ": copy " + std::to_string(slot.key) + text);
+    return c;
 }
 
 std::optional<CoopPuppet::Call> Director::Next(CoopPuppet::Guest& guest, std::uint64_t now_ms) {
@@ -2946,6 +3200,14 @@ std::optional<CoopPuppet::Call> Director::Next(CoopPuppet::Guest& guest, std::ui
         if (slot.phase == Phase::live) {
             const Copy* want = Wanted(slot.key);
             if (want != nullptr && want->act == Act::release) {
+                if (want->launch && !slot.launched) {
+                    slot.launched = true;
+                    if (auto launch = LaunchCall(guest, i, *want->launch)) {
+                        pending_ = Pending::launch;
+                        pending_slot_ = i;
+                        return launch;
+                    }
+                }
                 // Its maker has the actor now: the slot is free, the actor stays.
                 {
                     std::lock_guard lock(mutex_);
@@ -3047,15 +3309,21 @@ std::optional<CoopPuppet::Call> Director::Next(CoopPuppet::Guest& guest, std::ui
                                        [](const Slot& s) { return s.key == 0; });
         // fix-longshot-water-unmade-0144: a long-lived kind (an enemy, a drop, ...) never takes the shot lane's
         // kShotSlots, so another player's shot is made even while those fill their own slots for a whole scene.
-        // fix-trial-prop-base-run-faults-0152: the Trial's props have kPropSlots, and no other kind takes those.
+        // fix-trial-prop-base-run-faults-0152, fix-trial-powers-0152: the props, what the powers make, the drops and
+        // the other players' bodies each have slots of their own (OwnSlots), and no other kind takes those.
+        const Lane lane = LaneOf(copy.key, copy.prop);
+        const std::size_t own = OwnSlots(lane);
+        const auto alike = [lane, own](std::uint64_t key, bool prop) {  // (of the same share)
+            const Lane other = LaneOf(key, prop);
+            return own != 0 ? other == lane : OwnSlots(other) == 0;
+        };
         const auto used = [this](auto of) {
             return std::size_t(std::count_if(slots_.begin(), slots_.end(),
                                              [&](const Slot& s) { return s.key != 0 && of(s); }));
         };
-        const bool share_full =
-            copy.prop              ? used([](const Slot& s) { return s.prop; }) >= kPropSlots
-            : ShotLane(copy.key) ? UsedCopySlots(true) >= kCopySlots
-                                 : LongLivedFull();
+        const bool share_full = own != 0 ? used([&](const Slot& s) { return alike(s.key, s.prop); }) >= own
+                                : lane == Lane::shot ? UsedCopySlots(true) >= kCopySlots
+                                                     : LongLivedFull();
         if (free == slots_.end() || share_full) {
             // design-copy-giveup-retry-0141 (case F): asked the frame a slot frees; a long wait is said once.
             if (slots_full_since_ == 0) {
@@ -3064,25 +3332,30 @@ std::optional<CoopPuppet::Call> Director::Next(CoopPuppet::Guest& guest, std::ui
                 slots_full_said_ = true;
                 const auto busy = [&](std::initializer_list<Phase> phases) {
                     return used([&](const Slot& s) {
-                        return s.prop == copy.prop && std::find(phases.begin(), phases.end(), s.phase) != phases.end();
+                        return alike(s.key, s.prop) && std::find(phases.begin(), phases.end(), s.phase) != phases.end();
                     });
                 };
                 const auto waiting = std::count_if(copies_.begin(), copies_.end(), [&](const Copy& w) {
-                    return w.prop == copy.prop && Due(w, now_ms);
+                    return alike(w.key, w.prop) && Due(w, now_ms);
                 });
-                Say(std::to_string(waiting) + (copy.prop ? " props" : " copies") + " wait for a free slot (" +
+                Say(std::to_string(waiting) +
+                    (lane == Lane::prop     ? " props"
+                     : lane == Lane::runner ? " made actors"
+                     : lane == Lane::drop   ? " drops"
+                     : lane == Lane::body   ? " bodies"
+                                            : " copies") + " wait for a free slot (" +
                     std::to_string(busy({Phase::creating, Phase::waiting, Phase::live})) + " of " +
-                    std::to_string(copy.prop ? kPropSlots : kCopySlots) + " busy: " +
+                    std::to_string(own != 0 ? own : kCopySlots) + " busy: " +
                     std::to_string(busy({Phase::creating, Phase::waiting})) + " being made, " +
                     std::to_string(busy({Phase::live})) + " live" +
-                    (copy.prop ? std::string(")") : "; " + std::to_string(kShotSlots) + " kept for shots)"));
+                    (own != 0 ? std::string(")") : "; " + std::to_string(kShotSlots) + " kept for shots)"));
             }
             if (free == slots_.end()) {
                 return std::nullopt;  // all busy: next frame
             }
             continue;  // this kind's share is full: another kind later in the list may still have room
         }
-        if (copy.prop) {  // (the others may still wait: their clock goes on)
+        if (own != 0) {  // (the enemies may still wait: their clock goes on)
             return CreateIn(guest, copy, std::size_t(free - slots_.begin()), manager, create_default, now_ms, 1);
         }
         slots_full_since_ = 0;
@@ -3172,6 +3445,7 @@ std::optional<CoopPuppet::Call> Director::CreateIn(CoopPuppet::Guest& guest, con
     slot.since_ms = now_ms;
     slot.tries = tries;
     slot.scene = scene_now_;
+    enemy_slots_full_.store(LongLivedFull(), std::memory_order_relaxed);
     CoopPuppet::Call c;
     c.function = base_ + addr::kCreate;
     c.x[0] = manager;
@@ -3219,6 +3493,7 @@ Director& TheDirector() {
 #include "coop/host/player_reader.hpp"
 #include "coop_dbno_body.h"
 #include "coop_boss_native.h"  // NoteOwnShotEnd (issue 150)
+#include "coop_weak_point_log.h"  // build-boss-weak-points-p0-0152: log lines only
 #include "coop_objects.h"  // OurLinkActor (row 177)
 #include "coop_flags.h"  // EmulatorMemory
 #include "coop_pvp_game.h"
@@ -3249,6 +3524,44 @@ bool On() {
 }
 
 class Glue {
+    // build-boss-weak-points-p0-0152 (log lines only): with a boss in the objects walk, where our shots ended and every
+    // bomb of this walk (coop_weak_point_log.h); then the lines due, hit records of any enemy too.
+    void NoteWeakPoints(const std::vector<Seen>& seen, const std::map<std::uint64_t, std::uint64_t>& live,
+                        const std::vector<coop::protocol::Message>& send) {
+        CoopWeakPointLog::Log& log = CoopWeakPointLog::TheLog();
+        const std::uint64_t now = CoopEvery::NowUs();
+        if (log.BossHere(now)) {
+            for (const auto& at : sync_.ReturnTurns()) {
+                log.ShotEnd("return shot", "turned", at, now);
+            }
+            for (const auto& f : sync_.Flights()) {
+                Vec3 at = f.last_at;
+                for (const auto& m : send) {
+                    if (const auto* gone = std::get_if<coop::protocol::ObjectRemove>(&m); gone && gone->id == f.id) {
+                        at = gone->position;
+                    }
+                }
+                log.ShotEnd(f.name,
+                            f.reason == coop::protocol::RemoveReason::hit        ? "hit"
+                            : f.reason == coop::protocol::RemoveReason::exploded ? "exploded"
+                                                                                 : "gone",
+                            at, now);
+            }
+            std::vector<CoopWeakPointLog::Bomb> bombs;
+            for (const Seen& s : seen) {
+                if (CoopBombShare::IsBomb(s.name) || CoopBombShare::IsBombchu(s.name)) {
+                    const bool copy = std::any_of(live.begin(), live.end(),
+                                                  [&s](const auto& made) { return made.second == s.address; });
+                    bombs.push_back({s.address, s.name, s.position, copy});
+                }
+            }
+            log.Bombs(bombs, now);
+        }
+        for (const auto& line : log.Take(now)) {
+            LOG_INFO(Core, "coop: weak point: {}", line);
+        }
+    }
+
 public:
     void Frame(Core::System& system, coop::host::Session* session,
                const std::optional<std::string>& scene, u64 now_us) {
@@ -3299,8 +3612,9 @@ public:
         {
             // fix-owner5b-u4: the other players' drawn puppets, for our bombchus' touch (only with one on the list).
             std::vector<std::pair<std::uint8_t, Vec3>> puppets;
-            if (std::any_of(seen.begin(), seen.end(),
-                            [](const Seen& s) { return CoopBombShare::IsBombchu(s.name); })) {
+            if (std::any_of(seen.begin(), seen.end(), [this](const Seen& s) {
+                    return CoopBombShare::IsBombchu(s.name) || (mouth_take_ && CoopBombShare::IsBomb(s.name));
+                })) {
                 for (std::uint8_t p = 1; p <= coop::protocol::kMaxPlayers; ++p) {
                     if (p == self) {
                         continue;
@@ -3351,7 +3665,12 @@ public:
             const auto made = CoopWeaponLookGame::MadeBits();
             sync_.SetShotLooks(by_kind, std::map<std::uint64_t, std::uint8_t>(made.begin(), made.end()));
         }
+        sync_.SetMouth(mouth_take_ ? CoopWeakPoint::TheMouth().Now(CoopEvery::NowUs()) : std::nullopt);
         sync_.Tick(*scene, self, now_us, seen, live, send, copies);
+        CoopWeakPoint::TheMouthBombs().Note(sync_.MouthBombs(), CoopEvery::NowUs());  // for his bomb slot
+        for (const auto& end : sync_.TakeShotEnds()) {
+            CoopWeakPoint::TheShotEnds().Add(end);
+        }
         CoopRogueMake::TheEffectCopies().Set(sync_.EffectCopyAddresses());  // P1b (N4): read by the Life step
         for (const std::int32_t dropped : CoopRogueMake::TheEffectCopies().TakeDropped()) {
             LOG_INFO(Core, "coop: rogue: a copy of another player's effect hit our Link: dropped {} (PvP off)", dropped);
@@ -3488,6 +3807,7 @@ public:
                 }
             }
         }
+        NoteWeakPoints(seen, live, send);  // log lines only (coop_weak_point_log.h)
         if (send.empty()) {
             return;
         }
@@ -3610,6 +3930,9 @@ private:
             } else {
                 LOG_INFO(Core, "coop: bombs: LICHII_COOP_BOMB_SHARE=0: other players' bombs stay theirs");
             }
+            mouth_take_ = CoopWeakPoint::KeyOn(std::getenv("LICHII_COOP_BOSS_BOMB_TAKE"));
+            LOG_INFO(Core, "coop: bombs: another player's bomb before our inhaling King Dodongo: {}",
+                     mouth_take_ ? "taken" : "left theirs (LICHII_COOP_BOSS_BOMB_TAKE=0)");
             // Issue 166: the hit effect is the copy's own, through the game's
             // emit; the impact actors (never made by the game) only on request.
             sync_.SetImpacts(Env("LICHII_COOP_SHOT_IMPACTS").value_or("0") == "1");
@@ -3812,6 +4135,7 @@ private:
     }
 
     Sync sync_;
+    bool mouth_take_ = true;  // LICHII_COOP_BOSS_BOMB_TAKE
     CoopProjectiles::AmmoWatch ammo_;
     std::optional<std::uint64_t> logged_fuse_;
     std::size_t logged_blown_ = 0;

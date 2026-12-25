@@ -32,6 +32,7 @@ struct Shared {
     // frame with the forms off or no save (the next one takes it without a line).
     std::optional<bool> all;
     bool in_play = false;  // the last Frame had the forms on and a save in play
+    bool save_in_play = false;  // the last Frame had a save in play, forms on or off
 };
 
 Shared& The() {
@@ -88,9 +89,18 @@ bool SharedKill(std::string_view actor) {
     if (!c) {
         return false;
     }
+    if (c->counter.starts_with("Enemy_DungeonBoss_")) {
+        return true;  // (fix-seed-tracker-marks-0153: a dungeon's boss itself, not its eggs or baby Dodongos)
+    }
     const auto it = std::lower_bound(kThresholds.begin(), kThresholds.end(), c->counter,
                                      [](const Threshold& t, std::string_view n) { return t.counter < n; });
     return it != kThresholds.end() && it->counter == c->counter && it->once && !it->endless;
+}
+
+bool SharedCounter(std::uint32_t hash) {
+    return hash != 0 && std::any_of(kCounters.begin(), kCounters.end(), [hash](const Counter& c) {
+        return c.hash == hash && SharedKill(c.actor);
+    });
 }
 
 std::int32_t NeededFor(std::string_view kind) {
@@ -278,6 +288,10 @@ bool Credits::Add(std::uint32_t hash) {
     return true;
 }
 
+std::size_t Credits::KeepShared() {
+    return std::erase_if(waiting_, [](std::uint32_t hash) { return !SharedCounter(hash); });
+}
+
 std::vector<Credits::Added> Credits::Apply(const ReadInt& read, const WriteInt& write, bool gate) {
     // design-form-unlock-counts phase 2b, with the count gate (`gate`, Hookshot's patch 0070): each credit adds 1
     // ("read n, write n + 1"); k credits of one counter in one call are one write of n + k. The gate refuses our own
@@ -313,18 +327,42 @@ std::vector<Credits::Added> Credits::Apply(const ReadInt& read, const WriteInt& 
     return done;
 }
 
+namespace {
+std::string CreditedLine(const Credits::Added& added) {
+    std::string_view name = "?";
+    for (const auto& c : kCounters) {
+        if (c.hash == added.hash) {
+            name = c.counter;
+            break;
+        }
+    }
+    return "a kill credited to us: DefeatedEnemyNum." + std::string(name) + " " + std::to_string(added.from) + " -> " +
+           std::to_string(added.to);
+}
+}  // namespace
+
 std::vector<std::string> Frame(bool switch_on, bool in_play, const std::vector<std::string_view>& kinds,
                                const ReadInt& read, const WriteInt& write, std::uint64_t now_ms, bool all_unlocked) {
     std::vector<std::string> lines;
     auto& s = The();
     std::lock_guard lock(s.mutex);
     s.in_play = switch_on && in_play;
+    s.save_in_play = in_play;
     if (!switch_on || !in_play) {
         if (s.book.Clear()) {
             lines.push_back("no save in play: no kind unlocked");
         }
         s.said_baseline.reset();
-        if (s.credits.Waiting() != 0) {
+        if (in_play) {
+            // (forms off: a boss another player's hit killed is still beaten in our save. No gate, whatever CountGate
+            // says: the gate counts nothing away while the forms are off, so our copy's own death may have counted)
+            if (const auto dropped = s.credits.KeepShared(); dropped != 0) {
+                lines.push_back("forms off: " + std::to_string(dropped) + " waiting kill credit(s) dropped");
+            }
+            for (const auto& added : s.credits.Apply(read, write, false)) {
+                lines.push_back(CreditedLine(added) + " (a shared kill, forms off)");
+            }
+        } else if (s.credits.Waiting() != 0) {
             lines.push_back("no save in play: " + std::to_string(s.credits.Waiting()) +
                             " waiting kill credit(s) dropped (they were for the save that left)");
             s.credits.Clear();
@@ -342,15 +380,7 @@ std::vector<std::string> Frame(bool switch_on, bool in_play, const std::vector<s
     }
     s.all = all_unlocked;
     for (const auto& added : s.credits.Apply(read, write, CountGate())) {
-        std::string_view name = "?";
-        for (const auto& c : kCounters) {
-            if (c.hash == added.hash) {
-                name = c.counter;
-                break;
-            }
-        }
-        lines.push_back("a kill credited to us: DefeatedEnemyNum." + std::string(name) + " " + std::to_string(added.from) +
-                        " -> " + std::to_string(added.to));
+        lines.push_back(CreditedLine(added));
         s.next_read_ms = 0;  // (read it back at once)
     }
     if (now_ms < s.next_read_ms) {
@@ -400,6 +430,12 @@ bool InPlay() {
     auto& s = The();
     std::lock_guard lock(s.mutex);
     return s.in_play;
+}
+
+bool SaveInPlay() {
+    auto& s = The();
+    std::lock_guard lock(s.mutex);
+    return s.save_in_play;
 }
 
 void Loading() {

@@ -12,16 +12,34 @@
 #ifndef COOP_BOSS_RALLY_H
 #define COOP_BOSS_RALLY_H
 
+#include <array>
+#include <atomic>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace CoopBossRally {
+
+// fix-phantom-return-stall-0152: whether our Link sent a rally ball back, from the ball's own Shootable state
+// (0 Sleep, 1 Prepare, 2 Shoot, 3 Stationary, 4 Reflected, 5 UsedExternally; `state_read` false: not read) and
+// `sword_hit`, our Link's reflect-kind hit in the ball's hit list. Reflected is the game's own word for it. The hit
+// list alone counts only while the ball still flies (Shoot: the game turns it Reflected within the frame) or when the
+// state was not read. A ball that hit our Link first is asleep, and a swing that touches it in the same frames is no
+// return: the game alone hurts Link and nothing flies back (g5ae-pg B 62489-62497: 'our Link took hit ... 4 quarters',
+// 'state 0', then 'sent back by our Link ... said to the owner', and the owner asked a fall for a ball nobody returned).
+inline bool ReturnCounts(bool state_read, std::int32_t state, bool sword_hit) {
+    if (state_read && state == 4) {
+        return true;
+    }
+    return sword_hit && (!state_read || state == 2);
+}
 
 inline constexpr std::uint64_t kLockKeepMs = 1500;   // no ball of the boss seen this long: the lock ends
 inline constexpr std::uint64_t kSteeredKeepMs = 2000;  // Steer has not seen the boss this long: not ours
@@ -38,8 +56,127 @@ inline constexpr std::uint64_t kWaitForOthersMs = 45'000;
 // the boss, not downed or away) with the same chance, `returner` too. Nobody fits: `returner`. `random`: a random number.
 std::uint8_t NextPick(std::span<const std::uint8_t> fit, std::uint8_t returner, std::uint32_t random);
 
+// fix-phantom-ganon-rally-0152: the final volley is off (LICHII_COOP_BOSS_FINAL_VOLLEY=1: on): it ended balls that were
+// sent back and could keep him up for 45 s, and a stun said by another player's game does not go through it.
+bool FinalVolleyOn();
+inline constexpr std::uint64_t kBallHitMs = 500;  // a ball seen this lately may be what hit (Rally::BallHit)
+inline constexpr float kBallHitM = 8.0f;          // nearer to him than this: his body or spear may have hit
+
+// fix-phantom-ganon-rally-0152: the balls our own Link sent back in our game. In a copy's game such a ball reaches the
+// boss copy and hits it, but the game names the ball or its maker as the attacker, so the hit was read as nobody's and
+// no stun was said to his owner: only the owner could ever put him down. The object walk alone.
+class OurReturns {
+public:
+    static constexpr std::uint64_t kKeepMs = 1000;  // the ball bursts at him: its hit may be read a little later
+    // Each walk, each ball that flies back to him. `by_owner`: another player sent it back (the owner's reflect, made
+    // here): not ours, unless ours already was (the owner's reflect is then the answer to our own return).
+    // fix-shield-nut-r3-0152: and it stays theirs while it flies back, whatever by_owner says later. The shooter table
+    // forgets who sent it when the enemy changes owner: the old owner then took the returner's nut for its own Link's,
+    // and said the same hit a second time.
+    void Note(std::uint64_t ball, bool by_owner, std::uint64_t now_ms);
+    // Did a ball of ours hit `boss`? `attacker`: whom the hit names (0: gone or not read).
+    bool Hit(std::uint64_t boss, std::uint64_t attacker, std::uint64_t now_ms) const;
+    // Is `ball` one our Link sent back (after its Note of this walk)?
+    bool Ours(std::uint64_t ball) const;
+
+private:
+    // Not seen flying back this long: over. (Noted every walk; an address may be a new ball's, or a parried one's.)
+    static constexpr std::uint64_t kTheirsGapMs = 300;
+    std::map<std::uint64_t, std::uint64_t> balls_;   // ball: last seen flying back
+    std::map<std::uint64_t, std::uint64_t> theirs_;  // the same, one another player sent back
+};
+
 // The bosses with a ball rally (the makers of the IsRallyBall balls).
-bool HasRally(std::string_view boss);
+inline bool HasRally(std::string_view boss) {
+    return boss == "Enemy_DungeonBoss_PhantomGanon" || boss == "Enemy_DungeonBoss_Ganondorf";
+}
+
+// fix-rally-ball-dies-on-copy-0152: a rally ball in our game must not end on another player's body here: whether it hits
+// them is judged in their own game, and their return comes a trip later. The owner's ball burst on the returner's copy
+// about when the return arrived, so nothing was left to fly back. So those bodies take no contact while a ball flies
+// (CoopBossGuard's no-hit request). Presentation thread only.
+class BallPass {
+public:
+    static constexpr std::uint64_t kKeepMs = 300;    // no ball near a body this long: let go
+    static constexpr std::uint64_t kListMs = 1'500;  // and this long: the let-go bodies are not listed any more
+    // fix-phantom-ball-wrong-player-0152: a body is held only while a ball that was SHOT (not one he still charges, not
+    // one sent back to him) is this near to it. Held from the charge on, as before, the game took the held player out of
+    // his target slot 0 at once and put its own Link there (pg-f424b game-out-A 23054-23094: slot0=copy P2 until the
+    // guard's line, slot0=ours 28 frames later), so every ball for another player flew at the boss owner's Link.
+    static constexpr float kNearM = 6.0f;
+    struct Body {
+        std::uint64_t actor = 0;
+        std::optional<std::array<float, 3>> at;  // its place (none: not read, held as if near)
+    };
+    // The walk: where the shot balls are now (empty: none, nothing changes).
+    void Balls(std::span<const std::array<float, 3>> shot, std::uint64_t now_ms);
+    // The other players' bodies as they are shown now -> each body to hold (true) or let go (false). A held body not
+    // shown any more is still listed, to be let go. `known`: the last walk saw that actor (never one that is gone).
+    std::vector<std::pair<std::uint64_t, bool>> Bodies(std::span<const Body> shown,
+                                                       const std::function<bool(std::uint64_t)>& known,
+                                                       std::uint64_t now_ms);
+    void Forget();
+
+private:
+    std::uint64_t ball_ms_ = 0;  // shot balls last seen (0: never)
+    std::vector<std::array<float, 3>> shot_;
+    std::map<std::uint64_t, std::uint64_t> near_ms_;  // body: a shot ball last near it (listed for kListMs after)
+};
+// A body is held by BallPass now (any thread): Steer does not put a held player back in slot 0, the game would take
+// them out again.
+bool PassHolds();
+
+// fix-rally-ball-dies-on-copy-0152: what our boss's ball did after another player's applied return. It flies on to him
+// (the game's own parry or fall), or it is gone (it ended before the return came: the floor, a wall, lag): then that
+// return must still count, so his own knock-down move is asked when the ball would have reached him. Only an applied
+// return starts one, never an arrow or a sword. Presentation thread only.
+class ReturnWatch {
+public:
+    static constexpr float kReachM = 7.0f;  // this near to him: the game's own parry or fall from here (watched)
+    // From the applied return to him. The return is applied a round trip and the next pick's wait after the swing, and
+    // the returner's own ball is then well on its way (10 to 15 m at 7 to 19 m/s).
+    static constexpr std::uint64_t kFlightMs = 700;
+    // It flies on and came no nearer to him for this long: counted as lost. fix-phantom-ball-wrong-player-0152: counted
+    // from when it was last seen nearer (kNearerM), not from the return: a ball still on its way to him is never lost,
+    // however slowly the game runs (pg-f424b game-out-B 52698: 'never came near him' 4975 ms after the return with
+    // the ball 2 m nearer and still flying, the games stepped at about 1/20 speed).
+    static constexpr std::uint64_t kGiveUpMs = 4000;
+    static constexpr float kNearerM = 0.5f;
+    struct Ball {
+        std::uint64_t actor = 0;
+        std::array<float, 3> at{};
+    };
+    struct Lost {
+        std::uint64_t boss = 0;
+        std::uint8_t from = 0;
+        // fix/boss-rally-fable-0152: not lost: the ball reached him. His own parry or fall is watched for
+        // (Sync::BallReached), so a ball that flies through him counts too.
+        bool reached = false;
+    };
+    // `ball`: the actor of the returned record (0: none, gone already).
+    void Applied(std::uint64_t boss, std::uint8_t from, std::uint64_t ball, std::uint64_t now_ms);
+    // Each walk: the rally balls alive, and where a boss is (nullopt: gone). The returns whose fall is due now.
+    std::vector<Lost> See(std::span<const Ball> balls,
+                          const std::function<std::optional<std::array<float, 3>>(std::uint64_t)>& place,
+                          std::uint64_t now_ms);
+    std::vector<std::string> TakeNotes() { return std::exchange(notes_, {}); }
+    void Forget() { open_.clear(); }
+
+private:
+    struct Open {
+        std::uint64_t boss = 0;
+        std::uint8_t from = 0;
+        std::uint64_t ball = 0;
+        std::uint64_t at_ms = 0;
+        float first = -1.0f;  // its distance to him when first seen after the return (< 0: not seen)
+        float last = -1.0f;
+        float nearest = -1.0f;        // the nearest it was seen to him (< 0: not seen)
+        std::uint64_t nearer_ms = 0;  // when it last came nearer (0: never since it was first seen)
+        bool lost = false;
+    };
+    std::vector<Open> open_;
+    std::vector<std::string> notes_;
+};
 
 // Whom a boss with a rally goes at between its balls, so a volley's first ball goes at a random player too. The pick is
 // kept (the ball flies at whoever slot 0 holds when it is shot) and made anew when a ball of it has ended, when an
@@ -110,6 +247,8 @@ public:
     std::optional<std::uint16_t> DoneMask(std::string_view boss, std::uint8_t self) const;
     // The same from another game that owns `boss`: ours to go on with when he is handed to us.
     void Handed(std::string_view boss, std::uint16_t mask, std::uint8_t self, std::uint64_t now_ms);
+    // A hit of our boss on a player `metres` from him is his rally ball's (one flew just now, too far for a blow).
+    bool BallHit(std::string_view boss, float metres, std::uint64_t now_ms) const;
     // Whom the ball of `boss` goes at now (ApplyReturn's target), none when not locked.
     std::optional<std::uint8_t> Target(std::string_view boss, std::uint64_t now_ms) const;
     void Forget();
@@ -136,6 +275,11 @@ private:
 };
 
 Rally& TheRally();
+
+// Steer, while a ball flies: slot 0 may be put back to the ball's player (the game took them out while their body let the
+// ball pass). Not while a body is held (`holds`: PassHolds), and only a player who still fits (`fit`: up, here, their copy
+// not about to be deleted).
+bool PutsBack(const Rally::Frame& rally, std::span<const std::uint8_t> fit, bool holds);
 
 }  // namespace CoopBossRally
 

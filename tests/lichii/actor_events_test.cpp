@@ -527,6 +527,15 @@ TEST_CASE("actor events: review-b212-2: a raise is written as life by the hook, 
     CHECK(HealInStep(0x7ffffff0, -0x100).life == 0x7fffffff);
 }
 
+TEST_CASE("actor events: a create asked by the event engine for a scene's own cast (fix-scene-stuck-partner-0152)") {
+    using CoopActorEvents::EventCastCreate;
+    static_assert(EventCastCreate(0x3b378c8));  // a cast entry's one request
+    CHECK(EventCastCreate(0x3b444c4));          // an actor named in the flow file
+    CHECK_FALSE(EventCastCreate(0xc17300));     // the shoot code
+    CHECK_FALSE(EventCastCreate(0xcea034));     // a drop
+    CHECK_FALSE(EventCastCreate(0));
+}
+
 TEST_CASE("actor events: what a held boss copy's Life step cut of our own hit (fix-boss-held-hit-0144)") {
     using CoopActorEvents::HeldCut;
     CHECK(HeldCut(15, 15, 11, false) == 4);  // a killing hit at life 12, held at 1

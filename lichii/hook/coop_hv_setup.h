@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -71,6 +72,14 @@ std::vector<std::string> NewFails(const coop::protocol::HvPreflight* before, con
 // "/hv stop"; anything else after /hv is bad. Not /hv: nothing.
 enum class Command : std::uint8_t { start, start_alone, stop, bad };
 std::optional<Command> ParseCommand(std::string_view text);
+// What a player who is not the host reads for a start or stop, whatever the stage (the server drops theirs without an
+// answer); "" for bad, which has its own line for everyone.
+std::string NotHostLine(Command c);
+
+// The first line that holds a Start back, "" when it may go (coop::protocol::hv_start_ok): this player's own, the
+// session's, then another player's. flags: kHvSetupTestAlone. The setup page's grey Start and a refused /hv start.
+std::string FirstFail(const coop::protocol::HvPreflight& p, std::uint8_t flags, std::uint8_t self,
+                      const std::function<std::string(std::uint8_t)>& name_of);
 
 // This player's own failing checks of an HV_PREFLIGHT, as the page and chat word them, first failing first, each once.
 std::vector<std::string> OwnLines(const coop::protocol::HvPreflight& p, std::uint8_t self);

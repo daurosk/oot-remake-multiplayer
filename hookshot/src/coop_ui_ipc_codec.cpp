@@ -407,6 +407,9 @@ bool Session::Receive(std::string_view json) {
     } else if (t == "restart") {
         // The window's answer to `want restart` (row 0072): only "yes" restarts.
         if (menu_.restart) menu_.restart(v->Text("answer").value_or("") == "yes");
+    } else if (t == "report") {   // design-ingame-bug-report-0153
+        const std::string picture = v->Text("picture").value_or("");
+        if (menu_.report) menu_.report(picture.empty() ? std::nullopt : std::optional<std::string>(picture));
     } else if (t == "ping") {
         out_.Push(Outbox::Kind::kAnswer,
                   Frame("{\"t\":\"pong\",\"n\":" + std::to_string(Int(*v, "n").value_or(0)) + "}"));
@@ -438,6 +441,7 @@ void Session::Tick(std::uint64_t now_ms) {
         } else {
             SendPage(shown_, false);
             SendPicture(shown_, now_ms);
+            SendPreview(shown_);
         }
     }
     const int want = menu_.wanted ? menu_.wanted() : HOS_COOP_MENU_WANT_NOTHING;
@@ -464,7 +468,23 @@ void Session::Close() {
     if (menu_.mods) menu_.mods->SetCaps(false);
     rect_ = Rect{};   // (the next window says its place again)
     picture_sent_ = false;
+    preview_rev_ = 0;
     out_.Clear();
+}
+
+// design-ingame-bug-report-0153: the report's small picture, about 21 KB of base64, sent once. As an answer: the outbox
+// drops the oldest page first, and this one comes only once.
+void Session::SendPreview(int tab) {
+    if (!menu_.preview) return;
+    const std::shared_ptr<const CoopPlayerReport::Preview> p = menu_.preview(tab);
+    const std::uint64_t rev = p != nullptr ? p->rev : 0;
+    if (rev == preview_rev_) return;
+    preview_rev_ = rev;
+    const int w = p != nullptr ? p->width : 0, h = p != nullptr ? p->height : 0;
+    out_.Push(Outbox::Kind::kAnswer,
+              Frame("{\"t\":\"preview\",\"tab\":" + std::to_string(tab) + ",\"w\":" + std::to_string(w) + ",\"h\":" +
+                    std::to_string(h) + ",\"rgb\":" + JsonString(p != nullptr ? std::string_view(p->rgb) : std::string_view()) +
+                    "}"));
 }
 
 void Session::SendTabs(bool force, const char* type) {

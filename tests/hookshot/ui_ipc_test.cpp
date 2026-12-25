@@ -975,3 +975,51 @@ TEST_CASE("squadala ui G6: the chat page over 50000 bytes drops its oldest messa
     CHECK((*down)[2] == 0);   // (not a row number: unchanged)
     CHECK(text_row == n - 2);
 }
+
+// ---- design-ingame-bug-report-0153 ----
+
+TEST_CASE("ui ipc: the window's report key hands the picture over, or that there is none") {
+    FakeMenu fake;
+    MenuCalls m = fake.Bind();
+    std::vector<std::optional<std::string>> got;
+    m.report = [&](std::optional<std::string> p) { got.push_back(std::move(p)); };
+    Session s(std::move(m), "test");
+    REQUIRE(s.Receive("{\"t\":\"report\",\"picture\":\"early.png\"}"));   // (before hello: nothing)
+    CHECK(got.empty());
+    REQUIRE(s.Receive("{\"t\":\"hello\",\"v\":1}"));
+    REQUIRE(s.Receive("{\"t\":\"report\",\"picture\":\"C:\\\\shots\\\\report.png\"}"));
+    REQUIRE(s.Receive("{\"t\":\"report\",\"picture\":null}"));
+    REQUIRE(got.size() == 2);
+    CHECK(got[0] == "C:\\shots\\report.png");
+    CHECK_FALSE(got[1]);
+    Session old(fake.Bind(), "test");   // (nobody to hear it)
+    REQUIRE(old.Receive("{\"t\":\"hello\",\"v\":1}"));
+    CHECK(old.Receive("{\"t\":\"report\",\"picture\":null}"));
+}
+
+TEST_CASE("ui ipc: the report's small picture goes once, again when it changes, and an empty one when it goes") {
+    FakeMenu fake;
+    MenuCalls m = fake.Bind();
+    std::shared_ptr<const CoopPlayerReport::Preview> now;
+    m.preview = [&](int tab) { return tab == 0 ? now : nullptr; };
+    Session s(std::move(m), "test");
+    REQUIRE(s.Receive("{\"t\":\"hello\",\"v\":1}"));
+    REQUIRE(s.Receive("{\"t\":\"show\",\"tab\":0}"));
+    s.Tick(1000);
+    CHECK(Of(Drain(s.out()), "preview").empty());   // (none: nothing is said)
+    now = std::make_shared<CoopPlayerReport::Preview>(CoopPlayerReport::Preview{4, 96, 54, std::string(96 * 54 * 4, 'A')});
+    s.Tick(1033);
+    s.Tick(1066);
+    auto got = Of(Drain(s.out()), "preview");
+    REQUIRE(got.size() == 1);   // (the biggest one fits a frame)
+    CHECK(got[0].Number("w") == 96);
+    CHECK(got[0].Number("h") == 54);
+    CHECK(got[0].Number("tab") == 0);
+    CHECK(got[0].Text("rgb")->size() == 96u * 54u * 4u);
+    now.reset();
+    s.Tick(1100);
+    s.Tick(1133);
+    got = Of(Drain(s.out()), "preview");
+    REQUIRE(got.size() == 1);
+    CHECK(got[0].Number("w") == 0);
+}

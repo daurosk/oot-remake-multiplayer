@@ -97,6 +97,9 @@ public:
     std::optional<CoopPuppet::Call> Step(CoopPuppet::Guest& guest, bool after_call, std::uint64_t result,
                                          std::uint64_t now_ms);
     std::vector<std::string> TakeNotes();
+    // Whether `lift`'s plug is on only because this rider set it (another player's weight), not by our own player.
+    // `ours`: our own player presses it now. From the set until the plug reads 0 with nobody else on it, or `ours`.
+    bool OthersOnly(std::uint64_t lift, bool plug_on, bool ours, std::uint64_t now_ms);
     // Scene change or load: nothing ridden.
     void Clear();
 
@@ -108,6 +111,7 @@ private:
 
     std::mutex mutex_;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> wanted_;  // (lift, until ms)
+    std::vector<std::uint64_t> set_;  // plugs this rider turned on (OthersOnly)
     std::uint64_t main_ = 0;
     std::vector<std::string> notes_;
     std::uint32_t key_;

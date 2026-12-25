@@ -50,8 +50,12 @@ struct Quest {
     // Fight and warp steps (RSDB IsMiniGame / IsBossBattle) each game keeps:
     // a game at one reads as the last step below it that is not one, and is
     // not written to (busy, tried again) until its own fight moves it on.
+    // Also the steps before a boss at which the game refuses to save (A256).
     // Never written to another game. Empty: every step is shared.
     std::vector<const char*> own{};
+    // A256: those of `own` that are no fight, only steps at which the game refuses to save. A game at one may have left
+    // the place, so it is not held there: it takes another player's step past it, as at any shared step.
+    std::vector<const char*> no_save{};
 };
 
 // The step `rank` of `quest` reads as: itself, or for one of its own (fight)
@@ -61,10 +65,19 @@ std::int32_t Shown(const Quest& quest, std::int32_t rank);
 // `rank` is one of `quest`'s own (fight) steps.
 bool OwnStep(const Quest& quest, std::int32_t rank);
 
+// `rank` is an own step a game is held at until its own play moves it on: every own step but Quest::no_save's.
+bool HeldInFight(const Quest& quest, std::int32_t rank);
+
 // Row 1949: `value` (a step name's hash) of the quest whose Enum is `quest_hash`, out of its fight: for one of its
 // own (fight) steps the step Shown reads it as (the step a save made before the fight holds), else `value` itself
-// (also for a quest not shared, or a value not in its list).
+// (also for a quest not shared but Defeat_Ganon, or a value not in its list).
 std::uint32_t OutOfFight(std::uint32_t quest_hash, std::uint32_t value);
+// The final battle's quest (each game's own) while Ganondorf's fight runs, and the step before it, which a save made
+// before the fight holds.
+inline constexpr std::uint32_t kDefeatGanon = 0x746f47c0u;      // Enum Step_Defeat_Ganon
+inline constexpr std::uint32_t kDefeatGanonName = 0xe5d9eddfu;  // the challenge: Defeat_Ganon
+inline constexpr std::uint32_t kGanondorfFight = 0x5cde171fu;   // Step05 (his intro sets it, his death Step06)
+inline constexpr std::uint32_t kBeforeGanondorf = 0x27f660feu;  // Step04
 
 // Every shared quest, sorted by hash.
 std::span<const Quest> Quests();
@@ -254,5 +267,22 @@ class StepLatch {
 
 // The log text of a change.
 const char* LatchText(StepLatch::Why why);
+
+// fix-seed-lost-dog-ready-0153: the Lost Dog's lady is in the child's Market at night, once SubEvent_FindRichard is past
+// NotReady. The game's own quest manager makes it Ready as soon as Npc_Hylia_Soldier_003_GateOpen reads 1 (the quest's
+// DependFlagName, looked at again and again, main+0x2cf3e60), and only Zelda's Letter shown to the Kakariko guard sets
+// that Bool: going past the gate another way (the Lost Woods to Goron City) opens the gate, not the quest. So nothing is
+// asked here; one line a visit says which of the three was missing.
+inline constexpr std::uint32_t kLostDog = 0x93e84ee3u;       // SubEvent_FindRichard, the saved step
+inline constexpr std::uint32_t kLostDogLive = 0xe4c8e6f3u;   // the same quest in the manager (CoopQuest::LiveStep)
+struct LostDogHere {
+    std::optional<bool> letter_shown;        // Npc_Hylia_Soldier_003_GateOpen
+    std::optional<std::uint32_t> saved;      // kLostDog's step
+    std::optional<std::uint32_t> live;       // the manager's step
+    std::optional<std::uint32_t> clock_s;    // the game's clock, seconds of the day
+};
+std::string LostDogLine(const LostDogHere& here);
+// The child's Market by the game's own scene name (Market_Child; plain "Market" is no scene).
+inline bool InLostDogScene(const std::optional<std::string>& scene) { return scene && *scene == "Market_Child"; }
 
 } // namespace CoopQuests

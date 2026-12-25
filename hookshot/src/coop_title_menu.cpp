@@ -493,6 +493,7 @@ Options Options::Read(std::string_view coop_ini, std::string_view options_ini, b
     // hand-set to off (same_network_open = off). The host still lets only a private source address in that way.
     o.same_network_open = !On(IniGet(options_ini, "same_network_password")) && !Off(IniGet(options_ini, "same_network_open"));
     o.auto_rejoin = On(IniGet(options_ini, "auto_rejoin"));
+    o.match_host_mods = !Off(IniGet(options_ini, "match_host_mods"));
     if (const std::string pct = IniGet(options_ini, "damage_taken").value_or("");
         !pct.empty() && pct.size() <= 4 && pct.find_first_not_of("0123456789") == std::string::npos) {
         o.damage_taken = CoopDifficulty::DamageTakenStep(std::stoi(pct));
@@ -675,6 +676,7 @@ void Options::Write(std::string& coop_ini, std::string& options_ini) const {
         }
     }
     o = auto_rejoin ? IniSet(o, "auto_rejoin", "on", true) : IniUnset(o, "auto_rejoin");
+    o = match_host_mods ? IniUnset(o, "match_host_mods") : IniSet(o, "match_host_mods", "off", true);
     o = damage_taken == 100 ? IniUnset(o, "damage_taken") : IniSet(o, "damage_taken", std::to_string(damage_taken), true);
     o = original_game ? IniSet(o, "original_game", "on", true) : IniUnset(o, "original_game");
     // (one line for it, the kit's own: same_network_password = on while this network needs the password; the older
@@ -790,6 +792,32 @@ std::vector<std::pair<std::string, std::string>> Options::Environment() const {
         {"LICHII_COOP_PARTY_BAR", party_bar ? "1" : ""},
         {"LICHII_COOP_COME_BACK", !come_back ? "0" : come_back_start ? "start" : ""},
     };
+}
+
+std::string WithLaunchSwitches(
+    std::string_view options_ini, const std::function<std::optional<std::string>(const std::string&)>& launched) {
+    std::string o(options_ini);
+    for (const auto& [key, unused] : Options{}.Environment()) {
+        if (const auto value = launched(key); value && !value->empty()) {
+            o = IniSet(o, key == "LICHII_COOP_COLOR" ? "color" : key, *value, false);
+        }
+    }
+    return o;
+}
+
+bool ColourTaken(const std::optional<std::string>& had, const std::optional<std::string>& now,
+                 const std::optional<std::string>& given) {
+    return now != had || (given && *given != now.value_or(""));
+}
+
+std::vector<std::string> ChangedSwitches(const Options& shown, const Options& saved) {
+    const auto was = shown.Environment();
+    const auto now = saved.Environment();
+    std::vector<std::string> out;
+    for (std::size_t i = 0; i < now.size(); ++i) {
+        if (was[i].second != now[i].second) out.push_back(now[i].first);
+    }
+    return out;
 }
 
 std::string Options::VoiceMode() const { return voice_ptt ? "ptt" : "open"; }
@@ -1244,7 +1272,7 @@ std::vector<std::string> PlainStatus(const HostView& v) {
         case HOS_COOP_STARTING:
             return {};
         case HOS_COOP_HOSTING:
-            if (!v.invite.empty() || !v.invite_done) {
+            if (!v.invite.empty() || v.code_shown || !v.invite_done) {
                 // (nothing: see above)
             } else {
                 out = {"No code could be made: your internet connection blocks it.",

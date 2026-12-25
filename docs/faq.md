@@ -82,7 +82,7 @@ Steam's relays. Change it later in Settings > Use Steam ([play-online.md](play-o
 
 ## Emulator or Longshot?
 
-Releases from 0.10.1 on are Longshot only: no emulator, but it needs a graphics card with mesh shaders (NVIDIA RTX 20 or newer, AMD RX 6000 or newer), 16 GB of RAM and a long first build ([setup.md](setup.md)). Emulator players keep the last emulator release, the early test release of 2026-11-12 on the [releases page](https://github.com/daurosk/oot-remake-multiplayer/releases). The two cannot play together: every player needs the same release.
+Releases from 0.10.1 on are Longshot only: no emulator, but it needs a graphics card with Vulkan 1.3, ideally with mesh shaders (NVIDIA GTX 16 or RTX 20 or newer, AMD RX 6000 or newer; older cards run slower and have more open problems), 16 GB of RAM and a long first build ([setup.md](setup.md)). Emulator players keep the last emulator release, the early test release of 2026-11-12 on the [releases page](https://github.com/daurosk/oot-remake-multiplayer/releases). The two cannot play together: every player needs the same release.
 
 ## Is my game traffic encrypted?
 

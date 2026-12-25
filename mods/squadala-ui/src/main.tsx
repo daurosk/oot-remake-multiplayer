@@ -1,5 +1,5 @@
-// The Squadala window (design-longshot4-ui section 2.1): co-op's tabs as the module says them, in a window docked at
-// the screen's start edge. The mod is a renderer with no co-op logic: it connects to the module's endpoint
+// The Squadala window (design-longshot4-ui section 2.1): co-op's tabs as the module says them, in a window at the
+// screen's top left. The mod is a renderer with no co-op logic: it connects to the module's endpoint
 // (proto.ts endpoints), draws each `page`, and sends the player's presses back as `input` (hos_coop_menu_input).
 //
 // Selection (open point 2): the module owns `selected`; the engine owns the focus. Each row is one focus stop with a
@@ -20,20 +20,20 @@ import settingsHost from "longshot/settings-host";
 import modsHost from "longshot/mods-host";
 import { every } from "longshot/time";
 import { frame as gameFrame } from "longshot/game";
+import gfx from "longshot/gfx";
 import { info as logInfo } from "longshot/log";
 import { action } from "longshot/input";
-import { ButtonPrompt, Canvas, Pressable, Scroll, Text, Window, mount, screen, styles } from "longshot/ui";
+import { ButtonPrompt, Canvas, Icon, Pressable, Scroll, Text, Window, mount, screen, styles } from "longshot/ui";
 import type { Mounted, UiNode } from "longshot/ui";
 import { Choice, Column, Row as KitRow, Tabs, TextInput } from "longshot/ui/kit";
 import {
   CAPS, CHOICE, DIM_OPACITY, Frames, HEADING, NOTE, TOGGLE, VERSION, choiceStep, endpoints, frame, liveRect, rgba,
-  fieldHint, fieldText, shapePoints, tintLook,
+  fieldHint, fieldText, previewStrips, shapePoints, tintLook,
 } from "./proto.ts";
 import { handle } from "./mods.ts";
-import type { FromModule, InputEv, Page, Picture, Row } from "./proto.ts";
+import type { FromModule, InputEv, Page, Picture, Preview, Row, Strip } from "./proto.ts";
 
 const MOD_VERSION = "0.1.0";
-const TITLE = "Squadala";
 const RETRY_SECONDS = 2;
 // Rounds of endpoints with no module answering before the window stops saying "Connecting" and says co-op is not in this
 // game (fix-linux-no-mp-menu-fr-0141): the bridge loads the module at the game's first frame and its endpoint is up
@@ -43,28 +43,52 @@ const RETRY_SECONDS = 2;
 const NO_MODULE_ROUNDS = 10;
 const NO_MODULE_NOTE = "Co-op is not running in this game. Start it with the Squadala kit.";
 const PICTURE_SIZE = 320;   // (virtual px: the flat picture's square over the help card)
+const CELL = 3;             // (virtual px a cell of the report's small picture: 96 cells, 288 px)
+const UNDER = 2 * CELL;     // (virtual px a strip of it reaches under the next ones: a real pixel or more down to 320 px wide)
+const PREVIEW_ROOM = 480;   // (virtual px: a body shorter than this has no room for it)
 const CHROME = 8;           // (virtual px the window's border adds round its body)
 // fix-owner-rando-menu-cut-off-0152: a page taller than the screen ran off its bottom (the randomizer's settings: the
-// rows below Shops never showed, nothing scrolled to them). A docked window is as tall as its body and the engine only
-// clamps its top to the screen (crates/ui core.rs: a Window docked at the start edge, 24 px in), so the body is held
+// rows below Shops never showed, nothing scrolled to them). A window is as tall as its body and the engine only
+// clamps its top to the screen (crates/ui core.rs), so the body is held
 // to the screen's height: the window's edge room, its title bar (crates/ui layout.rs TITLE_BAR) and its border taken
 // off, and the page's rows scroll in what is left (PageView), the selected row kept in view.
-const EDGE = 24;
+const EDGE = 24;            // (the window's room to the screen's edges)
+const WIDTH = 720;
 const TITLE_BAR = 54;
+const LONG_VALUE = 24;      // (characters: a choice's value longer than this is drawn in the small text, to be read whole)
 const ROOM_LEAST = 320;     // (virtual px: a body never held smaller than this, whatever the screen says)
 
 const s = styles({
-  body: { flexDirection: "column", gap: 12, padding: 16, size: { width: 720 } },
+  // fix-bugreport-page-look-0152: a Window draws no fill of its own (only its title bar), so the game showed through the
+  // rows; and with no padding given the engine puts 24 px round the body (crates/ui layout.rs WINDOW_PAD), which pushed a
+  // body as wide as the window past its right edge, where it was cut. The body's own padding is the one margin.
+  window: { background: "$surface", padding: 0 },
+  body: { flexDirection: "column", gap: 12, padding: 16, size: { width: WIDTH } },
   // (the tabs and the page shrink into the body's room; only the rows' Scroll gives way, never the help or prompts)
   fill: { flexDirection: "column", flexShrink: 1, minSize: { height: 0 } },
-  rows: { flexDirection: "column", gap: 4, flexShrink: 1, minSize: { height: 0 } },
+  // (4 px all round inside the Scroll, taken back outside it: it cut the right side off the chosen row's gold frame)
+  rows: { flexDirection: "column", gap: 4, flexShrink: 1, minSize: { height: 0 }, padding: 4, margin: -4 },
   keep: { flexShrink: 0 },
-  row: { flexDirection: "row", alignItems: "center", justifyContent: "spaceBetween", padding: 8, gap: 16 },
-  name: { flexGrow: 1 },
-  value: { color: "$muted" },
+  // (every row as high as the kit's controls, its text 8 px in from either side, headings and notes too)
+  row: { flexDirection: "row", alignItems: "center", justifyContent: "spaceBetween", gap: 16,
+    padding: { left: 8, right: 8 }, minSize: { height: "$row" } },
+  name: { flexGrow: 1, flexShrink: 1, minSize: { width: 0 } },
+  // (the controls stand in columns: a choice's and a text field's arrows and edges under each other, wide enough for the
+  //  settings' longest values; an On/Off needs less, which leaves its name the room)
+  control: { flexShrink: 0, size: { width: 412 } },
+  toggle: { flexShrink: 0, size: { width: 200 } },
+  longValue: { fontSize: "$text.small" },
+  // (an action's value ends where a choice's right arrow starts; the arrow of a row that opens a page is under those)
+  valueName: { flexShrink: 0, maxSize: { width: "55%" } },
+  value: { color: "$muted", flexGrow: 1, flexShrink: 1, minSize: { width: 0 }, textAlign: "end" },
+  end: { flexShrink: 0, size: { width: "$row" }, margin: { left: -16 }, alignItems: "center", justifyContent: "center" },
+  endMark: { color: "$sand", fontSize: "$icon" },
   fixed: { opacity: 0.5 },
   heading: { color: "$accent", fontWeight: "bold" },
+  inset: { padding: { left: 8, right: 8 } },
+  part: { margin: { top: 12 } },   // (a heading below other rows: room above it)
   note: { color: "$muted" },
+  noteRow: { color: "$ink" },   // (a page's own line, such as who hosts: read, not stepped over)
   // G6: a HEADING with a value (the chat's name row: the name in its colour, the time right, dim)
   headingRow: { flexDirection: "row", alignItems: "center", justifyContent: "spaceBetween", gap: 16 },
   time: { opacity: DIM_OPACITY },
@@ -87,11 +111,13 @@ interface State {
   tab: number;
   pages: Map<number, Page>;
   pictures: Map<number, Picture>;
+  /** The report's small picture (design-ingame-bug-report-0153), its tab and its strips */
+  preview: { tab: number; w: number; h: number; strips: Strip[] } | null;
   /** The module's restart question (`want restart`), while the window asks it */
   question: { text: string; how: "kit" | "longshot" } | null;
 }
 const state: State = {
-  connected: false, mismatch: false, tabs: [], tab: 0, pages: new Map(), pictures: new Map(), question: null,
+  connected: false, mismatch: false, tabs: [], tab: 0, pages: new Map(), pictures: new Map(), preview: null, question: null,
 };
 
 let conn: ReturnType<typeof ipc.connect> | null = null;
@@ -186,18 +212,24 @@ function receive(m: FromModule): void {
     case "picture":
       state.pictures.set(m.tab, m);
       break;
+    case "preview":
+      state.preview = previewOf(m);
+      break;
     case "input_r": {
       const tab = backs.get(m.seq);
       if (tab !== undefined) {
         backs.delete(m.seq);
         if (m.taken) openWindow(tab, true);   // (somewhere to go back to: the window stays)
-        else send({ t: "hide", tab });
+        else {
+          closeKey = "open";
+          send({ t: "hide", tab });
+        }
       }
       break;
     }
     case "want":
       if (m.what === "open" && m.tab !== undefined) openWindow(m.tab, true);
-      else if (m.what === "close") closeWindow(false);
+      else if (m.what === "close") closeWindow();
       else if (m.what === "longshot") openLongshot();
       else if (m.what === "restart") {
         state.question = { text: m.text || "Restart the game now?", how: m.how === "kit" ? "kit" : "longshot" };
@@ -213,6 +245,11 @@ function receive(m: FromModule): void {
       break;
   }
   render();
+}
+
+function previewOf(p: Preview): State["preview"] {
+  const strips = previewStrips(p);   // (once a picture, not once a render)
+  return strips.length > 0 ? { tab: p.tab, w: p.w, h: p.h, strips } : null;
 }
 
 function press(ev: InputEv, arg = 0, arg2 = 0): number {
@@ -250,7 +287,7 @@ let bodyWidth = 0;    // (the window's body, virtual px, as laid out)
 let roomSeen = 0;     // (the body's room the window was last drawn with: bodyRoom())
 
 /** The body's room on this screen, virtual px: the screen's height (1080, more on a picture narrower than 16:9) less
- *  the docked window's edge room above and below, its title bar and its border */
+ *  the window's edge room above and below, its title bar and its border */
 export function bodyRoom(sc: { width: number; height: number; scale: number } | null): number {
   const h = sc && sc.height > 0 && sc.scale > 0 ? sc.height / sc.scale : 1080;
   return Math.max(ROOM_LEAST, Math.floor(h - 2 * EDGE - TITLE_BAR - CHROME));
@@ -259,7 +296,7 @@ let rectSent = "";    // (the last `rect`, to send only a change)
 
 function sendRect(): void {
   const open = !!win?.isOpen && state.connected;
-  const r = open ? liveRect(bodyWidth + CHROME, screen()) : null;
+  const r = open ? liveRect(EDGE + bodyWidth, screen()) : null;
   const msg = r ? { t: "rect", tab: state.tab, ...r, open: true }
     : { t: "rect", tab: state.tab, x0: 0, y0: 0, x1: 0, y1: 0, aspect: 0, open: false };
   const key = JSON.stringify(msg);
@@ -279,6 +316,8 @@ every(1, () => {   // (no event says the game's window changed size: read it aga
 let win: Mounted | null = null;
 let version = 0;
 let closing = false;   // (the mod closes it itself: no Back)
+let closeKey: "open" | "report" = "open";   // (the key that closes the window: the one that opened it)
+let shooting = false;  // (a picture is on its way: the report key does nothing until it is there)
 
 function openWindow(tab: number, focus: boolean): void {
   if (tab < 0 || (state.tabs.length > 0 && tab >= state.tabs.length)) return;
@@ -291,13 +330,17 @@ function openWindow(tab: number, focus: boolean): void {
   sendRect();
 }
 
-function closeWindow(hide: boolean): void {
+/** Closed by its key or by the module. The module hears `hide` both times: its page shows until then, so a page it had
+ *  closed itself still counted as open, and the report key only closed it again. With no window open, nothing: F1 in play
+ *  asks for the close too, and a `hide` then would clear the note and the typing of the - menu's page it opened */
+function closeWindow(): void {
+  closeKey = "open";
   if (!win) return;
   closing = true;
   win.unmount();
   win = null;
   closing = false;
-  if (hide) send({ t: "hide", tab: state.tab });
+  send({ t: "hide", tab: state.tab });
   sendRect();
 }
 
@@ -312,14 +355,41 @@ function onClosed(): void {
     openWindow(state.tab, true);
     return;
   }
-  if (!state.connected) return;
+  if (!state.connected) {
+    closeKey = "open";
+    return;
+  }
   const n = press("back");
   backs.set(n, state.tab);
 }
 
 action("open").pressed.on(() => {
-  if (win?.isOpen) closeWindow(true);
+  if (win?.isOpen) closeWindow();
   else openWindow(state.tab, true);
+});
+
+// design-ingame-bug-report-0153: the picture is of the next frame, without the mods' windows, so it is taken before the
+// module opens the page (`want open`). Pressed again while the window has the focus, the window's own closeOn closes it (the
+// module's Back: the page keeps what was typed); while it has not, the module closes it. With no module there is nobody to
+// report to: no picture.
+action("report").pressed.on(() => {
+  if (!state.connected || state.mismatch || shooting) return;
+  shooting = true;
+  const say = (picture: string | null) => {
+    shooting = false;
+    if (!state.connected) return;
+    closeKey = "report";
+    send({ t: "report", picture });
+  };
+  try {
+    gfx.screenshot({ name: "report" }).then(say, (e: unknown) => {
+      logInfo(`squadala: no picture for the report: ${e}`);
+      say(null);
+    });
+  } catch (e) {
+    logInfo(`squadala: no picture for the report: ${e}`);
+    say(null);
+  }
 });
 
 function render(): void {
@@ -328,7 +398,9 @@ function render(): void {
 
 function Squadala(_: { v: number }): UiNode {
   return (
-    <Window title={TITLE} dock="start" closeOn="open" onClose={onClosed}>
+    // (no title: the engine writes the mod's own name, "Squadala", and "Squadala: " before a title. At the top, not
+    // docked in the middle: there the game's hearts stood half over the title bar, and each page moved the window)
+    <Window x={EDGE} y={EDGE} width={WIDTH} style={s.window} closeOn={closeKey} onClose={onClosed}>
       <Column style={[s.body, { maxSize: { height: (roomSeen = bodyRoom(screen())) } }]} onLayout={(size) => {
         if (size.width !== bodyWidth) {
           bodyWidth = size.width;
@@ -341,7 +413,8 @@ function Squadala(_: { v: number }): UiNode {
           : state.question ? <QuestionView text={state.question.text} />
           : <Tabs style={s.fill} titles={state.tabs} selected={state.tab} onChange={(i) => openWindow(i, false)}>
               {state.tabs.map((_, i) => (i === state.tab
-                ? <PageView key={i} page={state.pages.get(i)} picture={state.pictures.get(i)} /> : <Column key={i} />))}
+                ? <PageView key={i} page={state.pages.get(i)} picture={state.pictures.get(i)}
+                    preview={state.preview} /> : <Column key={i} />))}
             </Tabs>}
       </Column>
     </Window>
@@ -380,7 +453,22 @@ function PictureView({ picture }: { picture: Picture | undefined }): UiNode {
   );
 }
 
-function PageView({ page, picture }: { page: Page | undefined; picture: Picture | undefined }): UiNode {
+/** The report's small picture over the help card: the frame that will be sent, so the player sees what is on it */
+function PreviewView({ tab, preview: p }: { tab: number; preview: State["preview"] }): UiNode {
+  if (!p || p.tab !== tab || bodyRoom(screen()) < PREVIEW_ROOM) return null;
+  return (
+    <Canvas style={[s.keep, { size: { width: p.w * CELL, height: p.h * CELL }, alignSelf: "center" }]} onDraw={(d) => {
+      // (a strip is a white image in its colour, not a rect: the game fades a rect's smoothed edge to black, a dark line
+      // at every seam whatever lies under it; an image's edge keeps its colour. Each reaches under the next ones, drawn
+      // after it, so no seam shows the window. The canvas cuts what passes its box)
+      for (const c of p.strips)
+        d.image("images/white.png", { x: c.x * CELL, y: c.y * CELL, w: c.n * CELL + UNDER, h: CELL + UNDER, fit: "fill", tint: c.color });
+    }} />
+  );
+}
+
+function PageView({ page, picture, preview }:
+  { page: Page | undefined; picture: Picture | undefined; preview: State["preview"] }): UiNode {
   if (!page) return <Text style={s.note}>...</Text>;
   return (
     <Column style={[s.fill, { gap: 4 }]}>
@@ -395,6 +483,7 @@ function PageView({ page, picture }: { page: Page | undefined; picture: Picture 
         </Scroll>
       )}
       <PictureView picture={picture} />
+      <PreviewView tab={page.tab} preview={preview} />
       {(page.help_title || page.help || page.hint || page.gold) ? (
         <Column style={[s.help, s.keep]}>
           {page.help_title ? <Text style={s.helpTitle}>{page.help_title}</Text> : null}
@@ -416,14 +505,19 @@ function RowView({ row, index, page }: { row: Row; index: number; page: Page }):
   const tint = tintLook(row, page);   // (G6: a player's colour, gold, or dim; null: the window's own)
   if (row.kind === HEADING) {
     // (design-menu-ux 3.4.2: a HEADING may carry a value, drawn right and dim: the chat's time)
-    const name = <Text style={tint ? [s.heading, tint] : s.heading}>{row.name}</Text>;
-    return row.value ? <KitRow style={s.headingRow}>{name}<Text style={s.time}>{row.value}</Text></KitRow> : name;
+    const part = index > 0 && !page.end ? s.part : null;
+    if (!row.value) return <Text style={[s.heading, s.inset, part, tint]}>{row.name}</Text>;
+    return (
+      <KitRow style={[s.headingRow, s.inset, part]}>
+        <Text style={[s.heading, tint]}>{row.name}</Text><Text style={s.time}>{row.value}</Text>
+      </KitRow>
+    );
   }
   if (row.kind === NOTE) {
     // (on an `end` page a NOTE is a message's text: the window's own text colour, as the native list draws it white;
-    // elsewhere a page's note, muted)
-    const base = page.end ? null : s.note;
-    return <Text style={tint ? [base, tint] : base}>{row.name}</Text>;
+    // elsewhere a page's note, in the theme's text colour)
+    const base = page.end ? null : s.noteRow;
+    return <Text style={[s.inset, base, tint]}>{row.name}</Text>;
   }
   const key = `row:${page.tab}:${index}`;
   const selected = page.selected === index;
@@ -435,7 +529,7 @@ function RowView({ row, index, page }: { row: Row; index: number; page: Page }):
     return (
       <KitRow style={look}>
         <Text style={s.name}>{row.name}</Text>
-        <TextInput value={fieldText(page, row)} placeholder={fieldHint(row)} label={row.name} focusKey={key} autoFocus
+        <TextInput style={s.control} value={fieldText(page, row)} placeholder={fieldHint(row)} label={row.name} focusKey={key} autoFocus
           onChange={(v) => send({ t: "text", seq: ++seq, tab: page.tab, row: index, value: v })}
           onSubmit={() => press("confirm")} />
       </KitRow>
@@ -446,7 +540,8 @@ function RowView({ row, index, page }: { row: Row; index: number; page: Page }):
     return (
       <KitRow style={look}>
         <Text style={s.name}>{row.name}</Text>
-        <Choice options={[`‹ ${value}`, value, `${value} ›`]} value={1} label={row.name} focusKey={key}
+        <Choice style={[row.kind === TOGGLE ? s.toggle : s.control, value.length > LONG_VALUE ? s.longValue : null]}
+          options={[`‹ ${value}`, value, `${value} ›`]} value={1} label={row.name} focusKey={key}
           autoFocus={selected} onFocus={focus}
           onChange={(i) => {
             const step = choiceStep(i);
@@ -463,9 +558,10 @@ function RowView({ row, index, page }: { row: Row; index: number; page: Page }):
         if (page.selected !== index) press("select", index);
         press("confirm");
       }}>
-      <Text style={tint ? [s.name, tint] : s.name}>{row.name}</Text>
-      {row.value ? <Text style={s.value}>{row.right ? `${row.value} ›` : row.value}</Text>
-        : row.right ? <Text style={s.value}>{"›"}</Text> : null}
+      <Text style={[row.value ? s.valueName : s.name, tint]}>{row.name}</Text>
+      {row.value ? <Text style={s.value}>{row.value}</Text> : null}
+      {row.value || row.right
+        ? <Column style={s.end}>{row.right ? <Icon name="chevron-right" style={s.endMark} /> : null}</Column> : null}
     </Pressable>
   );
 }

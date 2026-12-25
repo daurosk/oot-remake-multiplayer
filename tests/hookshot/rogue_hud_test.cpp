@@ -627,6 +627,39 @@ TEST_CASE("rogue hud: the text screen made, opened direct, written, never into a
     CHECK(life.Now() == rs::State::none);
 }
 
+// kept-screen-close-0153: the run left by the pause menu's Title Screen with its screens open. No step of the text screen
+// runs while the title is up; the first one after it closes.
+TEST_CASE("rogue hud: open over a load or the title: a freed screen is never called, one still there is closed") {
+    for (const bool freed : {true, false}) {
+        CAPTURE(freed);
+        FakeGame g;
+        rs::Lifetime life{hud::kScreen, hud::kOwnPane};
+        hud::TextScreen screen{"hud", hud::Panes(), nui::addr::kInfoOpenDirect};
+        const auto texts = hud::TextsFor(Run(1, 1, 0, 6, 0, 0), {}, {});
+        std::uint64_t t = 1000;
+        for (int i = 0; i < 10 && !screen.IsOpen(); ++i, t += 16) {
+            g.Frame();
+            screen.Step(g, life.Screen(), life.Now() == rs::State::made ? std::optional(texts) : std::nullopt, t);
+            life.Step(g, true, kBuild, t);
+        }
+        REQUIRE(screen.IsOpen());
+        nui::SetTitleUp(true);   // (its memory still reads as an open screen)
+        if (freed) {
+            g.made = false;
+            g.List();
+        }
+        nui::SetTitleUp(false);
+        nui::SetRunningScreens(std::vector<std::uint64_t>{}, true);
+        CHECK(life.Screen() == 0);   // (even with no step of its own while the title was up)
+        for (int i = 0; i < 5; ++i, t += 16) {   // (still made: the run's screen stays, only closed)
+            screen.Step(g, life.Screen(), std::nullopt, t);
+            life.Step(g, true, kBuild, t);
+        }
+        CHECK_FALSE(screen.IsOpen());
+        CHECK(g.Count(kCloseFn) == (freed ? 0 : 1));
+    }
+}
+
 // ---- P5: the level bar ----
 
 namespace {
@@ -986,8 +1019,14 @@ struct IconGame final : nui::Game {
     std::string last_path;
     std::map<std::uint64_t, std::string> texts;   // text pane -> what it shows
     std::map<std::uint64_t, bool> shown;          // pane -> its last show
+    std::map<std::uint64_t, float> stops;         // animation -> the frame it was stopped at last
 
     IconGame() { PutUiHeap(); }
+    std::optional<std::uint64_t> CallFloat(std::uint64_t f, std::uint64_t x0, float s0) override {
+        calls.push_back({f, {x0}, {}});
+        if (f == At(CoopNativeIcon::addr::kAnimStopAt)) stops[x0] = s0;
+        return 0;
+    }
     bool Read(std::uint64_t a, void* out, std::size_t n) override {
         auto* o = static_cast<std::uint8_t*>(out);
         for (std::size_t i = 0; i < n; ++i) {
@@ -1037,6 +1076,7 @@ struct IconGame final : nui::Game {
             m.text = Text(x[1]);
             const bool ours = m.text.rfind("Pa_RogueIcon_", 0) == 0 && std::stoi(m.text.substr(13)) < icons;
             r = ours ? PaneOf(m.text) : 0;
+            if (x[0] == kPart && m.text == CoopNativeIcon::kShadowPane) r = PaneOf(last_path + "/" + m.text);
         } else if (f == At(fsa::kPathFind)) {
             m.text = last_path = Text(x[0]);
             Put<std::uint64_t>(x[2], kPart);
@@ -1061,6 +1101,9 @@ struct IconGame final : nui::Game {
             texts[x[0]] = Text(t);
         } else if (f == At(hud::addr::kPaneShow)) {
             shown[x[0]] = x[1] != 0;
+        } else if (f == At(CoopNativeIcon::addr::kAnimFind)) {
+            m.text = Text(x[1]);
+            r = PaneOf(m.text);
         }
         calls.push_back(m);
         return r;
@@ -1099,6 +1142,17 @@ bool Said(std::vector<std::string> lines, const std::string& part) {
 
 }  // namespace
 
+TEST_CASE("rogue hud icons: each picture at its item's own size on the button (fix-trial-images-0152)") {
+    IconGame g;
+    hud::Icons icons;
+    const auto picture = [](std::uint8_t id, int) { return std::string(id == 1 ? "Item_DekuNut" : "Item_Boomerang"); };
+    icons.Step(g, IconGame::kLay, hud::SlotsFor({{1, 2}, {2, 1}}, TestRow, picture, 4), 1000);
+    CHECK(g.stops.size() == 2);
+    CHECK(g.stops[PaneOf(hud::IconPath(0) + "/ItemPattern")] == 6.0f);
+    CHECK(g.stops[PaneOf(hud::IconPath(1) + "/ItemPattern")] == 3.0f);
+    CHECK_FALSE(Said(icons.TakeLines(), "not sized"));
+}
+
 TEST_CASE("rogue hud icons: the buttons found, pictures made once, set, levels in the count digits, the rest hidden") {
     IconGame g;
     hud::Icons icons;
@@ -1107,6 +1161,11 @@ TEST_CASE("rogue hud icons: the buttons found, pictures made once, set, levels i
     CHECK(icons.Slots() == 4);
     CHECK(g.Count(At(CoopNativeIcon::addr::kCtor)) == 4);   // (one picture object per button, on the UI heap)
     CHECK(g.Sets() == std::vector<std::string>{"Pic1_2", "Pic2"});
+    for (int i = 0; i < 4; ++i) {   // (fix-trial-images-0152: the pictureless shadow pane, a black box, hidden)
+        const std::uint64_t shadow = PaneOf(hud::IconPath(i) + "/" + hud::kIconPicturePart + "/P_ReplaceIconSh_00");
+        CHECK(g.shown.count(shadow) == 1);
+        CHECK(!g.shown[shadow]);
+    }
     CHECK(g.texts[IconGame::Digits(0)] == "2");
     CHECK(g.texts.count(IconGame::Digits(1)) == 0);
     CHECK(g.shown[IconGame::CountNode(0)]);
@@ -1141,6 +1200,27 @@ TEST_CASE("rogue hud icons: the buttons found, pictures made once, set, levels i
     CHECK(icons.Slots() == 0);
     icons.Step(g, IconGame::kLay2, Two(), 4000);
     CHECK(g.Count(At(CoopNativeIcon::addr::kCtor)) == 8);
+}
+
+TEST_CASE("rogue hud parts: after a load or the title nothing is asked of the old layout before our screen is found") {
+    IconGame g;
+    hud::Icons icons;
+    hud::Bar bar;
+    constexpr std::uint64_t kOurScreen = 0x71000000;
+    const auto step = [&](std::uint64_t screen, std::uint64_t t) {
+        hud::StepParts(g, bar, icons, true, screen, IconGame::kLay, true, 15, 60, Two(), t);
+    };
+    step(kOurScreen, 1000);
+    REQUIRE(icons.Slots() == 4);
+    bar.Step(g, 0, 0, 0);   // (the load, as StepHud does)
+    icons.Drop();
+    const std::size_t n = g.calls.size();
+    step(0, 2000);          // (kept-screen-close-0153: the texts are wanted, our screen not found yet)
+    CHECK(g.calls.size() == n);
+    step(kOurScreen, 2016);   // found: written again, the picture objects kept
+    CHECK(icons.Slots() == 4);
+    CHECK(g.calls.size() > n);
+    CHECK(g.Count(At(CoopNativeIcon::addr::kCtor)) == 4);
 }
 
 TEST_CASE("rogue hud icons: the names line: every button hidden") {

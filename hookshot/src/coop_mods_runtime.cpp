@@ -41,6 +41,7 @@
 #include "coop_shop_sale.h"
 #include "coop_story.h"
 #include "coop_runtime.h"
+#include "coop_save.h"
 #include "coop_title.h"
 #include "coop_match_host.h"
 #include "coop_ui_restart.h"
@@ -93,11 +94,15 @@ std::unique_ptr<CoopRando::Rando> g_rando;  // the built-in randomizer (coop_ran
 std::unique_ptr<CoopRandoTool::Tool> g_rando_tool;  // OOTRR asked about its settings (coop_rando_tool.h)
 std::atomic<bool> g_pending{false};  // the code mods start at the next frame
 std::atomic<bool> g_running{false};
+// Frame's own steps (the loader's waiting switches, MatchTick) run from Start's end, code mods or not. Under g_running
+// they never ran for a player with no code mod: nobody's mods were matched and nothing said so.
+std::atomic<bool> g_ticks{false};
 std::atomic<std::uint64_t> g_hooks{0};
 // Co-op's list of our mods (coop_mod_share.h): made by g_hasher, read by the present thread.
 std::mutex g_mine_mutex;
 std::optional<coop::protocol::ModList> g_mine;   // (the mods with zero hashes until g_hashed)
 bool g_hashed = false;                           // (g_mine_mutex)
+coop::protocol::ModList g_looks;   // the looks-only mods that are on (g_mine_mutex; zero hashes until read, after g_mine's)
 CoopExitThread::Thread g_hasher;   // (crash-age-0130: coop_exit_thread.h)
 std::atomic<bool> g_stop_hashing{false};
 // (mod API v2) The module's table and co-op's own busy answer (SetGame).
@@ -235,6 +240,14 @@ std::uint64_t g_match_next_ms = 0;        // the next look (every 250 ms)
 std::uint64_t g_match_option_ms = 0;      // coop-options.ini read again after this
 bool g_match_option = true;
 std::uint64_t g_match_restart_ms = 0;     // the restart after a match (once rejoin_once is written); 0: none
+std::atomic<bool> g_match_holds_load{false};   // MatchHoldsLoad
+CoopMatchHost::TitleNote g_match_note;    // the title's line (the calc thread) ...
+MatchTitle g_match_title;                 // ... as it is now (g_match_mutex)
+bool g_match_act_refused = false;         // the match under way began with a public game's refusal
+bool g_match_auto_rejoin = false;         // Auto-rejoin, read with g_match_option
+bool g_match_record_read = false;         // coop-match-host.txt looked at in this run (BootRestore was before it)
+std::optional<CoopMatchHost::Record> g_match_record;   // ... as it is now
+CoopMatchHost::Leftover g_match_leftover;
 
 std::uint64_t MatchNowMs() {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -248,19 +261,63 @@ void MatchLine(std::string line) {
     if (g_match_lines.size() < 32) g_match_lines.push_back(std::move(line));
 }
 
-// The mods every player needs alike that this game has, on (wanted) or off, by MOD_LIST id; with their row names.
-std::vector<coop::protocol::InstalledMod> MatchInstalled(std::vector<std::pair<std::string, std::string>>* names) {
-    std::vector<coop::protocol::InstalledMod> out;
-    const std::vector<CoopMods::Mod> mods = g_loader->Mods();
-    for (const CoopMods::Row& row : g_loader->Rows()) {
-        for (const CoopMods::Mod& m : mods) {
-            if (m.name != row.name || m.internal || m.folder_off || !m.listable ||
-                m.manifest.share != CoopMods::Share::Everyone) {
-                continue;
-            }
-            out.push_back({m.manifest.id, m.manifest.version.substr(0, coop::protocol::kMaxModVersionChars), row.on});
-            if (names != nullptr) names->emplace_back(m.manifest.id, m.name);
+// How the match under way ended, for the title's line (it is at the title that a match is made).
+void MatchOutcome(const char* line) {
+    using For = CoopMatchHost::TitleNote::For;
+    g_match_note.StopCount();
+    g_match_note.Outcome(line, g_match_act_refused ? For::refused : For::guest, MatchNowMs(), true);
+}
+
+std::filesystem::path MatchFile() {
+    return CoopStartMerge::SavedHome(CoopProfileMods::ProfileFromEnv()) / CoopMatchHost::kFile;
+}
+
+std::optional<CoopMatchHost::Record> ReadMatchRecord() {
+    std::ifstream in(MatchFile(), std::ios::binary);
+    std::ostringstream s;
+    s << in.rdbuf();
+    return CoopMatchHost::Parse(s.str());
+}
+
+// The record as it is now: kept, and the rows of the mods it switched off say so.
+void SetMatchRecord(std::optional<CoopMatchHost::Record> record) {
+    g_match_record = std::move(record);
+    std::vector<std::string> off;
+    if (g_match_record) {
+        for (const CoopProfileMods::Switch& s : g_match_record->own) {
+            if (s.on) off.push_back(s.id);
         }
+    }
+    g_loader->SetMatchedOff(g_match_record ? g_match_record->host : std::string(), std::move(off));
+}
+
+// This run is in somebody's game with the match's set on: an Auto-rejoin start may keep it (Record::joined).
+void MatchJoined() {
+    if (!g_match_record || g_match_record->joined) return;
+    g_match_record->joined = true;
+    if (!CoopMatchHost::WriteRecord(MatchFile(), *g_match_record)) {
+        CoopRuntime::Log("coop: mods: match host: joined, not written: the next start puts your own mods back");
+    }
+}
+
+// In a played file (not the title, whose own scene has a Link), with a session or none (a start that hosts and joins
+// nothing: CurrentMapView then reads our own Link; PlayerList has no row at all).
+bool MatchInFile() {
+    CoopHook::MapView view;
+    return !CoopSave::OnTitle() && CoopHook::CurrentMapView(view) && !view.scene.empty();
+}
+
+// The mods this game has that are matched to the host's (CoopMods::Loader::MatchRows), on (wanted) or off, by MOD_LIST
+// id; with their row names.
+std::vector<coop::protocol::InstalledMod> MatchInstalled(const coop::protocol::ModList& host,
+                                                         std::vector<std::pair<std::string, std::string>>* names) {
+    const auto host_lists = [&](const std::string& id) {
+        return std::any_of(host.mods.begin(), host.mods.end(), [&](const auto& e) { return e.id == id; });
+    };
+    std::vector<coop::protocol::InstalledMod> out;
+    for (CoopMods::MatchRow& m : g_loader->MatchRows(host_lists)) {
+        out.push_back({m.id, m.version.substr(0, coop::protocol::kMaxModVersionChars), m.on});
+        if (names != nullptr) names->emplace_back(std::move(m.id), std::move(m.name));
     }
     return out;
 }
@@ -278,28 +335,27 @@ void MatchAct(const coop::protocol::MatchPlan& plan, const std::vector<std::pair
         return {};
     };
     std::vector<std::pair<std::string, bool>> asks;
-    for (const std::string& id : plan.off) asks.emplace_back(name_of(id), false);
+    for (const auto& [i, n] : names) {   // (every folder with the id: two copies of a mod are two rows)
+        if (std::find(plan.off.begin(), plan.off.end(), i) != plan.off.end()) asks.emplace_back(n, false);
+    }
     for (const std::string& id : plan.on) asks.emplace_back(name_of(id), true);
     std::vector<CoopProfileMods::Switch> before;
     for (const auto& [name, on] : asks) {
         if (name.empty()) continue;
         if (std::optional<CoopProfileMods::Switch> s = g_loader->SwitchOf(name)) before.push_back(std::move(*s));
     }
-    const std::filesystem::path profile = CoopProfileMods::ProfileFromEnv();
-    const std::filesystem::path file = CoopStartMerge::SavedHome(profile) / CoopMatchHost::kFile;
+    const std::filesystem::path file = MatchFile();
     CoopMatchHost::Record record;
-    {
-        std::ifstream in(file, std::ios::binary);
-        std::ostringstream s;
-        s << in.rdbuf();
-        if (std::optional<CoopMatchHost::Record> had = CoopMatchHost::Parse(s.str())) record = std::move(*had);
-    }
+    if (std::optional<CoopMatchHost::Record> had = ReadMatchRecord()) record = std::move(*had);
     CoopMatchHost::Remember(record, host, before);
+    record.asked = CoopMatchHost::SwitchKey(plan);
     record.keep_next_start = true;   // (the restart's start keeps the match, also when the player joins by hand)
     if (!CoopMatchHost::WriteRecord(file, record)) {
-        MatchLine("Your own mod choices could not be saved: nothing was switched.");
+        MatchLine(CoopMatchHost::kNotSaved);
+        MatchOutcome(CoopMatchHost::kNotSaved);
         return;
     }
+    SetMatchRecord(record);
     int asked = 0;
     for (const auto& [name, on] : asks) {
         std::string problem;
@@ -311,23 +367,50 @@ void MatchAct(const coop::protocol::MatchPlan& plan, const std::vector<std::pair
     }
     CoopRuntime::Log("coop: mods: match host: " + std::to_string(asked) + " of " + std::to_string(asks.size()) +
                      " switches asked; your own values kept in " + CoopMods::ToUtf8(file));
+    if (asked == 0) {   // (a restart would change nothing, and the next join would ask for it again, without end)
+        MatchLine(CoopMatchHost::kNotTaken);
+        MatchOutcome(CoopMatchHost::kNotTaken);
+        return;
+    }
     CoopPause::RejoinForMods(rejoin);
-    g_match_restart_ms = MatchNowMs() + 1500;
+    g_match_restart_ms = MatchNowMs() + CoopMatchHost::kRestartMs;
 }
 
 void MatchTick() {
-    if (!g_loader || !g_loader->V4()) return;   // (v3: no boot switches; the Mods tab says what differs)
+    if (!g_loader) return;
     const std::uint64_t now = MatchNowMs();
+    if (!g_loader->V4()) {   // (v3: no boot switches; the Mods tab says what differs)
+        static bool said = false;
+        if (said || now < g_match_next_ms) return;
+        g_match_next_ms = now + 1000;
+        const CoopModShare::View v = CoopModShare::Now();
+        said = v.connected && !v.hosting;
+        if (said) CoopRuntime::Log("coop: mods: match host: not matched: this game has no switches co-op can ask for");
+        return;
+    }
     if (g_match_restart_ms != 0 && now >= g_match_restart_ms) {
         g_match_restart_ms = 0;
         const bool kit = CoopUiRestart::Kit();
         if (!kit || !CoopUiRestart::Restart([](const char* line) { CoopRuntime::Log(line); })) {
-            MatchLine("Restart Squadala to finish matching the host's mods.");
+            MatchLine(CoopMatchHost::kRestartByHand);
+            MatchOutcome(CoopMatchHost::kRestartByHand);
+            g_match_next_ms = 0;   // (on the title's line at once; the hold ends once it could be read)
+        } else {
+            g_match_next_ms = now + 30000;   // (the game closes: the hold stays, or the save would load meanwhile)
+            CoopMatchHost::TitleNote::Look note = g_match_note.Tick(now, false, false);   // ("restarts now")
+            const std::lock_guard lock(g_match_mutex);
+            g_match_title = {std::move(note.line), note.now};
         }
         return;
     }
     if (now < g_match_next_ms) return;
-    g_match_next_ms = now + 250;
+    // (in play a second: nothing there waits for it. The title's own load comes 1.5 s after its menu at the soonest)
+    const bool at_title = CoopTitle::Up();
+    g_match_next_ms = now + (at_title ? 250 : 1000);
+    if (!g_match_record_read) {
+        g_match_record_read = true;
+        SetMatchRecord(ReadMatchRecord());
+    }
     // A public game's server closed this game for its mods: its host's list, to match at the title all the same.
     // (Taken before Now: one that comes in between is taken next time, never dropped as an earlier session's.)
     static std::optional<CoopModShare::ModsRefusal> refused;
@@ -335,6 +418,7 @@ void MatchTick() {
     CoopModShare::View v = CoopModShare::Now();
     CoopMatchHost::Facts f;
     f.guest = v.connected && !v.hosting;
+    if (f.guest) MatchJoined();
     if (v.connected) refused.reset();   // (a new session: its own host decides)
     if (!f.guest && refused) {
         f.guest = f.refused = true;
@@ -347,11 +431,14 @@ void MatchTick() {
         const std::lock_guard lock(g_mine_mutex);
         mine = g_mine;
         hashed = g_hashed;
+        if (mine && v.host_list) mine = CoopModShare::WithLooks(std::move(*mine), g_looks, *v.host_list);
     }
     f.lists_known = v.host_list.has_value() && hashed;
-    f.at_title = CoopTitle::Up();
-    if (now >= g_match_option_ms) {
-        g_match_option = CoopMatchHost::OnIn(CoopTitle::ReadKitOptions());
+    f.at_title = at_title;
+    if ((f.guest || g_match_record) && now >= g_match_option_ms) {   // (solo with no match made: no file read)
+        const std::string options = CoopTitle::ReadKitOptions();
+        g_match_option = CoopMatchHost::OnIn(options);
+        g_match_auto_rejoin = CoopMatchHost::AutoRejoinIn(options);
         g_match_option_ms = now + 2000;
     }
     f.option_on = g_match_option;
@@ -359,27 +446,90 @@ void MatchTick() {
     coop::protocol::MatchPlan plan;
     std::vector<std::pair<std::string, std::string>> names;
     if (f.guest && f.lists_known) {
-        plan = coop::protocol::match_plan(*v.host_list, MatchInstalled(&names), mine ? &*mine : nullptr);
+        plan = coop::protocol::match_plan(*v.host_list, MatchInstalled(*v.host_list, &names), mine ? &*mine : nullptr);
+    }
+    if (g_match_record && f.guest && f.lists_known) {
+        if (!plan.switches()) g_match_record->asked.clear();   // (they took: a later match is a new one)
+        f.asked_before = plan.switches() && g_match_record->asked == CoopMatchHost::SwitchKey(plan);
+    }
+    f.host = v.host_name;
+    f.differences = v.differences.size();
+    std::vector<std::string> on_names;
+    if (plan.switches()) {   // (what the notice names and warns of)
+        const auto in = [](const std::vector<std::string>& ids, const std::string& id) {
+            return std::find(ids.begin(), ids.end(), id) != ids.end();
+        };
+        for (const CoopMods::Mod& m : g_loader->Mods()) {
+            const bool off = in(plan.off, m.manifest.id);
+            const bool on = in(plan.on, m.manifest.id);
+            if (off) f.off_names.push_back(m.manifest.name);
+            if (on) on_names.push_back(m.manifest.name);
+            f.builds = f.builds || (!m.exefs_patches.empty() && (off || on));
+        }
+    }
+    if (g_match_record) {
+        CoopMatchHost::LeftFacts left;
+        left.record = &*g_match_record;
+        left.still_off = g_loader->AnyMatchedOff();
+        left.connected = v.connected;
+        left.hosting = v.hosting;
+        left.in_file = !v.connected && MatchInFile();
+        left.auto_rejoin = g_match_auto_rejoin;
+        left.now_ms = now;
+        if (std::string line = g_match_leftover.Tick(left); !line.empty()) {
+            // (LocalNotice, not MatchLine: those lines wait for a session's frame, and alone there may be none)
+            CoopRuntime::Log("coop: mods: match host: " + line);
+            CoopHook::LocalNotice(std::move(line));
+            if (at_title && v.hosting) {
+                g_match_note.Outcome(CoopMatchHost::kTitleLeft, CoopMatchHost::TitleNote::For::host, now, false);
+            }
+        }
     }
     CoopMatchHost::Out out = g_matcher.Tick(f, plan);
     for (std::string& l : out.lines) MatchLine(std::move(l));
+    if (!out.why_not.empty()) CoopRuntime::Log("coop: mods: match host: not matched: " + out.why_not);
+    // (a restart on its way keeps its countdown on the title's line, whatever the plan is by then)
+    if (g_match_restart_ms == 0) {
+        using For = CoopMatchHost::TitleNote::For;
+        if (out.outcome) g_match_note.Outcome(*out.outcome, f.refused ? For::refused : For::guest, now, at_title);
+        if (out.restart_at_ms != 0) {
+            g_match_act_refused = f.refused;
+            g_match_note.Count({f.off_names, on_names, f.refused, f.builds}, out.restart_at_ms);
+        } else {
+            g_match_note.StopCount();
+        }
+    }
     if (out.act) {
         MatchAct(plan, names, v.host_name, !f.refused);
         refused.reset();
     }
+    CoopMatchHost::TitleNote::Look note = g_match_note.Tick(now, v.connected && !v.hosting, v.connected && v.hosting);
+    g_match_holds_load = out.holds_load || g_match_restart_ms != 0 || note.holds;
+    const std::lock_guard lock(g_match_mutex);
+    g_match_title = {std::move(note.line), note.now};
 }
 
-// The mods every player needs alike: on in this run (its game files indexed, or its code to be loaded), not "own".
-std::vector<CoopMods::Mod> SharedMods() {
-    std::vector<CoopMods::Mod> out;
+// The mods on in this run (their game files indexed, or their code to be loaded): `shared`, those every player needs
+// alike, and `looks`, those that are the player's own by their files alone (one whose mod.json says "own" is in neither).
+struct ModsOn {
+    std::vector<CoopMods::Mod> shared;
+    std::vector<CoopMods::Mod> looks;
+};
+ModsOn SharedMods() {
+    ModsOn out;
     const std::vector<CoopMods::Mod> mods = g_loader->Mods();
     for (const CoopMods::Row& row : g_loader->Rows()) {
         if (!(row.on_now || (row.has_code && row.on))) {
             continue;
         }
         for (const CoopMods::Mod& m : mods) {
-            if (m.name == row.name && !m.internal && m.manifest.share == CoopMods::Share::Everyone) {
-                out.push_back(m);
+            if (m.name != row.name || m.internal) {
+                continue;
+            }
+            if (CoopMods::Counts(m) == CoopMods::Share::Everyone) {
+                out.shared.push_back(m);
+            } else if (!m.manifest.share_said) {
+                out.looks.push_back(m);
             }
         }
     }
@@ -407,7 +557,8 @@ coop::protocol::ModEntry Entry(const CoopMods::Mod& m, const coop::protocol::Mod
     return {m.manifest.id, m.manifest.version.substr(0, coop::protocol::kMaxModVersionChars), hash};
 }
 
-void Hash(std::vector<CoopMods::Mod> mods) {
+// The mods' entries with their hashes; nothing when the game ends meanwhile.
+std::optional<coop::protocol::ModList> HashList(const std::vector<CoopMods::Mod>& mods) {
     coop::protocol::ModList list;
     const std::function<bool()> stop = [] { return g_stop_hashing.load(); };
     for (const CoopMods::Mod& m : mods) {
@@ -422,16 +573,36 @@ void Hash(std::vector<CoopMods::Mod> mods) {
         };
         const auto h = CoopMods::HashMod(m, &stop, &stand_in);
         if (!h) {
-            return;  // stopped
+            return std::nullopt;  // stopped
         }
         coop::protocol::ModHash hash = Combined(*h);
-        if (hash != coop::protocol::ModHash{}) CoopModShare::MarkHashWay(hash);
+        if (hash != coop::protocol::ModHash{}) coop::protocol::mark_hash_way(hash, CoopRando::ShareHashWay(m.folder));
         list.mods.push_back(Entry(m, hash));
     }
-    CoopRuntime::Log("coop: mods: " + std::to_string(list.mods.size()) + " shared mods ready for co-op");
+    return list;
+}
+
+void Hash(ModsOn mods) {
+    std::optional<coop::protocol::ModList> list = HashList(mods.shared);
+    if (!list) return;
+    CoopRuntime::Log("coop: mods: " + std::to_string(list->mods.size()) + " shared mods ready for co-op");
+    {
+        const std::lock_guard lock(g_mine_mutex);
+        g_mine = std::move(*list);
+        g_hashed = true;
+    }
+    // The looks-only mods after them, so nobody waits for these to join: only a host before 0.15.2 lists them.
+    list = HashList(mods.looks);
+    if (!list) return;
     const std::lock_guard lock(g_mine_mutex);
-    g_mine = std::move(list);
-    g_hashed = true;
+    g_looks = std::move(*list);
+}
+
+// Each mod's place in co-op, once per start (a player's log then says why a mod was matched).
+void LogCounts() {
+    for (const CoopMods::Mod& m : g_loader->Mods()) {
+        if (!m.internal) CoopRuntime::Log("coop: mods: " + m.name + ": " + CoopMods::CountsLine(m));
+    }
 }
 
 void StartSharing() {
@@ -439,6 +610,10 @@ void StartSharing() {
     p.mine = []() -> std::optional<coop::protocol::ModList> {
         const std::lock_guard lock(g_mine_mutex);
         return g_mine;
+    };
+    p.look = []() -> std::optional<coop::protocol::ModList> {
+        const std::lock_guard lock(g_mine_mutex);
+        return g_looks;
     };
     p.hashed = [] {
         const std::lock_guard lock(g_mine_mutex);
@@ -483,15 +658,20 @@ void StartSharing() {
     };
     // The mods (and the seed played) are known now, their hashes in a while: the others are told at once which seed
     // this game plays, so nobody on another one is let into its world meanwhile (row 281).
-    std::vector<CoopMods::Mod> mods = SharedMods();
-    coop::protocol::ModList early;
-    for (const CoopMods::Mod& m : mods) {
-        if (early.mods.size() == coop::protocol::kMaxModEntries) break;
-        early.mods.push_back(Entry(m, {}));
-    }
+    LogCounts();
+    ModsOn mods = SharedMods();
+    const auto early = [](const std::vector<CoopMods::Mod>& of) {
+        coop::protocol::ModList list;
+        for (const CoopMods::Mod& m : of) {
+            if (list.mods.size() == coop::protocol::kMaxModEntries) break;
+            list.mods.push_back(Entry(m, {}));
+        }
+        return list;
+    };
     {
         const std::lock_guard lock(g_mine_mutex);
-        g_mine = std::move(early);
+        g_mine = early(mods.shared);
+        g_looks = early(mods.looks);
     }
     CoopModShare::SetProvider(std::move(p));
     g_hasher = std::thread(Hash, std::move(mods));
@@ -636,6 +816,7 @@ void Start() {
         }
     }
     StartSharing();
+    g_ticks = true;   // (before the returns below: they are about code mods only)
     if (Env("HOS_COOP_MODS_CODE") == "0") {
         CoopRuntime::Log("coop: mods: code mods not loaded (HOS_COOP_MODS_CODE=0)");
         return;
@@ -700,6 +881,7 @@ void Stop() {
     }
     g_pending = false;
     g_running = false;
+    g_ticks = false;
     if (g_rando_tool) {
         g_rando_tool->Stop();  // a settings call that runs now is ended, its thread joined
     }
@@ -750,12 +932,20 @@ void Frame() {
         g_host->Start();
         g_running = true;
     }
-    if (g_running) {
-        g_loader->Tick();   // (v4: switches waiting for the Squadala window, sent once it can edit; g_loader is set
-                            // before g_pending)
+    if (g_ticks) {   // (g_loader is set before it)
+        g_loader->Tick();   // (v4: switches waiting for the Squadala window, sent once it can edit)
         MatchTick();        // (design-mods-match-host-0144)
-        g_host->Frame();
     }
+    if (g_running) g_host->Frame();
+}
+
+bool MatchHoldsLoad() {
+    return g_match_holds_load;
+}
+
+MatchTitle MatchTitleLine() {
+    const std::lock_guard lock(g_match_mutex);
+    return g_match_title;
 }
 
 bool Key(std::uint32_t vk, bool repeat) {

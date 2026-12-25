@@ -367,6 +367,14 @@ std::string WarpGiveUpLine(std::string_view target, double seconds, const std::o
     return line + ")";
 }
 
+WarpWait::Act WarpWait::Tick(const std::optional<std::string>& scene, bool loading, double now) {
+    if (scene && *scene == scene_) return Act::done;
+    if (now - since_ > kGiveUpS) return Act::give_up;
+    if (loading || now - asked_ < kAgainS) return Act::none;
+    asked_ = now;
+    return Act::again;
+}
+
 bool AllDigits(std::string_view s) {
     return !s.empty() && std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isdigit(c) != 0; });
 }
@@ -660,6 +668,20 @@ std::optional<Script> Parse(std::string_view text, std::string& error) {
             step.kind = Kind::verb;
             step.mark = std::string(w[1]);
             step.start = std::string(w[2]);
+        } else if (cmd == "BOSSVAR") {
+            // bossvar ACTOR KEY VALUE [FRAMES]: test only: the boss of that name that our game owns has its blackboard
+            // key KEY held at VALUE for FRAMES frames through the game's own setter (CoopBrainState::Table::ForceVar),
+            // so its AI reads it when it next picks (Morpha's grab: ..._NextTentacleAttack 2).
+            if (w.size() != 4 && w.size() != 5) {
+                return fail("want: bossvar ACTOR KEY VALUE [FRAMES]");
+            }
+            step.kind = Kind::bossvar;
+            step.mark = std::string(w[1]);
+            step.start = std::string(w[2]) + " " + std::string(w[3]) + " " +
+                         (w.size() == 5 ? std::string(w[4]) : std::string("1"));
+            if (!ReadBossVar(step.start)) {
+                return fail("want: bossvar ACTOR KEY VALUE [FRAMES] (a whole number, true or false; 1 to 1200)");
+            }
         } else if (cmd == "HIT") {
             int amount = 0;
             std::size_t at = 1;
@@ -982,7 +1004,7 @@ void Runner::Advance(double now_s, std::optional<std::array<float, 2>> player,
             return;
         }
         if (s.kind == Kind::warp || s.kind == Kind::give || s.kind == Kind::wear ||
-            s.kind == Kind::assign || s.kind == Kind::dress || s.kind == Kind::chat || s.kind == Kind::kill || s.kind == Kind::drop || s.kind == Kind::verb || s.kind == Kind::hurt ||
+            s.kind == Kind::assign || s.kind == Kind::dress || s.kind == Kind::chat || s.kind == Kind::kill || s.kind == Kind::drop || s.kind == Kind::verb || s.kind == Kind::bossvar || s.kind == Kind::hurt ||
             s.kind == Kind::hit || s.kind == Kind::stun ||
             s.kind == Kind::setflag || s.kind == Kind::setenum || s.kind == Kind::menu || s.kind == Kind::dump ||
             s.kind == Kind::event || s.kind == Kind::autosave || s.kind == Kind::settime || s.kind == Kind::trialkill) {
@@ -1133,10 +1155,35 @@ std::optional<AimNudged> AimNudge(const std::array<float, 3>& at, const std::arr
 
 namespace CoopTestInput {
 
+std::optional<BossVar> ReadBossVar(std::string_view text) {
+    const auto a = text.find(' ');
+    const auto b = a == std::string_view::npos ? a : text.find(' ', a + 1);
+    if (a == 0 || b == std::string_view::npos) {
+        return std::nullopt;
+    }
+    const std::string_view value = text.substr(a + 1, b - a - 1);
+    const std::string_view frames = text.substr(b + 1);
+    BossVar out;
+    out.key = std::string(text.substr(0, a));
+    if (value == "true" || value == "false") {
+        out.value = value == "true" ? 1 : 0;
+    } else {
+        const auto r = std::from_chars(value.data(), value.data() + value.size(), out.value);
+        if (r.ec != std::errc{} || r.ptr != value.data() + value.size()) {
+            return std::nullopt;
+        }
+    }
+    const auto r = std::from_chars(frames.data(), frames.data() + frames.size(), out.frames);
+    if (r.ec != std::errc{} || r.ptr != frames.data() + frames.size() || out.frames < 1 || out.frames > 1200) {
+        return std::nullopt;
+    }
+    return out;
+}
+
 const std::vector<Kind>& ActKinds() {
     static const std::vector<Kind> kinds = {Kind::kill, Kind::hit,  Kind::hurt,    Kind::place, Kind::face,
                                             Kind::aim,  Kind::wear, Kind::dress,   Kind::assign, Kind::chat,
-                                            Kind::menu, Kind::setflag, Kind::setenum, Kind::verb,
+                                            Kind::menu, Kind::setflag, Kind::setenum, Kind::verb, Kind::bossvar,
                                             Kind::event, Kind::settime, Kind::trialkill};   // a boss stage's boot event after a warp (boss-hit-react-138)
     return kinds;
 }
@@ -1162,6 +1209,7 @@ const char* KindWord(Kind kind) {
     case Kind::stun: return "stun";
     case Kind::drop: return "drop";
     case Kind::verb: return "verb";
+    case Kind::bossvar: return "bossvar";
     case Kind::setflag: return "setflag";
     case Kind::setenum: return "setenum";
     case Kind::event: return "event";
@@ -1205,6 +1253,7 @@ std::string NotAllowed(const Script& script, const std::vector<Kind>& allowed) {
 #include "coop/host/flags.hpp"
 #include "coop/host/game_flags.hpp"
 #include "coop/host/player_reader.hpp"
+#include "coop_brain_state.h"
 #include "coop_cheat_give.h"
 #include "coop_cheats.h"
 #include "coop_every.h"
@@ -1217,6 +1266,7 @@ std::string NotAllowed(const Script& script, const std::vector<Kind>& allowed) {
 #include "coop_objects.h"
 #include "coop_rogue_spawn.h"
 #include "coop_save.h"
+#include "coop_saved_fights.h"
 #include "coop_story.h"
 #include "coop_time.h"
 #include "coop_world_snapshot.h"
@@ -1236,7 +1286,6 @@ namespace CoopTestInput {
 namespace {
 
 using Clock = std::chrono::steady_clock;
-constexpr double kWarpGiveUpS = 90.0;
 
 MenuOpener g_menu_opener;  // (set once at the module's start, before any script runs)
 
@@ -1270,9 +1319,7 @@ struct State {
     struct PendingWarp {
         std::string scene;
         std::string start;
-        double since = 0.0;
-        double asked = 0.0;
-        std::optional<std::array<float, 2>> from;  // Link before the warp
+        WarpWait wait;
         int asks = 1;                              // times the request was written (the first one logs)
         bool said_waiting = false;                 // "no save loaded yet" said once
     };
@@ -1461,6 +1508,19 @@ void Assign(Core::System& system, const std::string& item) {
     LOG_INFO(Core, "coop: test assign {}: {}", item, all ? "set" : "NOT set");
 }
 
+namespace {
+// A 0x name (0x and 1 to 8 hex digits, not 0) as its hash; else the flag_hash of the name.
+std::uint32_t NameHash(std::string_view name) {
+    if (name.size() > 2 && name.size() <= 10 && name[0] == '0' && (name[1] == 'x' || name[1] == 'X')) {
+        std::uint32_t hash = 0;
+        const char* end = name.data() + name.size();
+        if (std::from_chars(name.data() + 2, end, hash, 16).ptr == end && hash != 0) return hash;
+        return 0;
+    }
+    return coop::host::flag_hash(std::string(name));
+}
+}  // namespace
+
 // setflag: this game's Int flag, or else its Bool flag, of that name to the
 // value, through the game's own queue (issue 130: shop-buy empties the kit
 // saves' Deku Shield and fills the wallet). A max-rule item lowered so stays
@@ -1477,7 +1537,7 @@ void SetFlag(Core::System& system, const std::string& name, int value) {
         LOG_INFO(Core, "coop: test setflag {} (key64) {}: {}", name, value, ok ? "set" : "NOT set");
         return;
     }
-    const std::uint32_t hash = coop::host::flag_hash(name);
+    const std::uint32_t hash = NameHash(name);
     coop::host::GameFlags flags(memory);
     bool ok = false;
     const char* type = "unknown";
@@ -1558,19 +1618,6 @@ std::optional<std::string> AssignedItem(Core::System& system, std::string_view a
     }
     return std::nullopt;
 }
-
-namespace {
-// A 0x name (0x and 1 to 8 hex digits, not 0) as its hash; else the flag_hash of the name.
-std::uint32_t NameHash(std::string_view name) {
-    if (name.size() > 2 && name.size() <= 10 && name[0] == '0' && (name[1] == 'x' || name[1] == 'X')) {
-        std::uint32_t hash = 0;
-        const char* end = name.data() + name.size();
-        if (std::from_chars(name.data() + 2, end, hash, 16).ptr == end && hash != 0) return hash;
-        return 0;
-    }
-    return coop::host::flag_hash(std::string(name));
-}
-}  // namespace
 
 FlagReading ReadFlag(Core::System& system, std::string_view name) {
     std::lock_guard play_lock(g_play_mu);
@@ -1710,7 +1757,11 @@ void SetEnum(Core::System& system, const std::string& name, const std::string& v
                  known ? fmt::format("{:#010x}", *was) : std::string("unknown"));
         return;
     }
-    const bool ok = known && coop::host::GameFlags::set_enum(memory, hash, coop::host::flag_hash(value));
+    const std::uint32_t step = coop::host::flag_hash(value);
+    if (hash == CoopQuests::kDefeatGanon) {  // (before the write: the mend runs on another list)
+        CoopBossBeaten::g_test_ganondorf_fight.store(step == CoopQuests::kGanondorfFight, std::memory_order_relaxed);
+    }
+    const bool ok = known && coop::host::GameFlags::set_enum(memory, hash, step);
     LOG_INFO(Core, "coop: test setenum {} {}: {} (was {})", name, value, ok ? "set" : known ? "NOT set" : "unknown",
              known ? fmt::format("{:#010x}", *was) : std::string("-"));
 }
@@ -1879,11 +1930,58 @@ bool NowKind(Kind k) {
     switch (k) {
     case Kind::mark: case Kind::give: case Kind::wear: case Kind::assign: case Kind::dress: case Kind::chat:
     case Kind::place: case Kind::face: case Kind::aim: case Kind::kill: case Kind::hurt: case Kind::hit:
-    case Kind::stun: case Kind::drop: case Kind::verb: case Kind::setflag: case Kind::setenum: case Kind::menu: case Kind::dump:
+    case Kind::stun: case Kind::drop: case Kind::verb: case Kind::bossvar: case Kind::setflag: case Kind::setenum: case Kind::menu: case Kind::dump:
     case Kind::event: case Kind::autosave: case Kind::settime: case Kind::trialkill:
         return true;
     default:
         return false;
+    }
+}
+
+// The test warp's own clock (WarpWait), in seconds.
+double WarpNow() {
+    return static_cast<double>(CoopEvery::NowUs()) / 1e6;
+}
+
+// A warp is asked again every 0.5 s until Link is in that scene: the game takes the request only while an event runs
+// (the one after a save is loaded, a talk), so a warp is best asked before the save is loaded.
+void WarpFrame(Core::System& system, const std::optional<std::array<float, 2>>& player) {
+    if (!g_state.warp || g_state.main == 0) return;
+    State::PendingWarp& w = *g_state.warp;
+    CoopHook::EmulatorMemory memory(system.ApplicationMemory(), g_state.main);
+    coop::host::PlayerReader reader(memory);
+    coop::host::GameFlags flags(memory);
+    const auto scene = reader.read_scene();
+    const bool loading = flags.get_bool(coop::host::flag_hash("Sequence_IsLoadingBanc")).value_or(false);
+    const double now = WarpNow();
+    switch (w.wait.Tick(scene, loading, now)) {
+    case WarpWait::Act::none:
+        break;
+    case WarpWait::Act::done:
+        LOG_INFO(Core, "coop: test warp done after {:.1f} s ({} asks), Link at {:.2f} {:.2f}", w.wait.Waited(now),
+                 w.asks, player ? (*player)[0] : 0.0f, player ? (*player)[1] : 0.0f);
+        g_state.warp.reset();
+        break;
+    case WarpWait::Act::give_up: {
+        // Our request is taken back while it still stands, or a later talk would load it.
+        const auto banc = coop::host::flag_hash("Sequence_ReservedNextBanc");
+        const bool ours = !loading && flags.get_string64(banc) == std::optional<std::string>(w.scene);
+        const bool emptied = ours && coop::host::GameFlags::set_string64_now(memory, banc, "");
+        LOG_ERROR(Core, "{} after {} asks; its request {}", WarpGiveUpLine(w.scene, WarpWait::kGiveUpS, scene), w.asks,
+                  emptied ? "is taken back" : ours ? "was NOT taken back" : "no longer stands");
+        g_state.warp.reset();
+        break;
+    }
+    case WarpWait::Act::again:
+        // The request stays written until the game takes it, so a re-ask is silent: at the title (no save
+        // loaded) it used to print its line twice a second for the whole 90 s.
+        if (!scene && !w.said_waiting) {
+            w.said_waiting = true;
+            LOG_INFO(Core, "coop: test warp to {}: no save loaded yet, asking again every 0.5 s", w.scene);
+        }
+        Warp(system, w.scene, w.start, false);
+        ++w.asks;
+        break;
     }
 }
 
@@ -1899,7 +1997,7 @@ void Do(Core::System& system, const Runner::Request& request, double now,
         LOG_INFO(Core, "coop: test trialkill: {}", bridge ? "asked" : "refused (the play-test bridge only)");
     } else if (request.kind == Kind::warp) {
         if (Warp(system, request.name, request.start, true)) {
-            g_state.warp = State::PendingWarp{request.name, request.start, now, now, player};
+            g_state.warp = State::PendingWarp{request.name, request.start, WarpWait(request.name, WarpNow())};
         }
     } else if (request.kind == Kind::wear) {
         Wear(system, request.start, request.name);
@@ -1990,6 +2088,14 @@ void Do(Core::System& system, const Runner::Request& request, double now,
         CoopObjects::QueueTestDrop(request.name, static_cast<float>(Whole(request.start)));  // logged there
     } else if (request.kind == Kind::verb) {
         CoopObjects::QueueTestVerb(request.name, Whole(request.start));  // logged there
+    } else if (request.kind == Kind::bossvar) {
+        if (const auto var = ReadBossVar(request.start)) {
+            const std::string why =
+                CoopBrainState::TheTable().ForceVar(request.name, var->key, var->value, var->frames);
+            // (taken: the table's own "test bossvar" lines say what was written and read back)
+            LOG_INFO(Core, "coop: test bossvar {} {} {}: {}", request.name, var->key, var->value,
+                     why.empty() ? std::string("asked of our boss") : why);
+        }
     } else if (request.kind == Kind::hurt) {
         if (g_state.link) {
             const std::array<float, 3> at = *g_state.link;
@@ -2084,6 +2190,7 @@ void OnFrame(Core::System& system) {
             LOG_INFO(Core, "coop: test {} file {}", kWhat, g_state.path.string());
         }
     }
+    if (g_state.warp) WarpFrame(system, PlayerXZ(system));  // (also after its script ended)
     if (g_state.path.empty() && !g_state.running) {
         return;  // (no commands file: only a script the play-test bridge began)
     }
@@ -2121,33 +2228,6 @@ void OnFrame(Core::System& system) {
     }
     for (const auto& request : r.runner->TakeRequests()) {
         Do(system, request, now, player, false);
-    }
-    // A warp is asked again every 0.5 s until Link is in that scene: the game
-    // takes the request only while an event runs (the one after a save is
-    // loaded, a talk), so a warp is best asked before the save is loaded.
-    if (g_state.warp) {
-        State::PendingWarp& w = *g_state.warp;
-        CoopHook::EmulatorMemory memory(system.ApplicationMemory(), g_state.main);
-        coop::host::PlayerReader reader(memory);
-        const auto scene = reader.read_scene();
-        if (scene && *scene == w.scene) {
-            LOG_INFO(Core, "coop: test warp done after {:.1f} s ({} asks), Link at {:.2f} {:.2f}", now - w.since,
-                     w.asks, player ? (*player)[0] : 0.0f, player ? (*player)[1] : 0.0f);
-            g_state.warp.reset();
-        } else if (now - w.since > kWarpGiveUpS) {
-            LOG_ERROR(Core, "{} after {} asks", WarpGiveUpLine(w.scene, kWarpGiveUpS, scene), w.asks);
-            g_state.warp.reset();
-        } else if (now - w.asked >= 0.5) {
-            // The request stays written until the game takes it, so a re-ask is silent: at the title (no save
-            // loaded) it used to print its line twice a second for the whole 90 s.
-            if (!scene && !w.said_waiting) {
-                w.said_waiting = true;
-                LOG_INFO(Core, "coop: test warp to {}: no save loaded yet, asking again every 0.5 s", w.scene);
-            }
-            Warp(system, w.scene, w.start, false);
-            ++w.asks;
-            w.asked = now;
-        }
     }
     Output out = r.runner->Current();
     {

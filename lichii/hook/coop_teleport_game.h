@@ -87,6 +87,16 @@ bool Underway();
 // fix-trial-age-pick-black-screen-0152: an area load of our game is on its way or arriving (LoadUnderway): the Trial of
 // Courage opens no pick and holds no world meanwhile. Any thread.
 bool MapUnderway();
+// warp-held-softlock: a map change of ours waits to be asked or was asked (MapAsk, a trip on its way): no player takes
+// our Link into their hands meanwhile. Any thread.
+bool Leaving();
+// carried-warp-269: the game's event request wrap (main+0xd7a820, before the game's function): true: answer "not
+// taken", our Link is in another player's hands (HeldRefuses). The request is copied and asked again by us once he
+// stands. `read(address, out, size)`. The game's thread.
+using GuestRead = bool (*)(std::uint64_t, void*, std::size_t);
+bool RefuseWhileHeld(std::string_view name, std::uint64_t arg, GuestRead read);
+// The game took this event (the same wrap, after the game's function).
+void NoteEventTaken(std::string_view name);
 // One of the game's menus (- or + menu) is in front (the menu probe below). Any thread.
 bool MenuInFront();
 

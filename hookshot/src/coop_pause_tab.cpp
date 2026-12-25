@@ -14,6 +14,7 @@
 #include "coop_text_fit.h"
 
 #include "hos_coop_host.h"
+#include "options.hpp"   // (coop::server::kMinHostPasswordChars)
 
 #include <algorithm>
 #include <cctype>
@@ -772,36 +773,13 @@ bool NameStuck(int strip_state, std::uint64_t open_ms, float own, float text) {
     return strip_state == 2 && open_ms > kNameFadeMs && real(own) && real(text) && (own < 1.0f || text < 1.0f);
 }
 
-std::vector<float> TabRowX(float first, float step, int game, const std::vector<float>& widths) {
-    const int n = static_cast<int>(widths.size());
-    std::vector<float> x(static_cast<std::size_t>(n), first);
-    if (n == 0) return x;
+std::vector<float> TabRowX(float first, float step, int game, int n) {
+    std::vector<float> x;
+    if (n <= 0) return x;
     game = std::clamp(game, 1, n);
-    const auto w = [&](int i) { return widths[static_cast<std::size_t>(i)]; };
-    const auto known = [&](int i) { return std::isfinite(w(i)) && w(i) > 1.0f; };
-    // (the game's tightest gap between two of its shown words: its own look at its closest)
-    float gap = step;
-    bool any = false;
-    for (int i = 0; i + 1 < game; ++i) {
-        if (!known(i) || !known(i + 1)) continue;
-        gap = any ? std::min(gap, step - (w(i) + w(i + 1)) / 2.0f) : step - (w(i) + w(i + 1)) / 2.0f;
-        any = true;
-    }
-    gap = std::clamp(gap, step / 10.0f, step);
-    // (row 357: the lit tab's backing box is one step wide, centred on its tab: a neighbour's word never runs under it,
-    // whichever of the two is lit. rc11: "Threads of Time" ran under the lit Map tab's box, 128 px from it, the box's
-    // half 77 and the word's 75)
-    const float clear = step / 40.0f;
-    for (int i = 1; i < n; ++i) {
-        float apart = step;
-        if (any && known(i - 1) && known(i)) {
-            apart = std::max((w(i - 1) + w(i)) / 2.0f + gap, step / 2.0f + std::max(w(i - 1), w(i)) / 2.0f + clear);
-        }
-        x[static_cast<std::size_t>(i)] = x[static_cast<std::size_t>(i - 1)] + apart;
-    }
     // (centred where the game's shown tabs were)
-    const float shift = (first + first + step * static_cast<float>(game - 1)) / 2.0f - (x.front() + x.back()) / 2.0f;
-    for (float& v : x) v += shift;
+    const float left = first + step * static_cast<float>(game - n) / 2.0f;
+    for (int i = 0; i < n; ++i) x.push_back(left + step * static_cast<float>(i));
     return x;
 }
 
@@ -1025,7 +1003,9 @@ const char* RowHelp(RowAction a) {
     case RowAction::kMoreLan: return "The next page of games.";
     case RowAction::kAutoRejoin: return "When on, co-op joins the game again by itself if the connection drops.";
     case RowAction::kShowPassword: return "Shows your game's join password, or hides it again.";
-    case RowAction::kChangePassword: return "Type a new join password. Players who join from now on need it.";
+    case RowAction::kChangePassword:
+        static_assert(coop::server::kMinHostPasswordChars == 6);   // (the text's number)
+        return "Type a new join password, at least 6 characters. Players who join from now on need it.";
     case RowAction::kChangePort: return "Type the port your game uses when you host. Hosting starts again on it.";
     case RowAction::kTypeRelay: return "Type the relay's address to see its public rooms. It is saved.";
     case RowAction::kTypeSearch: return "Type words to find rooms with them in their names.";
@@ -1661,11 +1641,17 @@ MenuList MenuLines(const CoopPauseMenu::View& menu, int tab, int top, bool list,
     }
     out.top = top;
     std::string head = tab >= 0 && tab < kMenuTabs ? kMenuTabNames[static_cast<std::size_t>(tab)] : "";
+    // (A293: the Multiplayer tab's tree and the Lobby tab hand no page name: the count's row is then "Page" | "< 1 of 2 >".
+    // With no name the foot was not shown at all, so nothing said the page has more rows)
+    if (head.empty() && n > cells) head = "Page";
     const std::string word = head;
     bool count = false;   // (row 370: the count, the value of the foot's row, BottomHeading)
     if (n > cells) {
         const int pages = (n + cells - 1) / cells;
-        const int page = top + cells >= n ? pages : std::min(pages, (top + cells / 2) / cells + 1);
+        // (A304: the page of the row the pad is on; it was the top row's, one behind while the list scrolled down)
+        const int page = list && sel >= 0 && sel < n ? sel / cells + 1
+                         : top + cells >= n          ? pages
+                                                     : std::min(pages, (top + cells / 2) / cells + 1);
         head += "  < " + std::to_string(page) + " of " + std::to_string(pages) + " >";
         count = true;
     }
@@ -1702,6 +1688,7 @@ MenuList MenuLines(const CoopPauseMenu::View& menu, int tab, int top, bool list,
         out.rows[k] = i;
         out.selectable[k] = tr.kind != RowKind::kHeading && tr.kind != RowKind::kNote;
         out.lines[k].plain = tr.kind == RowKind::kNote;   // (a note draws as one: no strip, no arrow)
+        out.lines[k].unusable = tr.fixed && out.selectable[k];
         if (list && i == sel) out.picked = c;
     }
     MarkShown(&out.lines);   // (all in the player's language now: the module draws them as they are)
@@ -1780,6 +1767,7 @@ int SystemButtonOf(const std::vector<SystemButtonSeen>& seen, std::optional<std:
 PageCursor CursorAt(int row, std::uint32_t rows_shown, bool list, int line) {
     PageCursor c;
     c.list = list;
+    if (row >= 0 && row < kRows && ((rows_shown >> row) & 1u) != 0) c.open_row = row;
     if (list) {
         if (line >= 0 && line < kCursorLines) c.frame_line = line;
         return c;
@@ -1793,15 +1781,17 @@ bool MinusWordsAgain(bool lobby, bool fresh) {
 }
 
 float MinusRowAlpha(const PageCursor& c, int r) {
-    if (c.list) return 0.45f;
-    return r == c.frame_row ? 1.0f : 0.8f;
+    if (r == c.open_row) return 1.0f;
+    return c.list ? 0.7f : 0.8f;
 }
 
-float MinusLineAlpha(int i, std::uint32_t pickable, int picked, bool list) {
+float MinusLineAlpha(int i, std::uint32_t pickable, int picked, bool list, std::uint32_t unusable) {
+    // (dim; the one the cursor is on still easy to read: a guest reads the host's rules and mods there)
+    if (i >= 0 && i < 32 && ((unusable >> i) & 1u) != 0) return list && picked == i ? 0.7f : 0.45f;
     const bool pick = i >= 0 && i < 32 && ((pickable >> i) & 1u) != 0;
     if (i == 0 && !pick) return 0.7f;               // (a header, as a table's)
-    if (!pick && picked != i) return 0.55f;         // (a line of text, a heading)
-    return !list || picked == i ? 1.0f : 0.45f;
+    if (!pick && picked != i) return 0.8f;          // (a line of text, a heading)
+    return !list || picked == i ? 1.0f : 0.8f;
 }
 
 

@@ -211,7 +211,7 @@ std::string Hearts(std::int32_t quarters);
 // taken it in time, by writing the life. It is taken once Link's life is at `expect` or below.
 struct PendingGive {
     std::int32_t take = 0;
-    std::int32_t expect = 0;  // the life after it
+    std::int32_t expect = 0;  // the life after it, not stopped at 0 (LifeAfter does that), so adding and taking stay exact
     std::uint64_t asked_ms = 0;
     bool replayed = false;
     bool write = true;  // false (phase 4 path B): never the life write, only the game's own hit
@@ -270,5 +270,30 @@ private:
 // equal take: the first landing booked both, and the second, refused by Link's invincible frames, was lost; with
 // the replay off the first write booked the second unwritten).
 std::int32_t NextExpect(const std::vector<PendingGive>& gives, std::int32_t life, std::int32_t take);
+
+// What becomes of a hurt our Link's game refuses (his invincible frames).
+enum class Refused : std::uint8_t {
+    write,  // a player's hit: the life is written all the same (row 388: no invincible frames in PvP)
+    drop,   // an enemy's hit another game sent (a boss's, a larva's): not taken, as any enemy's hit in those frames
+};
+// PendingGive::write. An enemy's hit is dealt by the game's hit only: the enemy's copy here can hit our Link itself, and
+// the owner's word of the same hit then comes inside the invincible frames of the first: written, one bite hurt twice.
+// With no replay asked (the hit replay is off) the write is the only way to give it.
+bool WriteWhenRefused(Refused refused, bool replayed);
+
+// The next step of a waiting hurt, our Link's life read as `life` at `now_ms`.
+enum class GiveStep : std::uint8_t {
+    wait,      // the game may still take it
+    taken,     // the life is down by it
+    settled,   // the game's own hit carried it (its replay is withdrawn already)
+    withdraw,  // offered to the game (PendingGive::written), refused, never written to the life: the replay still waiting goes, so it cannot land after the frames
+    write,     // the life is written (a player's hit, or one whose replay never reached the game)
+};
+// The life the hurt leaves: `expect`, never below 0.
+std::int32_t LifeAfter(const PendingGive& give);
+GiveStep StepOf(const PendingGive& give, std::int32_t life, std::uint64_t now_ms, std::uint64_t wait_ms);
+// The hurt at `index` was refused and goes (GiveStep::withdraw): the ones asked after it no longer count it, or the
+// written fallback of a player's hit would take the dropped one too.
+void DropRefused(std::vector<PendingGive>& gives, std::size_t index);
 
 } // namespace CoopPvp

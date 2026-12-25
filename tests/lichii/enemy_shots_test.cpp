@@ -7,6 +7,7 @@
 #include <array>
 #include <map>
 #include <string>
+#include <tuple>
 #include <variant>
 #include <vector>
 
@@ -26,7 +27,7 @@ namespace {
 constexpr std::uint64_t kMs = 1000;
 const std::string kScene = "Field_Hyrule";
 
-CoopSpawn::Seen Shot(std::uint64_t address, float x, std::string name = "Octorok_Bullet") {
+CoopSpawn::Seen Shot(std::uint64_t address, float x, std::string name = "SkullKid_Bullet") {
     CoopSpawn::Seen s;
     s.address = address;
     s.name = std::move(name);
@@ -101,14 +102,14 @@ TEST_CASE("enemy shots: row 211: the rally balls are the boss balls a sword send
     CHECK(IsRallyBall("DungeonBossPhantomGanon_Bullet_LightBall"));
     CHECK_FALSE(IsRallyBall("DungeonBossGanondrof_Bullet_ShockWave"));
     CHECK_FALSE(IsRallyBall("PhantomGanon_Bullet_Thunder"));
-    CHECK_FALSE(IsRallyBall("Octorok_Bullet"));
+    CHECK_FALSE(IsRallyBall("SkullKid_Bullet"));
     CHECK_FALSE(IsRallyBall("Twinrova_Bullet_IceBeam"));
     CHECK_FALSE(IsRallyBall("SomeOther_LightBall"));  // (no enemy shot)
 }
 
 TEST_CASE("enemy shots: the names are known, with their makers") {
     for (const char* name :
-         {"Octorok_Bullet", "Dodongo_Bullet_Fire", "DungeonBossDodongo_Bullet_Fire",
+         {"SkullKid_Bullet", "Dodongo_Bullet_Fire", "DungeonBossDodongo_Bullet_Fire",
           "DungeonBossDodongo_Bullet_StrongFire", "ScrubDeku_DekuNut",
           "SkullKid_Bullet", "PoeHyrule_Bullet_FireBall", "FlareDancer_Bullet_FireBall",
           "DungeonBossGanondrof_Bullet_LightBall", "DungeonBossPhantomGanon_Bullet_LightBall",
@@ -123,33 +124,33 @@ TEST_CASE("enemy shots: the names are known, with their makers") {
         CHECK_FALSE(CoopSpawn::Explodes(name));
         CHECK_FALSE(CoopObjects::IsShared(name));  // not an enemy of the objects sync
     }
-    for (const char* name : {"Enemy_Octorok", "Shootable_DekuSeed", "Item_DekuNut", "BeamosBeam",
+    for (const char* name : {"Enemy_SkullKid", "Shootable_DekuSeed", "Item_DekuNut", "BeamosBeam",
                              "Twinrova_Bullet_FireBeam_MirrorShieldReflect",
                              "MirrorShield_Bullet_FireChargeBeam", "Enemy_Scrub_Deku",
                              "Enemy_Scrub_Business_Seed"}) {
         CAPTURE(name);
         CHECK_FALSE(es::IsEnemyShot(name));
     }
-    CHECK(CoopObjects::IsShared("Enemy_Octorok"));
-    CHECK(es::MakerRange("Octorok_Bullet") == doctest::Approx(10.0f));
+    CHECK(CoopObjects::IsShared("Enemy_SkullKid"));
+    CHECK(es::MakerRange("SkullKid_Bullet") == doctest::Approx(10.0f));
     CHECK(es::MakerRange("DungeonBossDodongo_Bullet_Fire") == doctest::Approx(30.0f));
 }
 
 TEST_CASE("enemy shots: the nearest maker's owner decides") {
     const std::vector<Shooter> shooters{
-        {"Enemy_Octorok", {0.0f, 1.0f, 2.0f}, Owner::ours},
-        {"Enemy_Octorok", {6.0f, 1.0f, 2.0f}, Owner::theirs},
+        {"Enemy_SkullKid", {0.0f, 1.0f, 2.0f}, Owner::ours},
+        {"Enemy_SkullKid", {6.0f, 1.0f, 2.0f}, Owner::theirs},
         {"Enemy_Keese", {1.0f, 1.0f, 2.0f}, Owner::theirs},  // nearer, but no Octorok
         {"Enemy_Scrub_Deku", {40.0f, 1.0f, 2.0f}, Owner::unknown},
     };
-    CHECK(es::Decide("Octorok_Bullet", {1.5f, 1.0f, 2.0f}, shooters) == Verdict::send);
-    CHECK(es::Decide("Octorok_Bullet", {5.0f, 1.0f, 2.0f}, shooters) == Verdict::hide);
+    CHECK(es::Decide("SkullKid_Bullet", {1.5f, 1.0f, 2.0f}, shooters) == Verdict::send);
+    CHECK(es::Decide("SkullKid_Bullet", {5.0f, 1.0f, 2.0f}, shooters) == Verdict::hide);
     // Too far from every Octorok: no maker, left alone.
-    CHECK(es::Decide("Octorok_Bullet", {20.0f, 1.0f, 2.0f}, shooters) == Verdict::keep);
+    CHECK(es::Decide("SkullKid_Bullet", {20.0f, 1.0f, 2.0f}, shooters) == Verdict::keep);
     // A maker with no owner known yet: left alone, not sent.
     CHECK(es::Decide("ScrubDeku_DekuNut", {41.0f, 1.0f, 2.0f}, shooters) == Verdict::keep);
     // No shooters at all (objects sync off): each game its own.
-    CHECK(es::Decide("Octorok_Bullet", {0.0f, 1.0f, 2.0f}, {}) == Verdict::keep);
+    CHECK(es::Decide("SkullKid_Bullet", {0.0f, 1.0f, 2.0f}, {}) == Verdict::keep);
     // The Flare Dancer's fireballs are split shots too (enemy survey): each game keeps its own, from far off too.
     const std::vector<Shooter> boss{{"Enemy_MiddleBoss_FlareDancer", {0.0f, 0.0f, 0.0f}, Owner::theirs}};
     CHECK(es::Decide("FlareDancer_Bullet_Fire", {20.0f, 0.0f, 0.0f}, boss) == Verdict::keep);
@@ -162,7 +163,7 @@ TEST_CASE("enemy shots: the nearest maker's owner decides") {
 }
 
 TEST_CASE("enemy shots: the shooters noted by the objects sync go stale") {
-    es::NoteShooters({{"Enemy_Octorok", {}, Owner::ours}}, 10'000'000);
+    es::NoteShooters({{"Enemy_SkullKid", {}, Owner::ours}}, 10'000'000);
     CHECK(es::Shooters(10'500'000).size() == 1);
     CHECK(es::Shooters(10'000'000 + es::kFreshUs + 1).empty());
     CHECK(es::Shooters(9'000'000).empty());
@@ -171,19 +172,19 @@ TEST_CASE("enemy shots: the shooters noted by the objects sync go stale") {
 
 TEST_CASE("enemy shots: a copy enemy's own shot is stopped at the game's create request (Hookshot)") {
     const std::uint64_t before = es::StoppedAtCreate();
-    es::NoteShooters({{"Enemy_Octorok", {10.0f, 0.0f, 0.0f}, Owner::theirs},
-                      {"Enemy_Octorok", {60.0f, 0.0f, 0.0f}, Owner::ours},
-                      {"Enemy_Octorok", {120.0f, 0.0f, 0.0f}, Owner::unknown}},
+    es::NoteShooters({{"Enemy_SkullKid", {10.0f, 0.0f, 0.0f}, Owner::theirs},
+                      {"Enemy_SkullKid", {60.0f, 0.0f, 0.0f}, Owner::ours},
+                      {"Enemy_SkullKid", {120.0f, 0.0f, 0.0f}, Owner::unknown}},
                      5'000'000);
-    CHECK(es::StopAtCreate("Octorok_Bullet", {11.0f, 0.0f, 0.5f}));        // the copy's: never made here
-    CHECK_FALSE(es::StopAtCreate("Octorok_Bullet", {61.0f, 0.0f, 0.0f}));  // ours: made and sent
-    CHECK_FALSE(es::StopAtCreate("Octorok_Bullet", {121.0f, 0.0f, 0.0f})); // no owner known: left alone
-    CHECK_FALSE(es::StopAtCreate("Octorok_Bullet", {300.0f, 0.0f, 0.0f})); // no maker near
-    CHECK_FALSE(es::StopAtCreate("Octorok_Bullet", {0.0f, 0.0f, 0.0f}));   // the place was not read
+    CHECK(es::StopAtCreate("SkullKid_Bullet", {11.0f, 0.0f, 0.5f}));        // the copy's: never made here
+    CHECK_FALSE(es::StopAtCreate("SkullKid_Bullet", {61.0f, 0.0f, 0.0f}));  // ours: made and sent
+    CHECK_FALSE(es::StopAtCreate("SkullKid_Bullet", {121.0f, 0.0f, 0.0f})); // no owner known: left alone
+    CHECK_FALSE(es::StopAtCreate("SkullKid_Bullet", {300.0f, 0.0f, 0.0f})); // no maker near
+    CHECK_FALSE(es::StopAtCreate("SkullKid_Bullet", {0.0f, 0.0f, 0.0f}));   // the place was not read
     CHECK_FALSE(es::StopAtCreate("Item_Bomb", {11.0f, 0.0f, 0.5f}));       // no enemy shot
     CHECK(es::StoppedAtCreate() == before + 1);
     es::NoteShooters({}, 6'000'000);  // (a new scene's walk: nobody)
-    CHECK_FALSE(es::StopAtCreate("Octorok_Bullet", {11.0f, 0.0f, 0.5f}));
+    CHECK_FALSE(es::StopAtCreate("SkullKid_Bullet", {11.0f, 0.0f, 0.5f}));
 }
 
 TEST_CASE("enemy shots: the trail's rolling rocks have one maker, the lowest player on the trail (issue 84)") {
@@ -232,7 +233,7 @@ TEST_CASE("enemy shots: every enemy *_Bullet_* actor of the game is a known shot
           "FlareDancer_Bullet_FireBall", "FlareDancer_Bullet_FireDanceBall", "Ganon_Bullet_ShockSquirt",
           "Ganon_Bullet_ShockSquirt_Weak", "Ganon_Bullet_StrongShockSquirt", "Ganon_Bullet_Thunder",
           "Ganondorf_Bullet_Thunder_Shockwave", "KotakeKoumeTwinrova_Bullet_GuardBreakFire",
-          "KotakeKoumeTwinrova_Bullet_GuardBreakIce", "Octorok_Bullet", "PhantomGanon_Bullet_Thunder",
+          "KotakeKoumeTwinrova_Bullet_GuardBreakIce", "SkullKid_Bullet", "PhantomGanon_Bullet_Thunder",
           "PhantomGanon_Bullet_Thunder_Shockwave", "PoeHyrule_Bullet_FireBall", "SkullKid_Bullet",
           "Twinrova_Bullet_FireBeam", "Twinrova_Bullet_FireBullet", "Twinrova_Bullet_FireField",
           "Twinrova_Bullet_GuardBreakFire", "Twinrova_Bullet_GuardBreakIce", "Twinrova_Bullet_IceBeam",
@@ -260,7 +261,7 @@ TEST_CASE("enemy shots: Phantom Ganon's thunder is a split shot: every game keep
     CHECK(es::IsSplitShot("Dodongo_Bullet_Fire"));                 // audit: Dodongo's breath is in
     CHECK_FALSE(es::IsSplitShot("Enemy_DungeonBoss_Barinade_Beam"));  // a beam that lasts, not a shot
     CHECK_FALSE(es::IsSplitShot("Item_Bomb"));                         // the bomb thrown in is Link's
-    CHECK_FALSE(es::IsSplitShot("Octorok_Bullet"));     // sent back by the player shot at: shared
+    CHECK_FALSE(es::IsSplitShot("SkullKid_Bullet"));     // sent back by the player shot at: shared
     CHECK_FALSE(es::IsSplitShot("ScrubDeku_DekuNut"));
     CHECK(es::IsSplitShot("Twinrova_Bullet_IceBeam"));
     CHECK(es::IsSplitShot("KotakeKoumeTwinrova_Bullet_GuardBreakFire"));
@@ -269,7 +270,7 @@ TEST_CASE("enemy shots: Phantom Ganon's thunder is a split shot: every game keep
     CHECK(es::IsSplitShot("DungeonBossDodongo_Bullet_StrongFire"));
     CHECK(es::IsSplitShot("Enemy_MoblinClub_ShockWave"));               // a mob's ground wave too
     CHECK_FALSE(es::IsSplitShot("Twinrova_Bullet_IceBeam_MirrorShieldReflect"));  // Link's, sent back
-    CHECK_FALSE(es::IsSplitShot("Octorok_Bullet"));
+    CHECK_FALSE(es::IsSplitShot("SkullKid_Bullet"));
     CHECK_FALSE(es::IsSplitShot("Item_Bomb"));
     const std::vector<es::Shooter> theirs{{"Enemy_DungeonBoss_PhantomGanon", {0.0f, 5.0f, 0.0f}, Owner::theirs, 0x1000}};
     const std::vector<es::Shooter> ours{{"Enemy_DungeonBoss_PhantomGanon", {0.0f, 5.0f, 0.0f}, Owner::ours, 0x1000}};
@@ -281,41 +282,41 @@ TEST_CASE("enemy shots: Phantom Ganon's thunder is a split shot: every game keep
     // The owner's: kept, not sent (the others make their own).
     CHECK(es::Decide("PhantomGanon_Bullet_Thunder_Shockwave", {1.0f, 0.0f, 0.0f}, ours) == Verdict::keep);
     // A shot that is no split shot is still one, shared: the copy's stopped, the owner's sent.
-    const std::vector<es::Shooter> octo{{"Enemy_Octorok", {0.0f, 0.0f, 0.0f}, Owner::theirs, 0x2000}};
+    const std::vector<es::Shooter> octo{{"Enemy_SkullKid", {0.0f, 0.0f, 0.0f}, Owner::theirs, 0x2000}};
     es::NoteShooters(octo, 9'200'000);
-    CHECK(es::StopAtCreate("Octorok_Bullet", {0.5f, 0.0f, 0.0f}, 0x2000));
+    CHECK(es::StopAtCreate("SkullKid_Bullet", {0.5f, 0.0f, 0.0f}, 0x2000));
     es::NoteShooters({}, 9'500'000);
 }
 
 TEST_CASE("enemy shots: the shooter the game's shoot code names decides, not the place") {
     // Two Octoroks side by side, ours nearer the shot's place than the copy that fires it.
-    es::NoteShooters({{"Enemy_Octorok", {10.0f, 0.0f, 0.0f}, Owner::theirs, 0x1000},
-                      {"Enemy_Octorok", {11.0f, 0.0f, 0.0f}, Owner::ours, 0x2000},
-                      {"Enemy_Octorok", {12.0f, 0.0f, 0.0f}, Owner::unknown, 0x3000}},
+    es::NoteShooters({{"Enemy_SkullKid", {10.0f, 0.0f, 0.0f}, Owner::theirs, 0x1000},
+                      {"Enemy_SkullKid", {11.0f, 0.0f, 0.0f}, Owner::ours, 0x2000},
+                      {"Enemy_SkullKid", {12.0f, 0.0f, 0.0f}, Owner::unknown, 0x3000}},
                      7'000'000);
     const proto::Vec3 at{11.1f, 0.0f, 0.0f};
-    CHECK_FALSE(es::StopAtCreate("Octorok_Bullet", at));     // by place: ours is nearest
-    CHECK(es::StopAtCreate("Octorok_Bullet", at, 0x1000));   // the copy fired it: never made
-    CHECK_FALSE(es::StopAtCreate("Octorok_Bullet", at, 0x2000));  // ours fired it
-    CHECK_FALSE(es::StopAtCreate("Octorok_Bullet", at, 0x3000));  // no owner known: left alone
+    CHECK_FALSE(es::StopAtCreate("SkullKid_Bullet", at));     // by place: ours is nearest
+    CHECK(es::StopAtCreate("SkullKid_Bullet", at, 0x1000));   // the copy fired it: never made
+    CHECK_FALSE(es::StopAtCreate("SkullKid_Bullet", at, 0x2000));  // ours fired it
+    CHECK_FALSE(es::StopAtCreate("SkullKid_Bullet", at, 0x3000));  // no owner known: left alone
     // A shooter that is not a shared enemy here: the place decides, as before.
-    CHECK(es::StopAtCreate("Octorok_Bullet", {9.9f, 0.0f, 0.0f}, 0x9999));
+    CHECK(es::StopAtCreate("SkullKid_Bullet", {9.9f, 0.0f, 0.0f}, 0x9999));
     // The copy's shot is stopped even when its place was not read.
-    CHECK(es::StopAtCreate("Octorok_Bullet", {0.0f, 0.0f, 0.0f}, 0x1000));
+    CHECK(es::StopAtCreate("SkullKid_Bullet", {0.0f, 0.0f, 0.0f}, 0x1000));
     CHECK_FALSE(es::StopAtCreate("Item_Bomb", at, 0x1000));  // no enemy shot
     es::NoteShooters({}, 8'000'000);
 }
 
 TEST_CASE("enemy shots: the owner's game sends its enemy's shot") {
     CoopSpawn::Sync sync;
-    sync.SetShooters({{"Enemy_Octorok", {0.0f, 1.0f, 2.0f}, Owner::ours}});
+    sync.SetShooters({{"Enemy_SkullKid", {0.0f, 1.0f, 2.0f}, Owner::ours}});
     std::vector<proto::Message> send;
     std::vector<CoopSpawn::Copy> copies;
     sync.Tick(kScene, 1, 1'000 * kMs, {}, {}, send, copies);  // first walk: nothing new
     sync.Tick(kScene, 1, 1'033 * kMs, {Shot(0x1000, 1.0f)}, {}, send, copies);
     const auto spawns = Of<proto::ObjectSpawn>(send);
     REQUIRE(spawns.size() == 1);
-    CHECK(spawns[0].actor == "Octorok_Bullet");
+    CHECK(spawns[0].actor == "SkullKid_Bullet");
     CHECK((spawns[0].flags & proto::object_spawn::projectile) != 0);
     REQUIRE(sync.EnemyShotsDecided().size() == 1);
     CHECK(sync.EnemyShotsDecided()[0].verdict == Verdict::send);
@@ -336,7 +337,7 @@ TEST_CASE("enemy shots: the owner's game sends its enemy's shot") {
 
 TEST_CASE("enemy shots: a copy enemy's own shot is not sent and is deleted") {
     CoopSpawn::Sync sync;
-    sync.SetShooters({{"Enemy_Octorok", {0.0f, 1.0f, 2.0f}, Owner::theirs}});
+    sync.SetShooters({{"Enemy_SkullKid", {0.0f, 1.0f, 2.0f}, Owner::theirs}});
     std::vector<proto::Message> send;
     std::vector<CoopSpawn::Copy> copies;
     sync.Tick(kScene, 2, 1'000 * kMs, {}, {}, send, copies);
@@ -357,7 +358,7 @@ TEST_CASE("enemy shots: a copy enemy's own shot is not sent and is deleted") {
     // With the hide off it stays, still not sent.
     CoopSpawn::Sync keep;
     keep.SetHide(false);
-    keep.SetShooters({{"Enemy_Octorok", {0.0f, 1.0f, 2.0f}, Owner::theirs}});
+    keep.SetShooters({{"Enemy_SkullKid", {0.0f, 1.0f, 2.0f}, Owner::theirs}});
     keep.Tick(kScene, 2, 1'000 * kMs, {}, {}, send, copies);
     for (int i = 1; i < 4; ++i) {
         keep.Tick(kScene, 2, (1'000 + 33 * i) * kMs, {Shot(0x2000, 1.0f)}, {}, send, copies);
@@ -381,7 +382,7 @@ TEST_CASE("enemy shots: with no owner known a shot is left alone") {
 
 TEST_CASE("enemy shots: the owner's shot is shown as a copy, and our own shot is not taken for it") {
     CoopSpawn::Sync sync;
-    sync.SetShooters({{"Enemy_Octorok", {0.0f, 1.0f, 2.0f}, Owner::theirs}});
+    sync.SetShooters({{"Enemy_SkullKid", {0.0f, 1.0f, 2.0f}, Owner::theirs}});
     std::vector<proto::Message> send;
     std::vector<CoopSpawn::Copy> copies;
     sync.Tick(kScene, 2, 1'000 * kMs, {}, {}, send, copies);
@@ -389,7 +390,7 @@ TEST_CASE("enemy shots: the owner's shot is shown as a copy, and our own shot is
     proto::ObjectSpawn spawn;
     spawn.player_number = 1;
     spawn.id = {proto::ObjectKind::made, 1, 77};
-    spawn.actor = "Octorok_Bullet";
+    spawn.actor = "SkullKid_Bullet";
     spawn.flags = proto::object_spawn::projectile;
     spawn.state.time = {1'010 * kMs, 0};
     spawn.state.position = proto::Vec3{1.0f, 1.0f, 2.0f};
@@ -399,7 +400,7 @@ TEST_CASE("enemy shots: the owner's shot is shown as a copy, and our own shot is
     // Our copy Octorok fired too, at the same spot: not claimed as the copy.
     sync.Tick(kScene, 2, 1'033 * kMs, {Shot(0x2000, 1.1f)}, {}, send, copies);
     REQUIRE(copies.size() == 1);
-    CHECK(copies[0].actor == "Octorok_Bullet");
+    CHECK(copies[0].actor == "SkullKid_Bullet");
     CHECK(copies[0].act == CoopSpawn::Act::show);
     CHECK(copies[0].position[0] >= 1.0f);  // on the owner's path
     const std::uint64_t key = copies[0].key;
@@ -459,7 +460,7 @@ TEST_CASE("enemy shots: design-boss-rally-0151 P-A: the rally balls are shooter 
     CHECK(es::IsSplitShot("Ganondorf_Bullet_Spread"));
     CHECK(es::IsSplitShot("Ganondorf_Bullet_ShockWave"));
     CHECK_FALSE(es::IsShooterBall("PhantomGanon_Bullet_Thunder"));
-    CHECK_FALSE(es::IsShooterBall("Octorok_Bullet"));
+    CHECK_FALSE(es::IsShooterBall("SkullKid_Bullet"));
     const std::vector<es::Shooter> theirs{{"Enemy_DungeonBoss_PhantomGanon", {0.0f, 5.0f, 0.0f}, Owner::theirs, 0x1000}};
     const std::vector<es::Shooter> ours{{"Enemy_DungeonBoss_PhantomGanon", {0.0f, 5.0f, 0.0f}, Owner::ours, 0x1000}};
     // Neither sent (the owner's) nor deleted (a copy's: it is the owner's shot, made by our copy's Shooter).
@@ -469,4 +470,35 @@ TEST_CASE("enemy shots: design-boss-rally-0151 P-A: the rally balls are shooter 
     CHECK_FALSE(es::StopAtCreate("DungeonBossPhantomGanon_Bullet_LightBall", {1.0f, 5.0f, 0.0f}, 0x1000));
     CHECK_FALSE(es::StopAtCreate("DungeonBossGanondrof_Bullet_ChargeLightBall", {1.0f, 5.0f, 0.0f}, 0x1000));
     es::NoteShooters({}, 9'700'000);
+}
+
+TEST_CASE("enemy shots: a shot a shield sends back is made by every game's own Shooter, never sent or stopped") {
+    // rc4 lane 12-24: the nut's placed copy never touched our Link's shield (its hit lists stayed empty), so a player
+    // who did not own the scrub could not send it back.
+    const std::vector<es::Shooter> theirs{{"Enemy_Octorok", {0.0f, 0.0f, 0.0f}, Owner::theirs, 0x1000},
+                                          {"Enemy_Scrub_Deku", {20.0f, 0.0f, 0.0f}, Owner::theirs, 0x2000}};
+    const std::vector<es::Shooter> ours{{"Enemy_Octorok", {0.0f, 0.0f, 0.0f}, Owner::ours, 0x1000},
+                                        {"Enemy_Scrub_Deku", {20.0f, 0.0f, 0.0f}, Owner::ours, 0x2000}};
+    es::NoteShooters(theirs, 40'000'000);
+    for (const auto& [shot, at, maker] : {std::tuple{"Octorok_Bullet", proto::Vec3{1.0f, 0.0f, 0.0f}, 0x1000},
+                                          std::tuple{"ScrubDeku_DekuNut", proto::Vec3{21.0f, 0.0f, 0.0f}, 0x2000}}) {
+        CAPTURE(shot);
+        CHECK(es::IsGuardBall(shot));
+        CHECK(es::IsShooterBall(shot));
+        CHECK_FALSE(es::IsRallyBall(shot));
+        CHECK_FALSE(es::IsSplitShot(shot));
+        CHECK(es::Decide(shot, at, ours) == Verdict::keep);
+        CHECK(es::Decide(shot, at, theirs) == Verdict::keep);
+        CHECK_FALSE(es::StopAtCreate(shot, at, static_cast<std::uint64_t>(maker)));
+    }
+    es::NoteShooters({}, 41'000'000);
+    CHECK_FALSE(es::IsGuardBall("ScrubForestStage_DekuNut"));  // each game's own show already
+    CHECK_FALSE(es::IsGuardBall("Octorok_Bullet_Enemy_A"));    // a seed's clone: by its own row
+    CHECK_FALSE(es::IsGuardBall("SkullKid_Bullet"));
+    CHECK(es::FiresGuardBall("Enemy_Octorok"));
+    CHECK(es::FiresGuardBall("Enemy_Scrub_Deku"));
+    CHECK(es::FiresGuardBall("Enemy_Scrub_Deku_Brothers"));
+    CHECK_FALSE(es::FiresGuardBall("Enemy_Scrub_ForestStage"));
+    CHECK_FALSE(es::FiresGuardBall("Enemy_SkullKid"));
+    CHECK_FALSE(es::FiresGuardBall("Enemy_DungeonBoss_PhantomGanon"));
 }

@@ -13,12 +13,12 @@ param([Parameter(Position = 0)][ValidateSet('on', 'off', 'send', 'nosend', 'note
       [Parameter(Position = 1)][ValidateSet('on', 'off')][string]$Value, [switch]$AtStart, [switch]$Now)
 
 # The module's problems: its own warnings and errors, lines that say something failed, was refused, gave up, timed out or
-# was lost, faults the guard caught, crashes, and the exe's row 502 guard (patches-v4 0035: its draw slots H1/H2 verdict), its row 1149 guard and the
+# was lost, faults the guard caught, crashes, and the exe's row 502 guard (patches-v4 0035: its draw slots H1/H2 verdict), its row 1149 guard, its row 2367 guard (patches-v4 0100: a draw job's slot) and the
 # native NVN layer's own trouble lines (patches-v4 0059: 'nvn: ... is not a block', BeginRecording while recording, names slot). The words are whole words, as the module writes them (lower case), so a
 # scene's name (Lost Woods) or a note that only mentions a crash is not a problem. Matched case-sensitively (-cmatch).
 $script:ProblemLine = '(?i:warning|error): coop|coop: (?:link ended|rejoin try \d+ failed): |coop: .*\b(?:fail\w*|could not|couldn''t|refus\w*|not taken|gave up|' +
     'giving up|stuck|lost|timed out|not written|not sent|damaged|mismatch\w*|wrong)\b|coop: guard: a fault|\brow 502 guard\b|' +
-    '\brow 1149 guard\b|\bnvn: (?:BeginRecording while recording|command buffer 0x[0-9a-f]+ names slot \d+|pool class \d+ link \S+ is not a block)|' +
+    '\brow (?:1149|2367) guard\b|\bnvn: (?:BeginRecording while recording|command buffer 0x[0-9a-f]+ names slot \d+|pool class \d+ link \S+ is not a block)|' +
     '\bCRASH\b|\bcrash record\b|\b(?i:fatal error|unhandled exception)\b|\bmem: commit of .* failed \(error \d+\)|\bmem: Windows is out of memory|\bstill refused after \d+ s at the commit limit|\bboss end: .*: missing |\bboss watch: .* end .*: drifts (?!anim=0 verb=0 life=0 parts=0)'
 # Routine status lines that only contain such words (counters a second or every 10 s, notes of normal states; 0.14.1: the
 # traffic, relay, boss-shot, copy and end-of-session notes, a load window with the title menu up, a crash's register and
@@ -59,7 +59,7 @@ $script:ProblemRoutine = 'coop: mods: .+ \([^()\s]+ [^()]*\): (?:on|off)(?:, gam
     'coop: boss aim guess: |coop: objects: look guess: |coop: enemy form: form (shot|water|wall|root) guess: |' +
     'coop: navi: our Npc_Navi (?:is not on the actor list|is not out), sending NAVI_SAMPLE \(not sent\)\s*$|coop: drops: asked for the drops of .+ \(not sent\)\s*$|coop: objects: rolled \S+ shared as made \d+ \(not sent\)\s*$|' +
     'coop: ocarina heard: .*: note, not sent \(our command is not playing the Ocarina\)\s*$|' +
-    'coop: objects: boss copy anim .*\bgave up 0, own asks refused 0\b|' +
+    'coop: objects: boss copy anim .*\bgave up 0, own asks refused (?:0\b|\d+;.*: extrapolated 0%, starved 0%;)|' +
     'coop: boss aim: \S+ not steered \(N4 failed: .*\): one owner, it goes at the owner''s Link\s*$|' +
     # quiet-mod-label-refused-0152 (row 2194): a code mod's own bad label call, a note for the mod's author
     'coop: mod [a-z0-9][a-z0-9._-]{0,47}: label_set refused: .*\(said once\)\s*$|' +
@@ -72,18 +72,31 @@ $script:ProblemRoutine = 'coop: mods: .+ \([^()\s]+ [^()]*\): (?:on|off)(?:, gam
     # tool-problem-filter-refusals-0152 (row 2305): the test script's hit out of a boss's reach; one intro per fight
     'coop: test hit \S+ 0x[0-9a-f]+: refused, out of reach: |' +
     'coop: boss: \S+: our game asked it again \d+ s after it ended here, not taken \(refused at the request\): one intro per fight(?: \(asked as [^)]*\))?\s*$|' +
+    # fix-problem-filter-boss-asked-0152 (row 2368): a note of each event the game asks for, not a failure
+    'coop: boss: the game asked the event ''[^'']*'' \(not taken\)(?:: refused by co-op)?\s*$|' +
+    # fix-problem-filter-variation-put-0152 (rows 2376-2378): the feint test log's line of a copy's move, not a failure
+    'coop: bosses: \S+: variation put in, not taken yet: verb \d+ (?:plain|''[^'']*'') \(seq \d+\)(?: after \d+ more plain)?\s*$|' +
+    # fix-problem-filter-boss-cct-0152 (row 2386): a boss copy's own move-state ask, refused by design (one writer)
+    'coop: bosses: boss copy CCT: \S+: its own ask for move state \d+ refused \(its owner''s \d+\): one writer, the body stays in its owner''s state \(design-boss-rally-0151 P-B\)\s*$|' +
+    'coop: bosses: boss copy CCT: \S+: own asks refused \d+ while a copy \(design-boss-rally-0151 P-B\)\s*$|' +
     # tooling-problem-filter-zzl-0152 (row 2267): link-down navi notes, a fall rescue refused while down, the boss aim's own fallback
-    'coop: navi state: ours type \d+ lock \d+ hidden \d+ target (?:none|P\d+ \([^)]*\)), sending NAVI_STATE \(not sent\)\s*$|coop: navi: our Npc_Navi is out at [-\d. ]+ from our Link, sending NAVI_SAMPLE \(not sent\)\s*$|coop: unstuck: (?:you kept falling: refused: unstuck: not while you are down \(|refused: unstuck: not while you are down\s*$)|coop: boss aim: \S+ lost its target: slot 0 holds no actor for \d+ ms \(kind [^)]*\): its own AI picks again'
+    'coop: navi state: ours type \d+ lock \d+ hidden \d+ target (?:none|P\d+ \([^)]*\)), sending NAVI_STATE \(not sent\)\s*$|coop: navi: our Npc_Navi is out at [-\d. ]+ from our Link, sending NAVI_SAMPLE \(not sent\)\s*$|coop: unstuck: (?:you kept falling: refused: unstuck: not while you are down \(|refused: unstuck: not while you are down\s*$)|coop: boss aim: \S+ lost its target: slot 0 holds no actor for \d+ ms \(kind [^)]*\): its own AI picks again|' +
+    # filter-45 (0152): a fall rescue that was asked, the Trial's cooldown wait and second autosave ask (rows 2511, 2512, 2514)
+    'coop: unstuck: you kept falling: (?:fight arrival|entrance) .+ of .+: place move to -?[\d.]+ -?[\d.]+ -?[\d.]+: asked \([^)]*\)\s*$|' +
+    'coop: rogue: kit: our game''s gate refuses for its cooldown after a save: waited for \((?:not measured yet|about \d+ s)\)\s*$|coop: rogue: kit: our autosave asked again \(its window ended refused\)\s*$'
 # CONTEXT lines (filter-13): a notice the player already reads in the game; never a report by itself, not counted, kept in
 # the text of a report sent for other lines. PAIR lines: a problem only when the same report has $ProblemPairNeeds (the
 # create's abandon line); alone they are routine. (as problem_report.py)
 # fix-client-disconnect-why-0152: why each link to the host ended, and each failed rejoin try: kept with a report (its
 # "link keeps ending" warning, the same cause again and again, is the problem).
-$script:ProblemContext = 'coop: link ended: |coop: rejoin try \d+ failed: |coop: look: the \S+ wardrobe''s step failed \(bad allocation\): tried again at the next step|coop: look: the look worker''s pass failed \(bad allocation\): tried again at the next one|' +
+# filter-45 (0152): the Trial's "menu stayed open" message to the player
+$script:ProblemContext = 'coop: rogue: the menu stayed open, so your game could not save: no run\. Press Start run again and close the menu\.\s*$|' +
+    'coop: link ended: |coop: rejoin try \d+ failed: |coop: look: the \S+ wardrobe''s step failed \(bad allocation\): tried again at the next step|coop: look: the look worker''s pass failed \(bad allocation\): tried again at the next one|' +
     'warning: coop: the game was not started with Start Squadala|warning: coop: memory: low: |warning: coop: this game''s network thread ran \d+ ms late|warning: coop: host: the server''s thread ran \d+ ms late|' +
     'warning: coop: no packets from the server for \d+ ms|warning: coop: connection lost; reconnecting|coop: host: player \d+ left: .*\(timed out|' +
     '(?:server refused: |Multiplayer page says: Turned away: |the join was turned away \()(?:wrong join password|this host asks for its join password on its own network too)|' +
-    'coop: host: refused a connection, reason 6\b|too many wrong join passwords from one address: it is turned away for \d+ s\s*$|' +
+    'coop: host: refused a connection, reason 6\b|too many wrong join passwords from one (?:address|Steam player|relayed player): it is turned away for \d+ s\s*$|' +
+    'a new join password typed: not taken: the join password is shorter than \d+ characters\s*$|' +
     'coop: host: refused a connection, reason 9: .*''s knock was replaced by a new one from the same address\s*$|' +
     'coop: host: UPnP: could not remove the forward of UDP port \d+: remove it in the router''s page|' +
     'coop: host: UPnP: could not forward UDP port \d+: the router already forwards it to another device|' +
@@ -93,8 +106,8 @@ $script:ProblemContext = 'coop: link ended: |coop: rejoin try \d+ failed: |coop:
     'coop: cutscene: our game started \S+: not sent \((?:a part of a gift scene|the game has no event setting of that name|it changes the player''s own things|it turns a room of each game''s own)|' +
     'coop: host: relay: a guest asked for the direct way: not taken, they come through the relay\s*$|' +
     'coop: enemy form: not taken again: |coop: pvp stun: P\d+''s copy never showed the stun pose in \d+ ms \(last |coop: objects: share a hit for our enemy that was not here was lost \(\d+ from player \d+\)|' +
-    '(?:server refused: |Multiplayer page says: Turned away: |the join was turned away \()the host banned you from this game|coop: bosses: .*: ours held ''.*'' \(brain -?\d+, action (?:-?\d+|none), life -?\d+\) \d+ s with no hit: stuck, its AI chooses again \(\d+ of \d+\)\s*$|' +
-    'coop: save: our game(?: is in its autosave cooldown for longer than the wait and its last save is more than \d+ s old| did not save within \d+ s of the ask \([^)]*\)|''s autosave is off \(its own setting\)): sending our last save on disk|coop: save: our game''s own gate refused the autosave the whole window: the guests get our last save on disk\s*$|coop: save: our game''s gate refused the autosave ask \((?:step 4, a player state it does not save in \(a talk or a cutscene\), [^)]*\): asked again every|step 2, [^)]*\) after \d+ refusals: the guests get our last save on disk at once)|' +
+    '(?:server refused: |Multiplayer page says: Turned away: |the join was turned away \()the host banned you from this game|coop: bosses: .*: ours held ''.*'' \(brain -?\d+, action (?:-?\d+|none), life -?\d+\) \d+ s with no hit(?:, moved [\d.]+ m)?: stuck, its AI chooses again \(\d+ of \d+\)\s*$|' +
+    'coop: save: our game(?: is in its autosave cooldown for longer than the wait and its last save is more than \d+ s old| did not save within \d+ s of the ask \([^)]*\)|''s autosave is off \(its own setting\)): sending our last save on disk|coop: save: our game''s own gate refused the autosave the whole window: the guests get our last save on disk\s*$|coop: save: our game''s gate (?:refused the autosave ask|refuses the autosave ask for its player state alone) \((?:step 4, a player state it does not save in \(a talk or a cutscene\), [^)]*\): asked again every|step 2, [^)]*\) after \d+ refusals: the guests get our last save on disk at once)|' +
     'coop: host: refused a connection, reason 3\b|coop: voice: microphone .* is not connected; silence until it is back\s*$|local co-op: launcher: \d+ started, \d+ ran already, 0 did not start; [^:]*\blost \[\], [^:]*: Not enough free memory for \d+ games? \(about [\d.]+ GB needed, \d+ GB free: RAM \+ page file\)\. The game may close: close other programs(?:, or [^.]*)?\.\s*$|' +
     'warning: coop: title: save list: not read again after \d+ s \(.*\): still watched\s*$|coop: host: messages the server could not send: reliable \d+, unreliable \d+(?: \([^)]*\))?; players dropped to rejoin 0\s*$|' +
     'coop: server refused: the host did not let you in|coop: host: refused a connection, reason \d+: the game speaks protocol \d+, older than this server''s \d+|coop: look: no puppet pack at [^\n]*(?:a whole new pack waits in _coop-puppet\.new|the kit''s start said: made while a Squadala game was running)|coop: voice: microphone .*\((?:only silence|Off in Longshot)\): the others hear nothing\s*$|' +
@@ -103,6 +116,8 @@ $script:ProblemContext = 'coop: link ended: |coop: rejoin try \d+ failed: |coop:
     'coop: dungeon: our game started the event \S+: not sent \(reconnecting\): kept until we are back\s*$|coop: dungeon: our event \S+ begun while not connected: not sent \(its event is over\)\s*$|' +
     # quiet-cutscene-theirs-0152: the designed keep of a cutscene another player started here first (row 176)
     'coop: cutscene: our game started the story cutscene \S+, which player \d+ started here earlier \(held for us\): theirs, not sent\s*$|' +
+    # fix-darklink-takeover-restart-0152 (row 2471): our Dark Link's body ended with no session up: nobody to tell
+    'coop: dark link bodies: our Dark Link''s body ended \(no session or switched off\): off said \(epoch \d+\) \(no session: not sent\)\s*$|' +
     # tooling-problem-filter-steam-lobby-0152 (row 2224): a refused Steam lobby join is shown to the player
     'coop: (?:host|multiplayer tab): Steam: Steam did not let this game into that lobby \(a wrong code, the host left, or not friends\)\s*$|' +
     # tooling-problem-filter-denied-liveuse-0152 (row 2233): a puppet's designed fallback to its donor's live use
@@ -161,8 +176,9 @@ $script:ProblemFileExt = '^(?i:exe|dll|txt|log|ini|json|zip|cpp|hpp|h|ps1|cmd|ba
 $script:ProblemZipsKept = 10
 
 # How much of a line a report keeps: the merge's and the look's lines end in a file's path (row 1098 lost it at 300); the
-# randomizer's, the heart check's and the 'has no Liftable' lines end in their why (rows 1224, 1229)
-function Get-ProblemLineCut([string]$Line) { if ($Line -match 'coop: (merge|look|mods: randomizer|hearts: save check):|has no Liftable') { 700 } else { 300 } }
+# randomizer's, the heart check's and the 'has no Liftable' lines end in their why (rows 1224, 1229); the flags' load
+# window line ends in its reader misses, step and scene (row 2422)
+function Get-ProblemLineCut([string]$Line) { if ($Line -match 'coop: (merge|look|mods: randomizer|hearts: save check):|has no Liftable|a load window open for') { 700 } else { 300 } }
 
 function Get-ProblemStateFile([string]$Kit) { Join-Path $Kit 'logs\problem-reports.json' }
 
@@ -313,6 +329,21 @@ function Test-ProblemHasAddress([string]$Masked) {
         if ($m.Groups['tld'].Value -notmatch $script:ProblemFileExt) { return $true }
     }
     $false
+}
+
+# A player's words with each word that is or holds an address (a host name, host:port, an e-mail address) as <address>, the
+# other words kept, after Protect-LogText. The whole word goes, up to a space or an East Asian letter: what stands before
+# the @ or after the / of an address says as much as the address. What Test-ProblemHasAddress still finds is the caller's.
+# Stricter than that gate, which passes a host name after a / \ or _ (a log's paths): here a link (https://...), \\pc\share and
+# a host name in any part of the word go too.
+function Hide-ProblemAddresses([string]$Text) {
+    [regex]::Replace($Text, '[^\s\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]+', {
+        param($m)
+        # (a letter such as an e with an accent is a letter of the name for the test, any other sign ends it)
+        $bare = $m.Value -replace '(?![\x00-\x7F])[\p{L}\p{M}]', 'x' -replace '[^A-Za-z0-9.:-]', ' ' -replace '(?<![A-Za-z0-9])[.-]+|[.-]+(?![A-Za-z0-9])', ' '
+        if ($m.Value -notmatch '\S@(\w|$)|\w://|^\W{0,3}\\\\\w' -and -not (Test-ProblemHasAddress $bare)) { return $m.Value }
+        '<address>' + [regex]::Match($m.Value, '[.,;:!?)]*$').Value
+    })
 }
 
 # A log opened as collect-logs opens it: another process may still have it open for writing, or delete it.

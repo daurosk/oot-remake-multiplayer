@@ -2,6 +2,7 @@
 #include "coop_native_icon.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <string>
 
@@ -57,6 +58,11 @@ std::uint64_t Make(nui::Game& game, std::uint64_t layout, std::uint64_t scratch,
         pane == 0 || holder == 0) {
         return 0;
     }
+    const std::uint64_t shadow_name = scratch + kNameAt;
+    if (game.Write(shadow_name, kShadowPane, std::strlen(kShadowPane) + 1)) {
+        const auto shadow = game.Call(game.At(nui::addr::kPaneByName), {layout, shadow_name, 0, 0, 0});
+        if (shadow && *shadow != 0) game.Call(game.At(addr::kSetVisible), {*shadow, 0, 0, 0, 0});
+    }
     return *obj;
 }
 
@@ -66,6 +72,47 @@ bool Set(nui::Game& game, std::uint64_t obj, std::string_view name, std::uint64_
     const std::uint64_t at = scratch + kNameAt, slot = scratch + kSlotAt;
     if (!game.Write(at, text.c_str(), text.size() + 1) || !game.Write(slot, &at, sizeof at)) return false;
     return game.Call(game.At(addr::kSet), {obj, slot, 1, 0, 0}).has_value();
+}
+
+float TileFrame(std::string_view name) {
+    struct Step {
+        std::string_view prefix;   // (a texture name or the start of several)
+        float frame;
+    };
+    static constexpr std::array<Step, 22> kSteps{{
+        // the game's own (f_80a96170's table by item number, main 1.1.1; the scale at the frame)
+        {"Item_DekuNut", 6.0f},                                   // 0.30
+        {"Item_Bombchu", 5.0f}, {"Item_Bomb", 4.0f},              // 0.55 (the bags below: Item_BombBag_)
+        {"Item_Boomerang", 3.0f},                                 // 0.67
+        {"Weapon_Range_SlingShot", 1.0f},                         // 0.48
+        {"Weapon_Range_Bow", 28.0f},                              // 0.63
+        {"Item_Hookshot", 33.0f}, {"Item_Longshot", 34.0f},       // 0.63
+        {"Item_DinFire", 8.0f}, {"Item_FaroreWind", 8.0f}, {"Item_NayruLove", 8.0f},   // 0.69
+        {"Item_Arrow_Fire", 29.0f}, {"Item_Arrow_Ice", 30.0f}, {"Item_Arrow_Light", 31.0f},   // 0.72
+        {"Item_Bottle_", 23.0f},                                  // 0.44
+        // not on the game's item choice, a picture smaller than most: 0.63
+        {"Item_Arrow_Normal", 28.0f}, {"Item_FairyBless_", 28.0f}, {"Armor_Child_Mask_Goron", 28.0f},
+        // not on it, about a bomb's size: 0.55
+        {"Armor_Adult_", 4.0f}, {"Armor_Child_", 4.0f}, {"Obj_Armor_", 4.0f},
+        // the pack's form pictures (form_icons.py leaves a margin around each): 0.63
+        {"CoopForm_", 28.0f},
+    }};
+    if (name.starts_with("Item_BombBag_")) return 1.0f;
+    for (const Step& s : kSteps) {
+        if (name.starts_with(s.prefix)) return s.frame;
+    }
+    return 1.0f;   // (0.48: a picture filling its 512 units is 246 wide, inside the tile)
+}
+
+bool FitTile(nui::Game& game, std::uint64_t layout, std::string_view button, std::string_view name,
+             std::uint64_t scratch) {
+    if (layout == 0 || scratch == 0) return false;
+    const std::string path = std::string(button) + "/" + kItemPattern;
+    const std::uint64_t at = scratch + kNameAt;
+    if (path.size() + 1 > addr::kNameCap || !game.Write(at, path.c_str(), path.size() + 1)) return false;
+    const auto anim = game.Call(game.At(addr::kAnimFind), {layout, at, 0, 0, 0});
+    if (!anim || *anim == 0) return false;
+    return game.CallFloat(game.At(addr::kAnimStopAt), *anim, TileFrame(name)).has_value();
 }
 
 std::optional<std::uint32_t> LoadState(nui::Game& game, std::uint64_t obj) {

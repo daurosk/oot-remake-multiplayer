@@ -60,8 +60,8 @@ const char* DifficultyWord(int listed) {
 std::string DetailText(const Room& r, int my_protocol) {
     // (each piece in the player's language: coop_i18n's table has the pieces, not the built line)
     using CoopI18n::Tr;
-    if (r.protocol > my_protocol) return Tr("Needs an update: this game is newer than yours");
-    if (r.protocol != my_protocol) return Tr("Another version: the host needs to update");
+    if (r.protocol > my_protocol) return Tr("You need to update");
+    if (r.protocol != my_protocol) return Tr("The host needs to update");
     std::string out = r.official    ? Tr("Official public game")
                       : r.is_public ? Tr("Public game")
                                     : Tr("Needs the host's password");

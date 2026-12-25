@@ -28,6 +28,7 @@
 #include "coop_native_ui.h"   // SceneLoading: no screen's layout called into while a scene loads
 #include "coop_hookshot.h"    // GameBoolNow: the minimap probe
 #include "coop_pause_files.h"
+#include "coop_pause_tab.h"   // the path lookup, a pane's own size
 #include "coop_pause_world.h"  // Take: the minimap probe's held holds
 #include "coop_mapin_fallback.h"    // the minimap MapIn fallback's gate (fix-minimap-save-0140)
 #include "coop_pause_world_mode.h"  // InForce: the minimap MapIn fallback (fix-owner8-minimap-6)
@@ -261,7 +262,9 @@ std::optional<Menu> MenuState() {
     return m;
 }
 
-std::optional<bool> QuickSwitchOpen(const Menu& menu) {
+namespace {
+// One of the screens that ran lately is of the class at `vtable_offset` and `shows` says yes to its state.
+std::optional<bool> ScreenOpen(const Menu& menu, std::uint64_t vtable_offset, bool (*shows)(std::uint64_t, int)) {
     if (!menu.screens_known) {
         return std::nullopt;
     }
@@ -269,15 +272,24 @@ std::optional<bool> QuickSwitchOpen(const Menu& menu) {
     for (std::uint32_t i = 0; i < menu.screen_count && i < menu.screens.size(); ++i) {
         const std::uint64_t screen = menu.screens[i];
         const std::uint64_t vtable = screen != 0 ? Read64(screen) : 0;
-        if (main == 0 || vtable < main || vtable - main != kShortCutVtable) {
+        if (main == 0 || vtable < main || vtable - main != vtable_offset) {
             continue;
         }
         std::uint8_t state = 0;
-        if (CoopRuntime::Read(screen + kScreenStateAt, &state, 1) && ShortCutShows(vtable - main, state)) {
+        if (CoopRuntime::Read(screen + kScreenStateAt, &state, 1) && shows(vtable - main, state)) {
             return true;
         }
     }
     return false;
+}
+}  // namespace
+
+std::optional<bool> QuickSwitchOpen(const Menu& menu) {
+    return ScreenOpen(menu, kShortCutVtable, ShortCutShows);
+}
+
+std::optional<bool> GameOverOpen(const Menu& menu) {
+    return ScreenOpen(menu, kGameOverVtable, GameOverShows);
 }
 
 namespace {
@@ -386,6 +398,148 @@ void SearchStatus(void* ctx, const HosCoopApi* api, const Menu& menu) {
     }
 }
 }  // namespace
+
+namespace {
+// GameHudBoxes: each screen known by a pane only it has (`marker`, checked in the game's layouts; the timer's is also in
+// two like it, the co-op trial's timer among them, whose W_Base_01 is the same bar), and its pieces: a pane by its path
+// ("Part/Pane": in the part's own layout), its own size, or `w` x `h` around (`x`, `y`) in it.
+struct HudPiecePane {
+    const char* path;
+    float x = 0, y = 0, w = 0, h = 0;   // (w 0: the pane's own size)
+};
+struct HudScreenKind {
+    const char* marker;
+    std::vector<HudPiecePane> pieces;
+};
+const std::vector<HudScreenKind>& HudKinds() {
+    static const std::vector<HudScreenKind> kinds = {
+        {kStatusDpadPane,   // PlayerStatus_00
+         {{"Pa_SelectItem_00"},
+          {"N_SubItemBaseFishing_00", 0.0f, 0.0f, 332.0f, 180.0f},   // two buttons of 180, 152 apart
+          {kStatusHeartsPane},
+          {kStatusMagicPane},
+          {kStatusAgonyPane},
+          // the d-pad: its up and down slots, the ocarina left of them and the fairy right of them
+          {kStatusDpadPane, (-1920.0f - 1566.0f) / 2, (37.0f + 567.0f) / 2, 1920.0f - 1566.0f, 567.0f - 37.0f}}},
+        {"N_NumDisplaySecond_00", {{"Pa_Parts_00/P_NumBase_00"}, {"Pa_Parts_01/P_NumBase_00"}}},   // NumDisplay_00
+        {"Pa_IconConst_05",   // HorseGauge_00
+         {{"Pa_IconConst_00"}, {"Pa_IconConst_01"}, {"Pa_IconConst_02"}, {"Pa_IconConst_03"}, {"Pa_IconConst_04"},
+          {"Pa_IconConst_05"}}},
+        {"W_GoodBase_00", {{"W_Base_01"}}},   // MiniGameTimer_00
+    };
+    return kinds;
+}
+struct HudScreenFound {
+    std::size_t kind = 0;
+    std::uint64_t screen = 0, layout = 0;
+    std::vector<std::uint64_t> panes;   // by HudScreenKind::pieces, 0: not found
+};
+std::mutex g_hud_found_mutex;
+std::vector<HudScreenFound> g_hud_found;
+std::vector<CoopScreen::ScreenPanes> g_hud_panes;   // by kind (Frame's thread)
+
+void ForgetHud() {
+    std::lock_guard lock(g_hud_found_mutex);
+    g_hud_found.clear();
+    g_hud_panes.clear();
+}
+
+// The pane at `path`: by its name, or for "Part/Pane" by the game's path lookup and the part's own pane table (as
+// CoopPartyHud's PathPane).
+std::uint64_t FindPanePath(void* ctx, const HosCoopApi* api, std::uint64_t layout, const char* path) {
+    if (std::strchr(path, '/') == nullptr) return FindPane(ctx, api, layout, path);
+    std::uint8_t b[0x50] = {};   // [0] the lookup's out word, [0x10] the path
+    if (std::strlen(path) >= sizeof b - 0x10) return 0;
+    std::memcpy(b + 0x10, path, std::strlen(path) + 1);
+    const std::uint64_t base = api->scratch(ctx, b, sizeof b);
+    if (base == 0) return 0;
+    const auto call = [&](std::uint64_t f, std::uint64_t x0, std::uint64_t x1, std::uint64_t x2) {
+        HosCoopCall k{};
+        k.function = CoopRuntime::MainBase() + f;
+        k.x[0] = x0, k.x[1] = x1, k.x[2] = x2;
+        std::uint64_t r = 0;
+        return api->call(ctx, &k, &r) ? r : 0;
+    };
+    const std::uint64_t name = call(CoopPauseTab::kPathFind, base + 0x10, layout, base);
+    const std::uint64_t part = name != 0 ? Read64(base) : 0;
+    const std::uint64_t table = part != 0 ? call(CoopPauseTab::kPaneTable, part + 0x40, 0, 0) : 0;
+    return table != 0 ? call(CoopPauseTab::kPaneByName, table, name, 0) : 0;
+}
+
+// Finds the HUD kinds' screens among the running ones, as SearchStatus does (the same guards: only a layout of the HUD
+// screen's kind is handed to the game's lookup, only while the HUD runs).
+void SearchHud(void* ctx, const HosCoopApi* api, const Menu& menu) {
+    {
+        std::lock_guard lock(g_hud_found_mutex);
+        std::erase_if(g_hud_found, [&](const HudScreenFound& f) {
+            return !menu.Runs(f.screen) || Read64(f.screen + kScreenLayout) != f.layout;
+        });
+    }
+    if (!menu.HudRuns()) return;
+    const std::uint64_t hud_layout = Read64(menu.hud_screen + kScreenLayout);
+    const std::uint64_t layout_kind = hud_layout != 0 ? Read64(hud_layout) : 0;
+    if (layout_kind == 0) return;
+    const auto& kinds = HudKinds();
+    g_hud_panes.resize(kinds.size());
+    const std::uint64_t now = NowMs();
+    for (std::uint32_t i = 0; i < menu.screen_count && i < menu.screens.size(); ++i) {
+        const std::uint64_t screen = menu.screens[i];
+        if (screen == 0 || screen == menu.hud_screen || screen == menu.panel_screen) continue;
+        const std::uint64_t layout = Read64(screen + kScreenLayout);
+        if (layout == 0 || Read64(layout) != layout_kind) continue;
+        for (std::size_t k = 0; k < kinds.size(); ++k) {
+            if (!g_hud_panes[k].Update(layout, screen, true, now,
+                                       [&] { return FindPane(ctx, api, layout, kinds[k].marker) != 0; })) {
+                // (not that kind now: what was found for it in a screen made there before is not in this one)
+                std::lock_guard lock(g_hud_found_mutex);
+                std::erase_if(g_hud_found,
+                              [&](const HudScreenFound& f) { return f.screen == screen && f.kind == k; });
+                continue;
+            }
+            {
+                std::lock_guard lock(g_hud_found_mutex);
+                if (std::any_of(g_hud_found.begin(), g_hud_found.end(),
+                                [&](const HudScreenFound& f) { return f.screen == screen; })) {
+                    continue;
+                }
+            }
+            HudScreenFound f{k, screen, layout, {}};
+            std::string found;
+            for (const auto& p : kinds[k].pieces) {
+                f.panes.push_back(FindPanePath(ctx, api, layout, p.path));
+                found += fmt::format(" {} {}", p.path, f.panes.back() != 0 ? "yes" : "NO");
+            }
+            LOG_INFO(Core, "coop: hud: the tags keep out of the game's pieces:{}", found);
+            std::lock_guard lock(g_hud_found_mutex);
+            g_hud_found.push_back(std::move(f));
+        }
+    }
+}
+}  // namespace
+
+std::vector<CoopNativeTags::Box> GameHudBoxes() {
+    std::vector<CoopNativeTags::Box> out;
+    const auto menu = MenuState();
+    if (!menu) return out;
+    std::lock_guard lock(g_hud_found_mutex);
+    for (const auto& f : g_hud_found) {
+        if (!menu->Runs(f.screen) || Read64(f.screen + kScreenLayout) != f.layout) continue;
+        const auto& pieces = HudKinds()[f.kind].pieces;
+        for (std::size_t i = 0; i < pieces.size() && i < f.panes.size(); ++i) {
+            const std::uint64_t pane = f.panes[i];
+            float m[12] = {}, size[2] = {pieces[i].w, pieces[i].h}, alpha = 0.0f;
+            std::uint32_t flags = 0;
+            if (pane == 0 || !CoopRuntime::Read(pane + CoopNativeTags::addr::kPaneFlags, &flags, sizeof flags) ||
+                (flags & 1u) == 0 || !CoopRuntime::Read(pane + kPaneAlpha, &alpha, sizeof alpha) || !(alpha > 0.01f) ||
+                !CoopRuntime::Read(pane + kPaneMatrix, m, sizeof m) ||
+                (size[0] == 0.0f && !CoopRuntime::Read(pane + CoopPauseTab::kPaneBoxWidth, size, sizeof size))) {
+                continue;
+            }
+            if (const auto b = CoopNativeTags::PaneBox(m, pieces[i].x, pieces[i].y, size[0], size[1])) out.push_back(*b);
+        }
+    }
+    return out;
+}
 
 std::optional<double> GameHudBottom() {
     static std::mutex mutex;
@@ -655,6 +809,7 @@ void Frame(void* ctx, const HosCoopApi* api) {
         g_hud_at = {}, g_panel_at = {};
         ForgetStatus();
         g_status_panes = CoopScreen::ScreenPanes{};
+        ForgetHud();
         if (g_mapin.inout_from != 0) g_mapin_prev_hud = g_mapin.inout_from;   // fix-minimap-load-0141 (a log)
         if (!CoopNativeUi::SceneLoading()) g_mapin_title_seen = true;
         g_mapin = MapInFallbackState{};   // fix-owner8-minimap-6: looked at again after the load
@@ -668,13 +823,15 @@ void Frame(void* ctx, const HosCoopApi* api) {
     }
     if (load_said) g_mapin_via_title = g_mapin_title_seen, g_mapin_title_seen = false;   // fix-minimap-load-0141
     load_said = false;
-    const auto menu = MenuState();
+    auto menu = MenuState();
     if (!menu) {
         return;
     }
+    KeepListed(*menu, CoopRuntime::MainBase(), Read64);   // (a screen just freed is not looked in: issue 340)
     Probe(*menu);
     Shake(*menu, NowMs());  // row 521 phase 1
     SearchStatus(ctx, api, *menu);  // (row 141: the game's own HUD, for the player list's top)
+    SearchHud(ctx, api, *menu);     // (the same HUD's pieces, for the name tags)
     if (g_refresh_pending && menu->hud_refreshes != g_refresh_asked_at) {  // rows 63/76: the asked refresh has run
         g_refresh_pending = false;
         LOG_INFO(Core, "coop: map refresh: run at the HUD screen's update; its copy now {}", HudCopy(menu->hud_screen));

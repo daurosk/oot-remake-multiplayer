@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 
-from puppet_pack import byml, coop_menu as cm, form_swap_ui as fs, msbt, rogue_ui as ru, sarc, ui_pack  # noqa: E402
+from puppet_pack import byml, coop_menu as cm, form_swap_ui as fs, msbt, rogue_ui as ru, sarc, snail_layout, snail_uiedit, ui_pack  # noqa: E402
 from test_ui_pack import make_msbt  # noqa: E402
 from test_pause_menu import _Plain, _Table  # noqa: E402
 from test_form_swap_ui import HOLDER, LANGS, build, files, hidden, rows  # noqa: E402
@@ -119,35 +119,32 @@ class P2LayoutTest(unittest.TestCase):
             ru.result_places(card({"T_Text_00": (0, -600, 1500, 84)}))
 
     def test_bar_place(self):
-        # (P5) under the last line (677, 60 high), HUD_BAR_GAP below it, centred on the frame.
-        self.assertEqual(ru.bar_place(timer(), (1256.0, 155.0)), (0.0, 677.0 - 30.0 - ru.HUD_BAR_GAP - 77.5))
-        # the gauge's body 198 right of the part's origin (1.1.1 PaMpGauge_00): the part goes 198 left of centre.
-        self.assertEqual(ru.bar_place(timer(), (1256.0, 155.0), 198.0), (-198.0, 677.0 - 30.0 - ru.HUD_BAR_GAP - 77.5))
-
-    def test_bar_place_under_the_icon_row(self):
-        # (design-trial-hud-icons-0152) the bar under the buttons' row when it is taller than the line
-        self.assertEqual(ru.bar_place(timer(), (1256.0, 155.0), 0.0, 424.0), (0.0, 424.0 - ru.HUD_BAR_GAP - 77.5))
+        # (P5) centred on the frame, on HUD_BAR_Y.
+        self.assertEqual(ru.bar_place(timer()), (0.0, ru.HUD_BAR_Y))
+        # the gauge's body 198 right of the part's origin (1.1.1 PaMpGauge_00): the part goes 198 left of centre; the
+        # bar as seen 4 under the origin: the part goes 4 higher.
+        self.assertEqual(ru.bar_place(timer(), 198.0, -4.0), (-198.0, ru.HUD_BAR_Y + 4.0))
 
     def test_icon_row(self):
-        # 1.1.1's Pa_SelectItem_00 (380 x 492 at 0.85): 4 would fit in 1600 - 240, so scaled to fit 6
-        n, scale, places, more, bottom = ru.icon_row(timer(), (380.0, 492.0), 0.85)
-        self.assertEqual(n, ru.HUD_ICON_MIN_SLOTS)
-        self.assertAlmostEqual(scale, (1360.0 / 6 - 8.0) / 380.0)
-        sw, sh = 380.0 * scale, 492.0 * scale
-        mid = 677.0 + 30.0 - sh / 2   # (taller than the line: its top on the line's top)
-        for i, (x, y) in enumerate(places):
-            self.assertAlmostEqual(x, -800.0 + i * (sw + ru.HUD_ICON_GAP) + sw / 2)
-            self.assertAlmostEqual(y, mid)
-        self.assertAlmostEqual(places[-1][0] + sw / 2 + ru.HUD_ICON_GAP, 800.0 - ru.HUD_MORE_WIDTH)
-        for got, want in zip(more, (800.0 - ru.HUD_MORE_WIDTH / 2, mid, ru.HUD_MORE_WIDTH)):
-            self.assertAlmostEqual(got, want)
-        self.assertAlmostEqual(bottom, mid - sh / 2)
-        # small buttons: at their own scale, at most HUD_ICON_MAX, on the line's middle, the bar where it was
+        # 1.1.1's Pa_SelectItem_00 (380 x 492 at 0.85) over 1.1.1's level bar (768 wide as seen): exactly as wide as
+        # the bar, no button higher than the timer's frame, its top HUD_ICON_RISE over the picks line's top
+        _, _, fw, fh = fs.pane(timer(), ru.HUD_FRAME, ru.HUD_SOURCE)
+        for width in (768.0, None):   # (None: no bar: the frame's width)
+            n, scale, places, more, bottom = ru.icon_row(timer(), (380.0, 492.0), 0.85, width)
+            across, side = width or fw, 380.0 * scale
+            self.assertLessEqual(side, fh + 1e-6)
+            self.assertAlmostEqual(places[0][0] - side / 2, -across / 2)
+            self.assertAlmostEqual(places[-1][0] + side / 2, across / 2)
+            for i, (x, y) in enumerate(places):
+                self.assertAlmostEqual(x, places[0][0] + i * (side + ru.HUD_ICON_GAP))
+                self.assertAlmostEqual(y, 677.0 + 30.0 + ru.HUD_ICON_RISE - side / 2)
+            self.assertAlmostEqual(more[0] - more[2] / 2, across / 2 + ru.HUD_ICON_GAP)
+            self.assertEqual(more[1:], (places[0][1], ru.HUD_MORE_WIDTH))
+            self.assertAlmostEqual(bottom, 677.0 + 30.0 + ru.HUD_ICON_RISE - side)
+        # a button smaller than the frame: at the game's own scale, at most HUD_ICON_MAX
         n, scale, places, more, bottom = ru.icon_row(timer(), (40.0, 40.0), 1.0)
         self.assertEqual((n, scale, len(places)), (ru.HUD_ICON_MAX, 1.0, ru.HUD_ICON_MAX))
-        self.assertEqual(places[0], (-780.0, 677.0))
-        self.assertEqual(bottom, 647.0)
-        self.assertAlmostEqual(more[2], 1600.0 - ru.HUD_ICON_MAX * 48.0)
+        self.assertAlmostEqual(bottom, 677.0 + 30.0 + ru.HUD_ICON_RISE - 40.0)
         with self.assertRaises(ru.RogueUiError):
             ru.icon_row(timer(), (0.0, 492.0), 0.85)
 
@@ -368,16 +365,26 @@ class GameFilesTest(unittest.TestCase):
         self.assertEqual([fs.pane(hud, ru.HUD_LINE % i)[2:] for i in range(ru.HUD_LINES - 1)], [ru.HUD_LINE_SIZE] * 2)
         for n in ru.HUD_HIDE:
             self.assertTrue(hidden(hud, n), n)
+        # the lines in the game's light text, not T_Good_00's near black (fix-trial-images-0152)
+        hud_ed = snail_uiedit.Editor(snail_layout.Layout(bytes(hud)))
+        colours = snail_uiedit.palette(hud_ed.lay)
+        text = {k.text: colours[m.get("<I", 0x28)[0]] for k, m, *_ in hud_ed.dict_items(0x40)}
+        for i in range(ru.HUD_LINES):
+            for got, want in zip(text[ru.HUD_LINE % i], ru.HUD_LINE_LIGHT):
+                self.assertAlmostEqual(got, want, places=5)
+        self.assertLess(max(text[ru.HUD_LINE_SOURCE][:3]), 0.05)
         # Phase 1 icons: the HUD's own item button copied info["hud_icons"] times, stored hidden, in a row where the
         # picks line was; the picks line at its right end; the bar under the row.
         n = info["hud_icons"]
-        self.assertGreaterEqual(n, ru.HUD_ICON_MIN_SLOTS)
+        self.assertGreaterEqual(n, 6)
         icons = [ru.HUD_ICON % i for i in range(n)]
         self.assertEqual([p.name for p in ui_pack.read_layout(hud)[1]], icons + [ru.HUD_BAR])
         status = next(x for nm, x in entries if nm == ru.HUD_BAR_HOST + ".buil")
         record = fs.pane(status, ru.HUD_ICON_TEMPLATE)[2:]
-        n_want, _, places, more, bottom = ru.icon_row(hud, record, 0.85)
+        n_want, _, places, more, bottom = ru.icon_row(hud, record, 0.85, ru.bar_seen(
+            next(x for nm, x in entries if nm == ru.HUD_BAR_LAYOUT + ".buil"))[0])
         self.assertEqual(n, n_want)
+        info_size = info["hud_icon_size"]
         for name, want in zip(icons, places):
             self.assertTrue(hidden(hud, name), name)
             self.assertEqual(fs.pane(hud, name)[2:], record)
@@ -394,8 +401,25 @@ class GameFilesTest(unittest.TestCase):
         gauge = next(x for n, x in entries if n == ru.HUD_BAR_LAYOUT + ".buil")
         body_x = ru.bar_body_x(gauge)
         self.assertAlmostEqual(body_x, 198.0, places=3)   # (1.1.1: W_GaugeSh_00 -218 .. 614 from the part's origin)
-        for got, want in zip(fs.origin(hud, ru.HUD_BAR), ru.bar_place(hud, bar_size, body_x, bottom)):
+        for got, want in zip(fs.origin(hud, ru.HUD_BAR), ru.bar_place(hud, body_x, ru.bar_seen(gauge)[1])):
             self.assertAlmostEqual(got, want, places=3)   # (float32 in the file)
+        # the bar as seen clear of the pick screen's heading and cards and of the game's banner (fix-trial-images-0152: it
+        # ran through "Reroll", then lay behind the banner)
+        pick = next(x for nm, x in entries if nm == ru.SCREEN + ".buil")
+        heading = fs.origin(pick, ru.LINE_NAME % 0)[1] - fs.pane(pick, ru.LINE_NAME % 0)[3] / 2
+        cards = fs.origin(pick, ru.SLOT_NAME % 0)[1] + 440 / 2   # (the cursor's frame P_CursorLine_00, 440 high)
+        info = next(x for nm, x in entries if nm == "SimpleInfo_00.buil")
+        banner = snail_uiedit.pane_rects(snail_layout.Layout(bytes(info)), hidden=True)["W_Bg_00"]
+        self.assertLess(heading, banner[1])   # (the heading is the nearer of the two)
+        # the icon row's tiles clear of the banner's dark strip under them and of the level line's letters over them
+        strip = snail_uiedit.pane_rects(snail_layout.Layout(bytes(info)), hidden=True)["P_Capture_00"]
+        half = ru.HUD_ICON_TILE * info_size[0] / record[0] / 2
+        self.assertGreater(places[0][1] - half, strip[3])
+        self.assertLess(places[0][1] + half, fs.origin(hud, ru.HUD_LINE % 1)[1] - 44 / 2)   # (the font is 44 high)
+        r = snail_uiedit.pane_rects(snail_layout.Layout(bytes(gauge)), hidden=True)[ru.HUD_BAR_SEEN]
+        y = fs.origin(hud, ru.HUD_BAR)[1]
+        self.assertLess(y + r[3], heading - 20)
+        self.assertGreater(y + r[1], cards + 20)
         # the gauge's body exactly centred on the HUD frame (x 0) in the built layout
         self.assertAlmostEqual(fs.origin(hud, ru.HUD_BAR)[0] + body_x, ru.hud_places(hud)[-1][0], places=3)
         ui_pack.check_own_parts(entries, entries, fs.COMMON_ARCHIVE)

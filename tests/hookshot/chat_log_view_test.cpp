@@ -41,6 +41,7 @@ struct FakeGame final : CoopPartyHud::Game {
     std::map<std::uint64_t, std::string> pane_name;
     std::map<std::uint64_t, int> shown;
     std::map<std::uint64_t, float> alpha;
+    std::map<std::uint64_t, int> size_told;   // pane -> "size changed" calls
     std::map<std::string, std::string> texts;   // "Pa_CoopChatText_0/T_Text_00" -> text
     std::vector<std::pair<std::uint64_t, std::uint64_t>> opens;   // (screen, mode)
     std::vector<std::uint64_t> closes;
@@ -63,7 +64,7 @@ struct FakeGame final : CoopPartyHud::Game {
         const std::set<std::string> talk = {"RootPane", "N_Pos_00", "T_Name_00", "T_Message_00", "Pa_ABtn_00"};
         layout_panes[kTalkLayout] = talk;
         std::set<std::string> chat = talk;
-        for (const char* p : {"Pa_CoopChatBg_0", "Pa_CoopChatScroll_0", "Pa_CoopChatInput_0"}) chat.insert(p);
+        for (const char* p : {"Pa_CoopChatBack_0", "Pa_CoopChatBg_0", "Pa_CoopChatScroll_0", "Pa_CoopChatInput_0"}) chat.insert(p);
         for (int i = 0; i < 8; ++i) {
             chat.insert("Pa_CoopChatName_" + std::to_string(i));
             chat.insert("Pa_CoopChatText_" + std::to_string(i));
@@ -157,6 +158,12 @@ struct FakeGame final : CoopPartyHud::Game {
         }
         if (f == kMain + hud::kPaneShow) {
             shown[x[0]] = static_cast<int>(x[1]);
+            return 0;
+        }
+        if (f == kMain + hud::kPaneSizeDirty) size_told[x[0]]++;
+        if (f == kMain + 0x152b220) {   // (the game's SetSize: w, h in s0, s1, which this call does not give: 0)
+            const std::array<float, 2> size{};
+            Put(x[0] + ui::addr::kPaneSizeAt, size);
             return 0;
         }
         if (f == kMain + hud::kPaneSetMsg) {
@@ -335,6 +342,18 @@ TEST_CASE("chat log: rows set, shown dark then lit, faded and the screen closed,
     CHECK(g.shown.count(g.Pane(kChatLayout, "Pa_CoopChatText_2")) == 0);   // (no third row)
     log.Step(g, rows, 1233, &said);
     CHECK(g.alpha[row0] == 1.0f);   // (lit)
+    const std::uint64_t band = g.Pane(kChatLayout, "Pa_CoopChatBack_0");
+    CHECK(g.shown[band] == 1);
+    CHECK(g.alpha[band] == 1.0f);
+    std::uint64_t picture = 0;
+    for (const auto& [at, name] : g.pane_name) {
+        if (name == "Pa_CoopChatBack_0/P_MessageBase_00") picture = at;
+    }
+    REQUIRE(picture != 0);
+    std::array<float, 2> kept{};
+    g.Read(picture + ui::addr::kPaneSizeAt, kept.data(), sizeof kept);
+    CHECK(g.size_told[picture] >= 1);   // (the game told of the size)
+    CHECK(kept == cl::BandOf(rows, nullptr, false)->size);
     // (the boot line once the screen is open, state 2)
     const auto has = [&](const char* s) {
         for (const auto& l : said) {
@@ -342,7 +361,7 @@ TEST_CASE("chat log: rows set, shown dark then lit, faded and the screen closed,
         }
         return false;
     };
-    CHECK(has("CoopChat_00 found, 19 parts, open states"));
+    CHECK(has("CoopChat_00 found, 20 parts, open states"));
     CHECK(has("opened as the balloon step does"));   // (the pretend parts are closed: the N1 fallback opens them)
 
     CHECK(g.opens.size() == 1);     // (up: not opened again)
@@ -356,6 +375,7 @@ TEST_CASE("chat log: rows set, shown dark then lit, faded and the screen closed,
     // None left: every row dark first, the screen closed the step after.
     log.Step(g, {}, 20000, &said);
     CHECK(g.alpha[row0] == 0.0f);
+    CHECK(g.alpha[band] == 0.0f);
     CHECK(g.closes.empty());
     log.Step(g, {}, 20033, &said);
     REQUIRE(g.closes.size() == 1);
@@ -373,6 +393,32 @@ std::vector<cl::Line> History(int n, const char* who = "Saria") {
     return out;
 }
 }  // namespace
+
+TEST_CASE("chat log: the dark band covers every shown row and the typing line, the open box keeps one size") {
+    CHECK_FALSE(cl::BandOf({}, nullptr, false).has_value());
+    const auto [few, few_box] = cl::PlanBox(History(2), 0, true);
+    const auto [many, many_box] = cl::PlanBox(History(12), 0, true);
+    CHECK(cl::BandOf(few, nullptr, true) == cl::BandOf(many, nullptr, true));
+    const auto passive = cl::BandOf(few, nullptr, false);
+    REQUIRE(passive.has_value());
+    const float half = passive->size[1] * CoopPartyHud::kBackInnerY / 2.0f;
+    for (const auto& r : few) {
+        CHECK(r.y + CoopPartyHud::kLabelHeight / 2.0f <= passive->at[1] + half);
+        CHECK(r.y - CoopPartyHud::kLabelHeight / 2.0f >= passive->at[1] - half);
+    }
+    const auto typing = cl::TypingRow("All", "hello", false, "(not sent)", 0x40a0ffu);
+    CHECK(cl::BandOf(few, &typing, false)->size[1] > passive->size[1]);
+    // Its even part reaches from the first letter to the end of the longest row, and a short row gets a narrower one.
+    const auto long_rows = cl::PlanBox({{"Saria: " + std::string(200, 'W'), 0x40a0ff, 0}}, 0, true).first;
+    const auto wide = cl::BandOf(long_rows, nullptr, false);
+    REQUIRE(wide.has_value());
+    const float reach = wide->size[0] * CoopPartyHud::kBackInnerX / 2.0f;
+    CHECK(wide->at[0] - reach <= cl::kLeft + 0.1f);
+    for (const auto& r : long_rows) {
+        CHECK(r.x + static_cast<float>(ui::Width(r.text)) * cl::kEm / 200.0f <= wide->at[0] + reach + 0.1f);
+    }
+    CHECK(passive->size[0] < wide->size[0]);
+}
 
 TEST_CASE("chat log P5: the typing line stays one pane in its colour (no name pane), red after a refusal") {
     const auto r = cl::TypingRow("All", "hello", false, "(not sent)", 0x40a0ffu);
@@ -556,8 +602,23 @@ TEST_CASE("chat log P4: the passive rows step aside while the corner's place tit
     CHECK(cl::Plan(lines, 1300, st).size() == 1);   // (back once it is gone, still fresh)
 }
 
+TEST_CASE("chat log: the open box has the dark band alone, not the dialogue log's faint panel over it") {
+    FakeGame g;
+    ui::SetChatLogMark(MarkIn(g));
+    cl::Log log;
+    std::vector<std::string> said;
+    const auto [rows, box] = cl::PlanBox(History(3), 0, true);
+    log.Step(g, rows, box, 1000, &said);
+    log.Step(g, rows, box, 1033, &said);
+    CHECK(g.alpha[g.Pane(kChatLayout, "Pa_CoopChatBack_0")] == 1.0f);
+    const std::uint64_t bg = g.Pane(kChatLayout, "Pa_CoopChatBg_0");
+    CHECK_FALSE((g.shown.count(bg) && g.shown[bg] == 1));
+    ui::SetChatLogMark(0);
+}
+
 TEST_CASE("chat log P4: the box shows the backing (split lines hidden) and the scroll mark with no row, then closes") {
     FakeGame g;
+    g.layout_panes[kChatLayout].erase("Pa_CoopChatBack_0");   // (an older pack: no band, the dialogue log's panel)
     ui::SetChatLogMark(MarkIn(g));
     cl::Log log;
     std::vector<std::string> said;

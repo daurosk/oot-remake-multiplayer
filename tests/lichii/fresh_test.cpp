@@ -44,3 +44,19 @@ TEST_CASE("row 394: a camera is lost by the game's frames, not by a frame hitch"
     // A game running a frame a second keeps it (each present brings a new frame)
     CHECK_FALSE(seen.Stale(12, 1000, 250, 107, 4));
 }
+
+// Run NEXT268: each time the held game ran again our own Link was nobody's for a frame (1.5 s of wall clock alone).
+TEST_CASE("fresh: larvae-targets: what a walk saw of our Link outlives a standstill, not a load") {
+    CoopFresh::Stamp s;
+    CHECK(s.Old(5000, 1500));  // never seen
+    s.Set(5000);
+    CHECK_FALSE(s.Old(5000 + 3000, 1500));   // a 3 s and a 14 s hold, then the first frame
+    CHECK_FALSE(s.Old(5000 + 14000, 1500));
+    for (std::uint64_t i = 0; i + 1 < CoopFresh::kWalkPresents; ++i) CoopFresh::Present();
+    CHECK_FALSE(s.Old(5000 + 14000, 1500));  // no walk yet
+    CoopFresh::Present();
+    CHECK(s.Old(5000 + 14000, 1500));        // the game goes on and no walk sees him: a load
+    CHECK_FALSE(s.Old(5000 + 1400, 1500));   // (a fast game inside the time)
+    s.Set(5000 + 14000);
+    CHECK_FALSE(s.Old(5000 + 14000, 1500));
+}

@@ -2494,6 +2494,121 @@ TEST_CASE("flag watcher: a guest's held load revert is written once the hold end
   CHECK(game_store.get(kDoor) == 1);
 }
 
+TEST_CASE("flag watcher: a held flag the own save already has right is not put back to the cleared table's 0") {
+  // The load clears the table (0), the hold keeps the group's 1 waiting, then our save comes in with the 1 itself:
+  // the 0 seen on the way was written 'back' at the window's end (11 dungeon flags 1 on the host, 0 on the guest).
+  FakeStore game_store = game();
+  bool hold = false;
+  HoldFlagStore store(game_store, [&hold](FlagKey key) { return hold && key == kDoor; });
+  bool retry = false;
+  bool title = false;
+  bool host = false;
+  SUBCASE("a guest's Continue") {}
+  SUBCASE("a guest's Try Again") { retry = true; }
+  SUBCASE("a guest's load from the title") { title = true; }
+  SUBCASE("the host's Try Again") { retry = host = true; }
+  SUBCASE("the host's load of a save behind the group") { host = true; }
+  FlagWatcher w(shared(), host ? FlagRole::host : FlagRole::player);
+  w.set_native_loads(true);
+  w.frame(store);
+  if (host) {
+    game_store.set(kDoor, 1);
+  } else {
+    CHECK(w.receive(state({entry(kDoor, 1)})));
+  }
+  w.frame(store);
+  REQUIRE(game_store.get(kDoor) == 1);
+  for (int load = 0; load < 2; ++load) {  // the second load has no hold: the first left nothing wrong behind
+    CAPTURE(load);
+    hold = load == 0;
+    if (title) w.set_title(true);
+    w.note_save_load_start();
+    game_store.set(kDoor, 0);  // the table cleared for the load
+    for (int i = 0; i < 3; ++i) w.frame(store);
+    if (title) w.set_title(false);
+    w.note_save_loaded(retry, true);
+    if (host) {  // (the host's put-back starts once the save is in)
+      for (int i = 0; i < 3; ++i) w.frame(store);
+    }
+    game_store.set(kDoor, 1);  // our own save has it
+    for (const auto& m : decode(link_back(w, store))) {
+      CHECK_FALSE(std::holds_alternative<proto::FlagReset>(m));
+      if (const auto* set = std::get_if<proto::FlagSet>(&m)) CHECK(set->flags.empty());
+    }
+    hold = false;
+    for (int i = 0; i < 3; ++i) w.frame(store);
+    CHECK(game_store.get(kDoor) == 1);
+  }
+}
+
+TEST_CASE("flag watcher: a held value goes back after a load whose save has what our game had before it") {
+  // Our game had 2, the group's 5 waited: the cleared 0 dropped the waiting write, and the save's 2 looked unmoved.
+  bool host = false;
+  bool retry = false;
+  SUBCASE("a guest's Continue") {}
+  SUBCASE("the host's Try Again") { host = retry = true; }
+  SUBCASE("the host's load of a save behind the group") { host = true; }
+  for (const auto& [had, group] : {std::pair{2u, 5u}, std::pair{5u, 2u}, std::pair{1u, 0u}, std::pair{0u, 1u}}) {
+    for (const bool cleared_seen : {true, false}) {
+      CAPTURE(had);
+      CAPTURE(group);
+      CAPTURE(cleared_seen);
+      FakeStore game_store = game();
+      const auto number = [](std::uint32_t v) { return entry(kDoor, v, proto::FlagKind::int32); };
+      game_store.values[kDoor] = number(had);
+      bool hold = false;
+      HoldFlagStore store(game_store, [&hold](FlagKey key) { return hold && key == kDoor; });
+      FlagWatcher w(shared(), host ? FlagRole::host : FlagRole::player);
+      w.set_native_loads(true);
+      for (int i = 0; i <= FlagWatcher::kSettleFrames; ++i) w.frame(store);
+      hold = true;
+      if (host) {
+        CHECK(w.receive(proto::Message{proto::FlagSet{2, {number(group)}}}));
+      } else {
+        CHECK(w.receive(state({number(group)})));
+      }
+      for (int i = 0; i < 3; ++i) w.frame(store);
+      REQUIRE(game_store.get(kDoor) == had);
+      w.note_save_load_start();
+      game_store.values[kDoor] = number(0);
+      if (cleared_seen) {
+        for (int i = 0; i < 3; ++i) w.frame(store);
+      }
+      game_store.values[kDoor] = number(had);
+      w.note_save_loaded(retry, true);
+      link_back(w, store);
+      hold = false;
+      for (int i = 0; i < 3; ++i) w.frame(store);
+      CHECK(game_store.get(kDoor) == group);
+    }
+  }
+}
+
+TEST_CASE("flag watcher: the host's Try Again keeps a held flag when the hold ends inside the load") {
+  FakeStore game_store = game();
+  bool hold = false;
+  HoldFlagStore store(game_store, [&hold](FlagKey key) { return hold && key == kDoor; });
+  FlagWatcher w(shared(), FlagRole::host);
+  w.set_native_loads(true);
+  w.frame(store);
+  game_store.set(kDoor, 1);
+  w.frame(store);
+  hold = true;
+  w.note_save_load_start();
+  game_store.set(kDoor, 0);
+  for (int i = 0; i < 3; ++i) w.frame(store);
+  w.note_save_loaded(true, true);
+  for (int i = 0; i < 3; ++i) w.frame(store);
+  game_store.set(kDoor, 1);
+  w.frame(store);
+  hold = false;  // the window is still open
+  w.frame(store);
+  CHECK(game_store.get(kDoor) == 1);
+  link_back(w, store);
+  for (int i = 0; i < 3; ++i) w.frame(store);
+  CHECK(game_store.get(kDoor) == 1);
+}
+
 namespace {
 
 // Row 275's guest: joined at the title (no join snapshot), its own save loads, the host's save load (FLAG_RESET)
@@ -4699,6 +4814,37 @@ TEST_CASE("flag watcher: the host's save lowers a quest step a guest holds in a 
   game_store.values[kQuestStep] = entry(kQuestStep, 9, proto::FlagKind::int32);
   CHECK(w.frame(store).empty());
   CHECK(game_store.get(kQuestStep) == 6u);
+}
+
+TEST_CASE("flag watcher: the host's load puts a held number back to the group's, not to the cleared table's 0") {
+  bool retry = false;
+  SUBCASE("Try Again") { retry = true; }
+  SUBCASE("a save behind the group") {}
+  QuestStore game_store = quest_game(2);
+  bool hold = false;
+  HoldFlagStore store(game_store, [&hold](FlagKey key) { return hold && key == kQuestStep; });
+  FlagWatcher w(SharedFlags({kQuestStep}), FlagRole::host);
+  w.set_native_loads(true);
+  w.frame(store);
+  const auto set = [&](std::uint32_t v) { game_store.values[kQuestStep] = entry(kQuestStep, v, proto::FlagKind::int32); };
+  set(5);
+  w.frame(store);
+  hold = true;
+  w.note_save_load_start();
+  set(0);  // the table cleared for the load
+  for (int i = 0; i < 3; ++i) w.frame(store);
+  w.note_save_loaded(retry, true);
+  for (int i = 0; i < 3; ++i) w.frame(store);
+  set(3);  // the save's
+  for (const auto& m : decode(link_back(w, store))) {  // the save's 3 is not ahead of the group's 5: not said
+    CHECK_FALSE(std::holds_alternative<proto::FlagReset>(m));
+    if (const auto* state = std::get_if<proto::FlagState>(&m)) {
+      for (const auto& e : state->flags) CHECK(e.value != 3u);
+    }
+  }
+  hold = false;
+  for (int i = 0; i < 3; ++i) w.frame(store);
+  CHECK(game_store.get(kQuestStep) == 5u);
 }
 
 TEST_CASE("flag watcher: the host's save raising a held quest step still waits, then lands exactly (row 159)") {

@@ -332,7 +332,9 @@ std::optional<Image> Decode(const std::uint8_t* data, std::size_t size) {
         case 6: channels = 4; break;
         default: return std::nullopt;
     }
-    if (width == 0 || height == 0 || width > 4096 || height > 4096 || (type == 3 && palette.empty())) {
+    // (up to 8192 wide or high: a report's picture is the player's whole screen, 5120 or 7680 wide on some)
+    if (width == 0 || height == 0 || width > 8192 || height > 8192 ||
+        static_cast<std::uint64_t>(width) * height > 40'000'000u || (type == 3 && palette.empty())) {
         return std::nullopt;
     }
     const std::size_t stride = static_cast<std::size_t>(width) * channels;

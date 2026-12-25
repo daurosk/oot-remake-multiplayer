@@ -9,12 +9,14 @@ PlayerStatus3D_00 (RootPane, N_Pos_00, its part Pa_DiveGauge_00: 1.8 KB, a 20 KB
   - N_Pos_00 (the dive gauge) stored hidden: nothing of that layout shows;
   - PARTS copies of the layout's part Pa_DiveGauge_00 appended under RootPane, each stored hidden and each another of
     Common's own part layouts (ui_pack.Copy part_layout, its overrides left off):
+      Pa_CoopChatBack_0    PaMenuMessage_00, the game's black band behind a menu's message (party_hud.BACK): behind the rows,
+                           sized to them by the module (light text alone is lost on bright snow and grass)
       Pa_CoopChatBg_0      PaMessageLogSplitBg_00, the dialogue log's own row backing (the open box's panel; phase 4)
       Pa_CoopChatScroll_0  PaScrollBar_00, the dialogue log's scroll mark (phase 4)
       Pa_CoopChatName_0..7 PaEnemyLocation_00, a line of the game's HUD text (the party HUD's line, party_hud.LABEL)
       Pa_CoopChatText_0..7 the same: the rows (phase 1 writes the whole row "Name: text" here)
       Pa_CoopChatInput_0   the same: the line being typed (phase 3)
-    in that order, so the backing is drawn first, under everything. The co-op module (hookshot/src/coop_chat_log.h)
+    in that order, so the band and the backing are drawn first, under everything. The co-op module (hookshot/src/coop_chat_log.h)
     places, fills, tints and fades them with the party HUD's pane calls.
 
   NOT the talk window's layout (fix-crash-screen-alloc-null-0144): 0.14.3 built this on MessageDialog_00 with the whole
@@ -33,7 +35,7 @@ PlayerStatus3D_00 (RootPane, N_Pos_00, its part Pa_DiveGauge_00: 1.8 KB, a 20 KB
 All or nothing: any file not as expected is a CoopChatError (or the reader's UiPackError) and the pack leaves the
 screen out; the module then keeps chat as 0.14.2 (its FLAG RULE: no CoopChat_00 found = the talk window path).
 """
-from . import coop_menu, coop_talk, pause_menu, ui_pack
+from . import coop_menu, coop_talk, party_hud, pause_menu, ui_pack
 
 SCREEN = "CoopChat_00"                 # the screen's and its layout's name (coop_chat_log.h kChatLayoutName)
 SOURCE = coop_talk.SOURCE              # MessageDialog_00, the game's talk window (its row, its messages)
@@ -73,6 +75,10 @@ def bg():
     return "Pa_CoopChatBg_0"
 
 
+def back():
+    return "Pa_CoopChatBack_0"
+
+
 def scroll():
     return "Pa_CoopChatScroll_0"
 
@@ -90,18 +96,20 @@ def typing():
 
 
 def names():
-    """Every copy's name, in the order they are added (drawn): the backing first."""
-    return [bg(), scroll()] + [name(i) for i in range(ROWS)] + [text(i) for i in range(ROWS)] + [typing()]
+    """Every copy's name, in the order they are added (drawn): the band and the backing first."""
+    return [back(), bg(), scroll()] + [name(i) for i in range(ROWS)] + [text(i) for i in range(ROWS)] + [typing()]
 
 
 def part_layouts():
     """The part layouts the copies show (all Common's own)."""
-    return (LABEL, BACKING, SCROLL)
+    return (LABEL, BACKING, SCROLL, party_hud.BACK)
 
 
 def _copy(n):
     if n == bg():
         layout, size, scale = BACKING, BACKING_SIZE, BACKING_SCALE
+    elif n == back():
+        layout, size, scale = party_hud.BACK, party_hud.BACK_SIZE, None
     elif n == scroll():
         layout, size, scale = SCROLL, SCROLL_SIZE, None
     else:

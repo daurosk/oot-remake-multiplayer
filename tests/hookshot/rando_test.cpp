@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include "coop/protocol/mod_world.hpp"
 #include "mod_temp.h"
 #include "coop_mod_json.h"
 #include "coop_mod_library.h"
@@ -2284,6 +2285,22 @@ TEST_CASE("rando: a settings string from OOTRR's page is known, named short, and
     CHECK(SettingsName("keysanity") == "keysanity");
     CHECK(SettingsName("") == "default");
     CHECK(SettingsName("OOTRR1-EYAQCTABAHIHE") == "settings OOTRR1-EYAQCTABA...");
+    // rando-log-full-settings-0153: the log has the whole string, a long one in parts that make it again.
+    CHECK(SettingsLogLines("AB12", "") == std::vector<std::string>{"seed AB12 is made from the preset default"});
+    CHECK(SettingsLogLines("AB12", "OOTRR1-EYAQCTABAHIHE") ==
+          std::vector<std::string>{"seed AB12 is made from the settings string: OOTRR1-EYAQCTABAHIHE"});
+    std::string whole = "OOTRR1-";
+    while (whole.size() < 2 * kSettingsLogPart + 5) whole += static_cast<char>('A' + whole.size() % 26);
+    const auto parts = SettingsLogLines("AB12", whole);
+    REQUIRE(parts.size() == 3);
+    std::string again;
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        const std::string head = "seed AB12 is made from the settings string (" + std::to_string(i + 1) + "/3): ";
+        CHECK(parts[i].rfind(head, 0) == 0);
+        again += parts[i].substr(head.size());
+    }
+    CHECK(again == whole);
+    CHECK(SettingsLogLines("AB12", whole.substr(0, kSettingsLogPart)).size() == 1);
     const std::string folder = FolderFor("AB12", "OOTRR1-EYAQCTABAHIHE");
     CHECK(folder.rfind("randomizer-AB12-s", 0) == 0);
     CHECK(folder.size() == std::string("randomizer-AB12-s").size() + 8);
@@ -2295,7 +2312,14 @@ TEST_CASE("rando: the host's settings string is built in place of the preset, in
     World w;
     CoopMods::Loader loader(w.mods, {nullptr, 1, nullptr, nullptr});
     loader.Start();
-    Rando rando(loader, w.Hooks());
+    std::mutex log_mutex;
+    std::vector<std::string> log;
+    auto hooks = w.Hooks();
+    hooks.log = [&](const std::string& l) {
+        const std::lock_guard lock(log_mutex);
+        log.push_back(l);
+    };
+    Rando rando(loader, hooks);
     rando.Start();
     w.Settings(loader);
     loader.SetHostValues(std::vector<CoopMods::SharedValue>{{kId, "on", "1"},
@@ -2314,6 +2338,9 @@ TEST_CASE("rando: the host's settings string is built in place of the preset, in
     rando.Recheck();
     rando.Wait();
     CHECK(w.runs.size() == 2);
+    const std::lock_guard lock(log_mutex);
+    CHECK(std::count(log.begin(), log.end(),
+                     "randomizer: seed SITE1 is made from the settings string: OOTRR1-EYAQCTABAHIHE") == 1);
 }
 
 TEST_CASE("rando: a Settings string that is not one is said once and the preset is used") {
@@ -3353,6 +3380,64 @@ TEST_CASE("rando: a seed's co-op hash leaves out its size table and reads the ki
     CHECK_FALSE(ShareStandIn(base / "f" / "OoT Character Select", f / table,
                              "system/resource/resourcesizetable.product.111.nin_ounce_nvn2.rsizetable.zs"));
     CHECK(ShareStandIn(base / "f" / "OoT Character Select" / "", f / "Event" / "x", "event/x") == f / "Event" / "x");
+}
+
+// design-mods-in-multiplayer-0152 phase 3: the kit's start gives a mod's Link model co-op's own tunic names
+// (merge_tables.py merge_self_models); the mod's own copy stands for it, so the mod is the same with and without that.
+TEST_CASE("rando: a mod whose Link model the kit rewrote hashes as the mod shipped it") {
+    const fs::path base = ModTestDir("coop-rando-share-models");
+    const fs::path model = fs::path("Model") / "Player_Child.Player_Child.bfres.zs";
+    const auto mod = [&](const fs::path& folder, const std::string& bytes) {
+        Put(folder / "romfs" / model, bytes);
+        Put(folder / "romfs" / "RSDB" / "Tag.Product.110.rstbl.byml.zs", "rows");
+        return folder;
+    };
+    const auto rewrite = [&](const fs::path& mods, const std::string& name) {
+        const fs::path folder = mods / name;
+        Put(folder / "_coop-models" / model, Get(folder / "romfs" / model));
+        const std::string bytes = "with co-op's tunic names";
+        Put(folder / "romfs" / model, bytes);
+        fs::path stamp = folder / "_coop-models" / model;
+        Put(stamp += ".txt", "coop-models 1\nout " + name + "/romfs/" + model.generic_string() + " " +
+                                 std::to_string(bytes.size()) + " " + Fnv64Hex(bytes) + "\n");
+    };
+    const auto hash = [](const fs::path& folder) {
+        CoopMods::Mod m;
+        m.folder = folder;
+        m.has_romfs = true;
+        const CoopMods::StandIn pick = [&](const fs::path& file, const std::string& key) {
+            return ShareStandIn(folder, file, key);
+        };
+        return CoopMods::HashMod(m, nullptr, &pick).value().game_files;
+    };
+    const auto shipped = hash(mod(base / "a" / "Tall Link", "the mod's model"));
+    const fs::path b = mod(base / "b" / "Tall Link", "the mod's model");
+    rewrite(base / "b", "Tall Link");
+    CHECK(hash(b) == shipped);
+    CHECK(hash(b / "") == shipped);
+    // Under another folder name, below contents/<title id>/ (the stamp names the file from the mods folder).
+    const std::string deep = "contents/0400486024DEC000/tall-link-v2";
+    const fs::path c = mod(base / "c" / deep, "the mod's model");
+    rewrite(base / "c", deep);
+    CHECK(hash(c) == shipped);
+    // A new copy of the mod put in since: the stamp names another file, the model itself counts.
+    Put(b / "romfs" / model, "a newer model");
+    CHECK(hash(b) == hash(mod(base / "d" / "Tall Link", "a newer model")));
+    CHECK(hash(b) != shipped);
+
+    // The mark: another way for each mod with such a model, rewritten here or not; seeds and Character Select as before.
+    namespace proto = coop::protocol;
+    CHECK(ShareHashWay(base / "a" / "Tall Link") == proto::kHashWayModels);
+    CHECK(ShareHashWay(c) == proto::kHashWayModels);
+    CHECK(ShareHashWay(c / "") == proto::kHashWayModels);
+    const fs::path rows = base / "e" / "Rows";
+    Put(rows / "romfs" / "RSDB" / "Tag.Product.110.rstbl.byml.zs", "rows");
+    CHECK(ShareHashWay(rows) == proto::kHashWay);
+    const fs::path seed = mod(base / "e" / "randomizer-abc", "the mod's model");
+    rewrite(base / "e", "randomizer-abc");
+    CHECK(ShareHashWay(seed) == proto::kHashWay);
+    CHECK(ShareStandIn(seed, seed / "romfs" / model, "model/player_child.player_child.bfres.zs") == seed / "romfs" / model);
+    CHECK(ShareHashWay(mod(base / "e" / "OoT Character Select", "x")) == proto::kHashWay);
 }
 
 // A #98 (row 274's related case): Character Select's look files are each player's own (its NPC part is an opt-in

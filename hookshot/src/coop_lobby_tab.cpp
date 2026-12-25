@@ -1227,6 +1227,21 @@ View Tab::view() const {
     } else {
         v.help_title = CoopI18n::Tr("Lobby");
     }
+    // (the page's own title over the left column: the top page keeps the tab's name; a player's page is his name)
+    switch (page_) {
+    case Page::kTop: break;
+    case Page::kPlayers: v.title = CoopI18n::Tr("Players"); break;
+    case Page::kPlayer:
+    case Page::kQuestion:
+        if (const Player* p = Shown()) v.title = p->name;
+        break;
+    case Page::kChat: v.title = CoopI18n::Tr("Chat"); break;
+    case Page::kLetIn: v.title = CoopI18n::Tr("Let in"); break;
+    case Page::kBans:
+    case Page::kBan:
+    case Page::kBanQuestion: v.title = CoopI18n::Tr("Banned players"); break;
+    case Page::kTurned: v.title = CoopI18n::Tr("Turned away"); break;
+    }
     v.gold = note_;
     v.end = page_ == Page::kChat;   // (design-menu-ux 3.3: the window opens the chat at its newest rows)
     v.confirm = CoopI18n::Tr(v.typing ? "Send" : "Choose");

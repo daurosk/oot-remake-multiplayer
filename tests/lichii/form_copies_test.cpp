@@ -1,10 +1,13 @@
 // Tests for enemy forms in co-op, the pure part (lichii/hook/coop_form_copies.cpp, row 342 P3).
 #include <doctest/doctest.h>
+#include "coop_test_paths.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <optional>
@@ -268,6 +271,39 @@ TEST_CASE("form copies: a copy the director still makes is not given up, Link sh
     c.Live(2, 1, true);
     CHECK(c.Plan(kField, kPack, 8016, &gave_up).size() == 1);
     CHECK(c.HideLinkOf() == std::set<std::uint8_t>{2});
+}
+
+TEST_CASE("form copies: a new connection: players who started again (lower epoch, seq from 1) are taken") {
+    Copies c;
+    c.Form(On(2, 7), 1000);
+    proto::FormMoves old;
+    old.epoch = 7;
+    old.seq = 40;
+    c.Moves(Relayed(old, 2));
+    c.Plan(kField, kPack, 1000);
+    c.Live(2, 7, true);
+    c.Clear();  // (OnEvent: welcomed, reconnected)
+    CHECK(c.Plan(kField, kPack, 1100).empty());
+    // They left the form meanwhile and started their game again: epoch 1, seq 1.
+    c.Form(On(2, 1), 1200);
+    proto::FormMoves fresh;
+    fresh.epoch = 1;
+    fresh.seq = 1;
+    c.Moves(Relayed(fresh, 2));
+    const auto want = c.Plan(kField, kPack, 1200);
+    REQUIRE(want.size() == 1);
+    CHECK(want[0].epoch == 1);
+    // The game side does so on every WELCOME, whatever the forms switch says then, and tells them ours again.
+    std::ifstream in(std::string(COOP_TEST_SOURCE_DIR) + "/../lichii/hook/coop_form_copies_game.cpp", std::ios::binary);
+    const std::string game((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const auto event = game.find("void OnEvent(");
+    const auto fresh_at = game.find("EventKind::reconnected", event);
+    REQUIRE(event != std::string::npos);
+    REQUIRE(fresh_at != std::string::npos);
+    CHECK(fresh_at < game.find("if (!SwitchOnNow())", event));
+    const std::string part = game.substr(fresh_at, 400);
+    CHECK(part.find("s.copies.Clear();") != std::string::npos);
+    CHECK(part.find("s.resend = true;") != std::string::npos);
 }
 
 TEST_CASE("form copies: a copy not made in time is given up for its epoch, tried again in a new scene or epoch") {

@@ -54,4 +54,25 @@ private:
     std::uint64_t made_at_ = 0;
 };
 
+// When a walk last saw something of our own Link (run NEXT268: his address was dropped by the wall clock alone, so in the
+// first frame after the game stood still he was no fighter, and the boss's larva went to the other player for good).
+// Walks are not made every present: half a second of presents without a new one. Any thread; never set: stale.
+inline constexpr std::uint64_t kWalkPresents = 30;
+class Stamp {
+public:
+    void Set(std::uint64_t now) {
+        present_.store(Presents(), std::memory_order_relaxed);
+        at_.store(now == 0 ? 1 : now, std::memory_order_release);
+    }
+    // `now` and `max` in the unit Set was given.
+    bool Old(std::uint64_t now, std::uint64_t max) const {
+        const std::uint64_t at = at_.load(std::memory_order_acquire);
+        return at == 0 || Stale(now > at ? now - at : 0, max, present_.load(std::memory_order_relaxed), Presents(),
+                                kWalkPresents);
+    }
+
+private:
+    std::atomic<std::uint64_t> at_{0}, present_{0};
+};
+
 }  // namespace CoopFresh

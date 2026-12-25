@@ -34,6 +34,7 @@ struct Glue {
     std::mutex mutex;
     View view;
     std::vector<std::string> lines;
+    std::uint8_t asked_flags = 0;       // the flags of the Start under way (view.starting)
     std::vector<std::string> own_told;  // this game's failing lines already in chat (each once until it passes)
     std::string started_line;           // the last Start's "hv setup:" line, as logged (Copy setup)
     std::vector<std::pair<std::uint8_t, std::string>> names;  // the session's players by the last HV_PREFLIGHT
@@ -152,16 +153,25 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
         }
         // Once per failing check: the line in this player's chat, with what to change.
         const std::vector<std::string> own = CoopHvSetup::OwnLines(*p, self);
+        std::vector<std::string> said;   // (told by this very check: a refused Start's reason is not said twice)
         for (const std::string& line : own) {
             if (std::find(g.own_told.begin(), g.own_told.end(), line) != g.own_told.end()) continue;
             g.Line("Heroes vs Villains: your game is not ready: " + line);
+            said.push_back(line);
         }
         g.own_told = own;
+        // A Start of ours under way: the server answers a refused one with the check alone, so its reason is said here.
+        if (g.view.starting) {
+            std::string why = CoopHvSetup::FirstFail(*p, g.asked_flags, self,
+                                                     [&](std::uint8_t n) { return NameOf(client, n); });
+            // (a check that passes is a recheck sent before our Start came: the Start's own answer is still to come)
+            g.view.starting = why.empty();
+            if (!why.empty() && std::find(said.begin(), said.end(), why) == said.end()) g.Line(std::move(why));
+        }
         g.names.clear();
         for (const auto& c : p->players) g.names.emplace_back(c.player, NameOf(client, c.player));
         g.view.preflight = *p;
         g.view.self = self;
-        g.view.starting = false;
     }
 }
 
@@ -190,6 +200,7 @@ bool Ask(coop::host::Session& session, proto::HvStage stage, std::uint8_t flags)
         Glue& g = TheGlue();
         std::lock_guard lock(g.mutex);
         g.view.starting = stage == proto::HvStage::started;
+        g.asked_flags = flags;
     }
     LOG_INFO(Core, "coop: hv setup: {} asked ({})", stage == proto::HvStage::started ? "start" : "stop",
              sent ? "sent" : "not connected");
@@ -205,7 +216,13 @@ bool OnChat(std::string_view text, coop::host::Session& session) {
     using Kind = CoopHvSetup::Command;
     std::string line;
     const View v = Now();
-    if (*command == Kind::start || *command == Kind::start_alone) {
+    bool guest = false;
+    session.with_client([&](coop::net::Client& client) {
+        guest = client.state() == coop::net::State::connected && !client.is_host();
+    });
+    if (guest && *command != Kind::bad) {
+        line = CoopHvSetup::NotHostLine(*command);
+    } else if (*command == Kind::start || *command == Kind::start_alone) {
         if (v.stage == proto::HvStage::off) {
             line = "Heroes vs Villains is off: turn it on first (Host a game or Game modes > Heroes vs Villains).";
         } else if (v.stage == proto::HvStage::started) {

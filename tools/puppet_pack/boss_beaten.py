@@ -63,6 +63,7 @@ NOT_SHARED = {
     "InsideTheDekuTree_BossArea_ShutIn", "InsideTheDekuTree_BossArea_ChangeENVForBoss",
     "ShadowTemple_Level_StartBossBattle", "InsideGanonCastle_IsEnterBossRoom",
     "DodongoCavern_BossGroundChange", "FireTemple_BossGroundChange",
+    "IsChainLockDoorOpen.4569037702968299446", "IsChainLockDoorOpen.14259177240930796551",  # Ganondorf's door
 }
 
 # The two of them a boss's DEATH sets, not its start (boss-guest-kill-end): the room makes the blue warp and the heart

@@ -16,6 +16,7 @@
 //   'rogue: effect off'; hits near a fire that name another attacker are named once each (the N3 check).
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -48,6 +49,12 @@ std::string ArmPicked(std::string_view id, int level);
 void OwnPickedGrant(std::uint8_t id, int level);
 // The run's end: everything a pick owned goes.
 void DisarmPicked();
+// design-trial-pots-and-drops-0153 phase 2, any thread: a Block::area row's effect once, now, with no timer and nobody
+// owning it (a pot's power). Its condition starts in EVERY game on the enemies that game answers for (the event reaches
+// every game, so none is asked over the wire: an owner refuses an ask for a row that is no pick), so each game of the
+// run calls it. 'at': none: our own Link set it off (the row's look and actors too, once nothing holds him); else where
+// the player who did stands here. Dropped when our game cannot run it within 2 s.
+void FireOnce(std::string_view id, const std::optional<std::array<float, 3>>& at);
 
 // design-trial-momentum-0153, any thread: our Link's Momentum now (0 .. CoopRogueMomentum::kTop; 0 outside a run's
 // waves), and whether it reached the top in the run being played (after it: in that run, until the next one's waves).

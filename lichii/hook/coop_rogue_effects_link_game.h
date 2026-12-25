@@ -74,6 +74,8 @@ struct Here {
 std::optional<CoopPuppet::Call> Step(CoopPuppet::Guest& guest, const Here& here);
 std::optional<CoopPuppet::Call> After(CoopPuppet::Guest& guest, std::uint64_t result);
 
+// Any thread: a row raises our own hits now (Goron's Might, Ice Arrows): the items' walk reads our shots and pieces.
+bool RaisesHits();
 // The Life step (any thread), after P0a's own judgement: `ours`: the record's attacker is one of the Runner's made
 // actors (P0a scaled or dropped it already).
 std::int32_t OnOurLink(std::int32_t sum, std::uint64_t attacker, bool ours);

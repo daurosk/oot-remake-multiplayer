@@ -53,6 +53,7 @@
 #include "coop_mod_screens.h"
 #include "coop_ride.h"    // WeRide
 #include "coop_runtime.h"
+#include "coop_save.h"       // OnTitle (to_title)
 #include "coop_screen_watch.h"
 #include "coop_puppet.h"  // row 499: equip_slot_ours (CoopPuppet::TheDirector().EquipSlotOurs)
 #include "coop_talk_text.h"
@@ -304,9 +305,10 @@ std::uint64_t SteadyMs() {
             .count());
 }
 
-// The world list (docs/playtest.md, "State"). Held: the game stands at a frame, so wait up to 300 ms for the object
-// walk (the present thread keeps running) to publish a snapshot of that frame, but only when one is coming (there is a
-// fresh one, behind the frame); with none (solo) or a stale one it does not wait. Running: the newest one, with its
+// The world list (docs/playtest.md, "State"). Held: a held game makes no presents, so no new walk begins; wait up to
+// 40 ms for the one of the frame under way when the hold came, only when there is a fresh one behind the frame. The
+// list is paced by the clock (coop_objects.cpp world_every_), so quick looks often stay behind (`behind` says so): a
+// longer wait only slows each look. With none (solo) or a stale one it does not wait. Running: the newest one, with its
 // frame. `full`: the dump's whole list; else the nearest 40 known kinds.
 std::string WorldText(bool full) {
     auto& store = CoopWorldSnapshot::TheStore();
@@ -314,7 +316,7 @@ std::string WorldText(bool full) {
     const std::uint64_t now = g_gate ? g_gate->Frame() : 0;
     auto snap = store.Get();
     if (g_gate && g_gate->Held()) {
-        const auto until = std::chrono::steady_clock::now() + 300ms;
+        const auto until = std::chrono::steady_clock::now() + 40ms;
         while (CoopWorldSnapshot::WorthWaiting(snap, now, SteadyMs()) && std::chrono::steady_clock::now() < until) {
             std::this_thread::sleep_for(10ms);
             snap = store.Get();
@@ -549,7 +551,8 @@ std::string Handle(const Request& r) {
 
     if (r.cmd == "hello") {
         const bool control = g_control.Open();
-        return ok("\"protocol\":" + std::to_string(kProtocol) + ",\"control\":" + (control ? "true" : "false"));
+        return ok("\"protocol\":" + std::to_string(kProtocol) + ",\"control\":" + (control ? "true" : "false") +
+                  ",\"has\":" + Quote(kHas));
     }
     if (r.cmd == "state") return ok(StateMembers());
     if (r.cmd == "pause") {
@@ -705,12 +708,21 @@ std::string Handle(const Request& r) {
                 wait_for = wait.wait_for;
             }
         }
-        // Frames run (in steps of 10, held between them) until Link is in that scene with no event or load.
+        // Frames run (in steps of 10, held between them) until Link is in that scene with no event or load. A scene
+        // that was loaded again and opens on an event of its own answers too, with `event` true.
+        const std::string from = now ? now->Text("map").value_or("") : std::string();
+        bool left = false;
+        int in_event = 0;
+        const char* via = plan.route == WarpRoute::event ? "event" : plan.route == WarpRoute::map_event ? "map_event" : "teleport";
         while (std::chrono::steady_clock::now() < until) {
             if (!gate.Step(10, kHoldWait)) return fail("timeout", "the frames did not run in time");
             auto s = LinkStatus();
-            if (s && WarpArrived(&*s, wait_for)) {
-                return ok("\"arrived\":true,\"map\":" + Quote(wait_for) + ",\"via\":" + Quote(plan.route == WarpRoute::event ? "event" : plan.route == WarpRoute::map_event ? "map_event" : "teleport") +
+            left = left || !s || (!WarpArrived(&*s, from) && !WarpArrived(&*s, from, true));   // a load, or another map
+            const bool there = s && WarpArrived(&*s, wait_for);
+            in_event = left && s && WarpArrived(&*s, wait_for, true) ? in_event + 1 : 0;
+            if (there || in_event >= kWarpEventSteps) {
+                const std::string event = there ? "" : ",\"event\":true,\"note\":\"an event runs there (a boss intro or a talk): press A or B until `event` is false\"";
+                return ok("\"arrived\":true,\"map\":" + Quote(wait_for) + ",\"via\":" + Quote(via) + event +
                           ",\"state\":" + StateObject(false, std::move(s)));
             }
         }
@@ -751,6 +763,11 @@ std::string Handle(const Request& r) {
         if (!number && r.value.size() > 1 && r.value[0] == '0' && (r.value[1] == 'x' || r.value[1] == 'X')) {
             return fail("bad_request", EnumHashRefusal(g_enum_values, r.name, r.value));
         }
+        std::string kind;
+        if (!gate.RunHeld([&] { kind = CoopTestInput::ReadFlag(*g_system, r.name).kind; }, kHoldWait)) {
+            return fail("timeout", "the game was not held in time");
+        }
+        if (const std::string why = FlagSetRefusal(r.name, kind, number); !why.empty()) return fail("failed", why);
         const auto was = CoopTestInput::FlagInt(*g_system, r.name);
         const std::string line = (number ? "setflag " : "setenum ") + r.name + " " + r.value;
         if (!played(line, error)) return fail("failed", error);
@@ -834,6 +851,15 @@ std::string Handle(const Request& r) {
         if (!f) return fail("failed", "the dump file could not be written");
         LOG_INFO(Core, "coop: playtest: dump {} at frame {}: {} flags", r.tag, gate.Frame(), count);
         return ok("\"path\":" + Quote(path.generic_string()) + ",\"flags\":" + std::to_string(count));
+    }
+    if (r.cmd == "to_title") {
+        // The game's own way there (CoopPauseTab::ToTitle: System's Title Screen and its question). The caller runs the
+        // frames and asks again with `report`. Stays on the title: no Continue is pressed there.
+        if (!r.report && !CoopSave::OnTitle()) CoopPauseTab::ToTitle();
+        static constexpr const char* kEnds[] = {"none", "running", "arrived", "gave_up", "left_no_title", "dropped"};
+        return ok(std::string("\"on_title\":") + (CoopSave::OnTitle() ? "true" : "false") +
+                  ",\"going\":" + (CoopPauseTab::GoingToTitle() ? "true" : "false") +
+                  ",\"end\":" + Quote(kEnds[static_cast<int>(CoopPauseTab::LastToTitleEnd())]));
     }
     if (r.cmd == "shot") {
         std::error_code ec;

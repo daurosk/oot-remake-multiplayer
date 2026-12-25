@@ -44,6 +44,7 @@
 #include "coop_puppet.h"
 #include "coop_race_mode.h"
 #include "coop_show_delay.h"
+#include "coop_teleport_game.h"
 
 namespace CoopLiftPlayerGame {
 namespace {
@@ -83,6 +84,7 @@ const char* PhaseText(proto::LiftPhase p) {
 }
 
 struct Glue {
+    std::atomic<bool> let_go{false};  // warp-held-softlock: LetGo, taken by the next Frame
     std::mutex mutex;
     std::deque<proto::LiftAsk> asks;        // network thread -> present thread
     std::deque<proto::LiftAnswer> answers;
@@ -387,6 +389,7 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
         places.swap(g.places);
         share_now = std::exchange(g.share_now, false);
     }
+    const bool let_go = g.let_go.exchange(false);
     if (session == nullptr) {
         if (g.lifter.Held() != 0 || g.victim.By() != 0) {
             LOG_INFO(Core, "coop: lift: not connected: the lift ends");
@@ -551,7 +554,24 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
             }
             if (was != 0) LOG_INFO(Core, "coop: lift: our Link is down: P{}'s lift ends (the game's own drop)", was);
         }
+        // warp-held-softlock: our own map change waits: the same end, before its event is asked (none runs yet: the
+        // let-go is allowed), and no new lift until it is over.
+        const bool leaving = CoopTeleport::Leaving();
+        if (let_go && g.lifter.Held() != 0) {
+            const std::uint8_t was = g.lifter.Held();
+            if (auto end = g.lifter.EndOurDown()) {
+                send.emplace_back(*end);
+                g.last_phase = proto::LiftPhase::landed;
+            }
+            LOG_INFO(Core, "coop: lift: our own map change waits: P{}'s lift ends (the game's own drop)", was);
+        }
         auto out = g.lifter.Frame(our_link, copies, now_us);
+        if (leaving && !our_down && !our_downed && out.ask) {
+            LOG_INFO(Core, "coop: lift: our own map change waits: P{}'s copy is not asked for", out.ask->lifted);
+            out.ask.reset();
+            out.place.reset();
+            g.lifter.EndOurDown();
+        }
         if ((our_down || our_downed) && out.ask) {
             // (down: a new lift is never asked; the game's let-go follows as above)
             LOG_INFO(Core, "coop: lift: our Link is down: P{}'s copy is not asked for", out.ask->lifted);
@@ -637,6 +657,7 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
     local.lifting = g.lifter.Held() != 0 || g.lifter.LiftGoesOn();
     g.lifting.store(g.lifter.Held() != 0, std::memory_order_relaxed);
     local.lifter_holds = CoopPuppet::OurLinkLifterHeld();  // carry-edge-0121: the carrier copy's Lifter holds us
+    local.leaving = CoopTeleport::Leaving();
     local.aged = reading && (reading->age == proto::Age::child || reading->age == proto::Age::adult);
     // carry-form: a formed player is not lifted (Victim::Ask busy), from the form's start (s.on), not only once its
     // copy is live (form_live, up to 4 s later).
@@ -794,6 +815,7 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
     const std::uint8_t by = g.victim.By();
     // Row 312: every lifted Link struggles free, downed (row 317) too: it falls, still downed, and crawls again.
     g.victim.Struggle(g.presses.exchange(0), now_us);
+    if (let_go) g.victim.LetGo();
     g.victim.SetGotOff(CoopPuppet::OurLinkGotOff());  // carry-fable S2: thrown and off the seat (the game's get-off)
     // Row 460: the game's own thrown state of our Link's Liftable (a landing needs it over, or Land held kLandHoldUs).
     g.victim.SetThrownState(static_cast<CoopLiftPlayer::ThrownState>(CoopPuppet::OurLinkThrownState()));
@@ -892,6 +914,7 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
         LOG_INFO(Core, "coop: lift: our Link freed itself from P{}{}", step.freed->lifter,
                  step.freed->refusal == proto::LiftRefusal::not_young ? " (our age not read)"
                  : step.struggled                                     ? " (struggled free)"
+                 : step.let_go ? " (let go for our own map change)"
                  : step.hooked ? " (its hookshot bit a target: the game's own pull takes it out of the hands)"
                  : step.not_held ? " (the carrier's copy here does not hold our Link: no half carry)"
                                  : "");
@@ -912,6 +935,10 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
             client.send(m);
         }
     });
+}
+
+void LetGo() {
+    TheGlue().let_go.store(true);
 }
 
 void NotePad(std::uint64_t struggle_bits) {

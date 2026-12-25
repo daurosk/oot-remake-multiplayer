@@ -82,7 +82,11 @@ std::uint8_t status_bits(std::uint8_t previous, const std::optional<PlayerReadin
   // (no menu is known to be in front).
   const bool still = play && reading->world_still;
   set(st::paused, (menu || still) && (flags & st::in_cutscene) == 0);
-  if (reading && reading->dead) set(st::dead, *reading->dead);
+  if (reading && reading->game_over) {
+    set(st::dead, true);
+  } else if (reading && reading->dead) {
+    set(st::dead, *reading->dead);
+  }
   return flags;
 }
 

@@ -80,13 +80,13 @@ STICK_KEYS = {  # full stick directions: (stick, x, y)
 WEAR_SLOTS = ("weapon", "shield", "head", "armor", "boots", "hand")
 # The `menu` step's words: lichii/hook/coop_testinput.h kMenuWords and kMenuPages, the one lists
 # (tests/test_ingame_menu_pages.py checks these copies against them).
-MENU_WORDS = ("customize", "close", "host", "paste", "leave", "main")
+MENU_WORDS = ("customize", "close", "host", "paste", "leave", "main", "report", "window")
 MENU_PAGES = ("main", "host", "join", "local", "settings", "commands", "customize", "find",
               "your-game", "invite", "connection", "rules", "set-you", "set-voice", "set-controls", "set-map", "set-hosting",
               "set-game", "who-can-join", "down-but-not-out", "shared-items", "difficulty", "game-modes", "address",
               "find-options", "custom-difficulty", "hv-setup", "hv-rules", "trial",
-              "trial-feats")
-MODULE_ONLY = ("chat", "give", "wear", "dress", "assign", "place", "face", "guard", "aim", "kill", "hit", "stun", "drop", "verb", "hurt", "setflag", "setenum", "menu",
+              "trial-feats", "report")
+MODULE_ONLY = ("chat", "give", "wear", "dress", "assign", "place", "face", "guard", "aim", "kill", "hit", "stun", "drop", "verb", "bossvar", "hurt", "setflag", "setenum", "menu",
                "dump", "event", "autosave")
 
 
@@ -487,6 +487,12 @@ def parse(text):
             if len(w) != 3 or _whole_in(w[2], 1, 500) is None:
                 fail("want: verb ACTOR N (1 to 500)")
             s.kind, s.name, s.start = "verb", w[1], w[2]
+        elif cmd == "BOSSVAR":
+            # A blackboard key of this game's own boss held at a value (test only): bossvar ACTOR KEY VALUE [FRAMES].
+            if (len(w) not in (4, 5) or not (w[3] in ("true", "false") or re.fullmatch(r"-?[0-9]+", w[3]))
+                    or (len(w) == 5 and _whole_in(w[4], 1, 1200) is None)):
+                fail("want: bossvar ACTOR KEY VALUE [FRAMES]")
+            s.kind, s.name, s.start = "bossvar", w[1], " ".join(w[2:])
         elif cmd == "STUN":
             if len(w) != 2:
                 fail("want: stun BOSS")
@@ -2154,6 +2160,70 @@ def server_port_free(port, sargs, holder=None):
                            "(not killed here; close it, then run again)" % (port, who))
 
 
+def host_port(env):
+    """The port the in-game test host of a game started with `env` listens on (LICHII_COOP_TEST_HOST, PORT:PASSWORD);
+    None when the game is given none."""
+    head = (env.get("LICHII_COOP_TEST_HOST") or "").split(":")[0]
+    return int(head) if re.fullmatch(r"[0-9]{1,5}", head) else None
+
+
+def told_port(env):
+    """The port a game started with `env` is to be welcomed on: its server's (LICHII_COOP_SERVER, HOST:PORT), else its
+    own in-game host's. None: not known here (co-op off, its coop.ini, a relay room)."""
+    if env.get("LICHII_COOP_TEST_RELAY") or env.get("LICHII_COOP_TEST_RELAY_ROOM"):
+        return None
+    server = env.get("LICHII_COOP_SERVER") or ""
+    if server:
+        tail = server.rpartition(":")[2]
+        return int(tail) if re.fullmatch(r"[0-9]{1,5}", tail) else None
+    return host_port(env)
+
+
+WELCOMED = re.compile(r"coop: welcomed as player (\d+) on \S*:(\d+)")   # (lichii/hook/coop_hook.cpp, each WELCOME)
+LINK_WAIT_S = 60.0   # (a join waits for the game's mods to be hashed, then retries until the host is there)
+
+
+def unlinked(logs, told):
+    """Why the games are not in one session, or None. logs: {game: its log's text}, told: {game: told_port}. Each game's
+    last welcome counts: on the port it was told (a test may send one through a proxy's port), and no two games on the
+    same player number. Two games that are both player 1 are in two sessions (lane273c, 12-24: B joined a server left
+    from another session, A's in-game host took the next port, and the run went on as if they played together)."""
+    seen = {}
+    for x in sorted(logs):
+        hits = WELCOMED.findall(logs[x] or "")
+        if hits:
+            seen[x] = (int(hits[-1][0]), int(hits[-1][1]))
+        elif told.get(x):
+            return "game %s was not welcomed on port %d" % (x, told[x])
+    where = ", ".join("%s is player %d on port %d" % (x, n, port) for x, (n, port) in sorted(seen.items()))
+    for x, (_, port) in sorted(seen.items()):
+        if told.get(x) and port != told[x]:
+            return "%s; %s was to be on port %d" % (where, x, told[x])
+    numbers = [n for n, _ in seen.values()]
+    if len(set(numbers)) != len(numbers):
+        return "%s: the same player number" % where
+    return None
+
+
+def wait_linked(read, told, timeout=LINK_WAIT_S, clock=time.monotonic, sleep=time.sleep):
+    """SETUP-FAIL when the games are not in one session within `timeout` s (unlinked). read: {game: its log's reader}."""
+    end = clock() + timeout
+    while True:
+        logs = {}
+        for x, log in read.items():
+            try:
+                logs[x] = log() or ""
+            except OSError:
+                logs[x] = ""
+        why = unlinked(logs, told)
+        if why is None:
+            return
+        if clock() >= end:
+            raise RuntimeError("SETUP-FAIL link: the games are not in one session: %s (after %.0f s; a start that means "
+                               "it: --allow-unlinked)" % (why, timeout))
+        sleep(0.5)
+
+
 SERVER_SETTLE_S = 15.0   # (the longest a started server may take to bind or exit; a loaded machine starts a process slowly)
 
 
@@ -2185,6 +2255,19 @@ def server_alive(server, out_path, port, sargs, holder=None):
     who = (holder or lanes.hs.udp_port_holder)(port, server_bind_host(sargs))
     raise RuntimeError("SETUP-FAIL server: coop_server exited at start (exit %s): %s%s"
                        % (server.returncode, why, "; port %d is held by %s" % (port, who) if who else ""))
+
+
+def links_checked(a, tags, parsed):
+    """True when run must see its games in one session before it says 'played': a start whose games stay open (live.py
+    start) and that itself puts more than one game in a session. Not one game alone, games on their own coop.ini, a B
+    that joins later from its own page, an in-game host whose script does not host, or --allow-unlinked. A scenario run
+    (no --keep-open) may end with a player gone, so it is graded by its own checks."""
+    if not a.keep_open or len(tags) < 2 or getattr(a, "allow_unlinked", False):
+        return False
+    if a.host_in_game:
+        return (not getattr(a, "b_joins_in_game", False)
+                and any(st.kind == "menu" and st.name == "host" for st in parsed.get("A", [])))
+    return bool(a.server)
 
 
 def run(a):
@@ -2229,7 +2312,7 @@ def run(a):
             load = parse(read_script(a.load))   # (checked; the load itself is "A until play", see to_play)
     except ScriptError as e:
         raise SystemExit("SETUP-FAIL script: %s" % e)
-    procs, bridges, server, commands = {}, {}, None, {}
+    procs, bridges, server, commands, told = {}, {}, None, {}, {}
     failed = None
 
     def keep_pids():
@@ -2306,6 +2389,12 @@ def run(a):
                 env[k] = v
             if getattr(a, "solo", False):
                 solo_env(env)   # (no switch, --env or caller's environment turns co-op back on for a --solo start)
+            if host_port(env) and not getattr(a, "b_joins_in_game", False):
+                # (the in-game host takes the next free port when its own is held, as a player's should: the other game
+                # would join whatever holds it. Looked at before this game starts, and A, the host, starts first. Not for
+                # --b-joins-in-game: B joins with the code A's host copied, which names the port it did get)
+                server_port_free(host_port(env), [])
+            told[x] = told_port(env)
             exe = os.path.join(exe_dir(g), "longshot.exe" if WINDOWS else "longshot")
             started[x] = time.time()
             seed_layout(g, env, lambda line, x=x: say("%s: %s" % (x, line)))   # (row 288's test seed, or none: kit and v4 too)
@@ -2467,6 +2556,9 @@ def run(a):
         lost = ["%s %s" % (x, ", ".join(p.not_taken)) for x, p in sorted(players.items()) if p.not_taken]
         if lost:
             raise RuntimeError("NOT taken by the module (not started?): " + "; ".join(lost))
+        if links_checked(a, tags, parsed):
+            wait_linked({x: game_log(x) for x in tags}, told)
+            say("linked: the games are in one session" if any(told.values()) else "link not checked: no port known")
         say("scenario played")
     except Exception as e:
         failed = str(e) or e.__class__.__name__
@@ -2566,6 +2658,9 @@ def main(argv=None):
     r.add_argument("--b-joins-in-game", action="store_true",
                    help="with --host-in-game: B too starts with co-op off and joins through its own Multiplayer page "
                         "(script step `menu paste`: the code A's host copied; private-lobby-fix)")
+    r.add_argument("--allow-unlinked", action="store_true",
+                   help="with --keep-open: do not fail when the games are not in one session after the boot (a start that "
+                        "keeps one out on purpose)")
     r.add_argument("--port", type=int, help="default 27560 (a lane: its own)")
     r.add_argument("--password", default="autotest-pass",
                    help="the join password of the server it starts, given to both games (every session has one)")

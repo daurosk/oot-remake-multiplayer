@@ -13,7 +13,8 @@ Runs on the owner's PC (run-bot.ps1).
 
 Optionally (config "intake", README "Problem-report intake") it also takes the kits' masked problem reports on a
 small HTTP endpoint on 127.0.0.1, which the owner puts behind an HTTPS tunnel or proxy: each upload is checked
-(intake_core.py), saved, filed as 'NEW (auto)' and posted to the dev channel like a /bugreport.
+(intake_core.py), saved, filed as 'NEW (auto)' and posted to the dev channel like a /bugreport. A report a player sent
+from the game's own Report page is filed as 'NEW (player)' at the top of the tracker; its picture is saved, never posted.
 
 Usage: python bot.py --config <path to discord-bot.json>
 """
@@ -100,7 +101,7 @@ class ReportBot(discord.Client):
         """The problem-report endpoint (intake_core.PATH) on the configured address (127.0.0.1 by default)."""
         from aiohttp import web  # discord.py's own dependency
 
-        app = web.Application(client_max_size=intake.MAX_UPLOAD_BYTES + 1024)
+        app = web.Application(client_max_size=intake.MAX_PLAYER_UPLOAD_BYTES + 1024)
         app.router.add_route("*", "/{tail:.*}", self.handle_intake)
         self.intake_runner = web.AppRunner(app, access_log=None)  # no access log: no addresses on disk
         await self.intake_runner.setup()
@@ -134,7 +135,7 @@ class ReportBot(discord.Client):
             if report_id in self.intake_seen:
                 return answer(200, ok=True, duplicate=True)
             address = intake.sender_address(self.intake_cfg.get("address_header"), request.headers, request.remote)
-            taken = self.intake_limits.acquire(install, address)
+            taken = self.intake_limits.begin(install, address)
             try:
                 data = await asyncio.wait_for(request.read(), timeout=20)
             except asyncio.TimeoutError:
@@ -144,6 +145,7 @@ class ReportBot(discord.Client):
             if len(data) != int(request.headers.get("Content-Length")):
                 raise intake.Refused(400, "body length differs from Content-Length")
             files = await asyncio.to_thread(intake.check_zip, data)
+            self.intake_limits.count(taken, install, intake.parse_player(files) is not None)
             when = dt.datetime.now(dt.timezone.utc)
             async with self.lock:
                 # A report makes a row; a player note joins its report's row (intake_core.file_upload).
@@ -158,7 +160,7 @@ class ReportBot(discord.Client):
                 return answer(200, ok=True, duplicate=True)
             number, folder = filed["number"], filed["folder"]
         except intake.Refused as e:
-            if taken and e.status != 429:
+            if taken:
                 intake.Limits.release(taken)
             if e.status in (404, 405):
                 pass
@@ -178,6 +180,11 @@ class ReportBot(discord.Client):
             log.info("auto report #%d from install %s saved to %s (%d bytes)", number, intake.install_tag(install), rel,
                      len(data))
             await self.post_auto_to_dev(number, when, install, files, data, rel)
+        elif filed["kind"] in ("player", "player-joined"):
+            more = filed["kind"] == "player-joined"
+            log.info("player report #%d from install %s %s %s (%d bytes)", number, intake.install_tag(install),
+                     "joined" if more else "saved to", rel, len(data))
+            await self.post_player_to_dev(f"Player report #{number}" + (" (+1)" if more else ""), when, install, files, rel)
         else:
             joined = filed["kind"] == "joined"
             log.info("player note from install %s %s #%d (%s)", intake.install_tag(install),
@@ -215,6 +222,23 @@ class ReportBot(discord.Client):
         except discord.HTTPException as e:
             # The report is already saved; the dev post is a copy.
             log.error("posting auto report #%d to the dev channel failed (%s)", number, type(e).__name__)
+
+    async def post_player_to_dev(self, title, when, install, files, rel):
+        """A player report's words and place, and its text as a file. Never its picture or the zip that holds it: it can
+        show a name or anything else on that screen, so the post only says where it is saved."""
+        try:
+            channel = self.get_channel(self.cfg["dev_channel_id"]) or await self.fetch_channel(self.cfg["dev_channel_id"])
+            embed = discord.Embed(title=title, timestamp=when, colour=discord.Colour.dark_orange(),
+                                  description=f"{core.UNTRUSTED_LABEL}:\n```text\n{intake.player_post_text(files)}\n```")
+            embed.add_field(name="Install", value=f"`auto-{intake.install_tag(install)}` (a random id)")
+            embed.add_field(name="Version", value=intake.parse_player(files)["version"] or "?")
+            embed.add_field(name="Picture", value="saved, not posted" if intake.PICTURE_NAME in files else "none")
+            embed.add_field(name="Saved", value=f"`{rel}`", inline=False)
+            text = io.BytesIO(files["problem-report.txt"].encode("utf-8"))
+            await channel.send(embed=embed, files=[discord.File(text, filename="problem-report.txt")])
+        except discord.HTTPException as e:
+            # The report is already saved; the dev post is a copy.
+            log.error("posting a player report (%s) to the dev channel failed (%s)", rel, type(e).__name__)
 
     async def _channel_guild(self, key):
         """The server id of a configured channel, or None if the bot cannot read it."""

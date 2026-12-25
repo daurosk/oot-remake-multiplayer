@@ -32,9 +32,11 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client);
 // "/dbno ..." typed in the chat: answered here (true), else false.
 bool OnChat(std::string_view text, coop::host::Session& session);
 
-// Once a frame, after the objects walk (our Link's life) and the puppets.
+// Once a frame, after the objects walk (our Link's life) and the puppets. `session_over`: Input::session_over.
 void Frame(const std::optional<std::string>& scene, const std::optional<coop::host::PlayerReading>& reading,
-           coop::host::Session* session, std::uint64_t server_now_us);
+           coop::host::Session* session, std::uint64_t server_now_us, bool session_over = false);
+// Nothing of the rules is left on our Link (CoopDbno::Settled above, no event shield either). The frame's thread.
+bool SettledNow();
 
 // Chat notices since the last call.
 std::vector<std::string> TakeLines();
@@ -75,7 +77,8 @@ std::optional<std::int32_t> TakeLifeWrite();
 // The game's input thread, each poll: what the game gets from the pad. fix-menu-while-down-0144: `menu` (a game menu
 // is up, CoopPauseTab::GameMenuUp): downed or spectating, the read goes to the game whole (DownOrWatchPad) and the rules
 // take no A / B / stick from it (MenuPress). fix-revive-b-in-menu-0153: up beside a downed teammate, B under it is the
-// menu's too, no revive (UpPad, MenuPress).
+// menu's too, no revive (UpPad, MenuPress). fix-down-menu-held-press-0152: downed or spectating, an A or B held from
+// before the menu or page came up reaches it only once let go and pressed again (UpPad::StepDown).
 // owner-trial-pick-while-downed-0152: `page` (a run's pick or result card is open): downed or spectating as a game menu;
 // up, a B pressed under it is the page's, no revive (PagePress).
 Pad OnPad(const Pad& in, bool menu = false, bool page = false);
@@ -85,7 +88,7 @@ Pad OnPad(const Pad& in, bool menu = false, bool page = false);
 struct View {
     enum class Kind : std::uint8_t {
         downed,    // we are down: the bleed-out clock, the ring while revived
-        reviving,  // we stand beside a downed teammate: hold A, the ring
+        reviving,  // we stand beside a downed teammate: hold B, the ring
         spectating,  // not revived in time: we watch `name` (A: the next one)
     };
     Kind kind = Kind::downed;

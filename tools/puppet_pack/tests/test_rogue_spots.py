@@ -3,12 +3,13 @@
     python tools/puppet_pack/tests/test_rogue_spots.py
 """
 import os
+import struct
 import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from puppet_pack import rogue_spots as rs  # noqa: E402
+from puppet_pack import navmesh, rogue_spots as rs  # noqa: E402
 
 
 def actor(gyaml, x, y, z, rotate=None):
@@ -137,7 +138,8 @@ class TrialSpotsTest(unittest.TestCase):
 
     def test_generated_table_sealed_rooms_on_their_floor(self):
         # The committed lichii/hook/coop_rogue_spots.inc (regenerated from the game's Banc): GanondorfStage keeps
-        # 24+ points, all within HEIGHT_M of its start (coop_start_points.inc 171.05); BarinadeStage as before.
+        # 24+ points, all within HEIGHT_M of its start (coop_start_points.inc 171.05); BarinadeStage its three placed markers first,
+        # then its walk mesh's points, all in the round fight room (its middle: the boss's place).
         import re
         hook = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))),
                             "lichii", "hook")
@@ -149,9 +151,75 @@ class TrialSpotsTest(unittest.TestCase):
         self.assertGreaterEqual(b - a, 24)
         self.assertTrue(all(abs(float(y) - 171.05) <= 2.0 for _, y, _, _, _ in rows[a:b]))
         a, b = ranges["BarinadeStage"]
-        self.assertEqual(rows[a:b], [("41.928", "102.210", "-94.742", "0.000", "-1.000"),
-                                     ("42.268", "102.017", "-112.102", "-0.000", "1.000"),
-                                     ("42.397", "102.011", "-104.222", "-0.000", "-1.000")])
+        self.assertEqual(rows[a:a + 3], [("41.928", "102.210", "-94.742", "0.000", "-1.000"),
+                                         ("42.268", "102.017", "-112.102", "-0.000", "1.000"),
+                                         ("42.397", "102.011", "-104.222", "-0.000", "-1.000")])
+        self.assertGreaterEqual(b - a, rs.MOST_LEAST)
+        for x, y, z, _, _ in rows[a:b]:
+            self.assertLess(((float(x) - 42.27) ** 2 + (float(z) + 112.1) ** 2) ** 0.5, 18.0)
+            self.assertLess(abs(float(y) - 102.01), 0.6)
+
+
+class WalkMeshTest(unittest.TestCase):
+    """fix-trial-torch-burns-shield-0153: floor points of a scene's own walk mesh."""
+
+    @staticmethod
+    def square(x0, z0, x1, z1, y=0.0):
+        return [(x0, y, z0), (x1, y, z0), (x1, y, z1), (x0, y, z1)]
+
+    def test_height(self):
+        faces = [self.square(0, 0, 4, 4), self.square(0, 0, 4, 4, 9.0), [(4, 0, 0), (8, 4, 0), (8, 4, 4), (4, 0, 4)]]
+        self.assertEqual(navmesh.height(faces, 1.0, 1.0, 1.0), 0.0)
+        self.assertEqual(navmesh.height(faces, 1.0, 1.0, 8.0), 9.0)  # the floor closest to the asked height
+        self.assertAlmostEqual(navmesh.height(faces, 6.0, 2.0, 0.0), 2.0)
+        self.assertIsNone(navmesh.height(faces, 9.0, 1.0, 0.0))
+
+    def test_points_off_the_edge_the_steps_and_the_markers(self):
+        faces = [self.square(-11, -11, 11, 11), self.square(11, -11, 30, 11, 1.0), self.square(-40, -11, -20, 11, -9.0)]
+        found = rs.arenas({"BarinadeStage": [actor("StartPos", 0.0, 0.0, 0.0),
+                                             actor("WarpSafePosAnchor", 5.0, 0.0, 6.0)]}, {"BarinadeStage": faces})
+        at = [p for p, _ in dict(found)["BarinadeStage"]]
+        self.assertEqual(at[:2], [(0.0, 0.0, 0.0), (5.0, 0.0, 6.0)])  # the placed markers first
+        self.assertIn((-5.0, 0.0, 5.0), at)
+        self.assertNotIn((5.0, 0.0, 5.0), at)       # 1 m from a placed marker
+        self.assertNotIn((10.0, 0.0, 0.0), at)      # 1 m from the step up
+        self.assertIn((15.0, 1.0, 0.0), at)         # on the step, within HEIGHT_M
+        self.assertTrue(all(p[0] > -11.0 for p in at))  # the floor 9 m under is another one
+
+    def test_points_stay_on_the_starts_side_of_a_door(self):
+        half = 3.141592653589793
+        found = rs.arenas({"BarinadeStage": [
+            actor("StartPos", 0.0, 0.0, -9.0),
+            actor("DestinationAnchor", 0.0, 0.0, -2.0, [0.0, half, 0.0]),
+            actor("DestinationAnchor", 0.0, 0.0, 2.0, [0.0, 0.0, 0.0]),
+        ]}, {"BarinadeStage": [self.square(-20, -20, 20, 20)]})
+        at = [p for p, _ in dict(found)["BarinadeStage"]]
+        self.assertGreater(len(at), 8)
+        self.assertTrue(all(p[2] < 0.0 for p in at))
+
+    def test_no_mesh_changes_nothing(self):
+        scenes = {"BarinadeStage": [actor("StartPos", 0.0, 0.0, 0.0)]}
+        self.assertEqual(rs.arenas(scenes), rs.arenas(scenes, {"BarinadeStage": []}))
+
+    def test_reads_a_mesh_file(self):
+        def section(tag, body, leaf=True):
+            return struct.pack(">I", len(body) + 8 | (0x40000000 if leaf else 0)) + tag + body
+
+        points = self.square(0, 0, 4, 4, 2.0)
+        faces = struct.pack("<iihh", 0, -1, 4, 0)
+        edges = b"".join(struct.pack("<iiIIII", i, (i + 1) % 4, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 4) for i in range(4))
+        vertices = b"".join(struct.pack("<4f", *p, 1.0) for p in points)
+        names = section(b"TST1", b"hkaiNavMesh::Face\0hkaiNavMesh::Edge\0hkVector4\0")
+        kinds = section(b"TNA1", bytes([4, 0, 0, 1, 0, 2, 0]))
+        items = b"".join(struct.pack("<III", k | 0x20000000, at, n) for k, at, n in (
+            (0, 0, 0), (1, 0, 1), (2, len(faces), 4), (3, len(faces) + len(edges), 4)))
+        whole = section(b"TAG0", section(b"DATA", faces + edges + vertices) + section(b"TYPE", names + kinds, False) +
+                        section(b"INDX", section(b"ITEM", items), False), False)
+        self.assertEqual(navmesh.polygons(b"Phive\0" + whole), [points])
+        with self.assertRaises(navmesh.NavMeshError):
+            navmesh.polygons(b"Phive\0" + bytes(64))
+        with self.assertRaises(navmesh.NavMeshError):
+            navmesh.polygons(b"Phive\0" + whole[:len(whole) // 2])
 
 
 if __name__ == "__main__":

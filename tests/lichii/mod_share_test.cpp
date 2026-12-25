@@ -38,6 +38,35 @@ TEST_CASE("mod share: missing, extra, another version and other files each get a
           std::vector<std::string>{"extra x (the host does not have it)"});
 }
 
+TEST_CASE("mod share: a guest lists its looks-only mods only to a host that lists them (a host before 0.15.2)") {
+    const ModList mine{0, {Mod("rando", "1.0", 5)}};
+    const ModList looks{0, {Mod("tunic", "0", 1), Mod("voices", "0", 2)}};
+    // A host without them: they stay out, so nothing differs and nothing is switched off.
+    const ModList without{1, {Mod("rando", "1.0", 5)}};
+    const ModList same = CoopModShare::WithLooks(mine, looks, without);
+    CHECK(same == mine);
+    CHECK(mod_diffs(without, same).empty());
+    // An older host that runs one of them: listed, so it is not "missing".
+    const ModList old_host{1, {Mod("rando", "1.0", 5), Mod("tunic", "0", 1)}};
+    CHECK(mod_diffs(old_host, mine).size() == 1);
+    const ModList both = CoopModShare::WithLooks(mine, looks, old_host);
+    CHECK(both.mods.size() == 2);
+    CHECK(mod_diffs(old_host, both).empty());
+    // Hashed another way than the old host's (a Link model): sent as not known, so the list is the host's.
+    ModList old_way = old_host, new_way = looks;
+    mark_hash_way(old_way.mods[1].hash);
+    mark_hash_way(new_way.mods[0].hash, kHashWayModels);
+    const ModList model = CoopModShare::WithLooks(mine, new_way, old_way);
+    REQUIRE(model.mods.size() == 2);
+    CHECK(model.mods[1].hash == ModHash{});
+    CHECK(mods_same(old_way, model));
+    // Never twice, never past the message's end.
+    CHECK(CoopModShare::WithLooks(both, looks, old_host) == both);
+    ModList full;
+    for (std::size_t i = 0; i < kMaxModEntries; ++i) full.mods.push_back(Mod(("m" + std::to_string(i)).c_str(), "0"));
+    CHECK(CoopModShare::WithLooks(full, looks, old_host).mods.size() == kMaxModEntries);
+}
+
 TEST_CASE("mod share: with no session the loader is told at once there are no host values") {
     std::vector<int> told;
     CoopModShare::Provider p;

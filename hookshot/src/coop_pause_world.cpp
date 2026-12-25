@@ -141,12 +141,12 @@ PartyHoldResult PartyHoldStep(const TakeIo& io, const Snapshot& s, bool want, bo
     return says(b);
 }
 
-TakeResult TakeBack(const TakeIo& io, const Snapshot& s, std::uint32_t key) {
+TakeResult TakeBack(const TakeIo& io, const Snapshot& s, std::uint32_t key, const char* for_what) {
     TakeResult r;
-    char b[200];
+    char b[240];
     const auto says = [&](const char* why) {
-        std::snprintf(b, sizeof b, "coop: pause world: menu hold key 0x%x: %s (System's question): not taken back, the "
-                                   "answer is not kept (said once a question)", key, why);
+        std::snprintf(b, sizeof b, "coop: pause world: menu hold key 0x%x: %s (%s): not taken back, the "
+                                   "answer is not kept (said once a question)", key, why, for_what);
         r.line = b;
         return r;
     };
@@ -184,8 +184,8 @@ TakeResult TakeBack(const TakeIo& io, const Snapshot& s, std::uint32_t key) {
     }
     io.read(at + kHoldCount, &r.after, sizeof r.after);
     r.took = Took::kYes;
-    std::snprintf(b, sizeof b, "coop: pause world: menu hold %u key 0x%x: count %u -> %u (System's question): taken back",
-                  r.index, key, r.before, r.after);
+    std::snprintf(b, sizeof b, "coop: pause world: menu hold %u key 0x%x: count %u -> %u (%s): taken back",
+                  r.index, key, r.before, r.after, for_what);
     r.line = b;
     return r;
 }

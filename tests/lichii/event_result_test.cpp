@@ -515,7 +515,7 @@ TEST_CASE("event result: p14: a floor another player dropped is swapped in our l
     }
     SUBCASE("another scene asks no flag") {
         flag = true;
-        s.Visit(kDodongo);
+        s.Visit(kDeku);  // no line of Gones either
         s.Flags(on, away);
         cave.Frame(s, now += 16);
         CHECK(asked == 0);
@@ -627,6 +627,52 @@ TEST_CASE("event result: no asker here: nothing set, the flags stay held") {
     CHECK_FALSE(s.Applied().contains(kLadder));
     CHECK(cave.executes == 0);
     CHECK(Noted(s.TakeNotes(), "(our asker not found; output 0: 0 set-bools, read 0 after a set on 0 frames): its flags"));
+}
+
+TEST_CASE("fix-block-waits-room-event-0152: an asker deleted by its own result's flag counts as set") {
+    // Owner, rc3, Dodongo's Cavern room 19: the other game's Room19_EventFinish landed and deleted our asker before our
+    // set; three tries missed, the played flag stayed held and the pushed block never moved here.
+    const std::string event = "DodongoCavern_Gimmick_SwitchShutter_Room19";
+    Cave cave;
+    cave.present = false;
+    CoopEventResult::Setter s(cave.Finder());
+    bool flag = true;
+    const auto on = [&](std::string_view n) { return flag && n == "DodongoCavern_Room19_EventFinish"; };
+    std::uint64_t now = 1000;
+    const auto run = [&](int frames) {
+        for (int f = 0; f < frames; ++f) {
+            s.Visit(kDodongo);
+            s.Flags(on, std::nullopt);
+            cave.Frame(s, now += 16);
+        }
+    };
+    run(1);
+    REQUIRE(s.Want(event, kDodongo));
+    SUBCASE("the flag is on: set, at once, no game call of ours") {
+        run(5);
+        CHECK(s.Applied().contains(event));
+        CHECK(cave.executes == 0);
+        CHECK(Noted(s.TakeNotes(), "our asker is gone by its own result: DodongoCavern_Room19_EventFinish"));
+        // Its played flag lands then, and no block of the room waits any more.
+        const auto none = [](const std::string&) { return false; };
+        CHECK(CoopEventResult::HoldFor(kDodongo, s.Applied(), none).Releases(CoopEventResult::PlayedHash(event)));
+        CHECK_FALSE(CoopEventResult::FollowKeepers(kDodongo, [&](const std::string& e) {
+                        return s.Applied().contains(e);
+                    }).contains(0xfc81551012767634ULL));
+    }
+    SUBCASE("the flag is off: our room may load yet, held as before") {
+        flag = false;
+        run(1500);
+        CHECK_FALSE(s.Applied().contains(event));
+        CHECK(Noted(s.TakeNotes(), "its flags stay held"));
+    }
+    SUBCASE("our asker is still here: our own set, as before") {
+        cave.asker.Build(cave.g);
+        cave.present = true;
+        run(300);
+        CHECK(s.Applied().contains(event));
+        CHECK(cave.executes > 0);
+    }
 }
 
 TEST_CASE("fix-owner-deku-blocks-resync-0152: a set that missed is tried again: our asker that loads later is set") {
@@ -1408,12 +1454,18 @@ TEST_CASE("fix-deku-blocks-0152: a follow keeper's step switch is known, a hamme
     // The only other one: Dodongo room 12's Amos statue. A new switch line that lets one more keeper follow shows here.
     CHECK(deku.size() == 1);
     const auto dodongo = CoopEventResult::FollowSpots("DodongoCavern");
-    CHECK(dodongo.size() == 1);
+    CHECK(dodongo.size() == 5);  // and room 19's four push blocks (fix-block-waits-room-event-0152)
+    REQUIRE(dodongo.contains(0xfc81551012767634ULL));
+    CHECK(dodongo.at(0xfc81551012767634ULL)[0] == doctest::Approx(0.3f));
+    CHECK_FALSE(dodongo.contains(0x56b7b1d67ffe622bULL));  // room 2's Armos statue: held whole
     REQUIRE(dodongo.contains(0x8342f68da2a61311ULL));
     CHECK(dodongo.at(0x8342f68da2a61311ULL)[0] == doctest::Approx(-49.0f));
-    for (const char* scene : {"FireTemple", "ForestTemple", "InsideGanonCastle", "SpiritTemple", "WaterTemple"}) {
+    for (const char* scene : {"FireTemple", "ForestTemple", "InsideGanonCastle", "SpiritTemple"}) {
         CHECK(CoopEventResult::FollowSpots(scene).empty());
     }
+    const auto water = CoopEventResult::FollowSpots("WaterTemple");
+    CHECK(water.size() == 1);
+    CHECK(water.contains(0xce77a8f0da18626cULL));  // room 14's block
 }
 
 TEST_CASE("fix-owner-dodongo-lizalfos-chest-0152: an enemy clear's kill actors as our walk shows them, one line a change") {

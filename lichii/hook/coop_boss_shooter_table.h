@@ -126,6 +126,11 @@ struct Member {
     Role role = Role::owner;
     std::uint8_t owner = 0;
     std::string name;
+    // fix-shield-nut-not-back-0152: a plain enemy whose shot a shield sends back (CoopEnemyShots::FiresGuardBall). The
+    // returner's game decides the hit: their own ball flies on into their copy of the enemy, whose hit goes to the
+    // owner as any hit of theirs. Every other game's, the owner's too, ends just before the enemy, so one return is
+    // one hit (the Deku Scrub brothers count them).
+    bool guard = false;
 };
 
 struct Counts {
@@ -159,6 +164,8 @@ struct Counts {
     // design-boss-rally-0151 P-A (rally balls: one ball, the owner's).
     std::uint64_t reflect_made = 0;      // a copy: the owner's reflect made here (RequestChangeStateReflected took)
     std::uint64_t reflect_refused = 0;   // made, and the game refused (the ball is gone or not in flight here)
+    // fix-phantom-only-flies-r4-0152: not asked at all, its record's ball was asleep or only prepared (NotFlying).
+    std::uint64_t reflect_not_flying = 0;
     std::uint64_t reflect_ended = 0;     // a copy: a reflected ball ended at its boss (within kEndM, our sleep)
     std::uint64_t own_reflected_refused = 0;  // a copy's own sleep or shoot of a reflected record, not run (PA-3)
     std::uint64_t returns_sent = 0;      // a copy: our Link sent the ball back, said to the owner
@@ -173,6 +180,9 @@ struct Counts {
     std::uint64_t remade = 0;          // a copy: a record we held was put back here, prepared again
     std::uint64_t reclaimed = 0;       // a copy: the owner prepares a record we still held for it
     std::uint64_t old_shot_ended = 0;  // a copy: a shot the owner's game has ended, still flying here, ended (row 2297)
+    // fix-rally-ball-origin-0152.
+    std::uint64_t placed = 0;      // a copy: an owner's prepare with no place of its own given one here
+    std::uint64_t not_placed = 0;  // such a prepare not made: no place was read here either
 };
 
 // A game's own call as phase 0 saw it, for phase 1 (same thread).
@@ -251,6 +261,16 @@ public:
     // (the bosses' LightBallSpeed, LightBallSpeedAtStrongParry): up to 1.3 m more at 30 fps, 1.9 m at 20 fps.
     static constexpr float kNearM = 4.0f;
     static constexpr float kEndM = 1.5f;    // a copy: a reflected ball ends this near its boss (PA-5)
+    // fix/boss-rally-fable-0152: the ball flies at his body, not at his root: Phantom Ganon's ball passed 2 m over his
+    // root and never came within kEndM, so it flew through him and out of the arena. It has reached him too when it is
+    // over or under his root (kEndM sideways, kEndDownM below to kEndUpM above), or when it was within kPassM of him and
+    // is kPassGrowM farther again (it flies past him).
+    static constexpr float kEndUpM = 5.0f;
+    static constexpr float kEndDownM = 1.0f;
+    static constexpr float kPassM = 6.0f;
+    static constexpr float kPassGrowM = 0.5f;
+    // `nearest`: the least distance seen so far (start it far; kept by the caller between frames).
+    static bool AtBoss(const std::array<float, 3>& ball, const std::array<float, 3>& boss, float& nearest);
     static constexpr std::uint64_t kReflectedKeepMs = 5000;  // a copy: a reflected ball not ended is let go
     // design-boss-rally-0151 P-C (R2): the owner's reflect of another player's return waits this long at most for
     // the next pick to be in its target slot 0 (Picked), so the boss's parry goes at the next player.
@@ -266,6 +286,15 @@ public:
                         std::optional<std::uint8_t> target, std::uint64_t now_ms, bool hold = false);
     // R2: the next pick of `actor`'s rally is in its target slot 0 (CoopBossRally, Steer): its waiting reflects go.
     void Picked(std::uint64_t actor);
+    // fix-phantom-ganon-rally-0152: a copy's ball that flies back because its owner's reflect was made here (not our
+    // Link's return). A guard shot of ours another player sent back is such a ball too. False for any other.
+    // fix-shield-nut-r3-0152: also while our caller's reflect of it is asked and its answer is not read yet.
+    bool SentBackByOwner(CoopPuppet::Guest& guest, std::uint64_t ball) const;
+    // fix-shield-nut-r3-0152: the copy whose guard shot `ball` is (0: a boss's, an enemy of ours, a
+    // Scrub Brother's, not known).
+    std::uint64_t GuardCopyOf(CoopPuppet::Guest& guest, std::uint64_t ball) const;
+    // fix-rally-ball-dies-on-copy-0152: the shot actor in record `index` of `key` of our boss `actor` (0: none).
+    static std::uint64_t BallOf(CoopPuppet::Guest& guest, std::uint64_t actor, std::uint32_t key, std::int32_t index);
     // Our Link sent back `ball` (the walk: its Shootable state went to Reflected, or our Link's hit is in its lists).
     // Its record is looked up in each part's shooter (CoopShotReflect::FindRecord). The owner: the game did it,
     // listed as a reflect (once per shoot). A copy: said to the owner (TakeReturns), with the owner's record and
@@ -313,6 +342,10 @@ private:
         std::int32_t local = -1;     // our record
         std::uint64_t since_ms = 0;
         bool ending = false;         // our end of it is queued
+        // fix/boss-rally-fable-0152: our own Link sent it back here (the owner's reflect has not come, or never comes:
+        // its ball was gone). It ends at our boss all the same; SentBackByOwner does not count it.
+        bool own = false;
+        float nearest = 1.0e9f;      // AtBoss
     };
     struct Returned {
         std::uint32_t seq = 0;       // the owner's shoot seq of the ball
@@ -358,9 +391,22 @@ private:
         std::map<RecordKey, std::uint32_t> shoot_seq;  // the owner's seq of its newest shoot of the record
         std::map<RecordKey, Reflected> reflected;      // a copy: reflected by our caller, not slept yet
         std::set<RecordKey> ended;                     // a copy: ended at its boss by us; the owner's sleep is not made
+        // review-fable-boss-rally-0152: a copy: the owner's last prepare of a record. His parry shoots the same ball
+        // again with no prepare, so one we ended at our boss is prepared again first (Step).
+        std::map<RecordKey, Shot> last_prepare;
+        // fix-rally-ball-origin-0152: a copy: where a ball that flies here was last seen at our boss (KeepPlaces).
+        std::map<RecordKey, std::array<float, 3>> last_place;
         std::map<RecordKey, Returned> returned;        // the owner: returns made; a copy: returns said
         bool leftover = false;  // boss-3p G2: the session ended: only its put-backs are left to make (EndSession)
     };
+    // fix-phantom-only-flies-r4-0152: the record's state when no ball of it flies (asleep 0 or prepared 1, read from
+    // the game), else nothing. The game's Shooter::RequestChangeStateReflected (main+0x2eb3bd0 -> main+0x3036470)
+    // writes the asked state 4 into ANY record, whatever its own state: asked of a ball that had gone to sleep
+    // already (581b5f208 B owner: '- ...LightBall' at 21038, 'a return ... made' at 21072) it leaves his one LightBall
+    // record (MaxActors 1) asked "reflected" with no flight to end it, and his attack is picked only while that ball
+    // is at rest (ActionVerbContainerSelector FlyingBattle: PickConditionShootableRest LightBall 1), else Fly.
+    static std::optional<std::uint8_t> NotFlying(CoopPuppet::Guest& guest, std::uint64_t shooter, std::uint32_t key,
+                                                 std::int32_t index);
     void Note(std::string text);   // (mutex_ held)
     // `next`: the part's role from now on (a gap in the owner's list: still a copy). Made ours: the kept records'
     // prepares, for our first list (Publish adds them after the list is emptied).
@@ -374,6 +420,16 @@ private:
     // other keys go on before both. True: it
     // waits there (or the owner put it back meanwhile: over); false: refused for kRetryMs.
     void Follow(CoopPuppet::Guest& guest, Entry& e, std::uint64_t now_ms);
+    // fix-rally-ball-origin-0152 (mutex_ held): a copy, before an owner's prepare that names no bone or socket is made
+    // here. One with no place of its own (PlaceUnset: the owner's bullet was awake, his parry of a returned ball) gets
+    // the place the ball was last seen at our boss, else our boss's own place: ours may be asleep (ended at our boss,
+    // burst here, never made here), and the game would wake it at 0 0 0. False: no place was read: it is not made.
+    bool GivePlace(Entry& e, Shot& shot, const Reader& read);
+    // review-fix-rally-ball-origin-0152 (mutex_ held): once a frame, a copy: where each ball in flight is while within
+    // kPassM of our boss: where it left him, then the newest on its way back. A ball that bursts here at the player
+    // (late against the owner's) still has a place on its line: his root is 2 m under it, and a leg shot from there
+    // goes into the floor before the player.
+    void KeepPlaces(CoopPuppet::Guest& guest, Entry& e);
     bool AskAgain(Entry& e, Todo t, std::uint64_t now_ms, bool front_in_flight);
     // Row 2297 (mutex_ held): once a frame, a copy: the shot that keeps a refused prepare's key full is put to sleep.
     void EndOldShot(CoopPuppet::Guest& guest, Entry& e, std::uint64_t now_ms);

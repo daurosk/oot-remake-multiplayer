@@ -725,7 +725,7 @@ void PaintOwnLink(const Look& look) {
     // The wardrobes paint the textures (coop_look_paint) and have the game draw them through Longshot's texture
     // overrides (patch 0020); nothing is written over on the heap.
     if (!g_wardrobe || !g_gear) {
-        return;   // (before StartModule or after StopModule)
+        return;   // (before StartModule)
     }
     const auto cap = CapOf(look);
     const auto vest = VestOf(look);
@@ -1017,42 +1017,8 @@ void StopModule() {
     }
     g_wake.notify_one();
     g_worker.join();
-    g_wardrobe->Clear();   // the colours worn back to the game's own: no override left behind
-    g_gear->Clear();
-    g_puppets->Clear();
-    g_boots->Clear();
-    if (g_ptunics) g_ptunics->Clear();
-    g_ptunics.reset();
-    CoopPuppet::SetTunicCopies({});
-    {
-        std::lock_guard lock(g_ptunics_mutex);
-        g_ptunics_named.clear();
-        g_ptunics_copies.clear();
-    }
-    g_wardrobe.reset();   // a later StartModule starts a new worker
-    g_gear.reset();
-    g_puppets.reset();
-    g_boots.reset();
-    {
-        std::lock_guard lock(g_boots_mutex);
-        g_boots_named.clear();
-    }
-    {
-        std::lock_guard lock(g_copies_mutex);
-        g_copies.clear();
-        g_copies_named.clear();
-    }
-    {
-        std::lock_guard lock(g_tunic_mutex);
-        g_tunic_green.reset();   // (the pack may be made again before the next start)
-        g_tunic_kept.clear();
-        g_tunic_cap.reset();
-    }
-    CoopLookParts::UseCap(nullptr);   // (the gear's too: the next start reads cap.bin again)
-    CoopLookShare::EnableCopies(0);
-    g_pool = 0;
-    g_number = 0;
-    g_textures.reset();
+    // Only the process's end comes here (hos_coop_stop), with the game's other threads still running: the wardrobes, their
+    // overrides and the copies' tables stay as they are (report 2416: a crash in the repaint and frees that stood here).
 }
 
 }  // namespace CoopLook

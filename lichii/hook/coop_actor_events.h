@@ -36,6 +36,19 @@ inline constexpr std::uint32_t kOwn = 1;      // asked inside one of the module'
 inline constexpr std::uint32_t kStopped = 2;  // Create: the module had the game refuse it (a copy enemy's own shot)
 inline constexpr std::uint32_t kWithdrawn = 4;  // Refused: our replay was still waiting, withdrawn (present cleared)
 
+inline constexpr std::uint32_t kEventCast = 8;  // Create: an event asked it for its own cast (EventCastCreate)
+
+// fix-scene-stuck-partner-0152: whether a create comes from the event engine making an actor of a scene's cast.
+// `caller`: the guest return address less main's base (build e0f3ccfaf50065ae). An event asks ONCE for an actor it
+// brings itself (main+0x3b377a0, a cast entry's request, bl at 0x3b378c4; and main+0x3b442e0, an actor named in the
+// flow file, bl at 0x3b444c0). A refused request leaves the entry with no request (+0x330 is 0) and it is not asked
+// again, so the cast is never ready, the scene never starts, and the game's own skip does nothing before its start: the
+// player had no control and no HUD for good (Meg's three doubles in Dm_ForestTemple_0015, refused as a copy
+// boss's own minions). So no stop rule of ours may refuse these.
+inline constexpr bool EventCastCreate(std::uint64_t caller) {
+    return caller == 0x3b378c8 || caller == 0x3b444c4;
+}
+
 // Whether a create or delete the game asks for is the module's own (kOwn: a copy, a remove; never stopped): asked
 // inside one of the module's game calls, unless that call runs a copy's own game code (CoopPuppet::Call::copy_game:
 // issue 189, the owner's shoot action put into a copy makes the copy's own shot, which the owner's copy doubles).

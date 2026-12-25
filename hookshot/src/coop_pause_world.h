@@ -46,6 +46,8 @@ inline constexpr std::uint32_t kMostHolds = 512;             // a count above it
 // main+0x2d6880, main+0x33ec974, main+0x2d6840: an immediate scan of main's text finds no other use, and no bit test).
 // 0xba597383 is the one phase 0's run saw while the + menu was open.
 inline constexpr std::array<std::uint32_t, 3> kMenuHolds{0xb584333eu, 0xba597383u, 0x90ddf88bu};
+// The hold the + / - menu keeps while it is open (state 2): its close lets this one go, and no other.
+inline constexpr std::uint32_t kMenuOpenHold = kMenuHolds[1];
 constexpr bool IsMenuHold(std::uint32_t key) {
     for (const std::uint32_t k : kMenuHolds) {
         if (k == key) return true;
@@ -121,6 +123,13 @@ inline Plan PlanFor(bool in_force, bool can_call, bool failed, const Snapshot& s
 inline constexpr std::uint64_t kFreshUs = 250000;
 inline bool Fresh(std::uint64_t last_us, std::uint64_t now_us) {
     return last_us != 0 && now_us >= last_us && now_us - last_us <= kFreshUs;
+}
+// The same by the game's own frames: a game that stood still (a hitch, the test bridge's hold) has updated no screen,
+// but no menu went either. In time alone the update was old then, and a map change was let in under the open menu.
+// Frames never counted (0): time only.
+inline constexpr std::uint64_t kFreshFrames = 15;
+inline bool FreshByFrames(std::uint64_t last_frame, std::uint64_t frame) {
+    return last_frame != 0 && frame >= last_frame && frame - last_frame <= kFreshFrames;
 }
 std::string Json(const Snapshot& s);
 
@@ -325,7 +334,7 @@ public:
     static constexpr std::size_t kKeys = kMenuHolds.size();
     // A menu came up after none for longer than the tail (fix-title-stuck-root-0144 item 4): the keys its release lets
     // go are learned anew.
-    void MenuUp() { let_ = {}, let_n_ = 0, held_since_us_ = 0, answered_yes_ = false; }
+    void MenuUp() { let_ = {}, let_n_ = 0, held_since_us_ = 0, answered_yes_ = false, back_tried_ = false, back_us_ = 0; }
     // fix-title-save-and-fade-0144 item 1: the game brought back the menu it closed under System's hold (a Save's yes):
     // the same menu and the same game pause, so the keys it let go stay known (a question there takes them back); only
     // the yes and the held stamp go.
@@ -338,6 +347,7 @@ public:
     bool YesGiven() const { return answered_yes_; }
     // This menu's release let `key` go (only with a menu kind in front): every such key is kept (item 2), never replaced.
     void LetGo(std::uint32_t key) {
+        if (key == kMenuOpenHold) back_tried_ = false, back_us_ = 0;   // (let go again: owed again)
         if (key == 0 || Has(let_, let_n_, key) || let_n_ >= kKeys) return;
         let_[let_n_++] = key;
     }
@@ -371,6 +381,39 @@ public:
         }
         if (failed) failed_ = true;
         if (yes && !Has(taken_, taken_n_, key) && taken_n_ < kKeys) taken_[taken_n_++] = key, taken_ever_ = true;
+    }
+    // fix-join-inside-black-0152: the setting went off (the session ended: Stop hosting, Leave, the host gone) or fell
+    // back while the menu whose hold we let go is still open. The game takes that hold once, at the menu's open, so the
+    // world went on running under a menu that is solo's again, the next session in the same menu knew of nothing let go,
+    // and Title Screen answered there never came (black for good). The menu's open hold, owed to it: 0 when none is owed
+    // (not let go, held, already put back once, or a yes given: the menu is leaving).
+    std::uint32_t OwedToMenu(const Snapshot& s) const {
+        return s.ok && !back_tried_ && !answered_yes_ && Has(let_, let_n_, kMenuOpenHold) && !HeldIn(s, kMenuOpenHold)
+                   ? kMenuOpenHold
+                   : 0;
+    }
+    // The outcome of putting it back: tried once per release. Ours (After gives it back) until MenuKeeps.
+    void PutBackToMenu(bool yes, bool failed) {
+        back_tried_ = true;
+        Taken(kMenuOpenHold, yes, failed);
+    }
+    // The menu still open and its open hold held for kHeldFloorUs with the setting off: it was not closing when we put the
+    // hold back, so its own close lets it go, as in solo: ours no more. A yes given: never (the trip's rules, After).
+    void MenuKeeps(const Snapshot& s, std::uint64_t now_us) {
+        if (!s.ok || answered_yes_ || !HeldIn(s, kMenuOpenHold)) {
+            back_us_ = 0;
+            return;
+        }
+        if (back_us_ == 0) back_us_ = now_us != 0 ? now_us : 1;
+        if (now_us < back_us_ || now_us - back_us_ < kHeldFloorUs) return;
+        const auto drop = [](std::array<std::uint32_t, kKeys>& a, std::size_t& count) {
+            std::size_t n = 0;
+            for (std::size_t i = 0; i < count; ++i) {
+                if (a[i] != kMenuOpenHold) a[n++] = a[i];
+            }
+            count = n;
+        };
+        drop(taken_, taken_n_), drop(let_, let_n_);
     }
     // What After reads besides the snapshot (the module: OnScreen's update and its Reads).
     struct AfterIn {
@@ -476,7 +519,8 @@ private:
         return true;
     }
     bool on_ = false, picture_ = false, failed_ = false, held_seen_ = false, taken_ever_ = false, trip_drive_ = false,
-         trip_q_ = false, answered_yes_ = false;
+         trip_q_ = false, answered_yes_ = false, back_tried_ = false;
+    std::uint64_t back_us_ = 0;
     std::array<std::uint32_t, kKeys> let_{}, taken_{};
     std::array<bool, kKeys> tried_{};
     std::size_t let_n_ = 0, taken_n_ = 0;
@@ -530,7 +574,7 @@ struct TakeResult {
     std::uint32_t before = 0, after = 0;
     std::string line;   // the log line ('taken back', or why not)
 };
-TakeResult TakeBack(const TakeIo& io, const Snapshot& s, std::uint32_t key);
+TakeResult TakeBack(const TakeIo& io, const Snapshot& s, std::uint32_t key, const char* for_what = "System's question");
 
 // fix-trial-pick-nav-0144 (rc item 8): the Trial of Courage party's pause (CoopRoguePick::PartyPause: any player of the
 // run has a pick open). Each game holds its own world with the game's GamePause hold, as the + menu's open state does
@@ -557,7 +601,8 @@ PartyHoldResult PartyHoldStep(const TakeIo& io, const Snapshot& s, bool want, bo
 // (Main's selector picks the menu case before the Event case, docs/scenes.md "Free-play scene change", so its
 // ChangeBancOnEvent never ran): our Link had no position and the picture stayed black. The request wrap refuses it
 // (x0 0, the manager's own "not taken"): its asker sees a refusal (an exit asks again while Link stands in it,
-// Longshot's teleport when the player asks again; /teleport, the bridge and the respawn never ask under a game menu).
+// Longshot's teleport once more 1.5 s later, then only when the player asks again; /teleport, the bridge's own map
+// change and the respawn never ask under a game menu).
 inline bool RefuseMapChangeUnderMenu(std::string_view event_name, bool world_runs) {
     return world_runs && event_name == "Dm_SY_BancChangeGo";
 }
@@ -908,6 +953,8 @@ struct Reads {
     bool menu_open = false;   // the menu manager's own menu_open (coop_hookshot.cpp's kind read)
 };
 void OnScreen(void* ctx, MenuKind (*kind_now)(), Reads (*reads_now)() = nullptr) noexcept;
+// The game ran one frame (the frame site, any menu or none): tells a game that stood still from screens that stopped.
+void NoteFrame() noexcept;
 // A game menu is in front and the world runs under it (this menu's hold let go, nothing else holds the world): our
 // Link's input is held off (the input-off wrap) and PLAYER_STATUS sends neither in_menu nor paused. Any thread.
 bool WorldRuns() noexcept;

@@ -46,7 +46,9 @@ enum class Page { kMain, kHost, kJoin, kLocal, kSettings, kCommands, kCustomize,
                   kTrialFeats,
                   // design-hv-setup-menu-0144: Heroes vs Villains' setup page (from Game modes and the title's Host a
                   // game) and its More rules (the values' pages)
-                  kHvSetup, kHvRules };
+                  kHvSetup, kHvRules,
+                  // design-ingame-bug-report-0153: Report a problem (Settings' row, or the window's key in play)
+                  kReport };
 
 // The chat's commands, as the Commands page lists them (docs/setup.md "Chat
 // commands"): what is typed, and what it does. A new command adds its line here.
@@ -77,13 +79,15 @@ inline constexpr const char* kPasteSavesHelp =
     "Pastes the code, saves your game, joins, then loads your friend's save at the title.";
 inline constexpr const char* kRejoinSavesHelp =
     "Saves your game, joins your last co-op game, then loads your friend's save at the title.";
+inline constexpr const char* kReportHelp = "Tells the Squadala team what went wrong, with a picture if you took one.";
+inline constexpr const char* kReportNotReady = "Pick what it is about, or type at least 10 letters, first.";
 inline constexpr const char* kCommandsHelp = "The chat's commands, and the key that opens the chat.";
 // The word the play-test bridge's `menu` state member shows for a page (docs/playtest.md): "main", "host", "join",
 // "local", "settings", "commands", "customize", "find", and G2b's "your-game", "invite", "connection", "rules",
 // "question", "set-you", "set-voice", "set-controls", "set-map", "set-hosting", "set-game", "who-can-join",
 // "down-but-not-out", "shared-items", "difficulty", "game-modes", P2's "address", "find-options", "custom-difficulty",
 // design-hv-setup-menu-0144's "hv-setup" and "hv-rules", design-rogue-core P1b's "trial" and
-// design-trial-feats-0153's "trial-feats"
+// design-trial-feats-0153's "trial-feats", design-ingame-bug-report-0153's "report"
 // (words with '-': the test parsers take [\w-]+).
 const char* PageWord(Page page);
 // The key that opens the chat box, in words, from LICHII_COOP_CHAT_KEY ("T"
@@ -194,7 +198,11 @@ struct Request {
                       // for the answer goes on
                       kSteam,
                       kJoinUnsaved,   // design-join-in-game-save-first-0153: the join whose save was refused, without it
-                      kToTitle        // guest-leave-to-title-0153: the Title screen row
+                      kStaySaving,    // ... No to that: the next Join tries the save again
+                      kToTitle,       // guest-leave-to-title-0153: the Title screen row
+                      // design-ingame-bug-report-0153: the Report a problem page opened; its Send (report_draft()); its
+                      // Cancel (the draft is empty by then; `text` "close": the key had opened it, the window closes)
+                      kReportOpen, kReportSend, kReportCancel
     };
     Kind kind = Kind::kHost;
     std::string text;
@@ -229,7 +237,7 @@ struct Session {
     // `title_row`: that save is still played, so once out of the game the first page has a Title screen row.
     bool leave_to_title = false;
     bool title_row = false;
-    bool by_launcher = false;  // co-op came with the game's start (Host.bat, Join.bat, coop.ini): not stopped here
+    bool by_launcher = false;  // co-op came with the game's start (Host.bat, Join.bat, coop.ini): Leave ends it for this run
     // kJoined: why Resync from host is held off now ("" it can be pressed: CoopSave::ResyncHeld). The page's state is
     // the join's; this is the save's own answer (row 620: a host migration, a reconnect, a fixed save folder, race mode).
     std::string resync_held;
@@ -248,6 +256,7 @@ struct Session {
     // kJoined: the server has no hosting game (design-official-game-host-rows-0145, CoopLobby seen.no_host): host_now
     // is false for every game, and the words say nobody hosts ("This public game has no host.", "The server sets this").
     bool no_host = false;
+    std::string host_name;     // kJoined: the name of the player who hosts now ("" not heard yet: the name kept for a rejoin)
     int players = 0;           // in the session, this one included (0: not known)
     std::string code;          // the invite code (hosting), or the answer code (kWaitHost)
     bool code_done = false;    // hosting: the code's making ended (an empty `code` then: none could be made)
@@ -415,8 +424,8 @@ struct View {
     int selected = -1;         // -1: the page has no row to select
     bool typing = false;       // the keyboard types into the selected row
     std::string help_title;
-    // native-tabs P4: the page's own title in the left column (the Mods tab: a mod's name on its page), already in
-    // the player's language; "" the tab's name
+    // native-tabs P4: the page's own title in the left column (a page of the Multiplayer or Lobby tab, a mod's name on
+    // the Mods tab), already in the player's language; "" the tab's name
     std::string title;
     std::string help;          // a paragraph
     std::string hint;          // set off under it: a code
@@ -451,7 +460,9 @@ public:
     bool Press(Input input);
     // Whether a Back now would be taken (Press(kBack) true): typing ends, or a page under the first goes back. Hookshot's
     // menu is answered from it at once while the press waits for the game's thread (coop_menu_handoff.h, row 279).
-    bool BackTaken() const { return typing_ || page_ != Page::kMain; }
+    bool BackTaken() const {
+        return typing_ || (page_ != Page::kMain && !(page_ == Page::kReport && report_by_key_));
+    }
     // The mouse: over a row, and a click on its name (side 0) or on the left
     // (-1) or right (1) half of its value.
     void Select(std::size_t row);
@@ -487,6 +498,9 @@ public:
     // steam-opt-in-0151: a Steam code join while Use Steam is not on: the question page asks first (Yes joins it,
     // No stays). False when the kit has no Steam link (nothing to ask).
     bool AskSteam(std::string code);
+    // fix-rejoin-from-boss-room-0152: a join while the game does not save where Link is (or its autosave is off): the
+    // question page asks first. `why`, `last_save`: its lines ("" none). Yes: kJoinUnsaved; No: kStaySaving.
+    void AskUnsaved(std::string why, std::string last_save);
     const std::vector<std::string>& NoteLines() const { return note_; }
     // The last code this game joined with, offered first on the Join page as
     // "Join <host> again" (one press). An empty code: no such row.
@@ -509,6 +523,33 @@ public:
     // design-longshot4-ui 0028: Longshot's Skip title screen is on (CoopLongshotSettings::kSkipTitleKey): the title's
     // Host and Join are passed by at the start, so the Settings page says where they are (kSkipTitleNotes).
     void SetSkipTitle(bool on);
+    // design-ingame-bug-report-0153, the Report a problem page. What the module says of it: `here` (there is a folder to
+    // write a report to: the row shows), the picture taken by the key, how the last Send stands.
+    struct ReportState {
+        bool here = false;
+        enum class Picture { kNone, kMaking, kReady };
+        Picture picture = Picture::kNone;
+        int taken_s = 0;          // kReady: how long ago
+        bool menu_open = false;   // kNone: the key was pressed over a menu, so none was taken
+        bool sending = false;
+        std::string said{};       // how the last Send stands, in English ("" none): CoopPlayerReport::Said
+        std::string brief{};      // ... in the Send row's cell: CoopPlayerReport::Brief
+        bool refused = false;     // ... it was not taken, the draft is still the page's
+        std::string with{};       // phase 2A: the player whose report ours can go beside ("" nobody's)
+        bool operator==(const ReportState&) const = default;
+    };
+    void SetReport(ReportState state);
+    // What the player picked and typed; it stays while pages and windows come and go (the module drops an old one).
+    struct ReportDraft {
+        int kind = -1;   // CoopPlayerReport::kKinds; -1 not picked
+        std::string text{};
+        bool picture = true;
+        bool with = true;   // beside ReportState::with's report, when there is one
+    };
+    const ReportDraft& report_draft() const { return report_draft_; }
+    void ClearReport();
+    // The key opened the page over the game: Back and Cancel there close the window, not go to the first page.
+    void SetReportByKey(bool on) { report_by_key_ = on; }
     // design-rando-settings-menu-0143 phase 5 (Q4): the Host page (off the title, before hosting) has a Randomizer
     // settings row (the module: the Mods tab has the randomizer). Off: no such row (the tests that do not ask for it).
     void SetRandoShortcut(bool on) { rando_shortcut_ = on; }
@@ -545,13 +586,13 @@ public:
     // page keeps Your name and says where the colours are; the main page's Customize Link row says it too.
     void SetSnailHome(bool on) { snail_home_ = on; }
     // design-custom-models-0145 phase 2: the custom models the puppet pack has (the kit's LICHII_COOP_MODELS) and the one
-    // worn since this start (LICHII_COOP_SKIN; "" Link). With one or more: the main page's Model row (Left and Right:
+    // worn since this start (LICHII_COOP_SKIN; "" Link). With one or more: Settings > You's Model row (Left and Right:
     // Link, then each; saved at once, worn from the next start) with a Restart row while the choice is not the one
     // worn, and Settings > You's "Show others' custom models". None: neither (the game as without them).
     void SetModels(std::vector<std::string> ids, std::string worn);
     const std::string& ModelChosen() const { return model_; }
     bool SnailHome() const { return snail_home_; }
-    static constexpr const char* kSnailHomeNote = "Link's colours are on the Characters tab: press L, pick Link, then Customize.";
+    static constexpr const char* kSnailHomeNote = "Link's colours are on the Characters tab: pick Link there, then Customize.";
     // (fix-menu-help-fit-0141-2: two note lines on the page, each within a list line; after every row's help they ran
     // past the - page's 4 lines)
     static constexpr const char* kCharacterNote = "A character is picked: these show on Link.";
@@ -646,7 +687,7 @@ private:
         kSameNetwork, kGameKind,
         kOpenCustomize, kNgPlus, kSaveSet,
         kOpenFind, kFindList, kFindSearch, kFindGame, kFindFilter, kFindSort, kFindRefresh, kFindPage,
-        kShowPassword, kNewPassword, kLetIn, kRefuse, kListRoom, kAutoRejoin, kComeBack, kDamageTaken, kEnemyHearts, kPartyHealth, kOriginal,
+        kShowPassword, kNewPassword, kLetIn, kRefuse, kListRoom, kAutoRejoin, kMatchMods, kComeBack, kDamageTaken, kEnemyHearts, kPartyHealth, kOriginal,
         kApproveJoins, kAskNewPlayers, kGoldSkulltulas, kRace, kFloorSwitches, kPickups, kPauseWorld, kPvp, kPartyWait, kDbno, kDbnoTime, kDbnoHold, kDbnoHearts, kDbnoBoss,
         kDifficulty, kDifficultyScale, kDifficultyLife, kDifficultyDamage, kDifficultyCount,
         kDifficultyBossLife, kDifficultyBossDamage, kDifficultyNow, kOpenCustomDifficulty,
@@ -675,7 +716,9 @@ private:
         kTrialFeatRewards,                  // ... and its Feat rewards row
         kSteam,   // steam-opt-in-0151: Settings' Use Steam row, and the question page that asks it first
         kJoinUnsaved,   // design-join-in-game-save-first-0153: Join a game's Join without saving
-        kToTitle        // guest-leave-to-title-0153: the first page's Title screen, still in a friend's save
+        kToTitle,       // guest-leave-to-title-0153: the first page's Title screen, still in a friend's save
+        // design-ingame-bug-report-0153
+        kOpenReport, kReportAbout, kReportWith, kReportText, kReportPicture, kReportWhat, kReportSend, kReportCancel
     };
     struct Line;   // a row, what it does and its help
     std::vector<Line> Lines() const;
@@ -734,6 +777,10 @@ private:
     void LocalStartNow();   // Local co-op's Start / Place as asked: the request
     // The page the join form is on: the title's Join page, else Join a game > Type an address (P2).
     Page JoinForm() const { return title_ ? Page::kJoin : Page::kAddress; }
+    // The first page has its Title screen row: out of a game, still in the friend's save, in the - menu.
+    bool TitleRowShown() const { return session_.title_row && !title_ && !InSession(); }
+    void CustomizeLine(std::vector<Line>& out) const;   // the Customize Link row
+    void ModelLines(std::vector<Line>& out) const;      // Model and Restart to wear it (none without a model)
     static Page SettingsGroup(Act act);   // the Settings group page a Settings row is on
     static std::optional<Page> Opens(Act act);   // the page a row opens
     bool PasteText(std::string_view text);
@@ -775,6 +822,7 @@ private:
     Page steam_to_ = Page::kMain;
     Act steam_select_ = Act::kNone;
     std::string steam_join_;
+    std::string unsaved_why_, unsaved_last_;   // AskUnsaved's lines
     bool SteamAsks() const { return session_.steam_here && options_.steam == 0; }
     void SteamAnswer(bool yes);
     Page rules_from_ = Page::kHost;   // Game rules was opened from here (Host a game or Your game)
@@ -802,6 +850,10 @@ private:
     std::string controller_row_, keyboard_row_;
     std::optional<std::vector<std::string>> microphones_;
     bool skip_title_ = false;   // SetSkipTitle
+    ReportState report_;          // SetReport
+    ReportDraft report_draft_;
+    bool report_by_key_ = false;  // SetReportByKey
+    void ReportLines(std::vector<Line>& out) const;
     bool rando_shortcut_ = false;   // SetRandoShortcut
     bool local_seat_ = false;   // SetLocalSeat
     std::array<bool, CoopAimStick::kSeats> aim_seats_{};   // SetAimSeats

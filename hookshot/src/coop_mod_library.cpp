@@ -585,6 +585,8 @@ std::optional<Manifest> ParseManifest(std::string_view text, std::string_view fo
         !f.Text("coop", 16, share) || !f.Number("api", api) || !f.Flag("file_select", m.file_select)) {
         return fail();
     }
+    m.share_said = doc->Get("coop") != nullptr;
+    m.code_said = doc->Get("code") != nullptr;
     if (!id.empty()) {
         m.id = ManifestId(id, folder_name);
     }
@@ -654,7 +656,110 @@ std::optional<Manifest> ParseManifest(std::string_view text, std::string_view fo
     return m;
 }
 
+bool OwnKind(std::string_view key) {
+    // (not here, so for everyone: rsdb/, pack/, banc/, gamedata/, logic/, event/, sequence/, as/ (animation timing),
+    // phive/ outside cloth/ (collision), elink2/, slink2/ and every folder nobody looked at yet)
+    for (const std::string_view dir : {"tex/", "model/", "sound/", "phive/cloth/", "ui/", "mals/"}) {
+        if (key.substr(0, dir.size()) == dir) {
+            return true;
+        }
+    }
+    // A size table holds only file sizes: any mod that makes a file larger needs one.
+    constexpr std::string_view sizes = "system/resource/";
+    return key.substr(0, sizes.size()) == sizes && key.find('/', sizes.size()) == std::string_view::npos &&
+           key.find(".rsizetable") != std::string_view::npos;
+}
+
+Share Counts(const Mod& mod) {
+    if (mod.manifest.share_said) {
+        return mod.manifest.share;
+    }
+    return mod.looks_only ? Share::Own : Share::Everyone;
+}
+
+bool Matched(const Mod& mod, bool host_lists_it) {
+    return Counts(mod) == Share::Everyone || (host_lists_it && !mod.manifest.share_said);
+}
+
+std::string CountsLine(const Mod& mod) {
+    if (mod.manifest.share_said) {
+        return Counts(mod) == Share::Own ? "each player's own (its mod.json says so)"
+                                         : "counts for everyone (its mod.json says so)";
+    }
+    if (mod.looks_only) {
+        return "looks or sound only (" + std::to_string(mod.look_files) + (mod.look_files == 1 ? " file)" : " files)");
+    }
+    return "counts for everyone: " + (mod.world_file.empty() ? std::string("no game files") : mod.world_file);
+}
+
+std::string CountsNote(const Mod& mod) {
+    if (Counts(mod) == Share::Own) {
+        return mod.manifest.share_said ? "Yours alone (its mod.json says so)."
+                                       : "Looks or sound only: it stays on in every game, public games too.";
+    }
+    std::string why;
+    if (mod.manifest.share_said) {
+        why = "its mod.json says so";
+    } else if (mod.world_file == "exefs" || mod.world_file == "exefs_patches") {
+        why = "code patches";
+    } else if (mod.world_file == "mod.toml's script") {
+        why = "a script";
+    } else {
+        why = mod.world_file.substr(0, mod.world_file.find('/'));   // (the first folder in its romfs)
+    }
+    return why.empty() ? why : "Changes the game (" + why + "): in co-op it must match the host's.";
+}
+
 namespace {
+
+// Mod::looks_only, look_files and world_file from the mod's files: names only, up to the first that is no own kind.
+// `script`: its mod.toml may name a Longshot 4 script (or could not be read).
+void LooksOnly(Mod& mod, bool script) {
+    if (mod.manifest.code_said) {
+        mod.world_file = "code";
+        return;
+    }
+    if (script) {
+        mod.world_file = "mod.toml's script";
+        return;
+    }
+    // What Longshot 4 takes from a mod's folder beside romfs (its loader/mod.rs: RowKind::Files, ROMFS_PARTS, patches/):
+    // code, cheats, more game files and changed keys of the game's data.
+    for (const char* const dir : {"exefs", "exefs_patches", "cheats", "patches", "romfslite", "romfs_ext"}) {
+        std::error_code ignore;
+        if (fs::exists(mod.folder / dir, ignore)) {
+            mod.world_file = dir;
+            return;
+        }
+    }
+    if (!mod.has_romfs) {
+        return;
+    }
+    std::error_code ec;
+    const fs::path romfs = mod.folder / "romfs";
+    std::size_t files = 0;
+    for (fs::recursive_directory_iterator it(romfs, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code ignore;
+        const bool file = it->is_regular_file(ignore);
+        if (!file && it->symlink_status(ignore).type() == fs::file_type::directory) {
+            continue;
+        }
+        // (a linked folder is not walked, so what is in it is not known: it counts as a file of no own kind)
+        std::string key = ToUtf8(it->path().lexically_relative(romfs));
+        std::transform(key.begin(), key.end(), key.begin(), Fold);
+        if (!file || !OwnKind(key)) {
+            mod.world_file = std::move(key);
+            return;
+        }
+        ++files;
+    }
+    if (ec) {
+        mod.world_file = "romfs (a folder in it cannot be read)";
+        return;
+    }
+    mod.looks_only = files > 0;
+    mod.look_files = files;
+}
 
 void Found(const fs::path& dir, const std::string& name, bool off, std::vector<Mod>& out) {
     std::error_code ec;
@@ -684,8 +789,13 @@ void Found(const fs::path& dir, const std::string& name, bool off, std::vector<M
     }
     // Longshot 4's mod.toml (OOTRR >= 0.9.1's seeds have only that): the row id Longshot gives the folder, and the
     // version the Mods tab shows when there is no mod.json (row 519: a seed's version, not "0").
+    bool script = false;
     if (fs::is_regular_file(dir / kTomlManifestFile, ec)) {
-        if (const auto text = ReadFile(dir / kTomlManifestFile, kMaxManifestBytes)) {
+        const auto text = ReadFile(dir / kTomlManifestFile, kMaxManifestBytes);
+        // (a script or a content module needs the key "runtime"; the word anywhere counts, the safe side: ours is no
+        // TOML reader)
+        script = !text || text->find("runtime") != std::string::npos;
+        if (text) {
             const TomlManifest toml = ReadTomlManifest(*text);
             if (TomlIdOk(toml.id)) {
                 mod.toml_id = toml.id;
@@ -710,6 +820,7 @@ void Found(const fs::path& dir, const std::string& name, bool off, std::vector<M
             mod.code = file;
         }
     }
+    LooksOnly(mod, script);
     out.push_back(std::move(mod));
 }
 

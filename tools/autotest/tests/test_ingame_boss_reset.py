@@ -14,8 +14,9 @@ from test_save_flags import make_save   # noqa: E402
 
 BOOT, SAVE, NAME = "live-deku-gohma-reset", "gohma-alive", "test_boss_reset_host_loads_before_her"
 ENV = ["--env", "LICHII_COOP_DEBUG_BOSS=1", "--env", "LICHII_COOP_DEBUG_OBJECTS=1"]
-# the lane baseline: Gohma BEATEN in the file (the profile must change every one of its five flags)
-BASE = {0: [(0x6b093b51, 1), (0x3419ccb3, 1), (0x00c0a2f6, 1), (0x5882768c, 1)], 6: [(0x7d776b61, 0x11111111)]}
+# the lane baseline: Gohma BEATEN in the file (the profile must change every one of its flags)
+BASE = {0: [(0x6b093b51, 1), (0x3419ccb3, 1), (0x00c0a2f6, 1), (0x5882768c, 1),
+            (0xe44433dc, 1), (0xffde6400, 1)], 6: [(0x7d776b61, 0x11111111)]}
 
 
 class BossReset(unittest.TestCase):

@@ -12,7 +12,7 @@ PRESS_ON = ("title", "load_list", "load_question", "system_window")
 STEP_FRAMES = 10        # frames run between two looks when nothing is to be pressed (a screen opening, a load)
 SAME_SCREEN_TRIES = 6   # A pressed this often on the same screen and focus with no change: stuck
 SLOT_MOVE_TRIES = 3     # DOWN or UP pressed this often with the focus on the same button: the slot cannot be reached
-BOOT_TIMEOUT_S = 180
+BOOT_TIMEOUT_S = 100   # (under the 2 minutes a shell call often gets; `boot` again goes on from the screen it is on)
 
 
 def screen_of(state):
@@ -47,8 +47,10 @@ def boot(client, slot=None, timeout_s=BOOT_TIMEOUT_S, clock=time.monotonic):
             return {"ok": False, "why": "this module's state has no `screen` member (an older build)", "steps": steps,
                     "state": st}
         if clock() > end:
-            return {"ok": False, "why": "timeout on screen %s (focused %s)" % (name, focused), "steps": steps[-30:],
-                    "state": st}
+            return {"ok": False, "why": "timeout on screen %s (focused %s): `boot` again goes on from here (a longer "
+                    "`timeout_s` needs a longer limit on the calling shell too)%s" % (name, focused, "; with a `slot`, "
+                    "first B back to the title" if slot is not None and name == "load_list" else ""),
+                    "steps": steps[-30:], "state": st}
         did = "wait"
         if name in PRESS_ON and scr.get("ready"):
             index = scr.get("focused_index")

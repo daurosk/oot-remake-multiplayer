@@ -1,0 +1,13 @@
+Squadala! problem report: player report 5f0c2a7be19d4c3f8a61d2e4b7093c15
+Kit at send: kit: Squadala-v0.15.3-windows (release v0.15.3)      Module: 0.15.3 (protocol 47)
+Addresses, names, codes and passwords are masked (as collect-logs masks them). Sent by the kit.
+Kind: door      Picture: yes      About: -
+Where: Deku Tree, room 3, at 120 -40 2210, child, form none, paused no
+Session: guest, 2 players, slot 1, seed no
+Said: I was in the boss hall with <name>. The door shut and did not open again! It should have opened after the fight. My address is <lan-1> by the way.
+Log: the last 5 lines before the report (masked):
+[hos host] coop: build v0.15.3, protocol 47
+[hos sead::MainThread] coop: on, server <lan-1>:27510, name '<name>', join password set
+[hos host] coop: player 2 '<name>' joined
+[hos Presentation Thread] coop: door: Door_Shutter_3 of <name>: shut, not opened after the fight
+[hos host] mem: commit of 65536 bytes failed (error 1455)

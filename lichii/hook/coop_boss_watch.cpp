@@ -120,8 +120,11 @@ std::vector<std::string> Watch::Step(std::uint64_t now_us, bool our_event, std::
             t.runs = {};  // ours for now (a hand-over to us: the tally waits), in grace, or in an event
             continue;
         }
-        const std::array<bool, kKinds> differ{Differ(r.anim_ours, r.anim_owner), Differ(r.verb_ours, r.verb_owner),
-                                              Differ(r.life_ours, r.life_owner), Differ(r.parts_ours, r.parts_owner)};
+        // (a mirror boss's animation, verb and parts are each game's own: Read::mirror)
+        const std::array<bool, kKinds> differ{!r.mirror && Differ(r.anim_ours, r.anim_owner),
+                                              !r.mirror && Differ(r.verb_ours, r.verb_owner),
+                                              Differ(r.life_ours, r.life_owner),
+                                              !r.mirror && Differ(r.parts_ours, r.parts_owner)};
         const std::array<std::pair<std::string, std::string>, kKinds> shown{
             std::pair{Show(r.anim_ours), Show(r.anim_owner)}, std::pair{Show(r.verb_ours), Show(r.verb_owner)},
             std::pair{Show(r.life_ours), Show(r.life_owner)}, std::pair{Show(r.parts_ours), Show(r.parts_owner)}};

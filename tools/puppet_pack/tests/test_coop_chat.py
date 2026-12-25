@@ -1,5 +1,5 @@
 """Tests for coop_chat.py: co-op's chat log CoopChat_00 (design-chat-global-private-0143 phase 1), the talk window's
-smallest layout with one part (PlayerStatus3D_00) with N_Pos_00 hidden and 19 hidden part copies under RootPane, on the
+smallest layout with one part (PlayerStatus3D_00) with N_Pos_00 hidden and 20 hidden part copies under RootPane, on the
 banner's class; never the talk window's layout again (fix-crash-screen-alloc-null-0144: its hidden dialog cost 1.3 MB of
 the screens' heap at boot).
 
@@ -56,7 +56,7 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(cm.layout_name(d), cc.SCREEN)
         panes = [p.name for p in ui_pack.read_layout(d)[0]]
         self.assertEqual(panes, [n for n, _ in BASE] + cc.names())   # the copies last, in order (the backing first)
-        self.assertEqual(len(cc.names()), 19)
+        self.assertEqual(len(cc.names()), 20)
         self.assertFalse(ct.shown(d, "N_Pos_00"))                    # the dive gauge hidden
         for n in cc.names():
             self.assertFalse(ct.shown(d, n), n)                      # every copy stored hidden
@@ -248,9 +248,9 @@ class GameFilesTest(unittest.TestCase):
     def test_game_common(self):
         lay = dict(self.common)[cc.SCREEN + ".buil"]
         panes = [p.name for p in ui_pack.read_layout(lay)[0]]
-        self.assertEqual(panes[-19:], cc.names())
+        self.assertEqual(panes[-20:], cc.names())
         self.assertFalse(ct.shown(lay, "N_Pos_00"))
-        # The budget (fix-crash-screen-alloc-null-0144): ours is BASE + the 19 parts, no talk window: the layout a
+        # The budget (fix-crash-screen-alloc-null-0144): ours is BASE + the 20 parts, no talk window: the layout a
         # small part of the talk window's (0.14.3's was larger than it), and none of its panes.
         talk_lay = dict(self.common)[cc.SOURCE + ".buil"]
         self.assertLess(len(lay), len(talk_lay) // 2)

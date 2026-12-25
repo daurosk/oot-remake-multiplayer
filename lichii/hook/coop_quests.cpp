@@ -93,9 +93,16 @@ namespace {
 // first player into the boss room put that step in every game's GameData (CoopQuest kept it from the live manager,
 // kHeld, but not from GameData), the host's autosave kept it, and the next load gave the manager a fight with our
 // Link outside its room: GameSafetyMgr asked for OutOfNoEscapeArea ("Cannot exit right now.") and warped Link into
-// the boss room at every continue. SageOfForest Step06 / Step06_1_1 stay shared: their setting
-// (SageOfForest_Step06) has IsCheckSafetyArea false, no box. Saves that already hold such a step: OutOfFight and
-// CoopBossBeaten::SavedFightStep (mended at our own save load, coop_hook.cpp).
+// the boss room at every continue. SageOfForest Step06 stays shared: its setting
+// (SageOfForest_Step06) has IsCheckSafetyArea false, no box, and it is no IsMiniGame step.
+//
+// A256 (saving refused for good): at an IsMiniGame step GameSafetyMgr refuses every save, unless the step's setting
+// allows it (the after-boss steps' Common_DisableWarp does: they stay shared). The four on the way to a boss or a song
+// are own too: Get_StoneOfForest GoToBossRoom (Gohma's door trap sets it), SageOfForest Step06_1_1 and Step07 and
+// SubEvent_GetStormSong step04 (their rooms set them as Link comes in). Shared, another player's save took the step and that
+// game could not save after the next load. Each game sets them itself from the step below. They are no fight (no_save): a
+// game at one still takes a shared step past it. Saves that already hold such a step: OutOfFight and
+// CoopBossBeaten::SavedFightStep (mended at our own save load, with or without a session, coop_saved_fights.h).
 //
 // Also writing quest Enums: CoopQuest (coop_quest.cpp, time-story, issue 173)
 // raises DoorOfTime from our Goto_HyruleCastle; both only raise.
@@ -131,7 +138,8 @@ const std::vector<Quest>& Table() {
         {0x7a5b9537u, "SubEvent_GetStormSong",
          {"NotReady", "Ready", "ReadyForGetStormSong", "step02", "step03", "BeforeBossRoom", "step04",
           "step05", "Complete"},
-         0, false, {"BeforeBossRoom"}},  // row 1949: its own NoEscape box (SubEvent_GetStormSong_BeforeBossRoom)
+         // row 1949: BeforeBossRoom, its own NoEscape box (SubEvent_GetStormSong_BeforeBossRoom); A256: step04
+         0, false, {"BeforeBossRoom", "step04"}, {"step04"}},
         {0x7a91dbd5u, "SageOfShadow",
          {"NotReady", "Ready", "GoToDungeon", "GotGlassTruth", "GetGlassTruth", "MeetBoss", "BattleOnShip",
           "BeforeBossRoom", "DefeatBoss", "GoToWarpPoint", "Complete"},
@@ -139,7 +147,7 @@ const std::vector<Quest>& Table() {
         {0x7d776b61u, "Get_StoneOfForest",
          {"NotReady", "Ready", "GoInside", "MeetBoss", "GoToBossRoom", "DefeatBoss", "GoToWarpPoint",
           "Complete"},
-         0, false, {"DefeatBoss"}},  // row 1949: Queen Gohma's fight
+         0, false, {"GoToBossRoom", "DefeatBoss"}, {"GoToBossRoom"}},  // A256: shut in with her; row 1949: Queen Gohma's fight
         {0x92431c55u, "Get_Epona",
          {"NotReady", "Ready", "GuideToLonLonRanch", "GuideToLonLonRanchAdult", "ReadyForGetEponaSong",
           "AfterGetEponaSong", "ReadyForGambleRace", "AfterTalkMalon", "GambleRacePlaying",
@@ -151,7 +159,7 @@ const std::vector<Quest>& Table() {
         {0xa9632ccau, "SageOfForest",
          {"NotReady", "Ready", "Step01", "Step02", "Step03", "Step04", "Step05", "Step06", "Step06_1_0",
           "Step06_1_1", "Step06_1_2", "Step06_2", "Step07", "Step08", "Step09", "Complete"},
-         0, false, {"Step08"}},  // row 1949: Phantom Ganon's fight
+         0, false, {"Step06_1_1", "Step07", "Step08"}, {"Step06_1_1", "Step07"}},  // A256: the first two; row 1949: Phantom Ganon's fight
         {0xdb89c1a9u, "Goto_HyruleCastle",
          {"NotReady", "Ready", "Step01", "Step02", "Step02_01", "Step03", "Step03_01", "Step03_02",
           "Step04", "Complete"},
@@ -259,12 +267,20 @@ bool OwnStep(const Quest& quest, std::int32_t rank) {
     return std::any_of(quest.own.begin(), quest.own.end(), [&](const char* s) { return name == s; });
 }
 
+bool HeldInFight(const Quest& quest, std::int32_t rank) {
+    if (!OwnStep(quest, rank)) return false;
+    const std::string_view name = quest.steps[static_cast<std::size_t>(rank)];
+    return std::none_of(quest.no_save.begin(), quest.no_save.end(), [&](const char* s) { return name == s; });
+}
+
 std::int32_t Shown(const Quest& quest, std::int32_t rank) {
     while (rank > 0 && OwnStep(quest, rank)) --rank;
     return rank;
 }
 
 std::uint32_t OutOfFight(std::uint32_t quest_hash, std::uint32_t value) {
+    // fix-ganondorf-navi-line-0152: Defeat_Ganon is not shared (no row above), but Ganondorf's fight has a step too.
+    if (quest_hash == kDefeatGanon && value == kGanondorfFight) return kBeforeGanondorf;
     const Quest* quest = Find(quest_hash);
     if (quest == nullptr) return value;
     const auto rank = Rank(*quest, value);
@@ -425,7 +441,7 @@ bool Store::put(const Quest& quest, const coop::protocol::FlagEntry& entry, bool
         ++refused_;  // a fight step is never another game's (no build of ours sends one)
         return false;
     }
-    if (!exact && now && OwnStep(quest, *now) && *now < want) {
+    if (!exact && now && HeldInFight(quest, *now) && *now < want) {
         return false;  // in our own fight (or its blue warp): held, tried again once it moves on
     }
     if (!exact) {
@@ -483,7 +499,7 @@ bool Store::busy(coop::host::FlagKey key) {
     if (quest != nullptr && !quest->own.empty()) {
         const auto value = get_(quest->hash);
         const auto rank = value ? Rank(*quest, *value) : std::nullopt;
-        if (rank && OwnStep(*quest, *rank)) return true;  // in our own fight: held
+        if (rank && HeldInFight(*quest, *rank)) return true;  // in our own fight: held
     }
     return inner_.busy(key);
 }
@@ -571,6 +587,23 @@ const char* LatchText(StepLatch::Why why) {
         return "the title screen or a save load: the dungeon latch lets go";
     }
     return "";
+}
+
+std::string LostDogLine(const LostDogHere& here) {
+    const auto step = [](const std::optional<std::uint32_t>& value) -> std::string {
+        const Quest* quest = FindIn(SeedTable(), kLostDog);
+        if (!value || quest == nullptr) return "not read";
+        for (const char* name : quest->steps) {
+            if (coop::host::flag_hash(name) == *value) return name;
+        }
+        return "another step";
+    };
+    const std::string time = !here.clock_s ? "the time is not read"
+                             : *here.clock_s >= 18u * 3600u || *here.clock_s < 6u * 3600u ? "night"
+                                                                                         : "day";
+    return "Lost Dog in the Market (at night, once Zelda's Letter was shown to the Kakariko guard): letter " +
+           std::string(!here.letter_shown ? "not read" : *here.letter_shown ? "shown" : "not shown") + ", quest " +
+           step(here.saved) + " (live " + step(here.live) + "), " + time;
 }
 
 } // namespace CoopQuests

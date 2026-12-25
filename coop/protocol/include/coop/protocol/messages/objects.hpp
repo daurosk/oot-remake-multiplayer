@@ -175,6 +175,8 @@ inline constexpr std::uint8_t kMaxSlotIndex = 31;
 // - recent holds the newest kMaxBossChanges changes, oldest first, in every
 //   sample, so a lost sample loses none and a copy makes every change once,
 //   in the owner's order.
+//   A move asked again with only its places moved replaces the one before it
+//   (a new seq, the older entry gone): a gap in the seqs is no lost change.
 // - brain_verb and action are the state now (the verb the owner's boss has,
 //   the last action asked): where a copy starts (it joined, the owner
 //   changed, or it missed more than recent holds), and what it is put back
@@ -703,6 +705,9 @@ struct ObjectRemove {
   // A Trial run's pot or chest: the player who broke it, by its owner's game (0: not known). Last and optional on the
   // wire: written only when set.
   std::uint8_t breaker = 0;
+  // ... by a hit or a throw of his own, not a guess by who stood near (as DamageCause::prop_hit; only with a breaker and
+  // reason dead). On the wire it is reason hit with a breaker, so a game that does not know it still reads the message.
+  bool own_hit = false;
   bool operator==(const ObjectRemove&) const = default;
 };
 
@@ -739,6 +744,9 @@ enum class DamageCause : std::uint8_t {
   area_burn = 16,
   area_freeze = 17,
   area_stun = 18,
+  // design-trial-pots-and-drops-0153 phase 2: the sender's own Link broke its copy of the owner's Trial prop (a pot) by a
+  // hit or a throw of his. Any other cause on a prop: it only left near him. The owner gives a pot's power for this alone.
+  prop_hit = 19,
 };
 // The game's BadCondition type an area cause asks for (Burning 0, Frozen 1, stun 6); -1: no area cause.
 constexpr int area_cond_type(std::uint8_t cause) {

@@ -121,5 +121,7 @@ std::string ValueLabel(const Setting& s, const Json& v);
 // What a set of values is, in words, for help lines and logs: "Default", a preset's name ("Preset: Races ..."), or
 // "Custom: 2 changed: Kokiri Forest: Open; Enemy health: 1.25x" (at most `max_names` named, then "and N more").
 std::string Summary(const Schema& schema, const Values& values, std::size_t max_names = 4);
+// "Logic: Glitchless": one setting's label and value for the log; "" when this schema has no such setting.
+std::string Labelled(const Schema& schema, const Values& values, std::string_view id);
 
 }  // namespace CoopRandoSchema

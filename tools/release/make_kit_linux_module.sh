@@ -68,6 +68,12 @@ build)
     # CI's checks (build.yml linux-longshot, "The module loads as the game loads it")
     gcc-12 -O2 -o "$work/load_module" "$work/src/tests/hookshot/load_module.c" -ldl
     "$work/load_module" "$module" >/dev/null || die 'the module does not load as the game loads it (load_module.c)'
+    # (hookshot/exports.map: only the entry points are exported, so none of the module's C++ library calls can be bound
+    # to another library's copy on a player's PC)
+    leaked=$(nm -D --defined-only "$module" | awk '{ print $NF }' | grep -v -E '^hos_coop_' | head -n 5 || true)
+    [[ -z $leaked ]] || die "the module exports more than its entry points (hookshot/exports.map): $(echo $leaked)"
+    # (hookshot/src/coop_no_exit_destructors.cpp: no static destructor of the module is registered with glibc)
+    if nm -D "$module" | grep -w '__cxa_atexit' >/dev/null; then die "the module registers static destructors (coop_no_exit_destructors.cpp)"; fi
     for f in "$module" "$server" "$steam_link"; do
         if objdump -p "$f" | grep -qE 'NEEDED.*(libstdc\+\+|libgcc_s)'; then die "$f needs the system's C++ runtime"; fi
         newest=$(objdump -T "$f" | grep -oE 'GLIBC_[0-9.]+' | sort -t. -k1,1 -k2,2n -u | tail -n1)

@@ -355,6 +355,14 @@ struct Whisper {
   bool operator==(const Whisper&) const = default;
 };
 
+// REPORT_OFFER (675, protocol 31, design-ingame-bug-report-0153 phase 2A): the sender's own problem report went to the
+// team; the others may add theirs to it. Its random id only: nothing of what the report says.
+struct ReportOffer {
+  std::uint8_t player_number = kPlayerSelf;  // 0 from a client, 1 to 16 relayed
+  std::array<std::uint8_t, 16> id{};         // the report's id, never all zero
+  bool operator==(const ReportOffer&) const = default;
+};
+
 // EVENT_RING (660, protocol 27, build-sync-net-lanes-0144 P1): how many messages of each ring lane (ring_lane_of) a
 // game has sent since it joined, so the others see the ones that never reached them. Sent on channel 0 about once a
 // second while a count moved. The server takes its own deliberate drops off each count (a repeated world break, a

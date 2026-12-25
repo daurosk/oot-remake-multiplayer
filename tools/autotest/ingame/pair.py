@@ -81,7 +81,7 @@ SETUP_WARP_S = WARP_PAIR_MEASURED_S
 # The shortest reply wait a call is ever sent with (boss-respawn-bridge-e3e6e253, CAUSE 2: a call sent with the 0.2 s
 # left of a spent deadline timed the socket out; playtest_client.request closes it on any OSError and the bridge lets the
 # game RUN FREE mid-arrival, so every later test's recovery met 'teleport still in progress'). Cited parts: a held
-# game's `state` waits up to 300 ms for a snapshot (docs/playtest.md "world"), Longshot's status waits 250 ms for an
+# game's `state` waits up to 40 ms for a snapshot (300 ms before 12-23: the sum below keeps it, as margin) (docs/playtest.md "world"), Longshot's status waits 250 ms for an
 # update (docs/playtest.md, control.c cmd_status), a `shot` runs up to 5 frames; frames at the client's own worst rate,
 # 20 a second (playtest_client.py input/move: timeout + frames / 20.0). 0.3 + 0.25 + 5/20 = 0.8 s, x2.5 margin.
 REPLY_MIN_S = 2.0

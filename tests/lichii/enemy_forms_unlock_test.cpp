@@ -252,6 +252,39 @@ TEST_CASE("forms gate: Frame reads every kReadMs, nothing with forms off or no s
     CHECK(UnlockedKinds().empty());
 }
 
+TEST_CASE("forms gate: with the forms off a boss another player's hit killed is still beaten here (fix-seed-tracker-marks-0153)") {
+    Save save;
+    const std::uint32_t gohma = Hash("Enemy_DungeonBoss_Gohma"), stal = Hash("Enemy_Stalchild");
+    save.ints = {{gohma, 0}, {stal, 0}};
+    const std::vector<std::string_view> kinds{"Enemy_Stalchild"};
+    CHECK(SharedCounter(gohma));
+    CHECK_FALSE(SharedCounter(stal));
+    CHECK_FALSE(SharedCounter(0));
+    CHECK(Frame(false, true, kinds, save.Reader(), save.Writer(), 1000, false).empty());
+    CHECK_FALSE(InPlay());
+    CHECK(SaveInPlay());
+    // The boss is written, the Stalchild is not; nothing is unlocked.
+    CHECK(Credit(gohma));
+    CHECK(Credit(stal));
+    CHECK(Frame(false, true, kinds, save.Reader(), save.Writer(), 1001, false).size() == 2);  // (dropped + credited)
+    CHECK(save.ints[gohma] == 1);
+    CHECK(save.ints[stal] == 0);
+    CHECK(UnlockedKinds().empty());
+    // Our copy's own death counted already: never a second count, with the count gate wrapped in too.
+    SetCountGate(true);
+    CHECK(Credit(gohma));
+    CHECK(Frame(false, true, kinds, save.Reader(), save.Writer(), 1002, false).empty());
+    SetCountGate(false);
+    CHECK(save.ints[gohma] == 1);
+    // The save left: dropped, never written into the next one.
+    save.ints[gohma] = 0;
+    CHECK(Credit(gohma));
+    CHECK(Frame(false, false, kinds, save.Reader(), save.Writer(), 1003, false).size() == 1);
+    CHECK_FALSE(SaveInPlay());
+    CHECK(Frame(false, true, kinds, save.Reader(), save.Writer(), 1004, false).empty());
+    CHECK(save.ints[gohma] == 0);
+}
+
 TEST_CASE("forms gate: P5 kinds count their own kills") {
     for (const char* kind : {"Enemy_IronKnuckle_Silver", "Enemy_IronKnuckle_White", "Enemy_Wolfos_White",
                              "Enemy_Dodongo", "Enemy_BabyDodongo"}) {
@@ -760,6 +793,14 @@ TEST_CASE("unlock counts: the module's ProgressOf, the unlock line's n/needed, t
 }
 
 TEST_CASE("forms gate: SharedKill only for a boss or mini-boss the game keeps dead (design phase 2b)") {
+    // Every dungeon boss (fix-seed-tracker-marks-0153), not what it makes.
+    for (const char* boss : {"Gohma", "Dodongo", "Barinade", "PhantomGanon", "Volvagia", "Morpha", "BongoBongo", "Kotake",
+                             "Koume", "Twinrova", "Ganondorf", "Ganon", "Ganon_SecondHalfBattle"}) {
+        CAPTURE(boss);
+        CHECK(SharedKill("Enemy_DungeonBoss_" + std::string(boss)));
+    }
+    CHECK_FALSE(SharedKill("Enemy_DungeonBoss_Gohma_Egg"));
+    CHECK_FALSE(SharedKill("Enemy_DungeonBoss_Dodongo_SpawnBabyDodongo"));
     CHECK(SharedKill("Enemy_MiddleBoss_IronKnuckle_Nabooru"));  // its row: once, not endless
     // Mini-bosses that come back (not `once`): the last hitter only.
     CHECK_FALSE(SharedKill("Enemy_MiddleBoss_Lizalfos"));
@@ -777,7 +818,7 @@ TEST_CASE("forms gate: SharedKill only for a boss or mini-boss the game keeps de
         }
         const bool named = std::find(std::begin(kSharedKills), std::end(kSharedKills), t.counter) != std::end(kSharedKills);
         if (SharedKill(t.counter) && !named) {
-            CHECK(t.once);
+            CHECK((t.once || t.counter.starts_with("Enemy_DungeonBoss_")));
             const bool boss_named = t.counter.starts_with("Enemy_DungeonBoss_") || t.counter.starts_with("Enemy_MiddleBoss_");
             CHECK(boss_named);
         }

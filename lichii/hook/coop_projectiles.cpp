@@ -183,6 +183,26 @@ Vec3 Track::At(std::uint64_t now_us, bool ballistic) const {
     return at;
 }
 
+std::optional<Vec3> Track::EndSpeed(std::uint64_t since_us) const {
+    if (points_.empty() || stopped_) {
+        return std::nullopt;
+    }
+    const Point& end = points_.back();
+    const std::uint64_t from = std::max(since_us, end.time_us - std::min(end.time_us, kSpeedOverUs));
+    for (const Point& p : points_) {
+        if (p.time_us < from) {
+            continue;
+        }
+        if (end.time_us - p.time_us < kSpeedMinUs) {
+            break;
+        }
+        const float dt = float(end.time_us - p.time_us) / 1e6f;
+        return Vec3{(end.position[0] - p.position[0]) / dt, (end.position[1] - p.position[1]) / dt,
+                    (end.position[2] - p.position[2]) / dt};
+    }
+    return std::nullopt;
+}
+
 void Track::Stop(const Vec3& at) {
     if (!Finite(at)) {
         return;

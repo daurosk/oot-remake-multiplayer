@@ -700,6 +700,10 @@ std::int32_t OnOurLink(std::int32_t sum, std::uint64_t attacker, bool ours) {
     return took;
 }
 
+bool RaisesHits() {
+    return g_might.load(std::memory_order_acquire) != 100 || g_frost.load(std::memory_order_acquire) != 100;
+}
+
 std::int32_t OnOther(std::uint64_t life, std::int32_t sum, std::uint64_t attacker, bool ours, bool frozen) {
     const std::uint32_t pct = g_might.load(std::memory_order_acquire);
     const std::uint32_t frost = frozen ? g_frost.load(std::memory_order_acquire) : 100;
@@ -707,7 +711,8 @@ std::int32_t OnOther(std::uint64_t life, std::int32_t sum, std::uint64_t attacke
         return sum;
     }
     const std::uint64_t link = g_link_actor.load(std::memory_order_acquire);
-    const bool mine = link != 0 && attacker == link;   // our Link's own hit (not a made actor's)
+    // Our Link's own hit (not a made actor's): it names him, or the bomb, shot, cast or held piece it came by.
+    const bool mine = !ours && ((link != 0 && attacker == link) || CoopRogueItemsGame::IsOurs(attacker));
     if (!ours && !mine) {
         return sum;  // (not our hit: another player's is scaled in their own game)
     }

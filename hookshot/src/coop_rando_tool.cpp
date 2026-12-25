@@ -365,11 +365,13 @@ void Tool::Work() {
                 const auto ootrr = hooks_.ootrr ? hooks_.ootrr() : std::nullopt;
                 std::string words;  // (no OOTRR or no schema: nothing said, the row keeps its own help)
                 std::optional<Values> decoded;
+                std::string logic;  // (rando-log-full-settings-0153: for the log, whatever else is changed)
                 if (ootrr && schema) {
                     const Settings s = DoDecode(*ootrr, job.text);
                     if (stop_) break;
                     if (s.ok) {
                         decoded = s.settings;
+                        logic = CoopRandoSchema::Labelled(*schema, s.settings, "logic_rules");
                         words = CoopRandoSchema::Summary(*schema, s.settings, 2);
                         // (OOTRR's warnings as sentences after it, on the same line: the row's help shows its first page alone and
                         // a line end would end that page, leaving the warnings unseen; the log line stays one line)
@@ -377,7 +379,8 @@ void Tool::Work() {
                     } else {
                         words = "OOTRR cannot read this string: " + s.error;
                     }
-                    Log("randomizer: settings string " + job.text.substr(0, 16) + "...: " + words);
+                    Log("randomizer: settings string " + job.text.substr(0, 16) + "...: " + words +
+                        (logic.empty() ? std::string() : " [" + logic + "]"));
                 }
                 const std::lock_guard lock(mutex_);
                 if (summaries_.size() >= 32) {

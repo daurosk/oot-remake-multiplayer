@@ -33,16 +33,32 @@ public:
         const std::lock_guard lock(mutex_);
         seen_.insert(name);
         ours_.insert(name);
+        given_.erase(name);
     }
 
-    // The value a launcher (or a test) gave this switch before the game started; nothing when it is one we set.
+    // The same with no options file to keep it: `value` ("": the default) counts for this run, as a launcher's.
+    void Keep(const std::string& name, const std::string& value) {
+        const std::lock_guard lock(mutex_);
+        seen_.insert(name);
+        ours_.erase(name);
+        given_[name] = value;
+    }
+
+    // The value a launcher (or a test) gave this switch before the game started; nothing when it is one we set. Kept as
+    // first read (ReadOptions at the module's start): Host and Save then set the variable from the menu, where a default
+    // is no variable at all, so a launcher's LICHII_COOP_CHEATS=0 was gone and the file's 1 came back.
     template <class Get>
     Value Launched(const std::string& name, Get get) {
         const std::lock_guard lock(mutex_);
-        return ours_.count(name) != 0 ? Value{} : get(name);
+        if (ours_.count(name) != 0) return Value{};
+        if (const auto it = given_.find(name); it != given_.end()) return it->second;
+        const Value v = get(name);
+        if (v && !v->empty()) given_[name] = *v;
+        return v;
     }
 
-    // take() with none of our switches set; then each as it was (the game goes on when the restart fails).
+    // take() with none of our switches set and a launcher's as it gave them; then each as it was (the game goes on when
+    // the restart fails).
     template <class Get, class Set, class Take>
     auto Without(Get get, Set set, Take take) {
         const std::lock_guard lock(mutex_);
@@ -50,6 +66,10 @@ public:
         for (const auto& name : ours_) {
             now[name] = get(name);
             set(name, Value{});
+        }
+        for (const auto& [name, value] : given_) {
+            now[name] = get(name);
+            set(name, value.empty() ? Value{} : Value{value});
         }
         auto out = take();
         for (const auto& [name, value] : now) set(name, value);
@@ -59,6 +79,7 @@ public:
 private:
     std::mutex mutex_;
     std::set<std::string> seen_, ours_;
+    std::map<std::string, std::string> given_;   // (never one of ours_)
 };
 
 inline Own& TheOwn() {

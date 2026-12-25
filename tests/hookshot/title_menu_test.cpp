@@ -2111,6 +2111,49 @@ TEST_CASE("title menu: a colour picked over a launcher's counts, also when it is
     CHECK_FALSE(ColourTaken(std::nullopt, std::nullopt, std::nullopt));
 }
 
+TEST_CASE("title menu: a launcher's switch at its default stays over the file's after a host, a second one and a restart") {
+    std::map<std::string, std::string> env{{"LICHII_COOP_CHEATS", "0"}, {"LICHII_COOP_NAME_TAGS", "1"}};
+    const auto get = [&](const std::string& name) -> CoopStartEnv::Value {
+        const auto it = env.find(name);
+        return it == env.end() ? CoopStartEnv::Value{} : CoopStartEnv::Value{it->second};
+    };
+    const auto set = [&](const std::string& name, const CoopStartEnv::Value& v) {
+        if (v && !v->empty()) env[name] = *v; else env.erase(name);
+    };
+    CoopStartEnv::Own own;
+    const std::string options = "LICHII_COOP_CHEATS=1\nLICHII_COOP_NAME_TAGS=0\nLICHII_COOP_HUD=0\n";
+    const auto read = [&](const std::string& file) {
+        return Options::Read("", CoopTitleMenu::WithLaunchSwitches(
+                                     file, [&](const std::string& key) { return own.Launched(key, get); }));
+    };
+    const auto host = [&](const Options& o) {   // (CoopFiles::SetCoopEnvironment)
+        for (const auto& [key, value] : o.Environment()) {
+            own.Note(key, env.count(key) != 0);
+            set(key, CoopStartEnv::Value{value});
+        }
+    };
+    for (int hosted = 0; hosted < 2; ++hosted) {
+        const Options o = read(options);
+        CHECK_FALSE(o.cheats);
+        CHECK(o.name_tags);
+        CHECK_FALSE(o.hud);   // (the file's own)
+        host(o);
+        CHECK(env.count("LICHII_COOP_CHEATS") == 0);   // (off is no variable: what lost it)
+    }
+    const auto before = env;
+    const auto handed = own.Without(get, set, [&] { return env; });
+    CHECK(handed == std::map<std::string, std::string>{{"LICHII_COOP_CHEATS", "0"}, {"LICHII_COOP_NAME_TAGS", "1"}});
+    CHECK(env == before);
+    own.Take("LICHII_COOP_NAME_TAGS");   // the player turned the tags off and saved: the file's 0 counts, also there
+    CHECK_FALSE(read(options).name_tags);
+    CHECK(own.Without(get, set, [&] { return env; }) == std::map<std::string, std::string>{{"LICHII_COOP_CHEATS", "0"}});
+    // No options file: the player's change counts for this run, on and back.
+    own.Keep("LICHII_COOP_CHEATS", "1");
+    CHECK(read("").cheats);
+    own.Keep("LICHII_COOP_CHEATS", "");
+    CHECK_FALSE(read("").cheats);
+}
+
 TEST_CASE("title menu: a switch set before the game started is what hosting from the menu keeps") {
     const auto launched = [](const std::string& key) -> std::optional<std::string> {
         if (key == "LICHII_COOP_CHEATS") return "1";

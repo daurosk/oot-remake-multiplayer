@@ -1834,6 +1834,15 @@ void Save() {
             g_menu.Saved();
         }
         ok = written && ok;
+    } else if (ok) {
+        // (no options file: a changed switch counts for this run, also when the menu reads the settings again)
+        const auto changed_keys = CoopTitleMenu::ChangedSwitches(g_menu.shown(), g_menu.options());
+        for (const auto& [key, value] : g_menu.options().Environment()) {
+            if (std::find(changed_keys.begin(), changed_keys.end(), key) != changed_keys.end()) {
+                CoopStartEnv::TheOwn().Keep(key, value);
+            }
+        }
+        g_menu.Saved();
     }
     CoopRogueFeats::SetAllOpen(g_menu.options().trial_feats_all);   // our own Trial feats' rewards: at once
     const bool live = g_coop_on || g_doing == "hosting" || g_doing == "joined";

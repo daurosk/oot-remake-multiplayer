@@ -82,6 +82,7 @@
 #include "coop_pause_world.h"
 #include "coop_teleport_game.h"   // design-unstuck-row-0143: UnstuckHeld
 #include "coop_rogue_kits.h"
+#include "coop_core_switches.h"   // (TrialSwitch)
 #include "coop_rogue_module.h"   // design-rogue-core P1b: Game modes > Trial of Courage
 #include "coop_rogue_run.h"
 #include "coop_rogue_feats.h"   // design-trial-feats-0153: Feats > Feat rewards
@@ -168,6 +169,8 @@ bool g_hosted_friends_only = false;  // ... as Steam friends only (design-lobby-
 // g_join_keeps (made again after a drop: the game being played goes on).
 CoopAutoRejoin::Planner g_rejoin;
 CoopSessionRequest::Start g_request;   // (the launcher's Host or Join for this start, taken once: FollowStep)
+CoopSessionRequest::PageAfterHost g_request_page;   // (... with mode = trial: the Trial page, once hosted; g_mutex)
+std::atomic<bool> g_trial_asked{false};             // TrialAsked
 CoopSessionRequest::Outcome g_request_outcome;   // (... and whether it is still to be said that it came to nothing)
 bool g_player_acted = false, g_player_left = false, g_auto_join = false;
 bool g_join_planned = false, g_join_keeps = false;
@@ -3413,6 +3416,8 @@ void RefreshFound(std::uint64_t now) {
 namespace {
 void RequestSays(std::uint64_t now);   // (below: the launcher's request, why it did not start)
 void RequestNow(CoopSessionRequest::Action action, std::uint64_t now);
+bool TrialReady();
+void OpenTrialPage();
 }  // namespace
 
 // The follow-ups of the Multiplayer tab and the session (Tick, the game's main thread).
@@ -3433,12 +3438,14 @@ static void FollowStep() {
                                     !CoopFiles::Env("LICHII_COOP_LOCAL").empty();
             const std::string line = g_request.Look(CoopFiles::PlayerDir() / CoopSessionRequest::kFile,
                                                     static_cast<std::int64_t>(std::time(nullptr)), due, local_game);
+            g_trial_asked = g_request.Trial();
             if (!line.empty()) LOG_INFO(Core, "coop: multiplayer tab: the launcher's request: {}", line);
         }
     }
     std::optional<CoopLan::Game> announce;
     LocalOrder order;
     std::uint64_t now = 0;
+    bool trial_page = false;
     {
         MenuLock lock(__func__);
         {
@@ -3475,16 +3482,27 @@ static void FollowStep() {
         RequestSays(now);
         g_outside = nullptr;
         if (g_request.Pending()) {   // (after Follow: auto-rejoin saw it wait, so the start's join is not made)
-            if (const auto asked = g_request.Step(due, Busy())) {
+            if (const auto asked = g_request.Step(due, Busy(), TrialReady())) {
                 RequestNow(*asked, now);
+            } else if (g_request.TrialLate()) {
+                LOG_INFO(Core, "coop: multiplayer tab: the launcher's request: not done: the title was not up in time");
+                CoopHook::LocalNotice("Trial of Courage: the title took too long. Start it from the menu.");
             } else if (!g_request.Pending()) {
                 LOG_INFO(Core, "coop: multiplayer tab: the launcher's request: not done: co-op is on already");
             }
+        }
+        if (g_request.LocalTrial() && g_request.SayLocalTrial(due, TrialReady())) {
+            CoopHook::LocalNotice("Trial of Courage: in local co-op, start it from the menu.");
+        }
+        if (g_request_page.Waits()) {
+            const HosCoopStatus st = Status();
+            trial_page = g_request_page.Step({g_session, st.state == HOS_COOP_FAILED, st.state == HOS_COOP_HOSTING, TrialReady()});
         }
         announce = std::exchange(g_announce, std::nullopt);
         order = std::exchange(g_local_order, LocalOrder{});
     }
     LocalAct(order);
+    if (trial_page) OpenTrialPage();   // (out of g_mutex: Open reads files first)
     if (announce) {
         CoopLanNet::Announce(*announce, now);
     }
@@ -4381,9 +4399,42 @@ void JoinPasteHere();
 // press of the player's comes between it and what is kept of it.
 void RequestNow(CoopSessionRequest::Action action, std::uint64_t now) {
     LOG_INFO(Core, "coop: multiplayer tab: the launcher's request: done now");
+    if (action == CoopSessionRequest::Action::trial) {
+        // (the settings read again as for a Host: the arena is the menu's, SetArena in SessionNow; then Start run's own
+        // call, which reads everything anew and says each refusal and each step in the chat)
+        FreshMain();
+        if (!CoopCoreSwitches::TrialSwitch()) {   // (LICHII_COOP_TRIAL=0: no row, and MenuStart does nothing)
+            CoopHook::LocalNotice("Trial of Courage: Not on this version.");
+            return;
+        }
+        CoopRogueModule::MenuStart();
+        return;
+    }
     const CoopSessionRequest::Outcome::Facts before = RequestFacts(Status());
     action == CoopSessionRequest::Action::host ? HostHere() : JoinPasteHere();
     g_request_outcome.Asked(before, now);
+    if (action == CoopSessionRequest::Action::host && g_request.TrialPage()) {
+        g_request_page.Asked(before.session, g_session);
+    }
+}
+
+// The Trial's Start run and page can be pressed as by hand: the title's buttons are up (for the menu's rows and for the
+// save folder alike), or a file is played and Link stands in it (MenuStart's two cases).
+bool TrialReady() {
+    if (CoopTitle::Up() && CoopSave::TitleUp()) return true;
+    CoopHook::MapView v;
+    return !CoopSave::OnTitle() && CoopHook::CurrentMapView(v) && v.link;
+}
+
+// Not under g_mutex. The page open already (the title's, the - menu's) goes to it; else on the title's own buttons, else
+// in the overlay.
+void OpenTrialPage() {
+    LOG_INFO(Core, "coop: multiplayer tab: the launcher's request: hosting: the Trial of Courage page opens");
+    if (NativeOpen()) {
+        NativeGo(CoopPauseMenu::Page::kTrial);
+    } else if (!CoopTitle::Up() || !CoopTitle::AskTrialPage()) {
+        Open(CoopPauseMenu::Page::kTrial);
+    }
 }
 
 }  // namespace
@@ -4460,6 +4511,10 @@ void JoinPasteHere() {
     });
 }
 }  // namespace
+
+bool TrialAsked() {
+    return g_trial_asked.load(std::memory_order_relaxed);
+}
 
 bool AutoRejoin() {
     MenuLock lock(__func__);

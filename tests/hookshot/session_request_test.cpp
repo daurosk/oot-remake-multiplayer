@@ -9,7 +9,9 @@
 #include <string>
 
 #include "coop_auto_rejoin.h"
+#include "coop_rogue_run.h"
 #include "coop_session_request.h"
+#include "coop_title_menu.h"
 #include "../test_temp.h"
 
 using namespace CoopSessionRequest;
@@ -96,7 +98,7 @@ TEST_CASE("session request: a file that cannot be deleted is never done") {
     CHECK(s.Look(file, kNow, 1000, false, [](const fs::path&) { return false; }) ==
           "not done: the file could not be deleted");
     CHECK_FALSE(s.Pending());
-    CHECK_FALSE(s.Step(1000 + kStartDelayMs, false));
+    CHECK_FALSE(s.Step(1000 + kStartDelayMs, false, false));
 }
 
 TEST_CASE("session request: done once, when the title is up, and never again") {
@@ -106,13 +108,13 @@ TEST_CASE("session request: done once, when the title is up, and never again") {
     CHECK(s.Look(file, kNow, 1000, false) == "join, made 20 s ago");
     CHECK(s.Looked());
     CHECK(s.Pending());
-    CHECK_FALSE(s.Step(1000, false));
-    CHECK_FALSE(s.Step(1000 + kStartDelayMs - 1, false));
-    const auto got = s.Step(1000 + kStartDelayMs, false);
+    CHECK_FALSE(s.Step(1000, false, false));
+    CHECK_FALSE(s.Step(1000 + kStartDelayMs - 1, false, false));
+    const auto got = s.Step(1000 + kStartDelayMs, false, false);
     REQUIRE(got);
     CHECK(*got == Action::join);
     CHECK_FALSE(s.Pending());
-    CHECK_FALSE(s.Step(1000 + kStartDelayMs + 250, false));
+    CHECK_FALSE(s.Step(1000 + kStartDelayMs + 250, false, false));
     Put(file, Text("host"));   // (one made while this game runs: the next start's)
     CHECK(s.Look(file, kNow, 9000, false) == "");
     CHECK_FALSE(s.Pending());
@@ -128,9 +130,9 @@ TEST_CASE("session request: not with co-op on already, nor in a game of this PC'
     Put(file, Text("host"));
     Start on;
     on.Look(file, kNow, 1000, false);
-    CHECK_FALSE(on.Step(1250, true));
+    CHECK_FALSE(on.Step(1250, true, false));
     CHECK_FALSE(on.Pending());
-    CHECK_FALSE(on.Step(1000 + kStartDelayMs, false));   // (that session ended meanwhile: still dropped)
+    CHECK_FALSE(on.Step(1000 + kStartDelayMs, false, false));   // (that session ended meanwhile: still dropped)
 
     Put(file, Text("host"));
     Start seat;
@@ -209,4 +211,131 @@ TEST_CASE("session request: that it came to nothing is said once, and only of th
     late.Asked(before, 1000);
     CHECK(late.Step({7, 4, false, false}, 1000 + kOutcomeMs) == Say::nothing);
     CHECK(late.Step({8, 4, true, false}, 1250 + kOutcomeMs) == Say::nothing);
+}
+
+TEST_CASE("session request: a solo trial waits for the title's buttons, then is done once") {
+    const fs::path file = TempDir() / kFile;
+    Put(file, Text("trial"));
+    Start s;
+    CHECK(s.Look(file, kNow, 1000, false) == "trial, made 20 s ago");
+    CHECK(s.Trial());
+    CHECK_FALSE(s.TrialPage());
+    CHECK_FALSE(s.Step(1000 + kStartDelayMs - 1, false, true));
+    for (std::uint64_t at = 1000 + kStartDelayMs; at < 90000; at += 250) CHECK_FALSE(s.Step(at, false, false));   // (a slow start)
+    CHECK(s.Pending());
+    const auto got = s.Step(90000, false, true);
+    REQUIRE(got);
+    CHECK(*got == Action::trial);
+    CHECK_FALSE(s.Step(90250, false, true));
+    CHECK(s.Trial());   // (Skip title screen's hold lasts the start)
+    CHECK_FALSE(s.SayLocalTrial(90250, true));
+
+    Put(file, Text("trial"));
+    Start late;   // (never after its time, ready or not; said, as it is no session's doing)
+    late.Look(file, kNow, 1000, false);
+    CHECK_FALSE(late.Step(1000 + kTrialWaitMs - 1, false, false));
+    CHECK(late.Pending());
+    CHECK_FALSE(late.Step(1000 + kTrialWaitMs, false, true));
+    CHECK_FALSE(late.Pending());
+    CHECK(late.TrialLate());
+    CHECK_FALSE(late.Step(1250 + kTrialWaitMs, false, true));
+
+    Put(file, Text("trial"));
+    Start on;   // (the player hosts or joins by hand meanwhile)
+    on.Look(file, kNow, 1000, false);
+    CHECK_FALSE(on.Step(9000, true, true));
+    CHECK_FALSE(on.Pending());
+    CHECK_FALSE(on.TrialLate());
+}
+
+TEST_CASE("session request: Start run's own refusals are what a trial from the launcher is told") {
+    CoopRogue::StartAsk good;   // (MenuStart asks this anew: the title, no session)
+    good.folder_switch = good.file = true;
+    CHECK(CoopRogue::StartProblem(good) == "");
+    CoopRogue::StartAsk a = good;
+    a.folder_switch = false;
+    CHECK(CoopRogue::StartProblem(a) == "Not on this version.");
+    a = good, a.file = false;
+    CHECK(CoopRogue::StartProblem(a) == "Load or save a story file first.");
+    a = good, a.race = true;
+    CHECK(CoopRogue::StartProblem(a) != "");
+    a = good, a.run = CoopRogue::RunState::waves;
+    CHECK(CoopRogue::StartProblem(a) == "A run is on already.");
+}
+
+TEST_CASE("session request: a trial in this PC's local co-op is not done and said once, when the title is up") {
+    const fs::path file = TempDir() / kFile;
+    Put(file, Text("trial"));
+    Start s;
+    CHECK(s.Look(file, kNow, 1000, true) == "not done: this is a game of this PC's local co-op");
+    CHECK_FALSE(s.Pending());
+    CHECK_FALSE(s.Trial());
+    CHECK_FALSE(s.SayLocalTrial(1000, true));
+    CHECK_FALSE(s.SayLocalTrial(9000, false));
+    CHECK(s.SayLocalTrial(9250, true));
+    CHECK_FALSE(s.SayLocalTrial(9500, true));
+    Put(file, Text("host"));   // (host and join as before: the log only)
+    Start host;
+    host.Look(file, kNow, 1000, true);
+    CHECK_FALSE(host.SayLocalTrial(9000, true));
+}
+
+TEST_CASE("session request: host with a mode") {
+    const Read trial = Check(Text("host") + "mode = trial\r\n", kNow);
+    REQUIRE(trial.action);
+    CHECK(*trial.action == Action::host);
+    CHECK(trial.trial_page);
+    CHECK_FALSE(trial.mode_unknown);
+    CHECK_FALSE(Check(Text("host"), kNow).trial_page);
+    CHECK_FALSE(Check(Text("join") + "mode = trial\r\n", kNow).trial_page);
+
+    const fs::path file = TempDir() / kFile;
+    Put(file, Text("host") + "mode = race\r\n");
+    Start s;
+    CHECK(s.Look(file, kNow, 1000, false) ==
+          "host, made 20 s ago; a mode this version does not know: hosted without it");
+    CHECK_FALSE(s.TrialPage());
+    CHECK_FALSE(s.Trial());
+    const auto got = s.Step(1000 + kStartDelayMs, false, false);   // (a host waits for no title, as before)
+    REQUIRE(got);
+    CHECK(*got == Action::host);
+
+    Put(file, Text("host") + "mode = trial\r\n");
+    Start page;
+    CHECK(page.Look(file, kNow, 1000, false) == "host with the Trial page, made 20 s ago");
+    CHECK(page.Trial());
+    CHECK(page.Step(1000 + kStartDelayMs, false, false));
+    CHECK(page.TrialPage());
+}
+
+TEST_CASE("session request: the Trial page opens once hosted, never after a refused or failed host") {
+    PageAfterHost p;
+    CHECK_FALSE(p.Step({3, false, true, true}));   // (nothing asked)
+    p.Asked(3, 4);
+    CHECK_FALSE(p.Step({4, false, false, true}));   // (starting)
+    CHECK_FALSE(p.Step({4, false, true, false}));   // (the title is not up yet)
+    CHECK(p.Step({4, false, true, true}));
+    CHECK_FALSE(p.Step({4, false, true, true}));
+
+    PageAfterHost refused;
+    refused.Asked(3, 3);
+    CHECK_FALSE(refused.Waits());
+    CHECK_FALSE(refused.Step({4, false, true, true}));   // (the player's own Host later)
+
+    PageAfterHost failed;
+    failed.Asked(3, 4);
+    CHECK_FALSE(failed.Step({4, true, false, true}));
+    CHECK_FALSE(failed.Step({4, false, true, true}));
+
+    PageAfterHost other;
+    other.Asked(3, 4);
+    CHECK_FALSE(other.Step({5, false, true, true}));   // (another session)
+    CHECK_FALSE(other.Waits());
+}
+
+TEST_CASE("session request: Skip title screen does not choose Continue in a start for Trial of Courage") {
+    CoopTitleMenu::SkipTitleInput in;
+    CHECK(CoopTitleMenu::SkipTitleHold(in) == nullptr);
+    in.trial_asked = true;
+    CHECK(CoopTitleMenu::SkipTitleHold(in) != nullptr);
 }

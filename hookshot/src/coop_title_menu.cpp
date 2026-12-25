@@ -1556,6 +1556,9 @@ const char* SkipTitleHold(const SkipTitleInput& in) {
     if (in.save_wait || in.save_coming) {
         return "the host's save is on its way";
     }
+    if (in.trial_asked) {
+        return "the launcher asked for Trial of Courage";
+    }
     switch (in.host_state) {
     case HOS_COOP_IDLE: return nullptr;
     case HOS_COOP_STARTING:

@@ -39,8 +39,13 @@ Read Check(std::string_view text, std::int64_t now_s) {
     const std::string action = CoopTitleMenu::IniGet(text, "action").value_or("");
     if (action == "host") {
         out.action = Action::host;
+        const std::string mode = CoopTitleMenu::IniGet(text, "mode").value_or("");
+        out.trial_page = mode == "trial";
+        out.mode_unknown = !mode.empty() && !out.trial_page;
     } else if (action == "join") {
         out.action = Action::join;
+    } else if (action == "trial") {
+        out.action = Action::trial;
     } else {
         out.why = "an action this version does not know";
         return out;
@@ -84,22 +89,52 @@ std::string Start::Look(const std::filesystem::path& file, std::int64_t now_s, s
     std::optional<Read> got = Take(file, now_s, remove);
     if (!got) return "";
     if (got->action && local_game) {
+        say_local_ = *got->action == Action::trial;
         got->action.reset();
         got->why = "this is a game of this PC's local co-op";
     }
     if (!got->action) return std::string("not done: ") + got->why;
     action_ = got->action;
-    return std::string(*action_ == Action::host ? "host" : "join") + ", made " + std::to_string(got->age_s) + " s ago";
+    trial_page_ = got->trial_page;
+    trial_ = trial_page_ || *action_ == Action::trial;
+    std::string line = *action_ == Action::host ? "host" : *action_ == Action::join ? "join" : "trial";
+    if (trial_page_) line += " with the Trial page";
+    line += ", made " + std::to_string(got->age_s) + " s ago";
+    if (got->mode_unknown) line += "; a mode this version does not know: hosted without it";
+    return line;
 }
 
-std::optional<Action> Start::Step(std::uint64_t now_ms, bool session_on) {
+std::optional<Action> Start::Step(std::uint64_t now_ms, bool session_on, bool trial_ready) {
     if (!action_) return std::nullopt;
     if (session_on) {
         action_.reset();
         return std::nullopt;
     }
     if (now_ms - looked_ms_ < kStartDelayMs) return std::nullopt;
+    if (*action_ == Action::trial && now_ms - looked_ms_ >= kTrialWaitMs) {
+        action_.reset();
+        trial_late_ = true;
+        return std::nullopt;
+    }
+    if (*action_ == Action::trial && !trial_ready) return std::nullopt;
     return std::exchange(action_, std::nullopt);
+}
+
+bool Start::SayLocalTrial(std::uint64_t now_ms, bool trial_ready) {
+    if (!say_local_ || !trial_ready || now_ms - looked_ms_ < kStartDelayMs) return false;
+    say_local_ = false;
+    return true;
+}
+
+bool PageAfterHost::Step(const Facts& f) {
+    if (!waits_) return false;
+    if (f.failed || f.session != session_) {
+        waits_ = false;
+        return false;
+    }
+    if (!f.hosting || !f.ready) return false;
+    waits_ = false;
+    return true;
 }
 
 void Outcome::Asked(const Facts& before, std::uint64_t now_ms) {

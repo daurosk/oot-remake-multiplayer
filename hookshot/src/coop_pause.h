@@ -159,6 +159,8 @@ void JoinRoomNow(const std::string& room, const std::string& password);
 void OpenJoinRoom(const std::string& room);
 // A relay is set in coop-options.ini (relay = ...): a room name can be joined through it.
 bool RelaySet();
+// This start is the launcher's for Trial of Courage (coop_session_request.h Start::Trial). Any thread.
+bool TrialAsked();
 // Auto-rejoin (coop_auto_rejoin.h; coop-options.ini auto_rejoin): on or off, saved at once; and whether a dropped
 // connection is being tried again now.
 bool AutoRejoin();

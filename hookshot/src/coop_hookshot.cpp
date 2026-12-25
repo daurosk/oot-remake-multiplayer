@@ -3844,6 +3844,7 @@ const char* TitleHoldWhy() {
     in.session_live = CoopSave::SessionLive();
     in.save_coming = CoopSave::HostSaveComing();
     in.save_wait = CoopTitle::SaveWaitWaiting();
+    in.trial_asked = CoopPause::TrialAsked();
     return CoopTitleMenu::SkipTitleHold(in);
 }
 

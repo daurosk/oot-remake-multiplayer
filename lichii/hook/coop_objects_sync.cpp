@@ -1994,6 +1994,8 @@ void Sync::Reset() {
     refused_.clear();
     refused_sleep_.clear();
     minion_refusals_.clear();
+    event_cast_asked_.clear();
+    event_cast_.clear();
     minion_loop_.clear();
     grabbing_.clear();
     decider_ = 0;
@@ -2273,9 +2275,50 @@ std::vector<Sync::DropMaker> Sync::DropMakers() const {
     return out;
 }
 
+bool Sync::AnnouncedHere(const Seen& s, std::uint64_t now_us) const {
+    return std::any_of(decided_.begin(), decided_.end(), [&](const auto& e) {
+        const Decided& d = e.second;
+        return d.address == 0 && !d.removed && d.name == s.name &&
+               (now_us - d.got_us < kCreateWaitUs || being_made_.contains(e.first)) &&
+               Distance(d.position, s.position) < kClaimDistance;
+    });
+}
+
+bool Sync::IsEventCast(const Seen& s, std::uint64_t now_us) {
+    if ((event_cast_asked_.empty() && event_cast_.empty()) || MinionMaker(s.name).empty()) {
+        return false;  // (only the kinds the minion rule below would delete or share; every other kind as before)
+    }
+    if (bound_.contains(s.address)) {
+        return false;  // the director's copy of another game's
+    }
+    if (const auto it = event_cast_.find(s.address); it != event_cast_.end()) {
+        if (it->second == s.name) {
+            return true;  // (also back on the walk after the scene paused it)
+        }
+        event_cast_.erase(it);  // another actor at a reused address
+    }
+    std::erase_if(event_cast_asked_, [now_us](const auto& a) { return now_us > a.second + kEventCastWaitUs; });
+    const auto asked = std::find_if(event_cast_asked_.begin(), event_cast_asked_.end(), [&s](const auto& a) {
+        return a.first == s.name || (a.first.size() == 31 && s.name.starts_with(a.first));  // (31: cut there)
+    });
+    if (asked == event_cast_asked_.end() || AnnouncedHere(s, now_us)) {
+        return false;  // (announced: which of the two it is shows once the director's copy is bound)
+    }
+    event_cast_asked_.erase(asked);
+    event_cast_.emplace(s.address, s.name);
+    notes_.emplace_back("our event made its own " + s.name + ": left to it, not shared, not deleted");
+    return true;
+}
+
 std::vector<EnemyCopy> Sync::Creates() const {
     std::vector<EnemyCopy> out;
     for (const auto& [key, d] : decided_) {
+        // fix-scene-stuck-partner-0152: our event has its own ones of this kind on the screen: another game's (its own
+        // scene's, or its fight's already) is not made beside them, but once our event is over.
+        if (d.address == 0 && !d.removed && !being_made_.contains(key) &&
+            std::any_of(event_cast_.begin(), event_cast_.end(), [&d](const auto& c) { return c.second == d.name; })) {
+            continue;
+        }
         // design-child-ids-0142 phase 1: a child named by its slot is our own maker's actor there (bound: never
         // made), or made by name only once our maker had kSlotWaitUs to fill the slot itself.
         // A336: one made by name before our maker's own took its place: deleted, and its key free to be made again.
@@ -4814,6 +4857,9 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         if (slot_replaced_.contains(s->address)) {
             continue;  // A336: made by name, our maker's own actor is that child now: the director deletes it
         }
+        if (IsEventCast(*s, now_us)) {
+            continue;  // our event's own actor
+        }
         Object o;
         o.address = s->address;
         o.body = s->body;
@@ -5047,13 +5093,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             // fix-527-boss K4 (2): an add another game announced, being made here and not yet bound, is that game's
             // copy whoever owns the boss now: never shared again under our id (asked before the owner test, so a
             // boss that just became ours does not share the old owner's add a second time).
-            const bool announced = std::any_of(decided_.begin(), decided_.end(), [&](const auto& e) {
-                const Decided& d = e.second;
-                return d.address == 0 && !d.removed && d.name == s->name &&
-                       (now_us - d.got_us < kCreateWaitUs || being_made_.contains(e.first)) &&
-                       Distance(d.position, s->position) < kClaimDistance;
-            });
-            if (announced) {
+            if (AnnouncedHere(*s, now_us)) {
                 continue;
             }
             // fix-527-boss K4 (1): ours when our boss made it, or when it is first seen in the one walk right after

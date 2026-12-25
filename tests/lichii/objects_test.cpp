@@ -12933,6 +12933,69 @@ TEST_CASE("objects: fix-527-boss K4: an add another game announced is not shared
     CHECK(b.Removes().empty());
 }
 
+TEST_CASE("objects: fix-scene-stuck-partner-0152: the doubles our own event makes for Meg's scene stay, whoever owns her") {
+    const std::string meg = "Enemy_MiddleBoss_Poe_Meg";
+    const std::string decoy = "Enemy_MiddleBoss_Poe_Meg_Dummy";
+    const auto run = [&](std::uint8_t owner) {
+        Sync b;
+        const Seen boss = Enemy(0x200, 0x77, 16, 0.0f, meg);
+        Tick(b, 0, {boss}, 2);
+        Own(b, *b.IdOf(0x200), owner);
+        Tick(b, 50 * kMs, {boss}, 2);
+        b.SetEvent(true, 60 * kMs, true);
+        b.EventCastAsked(decoy, 70 * kMs);
+        b.EventCastAsked(decoy, 70 * kMs);
+        const Seen d1 = Enemy(0x210, ~0ULL, 1, 0.1f, decoy), d2 = Enemy(0x220, ~0ULL, 1, 0.2f, decoy);
+        const auto said = All<proto::ObjectSpawn>(Tick(b, 100 * kMs, {boss, d1, d2}, 2));
+        CHECK(std::none_of(said.begin(), said.end(), [&](const auto& s) { return s.actor == decoy; }));
+        CHECK(b.Removes().empty());
+        Tick(b, 150 * kMs, {boss}, 2);  // (the scene pauses them: off the walk)
+        Tick(b, 9'000 * kMs, {boss, d1, d2}, 2);
+        CHECK(b.Removes().empty());
+        CHECK_FALSE(b.IdOf(0x210));
+        // The event is over: the rule of the fight again.
+        b.SetEvent(false, 9'050 * kMs);
+        const auto after = All<proto::ObjectSpawn>(Tick(b, 9'100 * kMs, {boss, Enemy(0x210, ~0ULL, 1, 3.0f, decoy)}, 2));
+        if (owner == 2) {
+            CHECK(after.size() == 1);
+        } else {
+            CHECK(b.Removes() == std::vector<std::uint64_t>{0x210});
+        }
+    };
+    run(1);  // player 1's Meg: ours were refused, and the scene waited for them for good
+    run(2);
+}
+
+TEST_CASE("objects: fix-scene-stuck-partner-0152: a third double nobody's event asked is still a copy's own, the partner's come after our event") {
+    const std::string meg = "Enemy_MiddleBoss_Poe_Meg";
+    const std::string decoy = "Enemy_MiddleBoss_Poe_Meg_Dummy";
+    Sync a;
+    const Seen meg_a = Enemy(0x100, 0x77, 16, 0.0f, meg);
+    Tick(a, 0, {meg_a}, 1);
+    Own(a, *a.IdOf(0x100), 1);
+    Tick(a, 50 * kMs, {meg_a}, 1);
+    const auto theirs = All<proto::ObjectSpawn>(Tick(a, 100 * kMs, {meg_a, Enemy(0x110, ~0ULL, 1, 6.0f, decoy)}, 1));
+    REQUIRE(theirs.size() == 1);
+
+    Sync b;
+    const Seen meg_b = Enemy(0x200, 0x77, 16, 0.0f, meg);
+    Tick(b, 0, {meg_b}, 2);
+    Own(b, *b.IdOf(0x200), 1);
+    Tick(b, 50 * kMs, {meg_b}, 2);
+    b.SetEvent(true, 60 * kMs, true);
+    b.EventCastAsked(decoy, 70 * kMs);
+    const Seen own = Enemy(0x210, ~0ULL, 1, 0.1f, decoy);
+    Tick(b, 100 * kMs, {meg_b, own}, 2);
+    Tick(b, 150 * kMs, {meg_b, own, Enemy(0x220, ~0ULL, 1, -4.0f, decoy)}, 2);
+    CHECK(b.Removes() == std::vector<std::uint64_t>{0x220});
+    b.Receive(theirs[0]);
+    Tick(b, 200 * kMs, {meg_b, own}, 2);
+    CHECK(b.Creates().empty());  // (not beside our scene's)
+    b.SetEvent(false, 250 * kMs);
+    Tick(b, 300 * kMs, {meg_b}, 2);
+    CHECK(b.Creates().size() == 1);
+}
+
 TEST_CASE("objects: fix-527-boss K4: an add with no boss near is as before") {
     Sync a;
     Tick(a, 0, {}, 1);

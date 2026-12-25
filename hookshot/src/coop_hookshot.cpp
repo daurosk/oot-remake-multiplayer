@@ -4662,7 +4662,15 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
         // that code's own create; any other create is judged by its place.
         const std::uint64_t shooter = std::exchange(t_shooter, 0);
         const bool shot = e.from != 0 && e.from == CoopRuntime::MainBase() + kShootCreateReturn;
-        t_create_stop = !CoopActorEvents::Ours(t_own_call, t_copy_game) && name[0] != 0 &&
+        // fix-scene-stuck-partner-0152: a scene's own cast is never refused, nor judged as a minion, a drop or a child:
+        // the event asks once and would wait for it for good (coop_actor_events.h EventCastCreate).
+        const bool event_cast =
+            e.from >= CoopRuntime::MainBase() && CoopActorEvents::EventCastCreate(e.from - CoopRuntime::MainBase());
+        if (event_cast) {
+            e.flags |= CoopActorEvents::kEventCast;
+        }
+        const bool judged = !event_cast && !CoopActorEvents::Ours(t_own_call, t_copy_game) && name[0] != 0;
+        t_create_stop = judged &&
                         (CoopEnemyShots::StopAtCreate(name, {place[0], place[1], place[2]}, shot ? shooter : 0) ||
                          // Native boss sync: a copy boss's own minion (the owner's comes as a copy).
                          CoopBossNative::TheTable().CopyMakes(CoopObjects::MinionMaker(name)));
@@ -4670,13 +4678,13 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
         // a copy's own roll is stopped here, before the actor exists. Our roller's roll notes its source for DROP_SPAWN.
         // Phase 2: a supply roll (hearts, magic, ammo: the player's own stock) is never stopped; its verdict says
         // whether our game is its roller (announced with its source) or keeps it only if the roller's is that kind.
-        if (!t_create_stop && name[0] != 0 && !CoopActorEvents::Ours(t_own_call, t_copy_game) &&
+        if (!t_create_stop && judged &&
             CoopDrops::IsDrop(name) && CoopDrops::OwnerRollOn()) {
             DropVerdict(name, arg, place);
         }
         // design-child-ids-0142 phase 2: a copy maker's own fill of a holder (Littles, Leevers, Gohma's eggs, Meg's
         // decoys ...) is stopped before it exists; the owner's child comes by its slot and is made here by name.
-        if (!t_create_stop && name[0] != 0 && !CoopActorEvents::Ours(t_own_call, t_copy_game) &&
+        if (!t_create_stop && judged &&
             CoopChildProbe::ChildSlotsOn() && CoopChildProbe::IsHolderChild(name)) {
             ChildVerdict(name, arg);
         }

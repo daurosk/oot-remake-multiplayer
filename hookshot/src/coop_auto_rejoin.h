@@ -51,6 +51,8 @@ struct Facts {
                                 // relay's limit, and over it Join is shut for 10 minutes: v0.14.0 rows 783, 799)
     bool once = false;          // this start follows a restart the randomizer asked for to play the host's seed (row
                                 // 281, coop.ini rejoin_once): the start's join is made even with the setting off
+    bool asked = false;         // the launcher's Host or Join waits to be done (coop_session_request.h): it is this
+                                // start's session, so the start's join is not made (a later drop is tried as ever)
     bool saving = false;        // a join waits for the player's game to be saved first (BeforeJoined): no other try
                                 // meanwhile, and the next one kRetryMs after that wait ended
 };

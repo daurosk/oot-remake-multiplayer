@@ -62,6 +62,11 @@ bool StartSaveWait(const std::string& host);
 // The seed gate's offer came (a join refused for the randomizer seed, coop_pause.cpp): co-op's Join page opens on the
 // title's own buttons, where the offer is (or the page already open goes to Join). Any thread: only marks it for OnPad.
 void AskJoinPage();
+// The launcher's host with mode = trial (coop_session_request.h): the Trial of Courage page opens on the title's own
+// buttons at OnPad's next read, B back through the Host page. For kTrialPageMs only. False: the title has no buttons of
+// ours (an older pack): the page is not opened here. Any thread.
+inline constexpr std::uint64_t kTrialPageMs = 60000;
+bool AskTrialPage();
 // Co-op stopped: the title's line goes.
 void StopSaveWait();
 // A join with a file loaded went back to the title (CoopPauseTab::ToTitle): once the host's save is in and the title's

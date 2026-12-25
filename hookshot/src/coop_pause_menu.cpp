@@ -2493,7 +2493,8 @@ void Menu::Open(Page page) {
     case Page::kSharedItems: Open(Page::kRules); Decide(Act::kOpenSharedItems); return;
     case Page::kDifficulty: Open(Page::kRules); Decide(Act::kOpenDifficulty); return;
     case Page::kGameModes: Open(Page::kRules); Decide(Act::kOpenGameModes); return;
-    case Page::kTrial: Open(trial_from_ == Page::kHost ? Page::kHost : Page::kGameModes); Decide(Act::kOpenTrial); return;
+    // (the title has no Game rules pages: there always through the Host page)
+    case Page::kTrial: Open(title_ || trial_from_ == Page::kHost ? Page::kHost : Page::kGameModes); Decide(Act::kOpenTrial); return;
     case Page::kTrialFeats: Open(Page::kTrial); Decide(Act::kOpenTrialFeats); return;
     case Page::kHvSetup: Open(hv_setup_from_); Decide(Act::kOpenHvSetup); return;
     case Page::kHvRules: Open(Page::kHvSetup); Decide(Act::kOpenHvRules); return;

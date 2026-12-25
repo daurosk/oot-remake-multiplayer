@@ -161,6 +161,7 @@ std::atomic<bool> g_menu{false};   // this title has the menu's labels (the mark
 // and Letter's letter (CoopTitleNative::TypingLook).
 std::atomic<int> g_native_page{-1};
 std::atomic<bool> g_join_page_asked{false};   // AskJoinPage: OnPad opens co-op's Join page (the seed gate's offer)
+std::atomic<std::uint64_t> g_trial_page_until{0};   // AskTrialPage: OnPad opens the Trial page, until then (0: not asked)
 int g_native_top = 0;                 // (g_mutex)
 bool g_native_refocus = false;        // (g_mutex)
 int g_native_key = CoopTitleNative::kFirstKey;   // (g_mutex)
@@ -2269,6 +2270,19 @@ static std::uint64_t OnPadRun(std::uint64_t buttons, std::int32_t stick[4], bool
                 page(CoopPauseMenu::Page::kJoin);
                 LOG_INFO(Core, "coop: title: the seed gate's offer: co-op's Join page opened on the title's buttons");
             }
+            // (design-launcher-session-ui: hosted by the launcher's request with mode = trial)
+            if (const std::uint64_t until = g_trial_page_until.load(); until != 0) {
+                if (NowMs() > until || InGame()) {
+                    g_trial_page_until = 0;
+                } else if (!rows_wait && !open && g_native_page.load() < 0) {
+                    g_trial_page_until = 0;
+                    g_sub = true;
+                    page(CoopPauseMenu::Page::kTrial);
+                    // (the page B leaves from is the Host page: the cursor then goes to its row)
+                    g_native_page = static_cast<int>(CoopPauseMenu::Page::kHost);
+                    LOG_INFO(Core, "coop: title: the launcher's request: the Trial page opened on the title's buttons");
+                }
+            }
             // (a click's A just after the rows changed under the mouse (Multiplayer's rows, the title's again): the
             // click that changed them, not the row now there; kept from the game too)
             if ((down & kA) != 0 && ClickThrough()) {
@@ -2354,6 +2368,12 @@ void AskJoinPage() {
     const int join = static_cast<int>(CoopPauseMenu::Page::kJoin);
     if (open >= 0 && g_native_page.compare_exchange_strong(open, join)) return;
     g_join_page_asked = true;
+}
+
+bool AskTrialPage() {
+    if (!g_menu.load() || !HasScratch()) return false;
+    g_trial_page_until = NowMs() + kTrialPageMs;
+    return true;
 }
 
 bool Up() {

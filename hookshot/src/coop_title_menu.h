@@ -761,6 +761,7 @@ struct SkipTitleInput {
     bool session_live = false;   // CoopSave::SessionLive(): a session chose its save folder and is connected
     bool save_coming = false;    // CoopSave::HostSaveComing(): the host's save is on its way or waits for the title
     bool save_wait = false;      // the title waits for the host's save (CoopTitle's SaveWait)
+    bool trial_asked = false;    // this start is the launcher's for Trial of Courage (coop_session_request.h)
 };
 const char* SkipTitleHold(const SkipTitleInput& in);
 

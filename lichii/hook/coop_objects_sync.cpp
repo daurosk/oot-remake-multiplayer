@@ -4031,7 +4031,8 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                             }
                         }
                         const std::uint64_t past = now_us - ending.since_us;
-                        if (past < (burn && ending.seen_us == 0 ? kEndAskUs : kEndUs)) {
+                        const bool melt = ending.end == CoopObstacleEnd::End::melt;
+                        if (past < (burn && ending.seen_us == 0 ? kEndAskUs : melt ? kMeltEndUs : kEndUs)) {
                             continue;  // asked, or ending
                         }
                         ending.failed = true;
@@ -8849,7 +8850,7 @@ std::vector<CoopObstacleEnd::Ask> Sync::EndAsks(std::uint64_t now_us) const {
             past >= kEndAskUs + (thaw ? kThawUs : 0) || (e.end == CoopObstacleEnd::End::burn && e.seen_us != 0)) {
             continue;
         }
-        out.push_back({address, e.end, e.at});
+        out.push_back({address, e.end, e.at, e.hash});
     }
     return out;
 }

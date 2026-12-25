@@ -113,7 +113,7 @@ Randomizer gold twins (fix-gold-twin-look-sync-0144, replacing row 484's "each g
 | Liftable rocks | `Obj_LiftRock_*` | lifted, thrown | gone-near-Link, `WORLD_BREAK`; carried: `WORLD_MOVE` | thrown break seen in a game; carry not |
 | Bomb and hammer rocks, cracked walls and floors | `*BrokenRock_*`, `*CrackWall_*`, `*CrackFloor_*` | bomb, hammer | life, `WORLD_BREAK` | unit tests only |
 | Ice pillars, beehive, spider webs | `Obj_BrokenIcePillar_*`, `*Beehive_*`, `*SpiderWeb_*` | hit, fire | life, `WORLD_BREAK`; a web taken by its key is ignited and burns by its own AI ([dungeon.md](dungeon.md), Own ends) | unit tests only |
-| Red ice | `Obj_RedIce_*` | blue fire (no life: it goes) | gone-near-Link, `WORLD_BREAK`, deleted | unit tests only |
+| Red ice | `Obj_RedIce_*` | blue fire (no life: it goes) | gone-near-Link, `WORLD_BREAK`; keyed ice in sight melts by its own AI ([dungeon.md](dungeon.md), Own ends), else deleted | unit tests only |
 | Signs | `*SignBoard_*`, `*Signboard_*`, `*GuidePost_*` | sword cut | `WORLD_HIT`: the swing is replayed on the others' sign (below) | unit tests only; the replayed hit may not cut (the sign probe, below, shows it in the next run) |
 | Push and pull blocks | `*MovableBox_*`, `Obj_SliderBox_*`, `Obj_AmosStatue_*` | pushed, pulled | `WORLD_MOVE`, `WORLD_PLACE` | unit tests only |
 | Graves (owner retest R7) | `Obj_Tombstone_*`, `Obj_Graveyard_Tombstone_A_01/02` (not the Royal Tomb's `_A_03`: its flag `GraveYard_RoyalFamilyTomb_Open`) | pulled, pushed | `WORLD_MOVE`, `WORLD_PLACE` (placed with the actor's own set-matrix, no rest-word rewrite) | unit tests only |

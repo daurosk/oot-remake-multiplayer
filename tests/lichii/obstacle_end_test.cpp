@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "coop_fairy.h"
@@ -95,6 +96,8 @@ TEST_CASE("obstacle end: which obstacle ends how") {
     CHECK(e::EndOf("Obj_Ice_A_01") == End::thaw);
     CHECK(e::EndOf("Obj_InsideTheDekuTree_FallingFloor_A_02") == End::fall);
     CHECK(e::EndOf("Obj_InsideTheDekuTree_FallingFloor_A_03") == End::none);  // no AI in its pack
+    CHECK(e::EndOf("Obj_RedIce_A_03") == End::none);                          // nor in this one
+    CHECK(e::EndOf("Obj_RedIce_A_09") == End::melt);
     CHECK(e::EndOf("Obj_ShadowTemple_FallingFloor_A_03") == End::none);
     CHECK(e::EndOf("Obj_TBox_A_01") == End::none);
     CHECK(e::EndOf("Obj_Heart_Piece") == End::none);
@@ -144,7 +147,7 @@ TEST_CASE("obstacle end: red ice gets the blue fire's message that names it") {
     w.Frame();
     CHECK(!w.Frame());  // no placement: no name, nothing sent
     w.g.Put<std::uint64_t>(kActor + e::addr::kActorPlacement, 0x200000);
-    w.g.Put<std::uint64_t>(0x200000 + e::addr::kPlacementName, 0x201000);
+    w.g.Put<std::uint64_t>(0x200000 + e::addr::kPlacementName, 0x201000);  // the Ice Cavern's "1", "3", "4"
     const auto call = w.Frame();
     REQUIRE(call);
     CHECK(call->function == kMain + e::addr::kBlueFire);
@@ -155,9 +158,46 @@ TEST_CASE("obstacle end: red ice gets the blue fire's message that names it") {
     CHECK(w.g.Get<std::uint32_t>(w.g.Get<std::uint64_t>(at(0x28))) == 78);
     CHECK(w.g.Get<std::array<float, 3>>(at(0x30)) == std::array<float, 3>{1.0f, 2.0f, 3.0f});
     CHECK(w.g.Get<std::uint64_t>(at(0x38)) == 0x201000);
-    CHECK(w.g.Get<std::uint8_t>(at(0x48)) == 1);
+    CHECK(w.g.Get<std::uint8_t>(at(0x48)) == 0);
     CHECK(w.g.Get<float>(at(0x50)) == -1.0f);
     CHECK(w.ActorOf(node) == kActor);
+}
+
+TEST_CASE("obstacle end: red ice placed with no name is named by an empty name, and not as a fixed target") {
+    World w;
+    w.g.Put<std::uint32_t>(kActor + e::addr::kActorTransceiver, 78);
+    w.g.Put<std::uint64_t>(kActor + e::addr::kActorPlacement, 0x200000);  // its name pointer is null
+    w.g.Put<std::uint8_t>(kBlock + e::addr::kEmptyName, 0x55);            // a fresh malloc is not zeroed
+    w.Want(End::melt);
+    const auto call = w.Frame();
+    REQUIRE(call);
+    CHECK(call->function == kMain + e::addr::kBlueFire);
+    const std::uint64_t node = call->x[0];
+    const auto name = w.g.Get<std::uint64_t>(w.g.Get<std::uint64_t>(node + 0x38));
+    CHECK(name == kBlock + e::addr::kEmptyName);
+    CHECK(w.g.Get<std::uint8_t>(name) == 0);
+    CHECK(w.g.Get<std::uint8_t>(w.g.Get<std::uint64_t>(node + 0x48)) == 0);  // a fixed "" is refused by the ice
+    // The ice keeps the pointer: another ask through the same block leaves it empty.
+    w.now += 200;
+    w.Want(End::burst);
+    REQUIRE(w.Frame());
+    CHECK(w.g.Get<std::uint8_t>(name) == 0);
+    CHECK(w.ActorOf(node) == kActor);
+}
+
+TEST_CASE("obstacle end: the log says once that an end was asked, or could not be") {
+    World w;
+    w.ender.Want({{kActor, End::melt, {}, 0x1234}}, kMain, w.now);
+    w.g.Put<std::uint32_t>(kActor + e::addr::kActorTransceiver, ~0u);
+    w.Frame();
+    w.Frame();
+    CHECK(w.ender.TakeNotes() == std::vector<std::string>{"obstacle 0x1234: could not be asked to melt"});
+    w.g.Put<std::uint32_t>(kActor + e::addr::kActorTransceiver, 78);
+    w.g.Put<std::uint64_t>(kActor + e::addr::kActorPlacement, 0x200000);
+    REQUIRE(w.Frame());
+    w.now += 200;
+    REQUIRE(w.Frame());
+    CHECK(w.ender.TakeNotes() == std::vector<std::string>{"obstacle 0x1234: asked to melt"});
 }
 
 TEST_CASE("obstacle end: a web is lit by the torch's own ignite, unless it burns or has no chemistry") {

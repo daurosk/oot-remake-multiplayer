@@ -10037,6 +10037,30 @@ TEST_CASE("objects: an obstacle that refuses its own end is still deleted (never
     CHECK(sync.Endings().empty());
 }
 
+TEST_CASE("objects: red ice has the time to melt, and one that does not melt is still deleted") {
+    Sync sync;
+    Seen ice;
+    ice.address = 0x700;
+    ice.name = "Obj_RedIce_A_09";
+    ice.hash = 0x1234;
+    ice.position = {5.0f, 2.0f, 1.0f};
+    Tick(sync, 0, {ice});
+    sync.Take(ice.hash);
+    for (std::uint64_t t = 10; t < 12000; t += 100) {  // its melt: up to 8 s
+        Tick(sync, t * kMs, {ice});
+        CHECK(sync.Removes().empty());
+    }
+    Tick(sync, 12100 * kMs, {ice});
+    CHECK(sync.Removes() == std::vector<std::uint64_t>{0x700});
+    bool said = false, native = false;
+    for (const auto& n : sync.TakeNotes()) {
+        said |= n == "Obj_RedIce_A_09: did not melt by itself here, removed as before";
+        native |= n.starts_with("obstacle ended natively: ");
+    }
+    CHECK(said);
+    CHECK_FALSE(native);
+}
+
 TEST_CASE("objects: the Forest Temple's ice plays its Melt, then is asked to die") {
     Sync sync;
     Seen ice;

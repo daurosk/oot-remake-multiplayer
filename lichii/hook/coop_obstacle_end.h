@@ -10,7 +10,8 @@
 //   - burst (cracked walls and floors, bomb rocks; every one a child of WallCrack: a life, no AI): OneShotDeathRequestDeath
 //     with the reason a life of 0 has (LifeDepleted), whose procedure is the fracture;
 //   - melt (red ice, Obj_RedIce_A_01.root): the blue fire's message to it (OneShotMessageBlueFireSendMessage), on which its
-//     AI plays Melt_RedIce, hides and dies;
+//     AI plays Melt_RedIce, hides and dies. The message must carry the ice's own instance name, or "" when it has
+//     none (all red ice but three of the Ice Cavern's);
 //   - thaw (the Forest Temple's Obj_Ice_A_01): its Melt played (Sync::Plays), then the death request its AI ends with;
 //   - fall (the Deku Tree's bridge, Obj_InsideTheDekuTree_FallingFloor_A_01 / _A_02): the message one falling piece sends
 //     the next (OneShotInsideTheDekuFallingFloorSendFallMessage): it shakes, falls and breaks where it lands;
@@ -28,6 +29,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -62,6 +64,7 @@ inline constexpr std::uint64_t kValues = 0x80;
 inline constexpr std::uint64_t kOwner = 0xc0;
 inline constexpr std::uint64_t kHolder = 0x100;
 inline constexpr std::uint64_t kHolderActor = 0x1f0;
+inline constexpr std::uint64_t kEmptyName = kHolder + kHolderActor + 8;  // "", for a thing placed with no name
 inline constexpr std::uint64_t kBlockSize = kHolder + kHolderActor + 0x10;
 }  // namespace addr
 
@@ -75,6 +78,7 @@ struct Ask {
     std::uint64_t address = 0;
     End end = End::none;
     std::array<float, 3> at{};
+    std::uint64_t hash = 0;  // its key, for the log
     bool operator==(const Ask&) const = default;
 };
 
@@ -86,12 +90,18 @@ public:
     std::optional<CoopPuppet::Call> Step(CoopPuppet::Guest& guest, bool after_call, std::uint64_t result,
                                          std::uint64_t now_ms);
 
+    // Present thread: what was asked, or could not be, once per obstacle.
+    std::vector<std::string> TakeNotes();
+
 private:
     std::optional<CoopPuppet::Call> Make(CoopPuppet::Guest& guest, const Ask& ask) const;
+    void Say(const Ask& ask, bool sent);
 
     std::mutex mutex_;  // everything
     std::vector<Ask> asks_;
     std::map<std::uint64_t, std::uint64_t> asked_ms_;  // by actor
+    std::map<std::uint64_t, std::uint8_t> said_;       // by actor: 1 asked, 2 could not be
+    std::vector<std::string> notes_;
     std::deque<Ask> frame_;                            // still to look at this frame
     std::uint64_t main_ = 0;
     std::uint64_t wanted_ms_ = 0;

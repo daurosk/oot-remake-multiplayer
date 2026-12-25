@@ -3315,12 +3315,15 @@ private:
     };
     // fix-taken-obstacle-native-break-0152: an obstacle another player ended, loaded and in sight here when its key
     // came, ends by its own end (coop_obstacle_end.h), asked for kEndAskUs. It goes by itself; one still standing
-    // kEndUs after (a burn: one that never showed kWebBurn in kEndAskUs) is broken or deleted as before.
+    // kEndUs after (red ice: kMeltEndUs; a burn: one that never showed kWebBurn in kEndAskUs) is broken or deleted as before.
     static constexpr const char* kWebBurn = "Burn";  // what a burning web's AI plays
     static constexpr const char* kThaw = "Melt";     // Obj_Ice_A_01's own melting, 1 s before its death
     static constexpr std::uint64_t kEndAskUs = 1'000'000;
     static constexpr std::uint64_t kThawUs = 1'000'000;
     static constexpr std::uint64_t kEndUs = 6'000'000;  // (WorldSync::kDeleteUs: a crate takes 4.6 s to go by itself)
+    // Red ice stays up for its whole melt: up to 240 frames (MeltFrame of Obj_RedIce_A_06, _A_09), 8 s at 30 a
+    // second. (Read from its data; not timed in a game.)
+    static constexpr std::uint64_t kMeltEndUs = 12'000'000;
     struct Ending {
         CoopObstacleEnd::End end = CoopObstacleEnd::End::none;
         std::string name;

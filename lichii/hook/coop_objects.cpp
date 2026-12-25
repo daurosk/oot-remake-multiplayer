@@ -4527,6 +4527,9 @@ public:
         CoopObstacleEnd::TheEnder().Want(obstacle_end_on_ ? sync_.EndAsks(server_now_us)
                                                           : std::vector<CoopObstacleEnd::Ask>{},
                                          main_, SteadyNowMs());
+        for (const std::string& note : CoopObstacleEnd::TheEnder().TakeNotes()) {
+            LOG_INFO(Core, "coop: objects: {}", note);
+        }
         world_.SetEnding(sync_.Endings());
         CoopFrameTop::Here("objects-sync-tick");
         FightCount(system, session, *scene, self, server_now_us, seen);

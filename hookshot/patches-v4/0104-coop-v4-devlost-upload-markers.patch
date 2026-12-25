@@ -9,7 +9,8 @@ finished marker (39155) is an upload's and 34 lower ones were never reached (row
 after them, not in the draws listed as running. What runs there without a marker: the GPU's ASTC decode, its BC encodes and copies,
 the uploads' end.
 - gpu/vk/vk_draw.cpp: buffer_markers_report says 'NOT finished, a lower number' for those; buffer_markers_order (new) says whether the
-  last finished marker ends its command buffer, how many lower ones had not finished, and an upload's size, layers, levels and format.
+  last finished marker ends its command buffer (a newer recording in the same buffer is told apart), how many lower ones had not
+  finished, and an upload's size, layers, levels and format.
 - gpu/vk/vk_texture.cpp: markers for a GPU ASTC decode (a), a group's BC encodes and copies (q) and the uploads' end (z, two steps; U is 0101's).
 - Longshot's own checks: gpu/vk/tests/rt (a new case for the order), gpu/vk/tests/texture (stand-ins; astc_upload_chunking also gets
   those it lacked since 0085, 0086 and 0094, which kept it from compiling).
@@ -30,10 +31,10 @@ index 3fe0158..7705271 100644
  # (batch 21) the static casters let go past a loading screen
  [rt_statics_orphaned]
 diff --git a/gpu/vk/tests/rt/rt_checkpoints.cpp b/gpu/vk/tests/rt/rt_checkpoints.cpp
-index ab42241..5e95fb9 100644
+index ab42241..937bf43 100644
 --- a/gpu/vk/tests/rt/rt_checkpoints.cpp
 +++ b/gpu/vk/tests/rt/rt_checkpoints.cpp
-@@ -56,6 +56,38 @@ template <class F> static std::string running_after(F mark, int torn = 0) {
+@@ -56,6 +56,49 @@ template <class F> static std::string running_after(F mark, int torn = 0) {
      return "";
  }
  
@@ -63,6 +64,17 @@ index ab42241..5e95fb9 100644
 +    CHECK(has("it is the last marker of its command buffer"));
 +    CHECK(has("3 lower markers had not finished"));
 +    lines.clear();
++    checkpoint_mark(UP, 0x55, 'a');    // 6: the same command buffer, recorded again while the GPU stands
++    buffer_markers_order();
++    CHECK(has("it is the last marker of its command buffer"));
++    lines.clear();
++    checkpoints[4].kind = 'a', checkpoints[5].frame = 9;   // (a chunk's last marker, the newer recording two frames on)
++    buffer_markers_order();
++    CHECK(has("it is the last marker of its command buffer"));
++    checkpoints[5].frame = 8, lines.clear();
++    buffer_markers_order();
++    CHECK(has("the next marker is 6 ("));
++    checkpoints[4].kind = 'z', lines.clear();
 +    finish(1), finish(2), finish(4);
 +    buffer_markers_report(), buffer_markers_order();
 +    CHECK_FALSE(has("had not finished"));
@@ -118,7 +130,7 @@ index 4e40d4b..e2419a8 100644
      va_list ap;
      va_start(ap, fmt);
 diff --git a/gpu/vk/vk_draw.cpp b/gpu/vk/vk_draw.cpp
-index 57ff8fd..298431f 100644
+index 57ff8fd..a7f79d7 100644
 --- a/gpu/vk/vk_draw.cpp
 +++ b/gpu/vk/vk_draw.cpp
 @@ -8797,7 +8797,8 @@ bool bind_descriptors_ubo_delta(VkCommandBuffer cmd, VkPipelineBindPoint bp, con
@@ -167,7 +179,7 @@ index 57ff8fd..298431f 100644
      set_checkpoint(cmd, i, seq);
  }
  
-@@ -9158,13 +9174,44 @@ void buffer_markers_report() {
+@@ -9158,13 +9174,47 @@ void buffer_markers_report() {
          const Checkpoint& k = checkpoints[(s - 1) & 0xFFFF];
          logf("vk:   %s: marker %u (%s, frame %llu)", what, s, checkpoint_what(k.kind, k.prog).c_str(), (unsigned long long)k.frame);
      };
@@ -193,8 +205,11 @@ index 57ff8fd..298431f 100644
 +        if (finished(s)) last = s;
 +    if (!last) return;
 +    const Checkpoint& k = entry(last);
-+    for (uint32_t s = last + 1; s <= n && !next; s++)
-+        if (entry(s).cmd == k.cmd) next = s;
++    // (a recording's end and its uploads' end are last in theirs. A command buffer is recorded again 48 recordings on, its handle
++    // the same: a marker of a later frame than the next is the newer recording's)
++    const bool ends = k.kind == 'E' || (k.kind == 'z' && k.prog == 2);
++    for (uint32_t s = last + 1; !ends && s <= n && !next; s++)
++        if (entry(s).cmd == k.cmd && entry(s).frame <= k.frame + 1) next = s;
 +    for (uint32_t s = first; s < last; s++)
 +        if (!finished(s)) {
 +            low++;
@@ -213,7 +228,7 @@ index 57ff8fd..298431f 100644
  } // namespace
  
  void draw_records_log(uint64_t lo, uint64_t hi);
-@@ -9208,6 +9255,7 @@ void checkpoints_report() {
+@@ -9208,6 +9258,7 @@ void checkpoints_report() {
      };
      if (marker_words) {
          buffer_markers_report();

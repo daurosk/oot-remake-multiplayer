@@ -7,7 +7,8 @@ minutes. In rows 1782 and 2530 the GPU stopped in the first draw of 507e946d64f2
 finished, the next one was never reached, no submission finished for 6.9 s (row 2530) and the driver named no address. Longshot has a rule
 for this timeout of AMD's Windows driver (mesh_mode.h, its #996 and #1747): Navi 21 to 23 draw those programs through the compute
 path. It did not name the integrated RDNA 3 chips. NOT proven on such a PC: nobody has run this there.
-- gpu/vk/mesh_mode.h task_mesh_fallback_default: 0x15BF (Phoenix) and 0x1900 (Hawk Point 1, the same chip).
+- gpu/vk/mesh_mode.h task_mesh_fallback_default: 0x15BF (Phoenix; also the Ryzen Z1 Extreme handhelds) and 0x1900 (Hawk Point 1, the
+  same chip). As on Navi 21 to 23, mesh-only programs take the compute path too. Windows only.
 - gpu/vk/tests/mesh/task_mesh_fallback_devices.cpp: both in the list; Phoenix 2, Hawk Point 2 and Strix are not.
 RX_VK_TASK_MESH_FALLBACK=0 (the task_mesh_fallback setting) gives the old path back. The first start after it makes the shaders again.
 Renderer only: rebuilds the exe, no game site. Solo and co-op alike.
@@ -32,7 +33,7 @@ index f6d0396..13c4f42 100644
      case 0x73e3:   // Navi 23: Radeon Pro W6600
      case 0x73ef:   // Navi 23: RX 6650 XT, 6650M, 6650M XT, 6700S, 6800S
      case 0x73ff:   // Navi 23: RX 6600, 6600 XT, 6600 LE, 6600M, 6600S
-+    case 0x15bf:   // (Squadala, patch 0105) Phoenix: Radeon 760M, 780M (Ryzen 7040, 8000G)
++    case 0x15bf:   // (Squadala, patch 0105) Phoenix: Radeon 760M, 780M (Ryzen 7040, 8000G, Z1 Extreme)
 +    case 0x1900:   // (Squadala, patch 0105) Hawk Point 1: Radeon 760M, 780M (Ryzen 8040, 200)
          return true;
      default:

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "coop_boss_native.h"
 #include "coop/protocol/animation_words.hpp"
+#include "coop_brain_state.h"
 #include "coop_objects_sync.h"
 
 #include <algorithm>
@@ -1612,7 +1613,8 @@ bool Table::OnActionVerb(std::uint64_t bsa, const Request& request, bool changed
         NoteGameAsk(*e, request);
         return false;
     }
-    if (own && pending_bsa_ == bsa && (pending_ == Pending::brain || pending_ == Pending::rechoose)) {
+    if (own && pending_bsa_ == bsa && (pending_ == Pending::brain || pending_ == Pending::rechoose ||
+                                        pending_ == Pending::given)) {
         // fix-enemy-late-move-busy-residual-0142: the ask its node makes inside our brain-verb call (the owner's brain
         // verb put in, or set again: Pending::rechoose) holds the slot this frame (Pending::late reads it).
         e->ours_took[Get<std::int32_t>(request, addr::kReqSlot)] = {Get<std::int32_t>(request, addr::kReqVerb), steps_,
@@ -2980,6 +2982,13 @@ void Table::NoteOwnDamage(std::uint64_t actor) {
     }
 }
 
+void Table::NoteGivenHit(std::uint64_t actor) {
+    std::lock_guard lock(mutex_);
+    if (Entry* e = FindActor(actor); e != nullptr) {
+        e->given_hit = steps_;
+    }
+}
+
 void Table::NoteOwnShotEnd(const coop::protocol::Vec3& at) {
     if (!std::isfinite(at[0]) || !std::isfinite(at[1]) || !std::isfinite(at[2])) {
         return;
@@ -3692,6 +3701,9 @@ bool Table::StepOne(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e, std::
         // Not during our event: its verbs are the cutscene's; once it is
         // over the verb it left goes out as a change.
         const std::int32_t own = now;
+        if (e.event_held && e.given_hit) {
+            e.given_hit = steps_;  // (its answer is looked at once the event is over: its time runs from there)
+        }
         if (!e.event_held && read) {
             e.mine.brain_verb = own;
             if (held_from_first_ && !e.have_mine && !e.dying) {
@@ -3813,6 +3825,28 @@ bool Table::StepOne(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e, std::
                 }
                 e.restart_action.reset();  // (a block it cannot write: its AI chooses again instead)
                 e.rechoose = true;
+            }
+            if (e.given_hit && (own == kBrainGivenAnswer || steps_ - *e.given_hit > kGivenHitSteps)) {
+                e.given_hit.reset();  // (answered: by his wait phase, his own hit reaction or below)
+            }
+            if (e.given_hit && !e.dying && own != kBrainGivenWait && addr::BrainVerbSettable(own) &&
+                e.seen_animation.find("Paralysis_Start") == std::string::npos &&
+                e.seen_animation.find("SmallHit") == std::string::npos &&
+                std::any_of(kGivenAnswers.begin(), kGivenAnswers.end(), [&](std::string_view key) {
+                    return CoopBrainState::ActorBool(guest, e.actor, key).value_or(false);
+                })) {
+                // fix-brothers-guest-hit-lost-0152 (NoteGivenHit). Our caller's call, as the re-choice below: every
+                // copy does the same. (Really hit just now too: the end of that reaction makes the same change.)
+                CoopPuppet::Call c;
+                c.function = main_base + addr::kSetBrainVerb;
+                c.x[0] = bsa;
+                c.x[1] = static_cast<std::uint32_t>(kBrainGivenAnswer);
+                c.x[2] = 1;
+                c.x[3] = 0;  // (the asking node: not read by the function)
+                pending_ = Pending::given;
+                pending_bsa_ = bsa;
+                call = std::move(c);
+                return true;
             }
             if (e.stand_due && !e.dying) {
                 // design-boss-softlocks-0144 P3 (ThroneWatch): its Sit's end, as its own brain sets it. Still due
@@ -4227,7 +4261,8 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
         // frame's calls ran out): its change stays queued and is asked again.
         if (pending_ == Pending::malloc || pending_ == Pending::pool) {
             allocating_ = false;
-        } else if (pending_ == Pending::rechoose || pending_ == Pending::restart || pending_ == Pending::after_attack) {
+        } else if (pending_ == Pending::rechoose || pending_ == Pending::restart ||
+                   pending_ == Pending::after_attack || pending_ == Pending::given) {
             pending_bsa_ = 0;  // (still asked: the next frame calls it again)
             pending_stand_ = false;  // (a stand-up too: stand_due stays)
         } else {
@@ -4385,6 +4420,15 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                 }
             }
             pending_stand_ = false;
+            break;
+        case Pending::given:
+            if (Entry* e = Find(std::exchange(pending_bsa_, 0)); e != nullptr) {
+                e->given_hit.reset();
+                e->rechoose = false;  // (its brain chooses from this one)
+                ++counts_.given_hits_answered;
+                Note(e->name + ": another game's hit answered by its manager in its fight (in '" + e->seen_animation +
+                     "'): stunned or running now, as after a hit of its own");
+            }
             break;
         case Pending::after_attack:
             NoteAnswer("her after-attack verb put in", result, true);

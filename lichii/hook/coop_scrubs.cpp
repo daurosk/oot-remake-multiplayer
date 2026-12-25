@@ -192,9 +192,11 @@ void Puzzle::Look(const std::string& scene, const std::vector<Seen>& seen,
         if (!s.animation.empty() && s.animation != before) {
             // Issue 144: the last right hit (here or given) on the last brother in
             // order: the manager is solved. A SmallHit on another brother (a wrong
-            // order, not seen yet) does not count.
+            // order, not seen yet) does not count. A given last hit has no SmallHit (that is the hit body's own
+            // reaction): he goes straight to his run, 'Escape' (fix-brothers-guest-hit-lost-0152).
             if (it != animation_.end() && b->order == kLastOrder &&
-                s.animation.find("SmallHit") != std::string::npos &&
+                (s.animation.find("SmallHit") != std::string::npos ||
+                 s.animation.find("Escape") != std::string::npos) &&
                 solved_.insert(b->manager).second) {
                 out.notes.push_back("scrubs: " + Label(*b) + " took the last hit: its manager is solved here");
                 if (!SolveFlags(b->manager).empty()) {
@@ -326,6 +328,7 @@ std::optional<CoopPuppet::Call> Puzzle::Step(CoopPuppet::Guest& guest, bool afte
             }
             block_ = result;
         } else if (done == Next::send) {
+            given_actors_.push_back(current_actor_);
             if (const Brother* b = FindBrother(current_.hash)) {
                 notes_.push_back("scrubs: " + HitBy(current_.player) + " on " + Label(*b) +
                                  " given to our manager (order " + std::to_string(b->order) + ", send gave " +
@@ -394,6 +397,7 @@ std::optional<CoopPuppet::Call> Puzzle::Step(CoopPuppet::Guest& guest, bool afte
         c.x[3] = block_ + addr::kPayload;
         next_ = Next::send;
         current_ = w;
+        current_actor_ = brother->second.address;
         return c;
     }
     return std::nullopt;

@@ -908,6 +908,7 @@ struct Counts {
     std::uint64_t made_ours_own_other = 0;
     // Row 361: made ours mid-roll: its roll went on to its old owner's target place (PlanMadeOurs roll_on).
     std::uint64_t made_ours_mid_roll = 0;
+    std::uint64_t given_hits_answered = 0;  // fix-brothers-guest-hit-lost-0152: a given hit's answer made in a fight
     // fix-enemy-frozen-until-hit-0144: a plain enemy made ours between moves whose own brain had asked another phase
     // than its owner's as a copy (skipped, PlainBrainElsewhere): its AI chose again instead of going on.
     std::uint64_t made_ours_brain_elsewhere = 0;
@@ -1162,6 +1163,19 @@ public:
     // Dodongo twitching, frozen in his roll). Now nothing of its own runs: the owner judges the hit (its DAMAGE)
     // and its reaction comes as verbs. An own time already running (a stun of ours) is left as it is. Counted.
     void NoteOwnDamage(std::uint64_t actor);
+    // fix-brothers-guest-hit-lost-0152: a hit made in another game was given to this Scrub Brother's manager here
+    // (coop_scrubs.h). The manager answers any brother, in any phase, with the blackboard bools of kGivenAnswers (its
+    // message 0x77440006, main+0xb32040). Only the brother's wait phase (brain verb 1) looks at them and goes to
+    // kBrainGivenAnswer (Scrub_Deku_Brothers.brain.wait.module node 3), where he is stunned or runs. His fight phase
+    // (12) never does: a body that is really hit gets there by the end of its hit reaction (Enemy_Scrub_Deku_Brothers.
+    // brain.root node 13). A given hit has no reaction, so in the fight nobody was stunned. Ours and not waiting, that
+    // same change is made here once the answer is in (for kGivenHitSteps after the give, or after our event).
+    void NoteGivenHit(std::uint64_t actor);
+    static constexpr std::int32_t kBrainGivenWait = 1;
+    static constexpr std::int32_t kBrainGivenAnswer = 20;
+    static constexpr std::uint64_t kGivenHitSteps = 240;
+    static constexpr std::array<std::string_view, 2> kGivenAnswers{"ScrubDekuBrothers_IsReceivedStunRequest",
+                                                                    "ScrubDekuBrothers_IsReceivedEscapeRequest"};
     // Issue 150 (boss-stun-c): our game's own shot ended where it hit or went
     // off (coop_spawn's flights of ours: a seed, arrow, nut, bomb, bombchu, with
     // the remove's place; any thread). A weak-point hit that takes no life (a
@@ -1752,6 +1766,7 @@ private:
         std::optional<std::uint64_t> stand_at;
         int stand_tries = 0;
         bool stand_due = false;
+        std::optional<std::uint64_t> given_hit{};  // the step of a given hit not answered yet (NoteGivenHit)
         // Row 178: a copy made ours in the middle of a move (put_action) whose AI did not run its body: that move
         // asked again as ours with kReqStartOver, naming the node its own AI names for it (restart_ask), so its
         // module runs it from its start in our game (its own sub-state, physics and animation events) and its AI
@@ -2119,7 +2134,7 @@ private:
     std::uint64_t block_ = 0;      // our request in guest memory (kRequestSize)
     std::uint64_t main_base_ = 0;  // the game the block belongs to
     bool allocating_ = false;
-    enum class Pending : std::uint8_t { none, malloc, pool, brain, action, late, rechoose, restart, after_attack, show } pending_ = Pending::none;
+    enum class Pending : std::uint8_t { none, malloc, pool, brain, action, late, rechoose, restart, after_attack, show, given } pending_ = Pending::none;
     // Row 190: the game's answer to an action request of ours (counted; the first few said).
     void NoteAnswer(const char* what, std::uint64_t result, bool is_action, const std::string& facts = {});
     std::uint64_t pending_bsa_ = 0;  // the copy whose change pending_ is (brain, action, late)

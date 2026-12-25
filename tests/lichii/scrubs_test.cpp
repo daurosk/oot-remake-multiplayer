@@ -543,3 +543,25 @@ TEST_CASE("scrubs: a WORLD_HIT first, then its owner's stun shown: given once, a
     p.Look(kScene, Copies(Room("Paralysis_Wait")), std::nullopt, kSettled + Puzzle::kEchoUs + 400'000, out);
     CHECK(Frame(p, m, kSettled + Puzzle::kEchoUs + 400'000).size() == 1);
 }
+
+TEST_CASE("scrubs: fix-brothers-guest-hit-lost-0152: a given hit names its brother, One's run is the last hit") {
+    Puzzle p;
+    Mem m = Game();
+    Puzzle::Out out;
+    p.Look(kScene, Room(), std::nullopt, 1'000'000, out);
+    p.Look(kScene, Room("Paralysis", "Paralysis", "Wait"), std::nullopt, 5'000'000, out);
+    CHECK(p.TakeGiven().empty());
+    CHECK(p.Receive(HitOn(kOne), 5'000'000));
+    CHECK(Frame(p, m, 5'010'000).size() == 1);
+    CHECK(p.TakeGiven() == std::vector<std::uint64_t>{kOneAt});
+    CHECK(p.TakeGiven().empty());  // once
+    out = {};
+    p.Look(kScene, Room("Paralysis", "Paralysis", "Escape"), std::nullopt, 5'300'000, out);  // (no SmallHit)
+    CHECK(p.Solved(kManager));
+    CHECK(out.solve.size() == 2);
+    // Another brother's run is not the last hit.
+    Puzzle q;
+    q.Look(kScene, Room(), std::nullopt, 1'000'000, out);
+    q.Look(kScene, Room("Escape", "Wait", "Wait"), std::nullopt, 2'000'000, out);
+    CHECK_FALSE(q.Solved(kManager));
+}

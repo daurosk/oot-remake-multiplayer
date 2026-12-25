@@ -589,6 +589,10 @@ std::vector<Key> ReadKeysOf(std::string_view boss);
 inline constexpr std::int32_t kBongoClapState = 3;  // the hand's BasicAttack:Clap
 bool TwoHandOrderOut(std::string_view actor, const BrainState& carried, const BrainState& read);
 
+// One bool of an actor's blackboard by its key's name, read now (none: no blackboard, no such key, not readable). It
+// walks the names each time: for a question asked for a few frames, not for one of every frame.
+std::optional<bool> ActorBool(CoopPuppet::Guest& guest, std::uint64_t actor, std::string_view key);
+
 // The planner, without game memory (tested): which of the old owner's values a game made the owner puts in, in
 // order. Only keys of this boss, each once; a value our game already has is left alone (`ours`: what our blackboard
 // holds now, by key id; a key not in it could not be read and is passed over). A bool goes in as 0 or 1. The CCT

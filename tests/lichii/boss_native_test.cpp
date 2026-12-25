@@ -11874,3 +11874,130 @@ TEST_CASE("native boss: fix-phantom-ganon-rally-0152: a knock-down asks Interrup
     CHECK_FALSE(copy.OnActionVerb(kBsa, GameRequest(7, kNode), true, false));
     CHECK_FALSE(copy.KnockDown(kActor));
 }
+
+TEST_CASE("native boss: fix-brothers-guest-hit-lost-0152: a given hit's answer is made in the brother's fight") {
+    // Deku Tree, lane k1: 10 of 10 hits by the player who does not own the Scrub Brothers reached the owner's manager
+    // while they fought (brain 12). The manager's answer lay in the blackboard; only the wait phase (1) looks at it.
+    constexpr std::uint64_t kComponents = 0x5000000, kHolder = 0x5001000, kBoard = 0x5002000, kNames = 0x5003000,
+                            kValues = 0x5004000, kTexts = 0x5005000;
+    constexpr std::uint32_t kFight = 12, kAnswer = 20;
+    FakeGuest g;
+    const auto put64 = [&](std::uint64_t at, std::uint64_t v) { g.Write(at, &v, sizeof v); };
+    const auto put32 = [&](std::uint64_t at, std::int32_t v) { g.Write(at, &v, sizeof v); };
+    const auto set_brain = [&](std::uint32_t v) { put32(kBsa + addr::kBsaBrainVerb, static_cast<std::int32_t>(v)); };
+    const auto set_key = [&](std::uint64_t i, bool v) {
+        const std::uint8_t byte = v ? 1 : 0;
+        g.Write(kValues + i, &byte, 1);
+    };
+    put64(kActor + 0x270, kComponents);
+    put64(kComponents, kHolder);
+    put64(kHolder + 0x10, kBoard);
+    put32(kBoard + 0x188, 3);
+    put64(kBoard + 0x190, kNames);
+    put32(kBoard + 0x198, 3);
+    put64(kBoard + 0x1a0, kValues);
+    const std::array<std::string, 3> keys{"ScrubDekuBrothers_IsReceivedStunRequestX",  // (a longer key is not it)
+                                          "ScrubDekuBrothers_IsReceivedStunRequest",
+                                          "ScrubDekuBrothers_IsReceivedEscapeRequest"};
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        put64(kNames + 8 * i, kTexts + 0x100 * i);
+        g.Write(kTexts + 0x100 * i, keys[i].c_str(), keys[i].size() + 1);
+    }
+    Boss ours = Baba(Role::owner);
+    ours.name = "Enemy_Scrub_Deku_Brothers";
+    ours.plain = true;
+    ours.animation = "Attack";
+    const auto start = [&](Table& t, std::uint32_t brain) {
+        for (std::uint64_t i = 0; i < 3; ++i) set_key(i, false);
+        set_brain(brain);
+        t.SetOn(true, true);
+        t.SetTurns(true);
+        t.Publish({ours});
+        CHECK_FALSE(t.Step(g, false, 0, kMain));
+    };
+    const auto is_answer = [&](const std::optional<CoopPuppet::Call>& c) {
+        REQUIRE(c);
+        CHECK(c->function == kMain + addr::kSetBrainVerb);
+        CHECK(c->x[0] == kBsa);
+        CHECK(c->x[1] == kAnswer);
+        CHECK(c->x[2] == 1);
+    };
+    for (const std::uint64_t key : {1, 2}) {  // stunned; the last one runs
+        CAPTURE(key);
+        Table t;
+        start(t, kFight);
+        t.NoteGivenHit(kActor);
+        CHECK_FALSE(t.Step(g, false, 0, kMain));  // the manager has not answered yet
+        set_key(key, true);
+        is_answer(t.Step(g, false, 0, kMain));
+        is_answer(t.Step(g, false, 0, kMain));  // (that call was not made: asked again)
+        CHECK_FALSE(t.Step(g, true, 0, kMain));
+        CHECK(t.Totals().given_hits_answered == 1);
+        set_brain(kAnswer);
+        CHECK_FALSE(t.Step(g, false, 0, kMain));  // once
+    }
+    {
+        // No given hit: a really hit brother's own reaction goes there by itself.
+        Table t;
+        start(t, kFight);
+        set_key(1, true);
+        CHECK_FALSE(t.Step(g, false, 0, kMain));
+        // Given while he is really hit too: his reaction is not cut.
+        t.NoteGivenHit(kActor);
+        Boss hit = ours;
+        hit.animation = "Paralysis_Start";
+        t.Publish({hit});
+        CHECK_FALSE(t.Step(g, false, 0, kMain));
+    }
+    {
+        // Waiting (1), his own AI looks at the answer; the longer key alone is no answer.
+        Table t;
+        start(t, 1);
+        t.NoteGivenHit(kActor);
+        set_key(1, true);
+        CHECK_FALSE(t.Step(g, false, 0, kMain));
+        Table u;
+        start(u, kFight);
+        u.NoteGivenHit(kActor);
+        set_key(0, true);
+        CHECK_FALSE(u.Step(g, false, 0, kMain));
+    }
+    {
+        // An old answer is no new hit's.
+        Table t;
+        start(t, kFight);
+        t.NoteGivenHit(kActor);
+        for (std::uint64_t i = 0; i <= Table::kGivenHitSteps; ++i) CHECK_FALSE(t.Step(g, false, 0, kMain));
+        set_key(1, true);
+        CHECK_FALSE(t.Step(g, false, 0, kMain));
+    }
+    {
+        // An event of our game begins right after the hit and outlasts that time: answered once it is over.
+        Table t;
+        start(t, kFight);
+        t.NoteGivenHit(kActor);
+        t.SetEvent(true);
+        set_key(1, true);
+        for (std::uint64_t i = 0; i <= Table::kGivenHitSteps; ++i) CHECK_FALSE(t.Step(g, false, 0, kMain));
+        t.SetEvent(false);
+        is_answer(t.Step(g, false, 0, kMain));
+    }
+    {
+        // Given while he was a copy, ours right after (a hand-over): made as ours, never on a copy.
+        Table t;
+        for (std::uint64_t i = 0; i < 3; ++i) set_key(i, false);
+        set_brain(kFight);
+        t.SetOn(true, true);
+        t.SetTurns(true);
+        Boss copy = ours;
+        copy.role = Role::copy;
+        t.Publish({copy});
+        t.NoteGivenHit(kActor);
+        set_key(1, true);
+        CHECK_FALSE(t.Step(g, false, 0, kMain));
+        t.Publish({ours});
+        is_answer(t.Step(g, false, 0, kMain));
+        CHECK_FALSE(t.Step(g, true, 0, kMain));
+        CHECK_FALSE(t.Step(g, false, 0, kMain));
+    }
+}

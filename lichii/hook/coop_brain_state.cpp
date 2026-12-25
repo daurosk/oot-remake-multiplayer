@@ -671,6 +671,43 @@ void Table::Aim(CoopPuppet::Guest& guest, std::uint64_t actor, Entry& e) {
     }
 }
 
+std::optional<bool> ActorBool(CoopPuppet::Guest& guest, std::uint64_t actor, std::string_view key) {
+    std::uint64_t components = 0;
+    std::uint64_t holder = 0;
+    std::uint64_t blackboard = 0;
+    std::int32_t names = 0;
+    std::int32_t values = 0;
+    std::uint64_t names_at = 0;
+    std::uint64_t values_at = 0;
+    if (!guest.Read(actor + addr::kActorComponents, &components, sizeof components) || components == 0 ||
+        !guest.Read(components, &holder, sizeof holder) || holder == 0 ||
+        !guest.Read(holder + addr::kHolderBlackboard, &blackboard, sizeof blackboard) || blackboard == 0 ||
+        blackboard == ~std::uint64_t{0} ||
+        !guest.Read(blackboard + addr::kBoolNameCount, &names, sizeof names) ||
+        !guest.Read(blackboard + addr::kBoolNames, &names_at, sizeof names_at) ||
+        !guest.Read(blackboard + addr::kBoolValueCount, &values, sizeof values) ||
+        !guest.Read(blackboard + addr::kBoolValues, &values_at, sizeof values_at) || names <= 0 ||
+        names > addr::kMaxNames || names_at == 0 || values_at == 0) {
+        return std::nullopt;
+    }
+    std::vector<std::uint64_t> at(static_cast<std::size_t>(names));
+    if (!guest.Read(names_at, at.data(), at.size() * sizeof(std::uint64_t))) {
+        return std::nullopt;
+    }
+    std::string text(key.size() + 1, '\1');  // (the name and its end)
+    for (std::size_t i = 0; i < at.size() && static_cast<std::int64_t>(i) < values; ++i) {
+        if (at[i] != 0 && guest.Read(at[i], text.data(), text.size()) && text.back() == '\0' &&
+            std::memcmp(text.data(), key.data(), key.size()) == 0) {
+            std::uint8_t value = 0;
+            if (!guest.Read(values_at + i, &value, sizeof value)) {
+                return std::nullopt;
+            }
+            return value != 0;
+        }
+    }
+    return std::nullopt;
+}
+
 bool Table::Find(CoopPuppet::Guest& guest, Entry& e) {
     const bool board = FindBoard(guest, e);
     return MoveOf(guest, e.member.actor).has_value() || board;

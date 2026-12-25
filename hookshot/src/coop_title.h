@@ -63,7 +63,7 @@ bool StartSaveWait(const std::string& host);
 // title's own buttons, where the offer is (or the page already open goes to Join). Any thread: only marks it for OnPad.
 void AskJoinPage();
 // The launcher's host with mode = trial (coop_session_request.h): the Trial of Courage page opens on the title's own
-// buttons at OnPad's next read, B back through the Host page. For kTrialPageMs only. False: the title has no buttons of
+// buttons at OnPad's next read; B leaves to Multiplayer's rows, on Host. For kTrialPageMs only. False: the title has no buttons of
 // ours (an older pack): the page is not opened here. Any thread.
 inline constexpr std::uint64_t kTrialPageMs = 60000;
 bool AskTrialPage();

@@ -111,6 +111,11 @@ std::optional<Action> Start::Step(std::uint64_t now_ms, bool session_on, bool tr
         return std::nullopt;
     }
     if (now_ms - looked_ms_ < kStartDelayMs) return std::nullopt;
+    if (*action_ == Action::trial && now_ms - looked_ms_ >= kTrialWaitMs) {
+        action_.reset();
+        trial_late_ = true;
+        return std::nullopt;
+    }
     if (*action_ == Action::trial && !trial_ready) return std::nullopt;
     return std::exchange(action_, std::nullopt);
 }

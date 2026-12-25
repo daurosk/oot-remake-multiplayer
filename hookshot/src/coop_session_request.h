@@ -32,6 +32,10 @@ inline constexpr std::int64_t kMaxAgeS = 300;
 inline constexpr std::size_t kMaxBytes = 4096;        // (a real one is under 100)
 inline constexpr std::uint64_t kStartDelayMs = 4000;  // as CoopAutoRejoin::kStartDelayMs: the title is up
 
+// A trial still waiting for the title's buttons (or for Link in a file) this long after the look is dropped and said: a
+// run must not start in the middle of what the player went on to do.
+inline constexpr std::uint64_t kTrialWaitMs = 300000;
+
 enum class Action { host, join, trial };   // trial: a run of our own (solo), started as the title's Start run does
 
 struct Read {
@@ -67,14 +71,17 @@ public:
     // What to do now, once. `session_on`: co-op hosts, joins or is in a game already: the request is dropped.
     // `trial_ready`: Start run can be pressed as by hand: the title's buttons are up, or a file is played and Link stands
     // in it. A trial waits for it (at a slow start the title is not up after kStartDelayMs, and the run would be refused).
+    // Not for longer than kTrialWaitMs: then it is dropped (TrialLate).
     std::optional<Action> Step(std::uint64_t now_ms, bool session_on, bool trial_ready);
+    // The trial was dropped for its time, not for a session.
+    bool TrialLate() const { return trial_late_; }
     // Once: a trial asked for in a game of this PC's local co-op was not done; to be said when the chat can show it.
     bool LocalTrial() const { return say_local_; }
     bool SayLocalTrial(std::uint64_t now_ms, bool trial_ready);
 
 private:
     bool looked_ = false;
-    bool trial_ = false, trial_page_ = false, say_local_ = false;
+    bool trial_ = false, trial_page_ = false, say_local_ = false, trial_late_ = false;
     std::uint64_t looked_ms_ = 0;
     std::optional<Action> action_;
 };

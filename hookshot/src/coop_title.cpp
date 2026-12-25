@@ -2278,7 +2278,7 @@ static std::uint64_t OnPadRun(std::uint64_t buttons, std::int32_t stick[4], bool
                     g_trial_page_until = 0;
                     g_sub = true;
                     page(CoopPauseMenu::Page::kTrial);
-                    // (the page B leaves from is the Host page: the cursor then goes to its row)
+                    // (as if opened from Host: B leaves to Multiplayer's rows with the cursor on Host)
                     g_native_page = static_cast<int>(CoopPauseMenu::Page::kHost);
                     LOG_INFO(Core, "coop: title: the launcher's request: the Trial page opened on the title's buttons");
                 }

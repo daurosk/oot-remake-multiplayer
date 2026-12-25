@@ -231,10 +231,21 @@ TEST_CASE("session request: a solo trial waits for the title's buttons, then is 
     CHECK_FALSE(s.SayLocalTrial(90250, true));
 
     Put(file, Text("trial"));
+    Start late;   // (never after its time, ready or not; said, as it is no session's doing)
+    late.Look(file, kNow, 1000, false);
+    CHECK_FALSE(late.Step(1000 + kTrialWaitMs - 1, false, false));
+    CHECK(late.Pending());
+    CHECK_FALSE(late.Step(1000 + kTrialWaitMs, false, true));
+    CHECK_FALSE(late.Pending());
+    CHECK(late.TrialLate());
+    CHECK_FALSE(late.Step(1250 + kTrialWaitMs, false, true));
+
+    Put(file, Text("trial"));
     Start on;   // (the player hosts or joins by hand meanwhile)
     on.Look(file, kNow, 1000, false);
     CHECK_FALSE(on.Step(9000, true, true));
     CHECK_FALSE(on.Pending());
+    CHECK_FALSE(on.TrialLate());
 }
 
 TEST_CASE("session request: Start run's own refusals are what a trial from the launcher is told") {

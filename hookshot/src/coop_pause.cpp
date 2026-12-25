@@ -3484,6 +3484,9 @@ static void FollowStep() {
         if (g_request.Pending()) {   // (after Follow: auto-rejoin saw it wait, so the start's join is not made)
             if (const auto asked = g_request.Step(due, Busy(), TrialReady())) {
                 RequestNow(*asked, now);
+            } else if (g_request.TrialLate()) {
+                LOG_INFO(Core, "coop: multiplayer tab: the launcher's request: not done: the title was not up in time");
+                CoopHook::LocalNotice("Trial of Courage: the title took too long. Start it from the menu.");
             } else if (!g_request.Pending()) {
                 LOG_INFO(Core, "coop: multiplayer tab: the launcher's request: not done: co-op is on already");
             }

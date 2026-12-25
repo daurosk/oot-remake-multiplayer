@@ -1505,14 +1505,17 @@ TEST_CASE("native boss: a copy in our event is named, so our game is not ready t
         CHECK(t.CopyInOwnEvent(gohma));
         CHECK_FALSE(t.CopyInOwnEvent(dodongo));  // another room's boss: not named
         CHECK_FALSE(t.CopyInOwnEvent(stalfos));  // our own boss in our event: the server's cutscene rule's
+        CHECK(t.CopiesInOwnEvent() == std::vector<std::uint64_t>{kActor});  // by actor: the copy only
         t.SetEvent(false);
         for (std::uint64_t i = 0; i < Table::kAfterEventSteps - 1; ++i) {
             (void)t.Step(g, false, 0, kMain);
         }
         CHECK(t.CopyInOwnEvent(gohma));  // its own still runs after the event: still no owner
+        CHECK(t.CopiesInOwnEvent().size() == 1);
         (void)t.Step(g, false, 0, kMain);
         (void)t.Step(g, false, 0, kMain);
         CHECK_FALSE(t.CopyInOwnEvent(gohma));
+        CHECK(t.CopiesInOwnEvent().empty());
     }
     SUBCASE("its death is no event of ours") {
         t.SetDying({"Enemy_DungeonBoss_Gohma"});

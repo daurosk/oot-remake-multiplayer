@@ -1297,6 +1297,9 @@ public:
     // copy as it was, its own time never planned (PlanMadeOurs needs !OwnTime), so the fight went on from the
     // event's place on every screen. False while the native sync is off.
     bool CopyInOwnEvent(std::span<const std::string_view> names) const;
+    // fix-ganondorf-intro-owner-0153: the same by actor, every copy of any name: the objects layer lists the bosses and
+    // mid-bosses of them as unready (Sync::SetUnreadyActors). By actor, since two mid-bosses may share a name.
+    std::vector<std::uint64_t> CopiesInOwnEvent() const;
 
     // The owner's state to send for one of our bosses; nothing before its
     // first change was seen.

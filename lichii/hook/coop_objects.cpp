@@ -4410,6 +4410,7 @@ public:
         {
             std::lock_guard lock(g_unready_mutex);
             sync_.SetUnready(g_unready);
+            sync_.SetUnreadyActors(CoopBossNative::TheTable().CopiesInOwnEvent());
             const std::uint64_t starter_now = CoopEvery::NowUs();
             sync_.SetStarter(starter_now >= g_starter_at && starter_now - g_starter_at < kStarterFreshUs
                                  ? g_starter

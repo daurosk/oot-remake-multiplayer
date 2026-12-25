@@ -5898,6 +5898,13 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         if (std::find(unready_.begin(), unready_.end(), o.name) != unready_.end()) {
             flags |= proto::object_presence::unready;
         }
+        if (std::find(unready_actors_.begin(), unready_actors_.end(), address) != unready_actors_.end() &&
+            IsBossOrPart(o.name) && !IsBossPart(o.name) && !grabbing.contains(o.name) &&
+            !(mirror_boss_ && CoopBossMirror::MirrorsOwnLink(o.name))) {
+            // Our copy of it runs our own event. Not while his piece holds our Link (row 232, below): the server gives
+            // him to no unready game, and Dead Hand rises only in the held Link's own.
+            flags |= proto::object_presence::unready;
+        }
         if (takes_turns_ && (IsBossOrPart(o.name) || TurnsAsEnemy(o.name)) &&
             !(mirror_boss_ && CoopBossMirror::MirrorsOwnLink(o.name))) {  // (design-150-darklink-mirror-0141: no turns)
             flags |= proto::object_presence::takes_turns;  // boss turns, ai-turns kinds: this build reads attacks

@@ -1833,6 +1833,10 @@ public:
     // here): listed with object_presence::unready, so the server keeps them
     // with a game whose boss is fighting.
     void SetUnready(std::vector<std::string> names) { unready_ = std::move(names); }
+    // fix-ganondorf-intro-owner-0153: the copies (actors) that run our own event now (Table::CopiesInOwnEvent). A boss
+    // or mid-boss of them is listed unready too, whatever its scene: its body is our event's, not the fight's. Not a
+    // boss's part (it follows its root, or has a player of its own), not the mirror Dark Link (each game's own).
+    void SetUnreadyActors(std::vector<std::uint64_t> actors) { unready_actors_ = std::move(actors); }
     // fix-gohma-one-starter-0152: the boss actors whose door cutscene our game started and runs now. One of them that
     // is another player's and still in its wait before the fight there (or not heard yet) is flagged targeting: the
     // server's row 303 rule gives her to us after 0.5 s, so the game that starts her cutscene owns her to its end.
@@ -3303,6 +3307,7 @@ private:
     std::set<std::uint64_t> dead_;    // copies whose owner said dead kDeadGraceUs ago
     bool wake_ = true;
     std::vector<std::string> unready_;
+    std::vector<std::uint64_t> unready_actors_;  // SetUnreadyActors
     std::vector<std::string> starter_;  // SetStarter
     bool scrubs_ready_ = true;       // SetScrubsReady (design-deku-scrubs-231-0144)
     bool scrub_hits_shared_ = true;  // SetScrubHitsShared

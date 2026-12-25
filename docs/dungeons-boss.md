@@ -212,7 +212,7 @@ LANE1 autotest hs-boss-full (runs 20261115-122137 and -130255): in A's game the 
 
 **Now.** `Sync::InIntro` (an event of ours in the boss room before the fight, or within `kMinFightUs` after its start: the rest of it, such as Gohma's own `BossAppear`; never while our Link is dead) goes into `Readiness::Step` as `in_intro`: never ready then, and the boss's pose then never counts as "left the pre-battle phase". The server's `boss_to_ready` then hands the boss to a game in the fight at once; while every game is in its intro the owner keeps it, as before. The owner's own game, now a copy, runs its own boss through its intro (`Table::SetEvent`) and takes the new owner's state after it. Log: `not ready to own the boss: our game plays its intro now`, then `ready to own the boss`.
 
-**Cases sharing the cause.** Every boss in the room table (Gohma, King Dodongo, Barinade, Phantom Ganon, Volvagia, Morpha, Bongo Bongo, Twinrova): one reading. Not covered: Ganondorf and Ganon (no room in the table, no readiness), mid-bosses (no intro). Solo or co-op idle: nothing sent.
+**Cases sharing the cause.** Every boss in the room table (Gohma, King Dodongo, Barinade, Phantom Ganon, Volvagia, Morpha, Bongo Bongo, Twinrova): one reading. Ganondorf and Ganon have no room in the table: see "Ganondorf goes to the player who watches his intro" below, with the mid-bosses. Solo or co-op idle: nothing sent.
 
 **Tests.** `tests/lichii/boss_test.cpp` (row 244: Readiness with `in_intro`, Sync::InIntro). **Not proven in game.** Check (LANE1, two games): A skips King Dodongo's intro, B watches it; A's log `ready to own the boss`, B's `not ready ...: our game plays its intro now`; the boss is A's (`now ours`) within a second; A fights him out of the pit while B watches; after B's intro, B's copy follows A. Screenshots on both games.
 
@@ -1610,12 +1610,50 @@ it get the boss (as before). Log: `not ready to own the boss: our copy of it run
 Morpha, Bongo Bongo, Twinrova): one reading. A late arrival's own intro (this report); a session joiner, or a player
 back from a Game Over or a reload, entering the room mid-fight; any event of ours mid-fight with a copy boss (an
 item get, Navi): the copy runs its own then, and is no owner. Not changed: our own boss in our event (the server's
-cutscene rule, 3 s), a copy in our own hit's reaction (the stunner's hand-over stays), a copy's death, a mid-boss's
-start (no readiness: mid-bosses have no room; item 4's worker), Ganondorf and Ganon (no room). Solo or co-op idle:
-no copy, nothing changes.
+cutscene rule, 3 s), a copy in our own hit's reaction (the stunner's hand-over stays), a copy's death. Ganondorf,
+Ganon and the mid-bosses: the next section. Solo or
+co-op idle: no copy, nothing changes.
 
 **Tests.** `boss_native_test` ("a copy in our event is named, so our game is not ready to own it"). **Not proven
 in game.**
+
+## Ganondorf goes to the player who watches his intro (0.15.2)
+
+**Seen.** Lane run of 2026-12-24, two games. One player fights Ganondorf, the second comes in and watches his intro
+(166 s). The host gives him to the second player ("a copy chased its own player"), and in the first player's game he
+comes down to the floor (height 171 instead of 174) and stands there until the intro is over.
+
+**Why (root cause).** The second game's log says `our event: the copy runs its own` before the hand-over, so it knew
+that its Ganondorf was the intro's. But the readiness step asked `CopyInOwnEvent` only for a boss with a room in
+`kRooms`. Ganondorf, Ganon and every mid-boss have none, so their game was always ready, and the intro's boss
+"chasing" the watcher's own Link counted as a chase. The same logs show Flare Dancer's copy running our event.
+
+**Now** (module only). `CoopBossNative::Table::CopiesInOwnEvent` names, by actor, the copies that run our event (and
+`kAfterEventSteps` after it). `Sync::SetUnreadyActors` lists each boss and mid-boss of them as `unready`, in every
+scene. The server then leaves it with the game in the fight, by the same rules as for the other bosses. If no other
+game is left, the watcher gets it, as before. By actor, not by name: two Lizalfos share a name and may have two owners.
+
+**Cases.** Ganondorf, Ganon (his stage change too), every `Enemy_MiddleBoss_*` (Flare Dancer, Big Octo, Meg, Lizalfos,
+Stalfos, Nabooru's Iron Knuckle and others) and Dead Hand, in an intro or any other event of ours. The eight bosses
+with a room had this already. Not changed: the mirror Dark Link (each game's own; with the mirror off he is as the
+others); Dead Hand while one of his hands holds our Link (the grab rule, row 232, gives him to that game, and never to
+an unready one); a boss's parts; plain enemies (the Iron Knuckles that are no mid-boss too). An owner that is itself in the
+intro is not called unready: these have no "intro played" reading, so a player still outside would count as ready and
+get the boss. The server's 3 s cutscene rule can move the boss to a player in no cutscene, but only early in the intro:
+it skips a boss that plays an event animation (`owner_in_own_cutscene`). In the lane run it worked once, soon after the
+event began; in the other three intros the watcher kept him to the end of the 167 s. Solo or co-op idle: no copy,
+nothing changes.
+
+**Open.** The owner is far into the intro when another player is ready to fight: the boss stays with the owner until
+the intro ends. This fix only stops the hand-over to a watcher.
+
+**Tests.** `objects_test` ("fix-ganondorf-intro-owner-0153"), `boss_native_test` (the dodongo-roll-0131 case, by actor).
+
+**In the game** (two-game run of 2026-12-24). Ganondorf: the guest watched the whole intro (2 min 45 s); he stayed the
+host's in all 35 readings, in the air and attacking, and afterwards both games had him at the same place. Flare Dancer,
+with an event started by a test command in the guest's game: he stayed the host's in all 8 readings (about 40 s), by
+the logs and readings only, no picture has him in view during the event. **Not shown:** the host watching while the
+guest fights; Ganon, Dead Hand and the other mid-bosses.
 
 ## Gohma stuck on the ceiling: only her owner's Link could start her fight (tracker row 303, 0.13.0)
 

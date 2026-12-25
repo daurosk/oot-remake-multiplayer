@@ -3501,6 +3501,20 @@ bool Table::CopyInOwnEvent(std::span<const std::string_view> names) const {
     return false;
 }
 
+std::vector<std::uint64_t> Table::CopiesInOwnEvent() const {
+    std::lock_guard lock(mutex_);
+    std::vector<std::uint64_t> out;
+    if (!brain_on_) {
+        return out;
+    }
+    for (const auto& [bsa, e] : by_bsa_) {
+        if (e.actor != 0 && e.role == Role::copy && e.wanted && (e.event_held || steps_ < e.event_until)) {
+            out.push_back(e.actor);
+        }
+    }
+    return out;
+}
+
 std::vector<std::uint64_t> Table::CopiesLeavingPlace() const {
     std::lock_guard lock(mutex_);
     std::vector<std::uint64_t> out;

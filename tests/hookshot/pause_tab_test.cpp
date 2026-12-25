@@ -2862,6 +2862,44 @@ TEST_CASE("pause tab: Report a problem takes no button of the Multiplayer tab: S
     }
 }
 
+// More than five rows to pick on the first page: TreeRows drops the last, which is Settings.
+TEST_CASE("pause tab: Settings has its button with a custom model, a report and the Title screen row, and no row is dropped") {
+    CoopPauseMenu::Session left, guest;   // (out of a friend's game, still in their save; in a friend's game)
+    left.title_row = true;
+    guest.state = CoopPauseMenu::Session::State::kJoined;
+    guest.players = 2;
+    for (const CoopPauseMenu::Session& s : {CoopPauseMenu::Session{}, left, TreeHosting(), TreeHosting({"Zelda"}), guest}) {
+        for (const char* worn : {"", "SSLink"}) {   // (the model chosen is worn, or waits for a restart)
+            for (const bool model : {false, true}) {
+                CAPTURE(s.title_row);
+                CAPTURE(s.hosting);
+                CAPTURE(model);
+                CoopPauseMenu::Menu m = TreeMenu(s);
+                if (model) m.SetModels({"SSLink"}, worn);
+                CoopPauseMenu::Menu::ReportState report;
+                report.here = true;
+                m.SetReport(report);
+                std::vector<std::string> buttons;
+                for (const std::string& b : TreeRows(m.view()).rows) {
+                    if (!b.empty()) buttons.push_back(b);
+                }
+                std::vector<std::string> page;
+                for (const CoopPauseMenu::Row& r : m.view().rows) page.push_back(r.name);
+                CHECK(buttons == page);
+                CHECK(buttons.back() == "Settings");
+                const auto on = [&m](CoopPauseMenu::Page p, const char* name) {
+                    m.Open(p);
+                    const auto rows = m.view().rows;
+                    return std::any_of(rows.begin(), rows.end(), [name](const CoopPauseMenu::Row& r) { return r.name == name; });
+                };
+                CHECK(on(CoopPauseMenu::Page::kSetYou, "Model") == model);
+                CHECK(on(CoopPauseMenu::Page::kSetYou, "Customize Link") == s.title_row);
+                CHECK(on(CoopPauseMenu::Page::kSettings, "Report a problem"));
+            }
+        }
+    }
+}
+
 TEST_CASE("pause tab (design-menu-ux G3a): Left in the list goes to the buttons only on a row Left does not change") {
     CoopPauseMenu::View v;
     v.rows.resize(4);

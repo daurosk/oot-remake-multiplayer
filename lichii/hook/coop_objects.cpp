@@ -12027,7 +12027,7 @@ private:
     static constexpr u64 SinceUs(u64 now, u64 then) { return now > then ? now - then : 0; }
     // fix-scene-stuck-partner-0152: a running event whose cast can never get ready (CoopEventMember::LostCast) goes on
     // without the actors that will not come, so it starts, ends or can be skipped, and our Link is free again.
-    void FreeLostCast(Reader& r, u64 now_us) {
+    void FreeLostCast(Core::Memory::Memory& memory, Reader& r, u64 now_us) {
         if (now_us - cast_looked_us_ < 500'000) {
             return;
         }
@@ -12038,7 +12038,7 @@ private:
         if (!cast_watch_.Due(event, !lost.empty(), now_us)) {
             return;
         }
-        WriterGuest guest(system.ApplicationMemory());
+        WriterGuest guest(memory);
         for (const auto& l : lost) {
             const u32 state = CoopEventMember::kEntryNoActor;
             const bool wrote = guest.Write(l.entry + CoopEventMember::kEntryState, &state, sizeof state);
@@ -12048,7 +12048,7 @@ private:
     }
     u64 cast_looked_us_ = 0;
     CoopEventMember::CastWatch cast_watch_;
-    void EventLog(Reader& r, u64 now_us) {
+    void EventLog(Core::Memory::Memory& memory, Reader& r, u64 now_us) {
         const bool running = TheLocalEvent().load();
         if (running && event_began_us_ == 0) {
             // fix-283: our Link's event began: the slow presents of the next 10 s say which part (coop_frame_top.h)
@@ -12074,7 +12074,7 @@ private:
         if (!running) {
             return;
         }
-        FreeLostCast(r, now_us);
+        FreeLostCast(memory, r, now_us);
         static constexpr const char* kWhy[] = {"none", "bound by the event", "its own AI acts", "townsperson"};
         std::set<u64> now_partners;
         const auto list = sync_.EventPartnerList(now_us);
@@ -12159,7 +12159,7 @@ private:
         }
     }
 
-    void NpcAnim(Reader& r, u64 now_us, std::vector<u64>& removes,
+    void NpcAnim(Core::Memory::Memory& memory, Reader& r, u64 now_us, std::vector<u64>& removes,
                  std::vector<Mover::Pose>& wish, std::vector<PlayWish>& plays) {
         // Row 97: every actor the event is with (Sync::EventPartner), not only
         // townspeople: its own game runs it for the event.
@@ -12167,7 +12167,7 @@ private:
         std::erase_if(wish, [&](const Mover::Pose& p) { return sync_.EventPartner(p.actor, now_us); });
         std::erase_if(plays, [&](const PlayWish& p) { return sync_.EventPartner(p.address, now_us); });
         CoopFrameTop::Here("objects-npc-anim-head");  // fix-283: the part that just ran (coop_frame_top.h)
-        EventLog(r, now_us);
+        EventLog(memory, r, now_us);
         CoopFrameTop::Here("objects-event-log");  // fix-283: the part that just ran (coop_frame_top.h)
         const std::size_t claimed = sync_.EventPartners(now_us);
         if ((claimed == 0) != (npc_claimed_ == 0)) {
@@ -12712,7 +12712,7 @@ private:
             }
             rejoin_.EndFrame();
         }
-        NpcAnim(r, now_us, removes, wish, plays);
+        NpcAnim(memory, r, now_us, removes, wish, plays);
         Aggro(r, now_us);
         const std::size_t placed = wish.size();
         TheMover().Want(main_, std::move(wish), std::move(removes), std::move(plays), sync_.HolderSleeps());

@@ -470,10 +470,15 @@ Still to design (need a game run first):
   holder is empty; started anew while they live, it waits in verb 40 for them to go. Only a hit, or the message her
   own disappear and her way home (brain verb 16) send, ends them. Two things of ours started it anew: the target
   steer (her AI dropped every slot 0 set from outside and searched again) and the re-choice after a take-over (12 set
-  again). So she is not steered (`kNotSteered`: she goes at her owner's Link), and her re-choice sets 16 in
+  again). So nothing is set on her (`KeepsOwnTarget`: she goes at whom her own search finds), and her re-choice sets 16 in
   place of 12 (`RechooseVerb`) and, when she is still in 16 three seconds later, 12 (`home_until`; 12 finds a target
   by itself, 16 does not). The same when the session ends mid-fight, unless our game leaves the scene first.
   Read from two logs of one failed retry; seen in one two-game run (she fights again on both screens; a late partner was not tried).
+- Meg and her decoys 500 m over the hall (fix-meg-height-0152): her own search took another player's real-Player copy
+  while it was shown walking; it then stood still, their look donor stood in, and the copy was parked 500 m up. She and
+  her decoys stand around her target, so the fight went up there. While a boss of ours holds a copy by its own
+  search (`HoldsTargetBody`: Meg), that copy is hidden at its player's place instead (`FightHeld`), also beside our
+  Link, and her hits on it go to that player's game as a steered boss's do.
 - Dead Hand (row 232, enemies-01110): his hands were boss parts of him (`PartRules` kSummoned), so they followed
   his owner and grabbed only that player. They are placed enemies with their own AI, BSA and perception
   (`DeadHand_Hand.action.basicattack` grabs the target it perceives: its own game's Link), so they are plain

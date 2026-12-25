@@ -93,6 +93,11 @@ inline constexpr std::string_view kSteeredAllBosses[] = {
     "Enemy_DungeonBoss_Morpha_Tentacle",
     // Mid-bosses: only the common enemy nodes (TargetIsValid / IsDefeated / IsInaccessible) and their events.
     "Enemy_MiddleBoss_BigOcto",
+    // meg-wipe-0153 / fix-meg-height-0152: nothing is ever set on her (KeepsOwnTarget: a slot 0 set from outside starts
+    // LandBattle anew, which waits for good for her living doubles to go). Her own search does pick other players'
+    // bodies, so she is in this list for the rest of it: such a body stays at its player's place (FIGHT KEEP,
+    // HoldsTargetBody) and her hits on it go to that player's game.
+    "Enemy_MiddleBoss_Poe_Meg",
     "Enemy_MiddleBoss_FlareDancer",  // IsCheckPlayerAttackOnly is a param of her hookshot-hit sensor (false)
     // QueryTargetIsSameTarget (sameness) and the pair's CoopSwitch read places; ContactSurfaceMaterial is physics.
     "Enemy_MiddleBoss_Lizalfos",
@@ -117,9 +122,6 @@ inline constexpr NotSteered kNotSteered[] = {
     {"Enemy_MiddleBoss_GerudoThief_02", "QueryPlayerGetCurrentActionVerb / TargetIsInAttackMotionLastFrame pick her counter"},
     {"Enemy_MiddleBoss_GerudoThief_03", "QueryPlayerGetCurrentActionVerb / TargetIsInAttackMotionLastFrame pick her counter"},
     {"Enemy_MiddleBoss_GerudoThief_04", "QueryPlayerGetCurrentActionVerb / TargetIsInAttackMotionLastFrame pick her counter"},
-    // meg-wipe-0153: a slot 0 set from outside never stayed (39 sets in the kept logs, 0 frames on a copy): her AI
-    // drops it, searches again and starts LandBattle anew, which then waits for good for her living doubles to go.
-    {"Enemy_MiddleBoss_Poe_Meg", "a target set from outside restarts her fight while her doubles live"},
     {"Enemy_MiddleBoss_DarkLink", "his mirror copy runs its own AI by design (outside the owner model)"},
 };
 // Why a boss is not steered (a kNotSteered row), none for a steered or unknown name.
@@ -525,8 +527,13 @@ std::optional<std::string_view> FollowsRoot(std::string_view actor);
 // The order to pick in, as indexes into `actors`: every part that follows a root comes after all other actors, so its
 // root's pick of this frame is known (the walk lists actors by address: a hand can come before its body).
 std::vector<std::size_t> RootsFirst(std::span<const std::string_view> actors);
-// Slot 0 is its own search's, never set by us (Morpha's tentacle).
+// Slot 0 is its own search's, never set by us (Morpha's tentacle, Meg).
 bool KeepsOwnTarget(std::string_view actor);
+// fix-meg-height-0152: a boss of ours whose own search may hold another player's real-Player copy for the whole fight:
+// that copy is never lifted out of sight while she holds it (CoopPuppet::SetFightPlaces). She and her doubles stand
+// around her target's place: with it parked 500 m up they fought up there, out of everybody's reach.
+inline constexpr std::string_view kMeg = "Enemy_MiddleBoss_Poe_Meg";
+bool HoldsTargetBody(std::string_view actor);
 // Morpha's body (asked for her alone) while her NowTentacleAttack is the Spin (grab): our Link only. Not read: false.
 bool KeepsOurLink(std::string_view actor, std::optional<std::int32_t> now_attack);
 // Bongo Bongo's hands: the server keeps both in the body's owner's game (boss_parts_follow_root), where each hand's own

@@ -472,7 +472,9 @@ std::vector<std::size_t> RootsFirst(std::span<const std::string_view> actors) {
     return order;
 }
 
-bool KeepsOwnTarget(std::string_view actor) { return actor == kMorphaTentacle; }
+bool KeepsOwnTarget(std::string_view actor) { return actor == kMorphaTentacle || HoldsTargetBody(actor); }
+
+bool HoldsTargetBody(std::string_view actor) { return CoopEnemyBase::Of(actor) == kMeg; }
 
 std::optional<std::string_view> PartOrderKey(std::string_view part) {
     if (part == kBongoLeftHand) return "Enemy_DungeonBoss_BongoBongo_LeftHandState";

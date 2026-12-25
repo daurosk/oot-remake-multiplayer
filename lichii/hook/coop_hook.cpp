@@ -492,6 +492,8 @@ struct MendClocks {
     std::array<std::uint64_t, CoopStory::kStepFloors> floors{};  // row 145
     std::uint64_t zelda = 0;     // CoopStory::ZeldaMetMend's hold
     bool zelda_mended = false;  // once per load
+    std::uint64_t navi = 0;     // CoopStory::NaviGuideMend's hold
+    bool navi_mended = false;   // once per load
     std::uint64_t ruto = 0;     // CoopStory::RutoMetMend's hold
     bool ruto_mended = false;   // once per load
     std::uint64_t meg = 0;      // CoopStory::MegStartMend's hold
@@ -509,6 +511,8 @@ struct MendClocks {
         floors = {};
         zelda = 0;
         zelda_mended = false;
+        navi = 0;
+        navi_mended = false;
         ruto = 0;
         ruto_mended = false;
         meg = 0;
@@ -675,7 +679,8 @@ void MendSavedFightsAlone(EmulatorMemory& memory, u64 base, bool in_play, std::o
 }
 
 // `scene`: our Link's; `meg_waits`: another player's start of Meg's scene waits here (CoopStory::MegStartMend).
-void MendStory(EmulatorMemory& memory, MendClocks& clocks, bool idle, std::string_view scene, bool meg_waits) {
+void MendStory(EmulatorMemory& memory, MendClocks& clocks, bool idle, std::string_view scene, bool meg_waits,
+               bool in_session) {
     static constexpr std::uint64_t kHoldUs = 3'000'000;
     if (!CoopStory::On()) return;
     auto& since_us = clocks.mends;
@@ -745,6 +750,20 @@ void MendStory(EmulatorMemory& memory, MendClocks& clocks, bool idle, std::strin
         clocks.zelda_mended = true;
         LOG_INFO(Core, "coop: story: the meeting with Zelda was played by the group but not marked here: set to 1 "
                        "(the beds' dream world)");
+    }
+    // Only outside events too: the arrival's own flow shows the guide a moment after the scene's flag is set.
+    if (!idle || clocks.navi_mended ||
+        !CoopStory::NaviGuideMend(in_session, flags.get_bool(CoopStory::navi::kArrival),
+                                  flags.get_bool(CoopStory::navi::kGuide))) {
+        clocks.navi = 0;
+    } else if (clocks.navi == 0) {
+        clocks.navi = now_us;
+    } else if (now_us - clocks.navi >= kHoldUs &&
+               coop::host::GameFlags::set_bool(memory, CoopStory::navi::kGuide, true)) {
+        clocks.navi = 0;
+        clocks.navi_mended = true;
+        LOG_INFO(Core, "coop: story: the arrival in the Deku Tree was played by the group but Navi's guide not shown "
+                       "here: set to 1 (the D-pad on the HUD)");
     }
     // Only outside events too: the meeting opens the hole a while before its own flag is set at its end.
     if (!idle || clocks.ruto_mended ||
@@ -6372,7 +6391,7 @@ private:
                      *step, *raise);
         }
         MendStory(memory, mend_since_us_, idle, scene,
-                  shared_joiner_.WaitsIn(CoopStory::meg::kStart, scene));  // issue 84, row 129
+                  shared_joiner_.WaitsIn(CoopStory::meg::kStart, scene), true);  // issue 84, row 129
     }
     MendClocks mend_since_us_{};  // CatchUpQuest's (game thread)
 
@@ -6810,7 +6829,7 @@ void LocalFrameOff(Core::System& system, bool writes) {
         static MendClocks mend_since_us{};
         if (facts.position.has_value()) {
             MendStory(memory, mend_since_us, solo_running_known.has_value() && !*solo_running_known,
-                      scene ? std::string_view(*scene) : std::string_view(), false);  // issue 84,
+                      scene ? std::string_view(*scene) : std::string_view(), false, false);  // issue 84,
             // row 129: a stuck save, played alone
         } else {
             mend_since_us.NewLoad();  // the title or a load: nothing to read yet

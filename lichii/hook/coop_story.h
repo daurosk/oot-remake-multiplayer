@@ -149,6 +149,17 @@ inline constexpr std::uint32_t kLastScene = 0x8e15ffd6u;  // HavePlayedEvent.Dm_
 } // namespace zelda
 bool ZeldaMetMend(std::optional<bool> last_scene, std::optional<bool> met);
 
+// Navi's guide (ActionGuide_IsEnd.Navi, a saved Bool; action guide 14): the game keeps the D-pad off the HUD until it
+// was shown. Only the first arrival in the Deku Tree shows it (InsideTheDekuTree_Arrive, then NaviHint's
+// Hint_Dungeon_Tutorial_Event), and the door in Kokiri Forest plays that arrival only while
+// HavePlayedEvent.Dm_Deku_0000 is 0. That flag is shared, so a player on a save behind the group never had the D-pad.
+// Due in a session when the scene was played here and the guide is 0. Unread counts as not due.
+namespace navi {
+inline constexpr std::uint32_t kGuide = 0x7be57cb0u;    // ActionGuide_IsEnd.Navi
+inline constexpr std::uint32_t kArrival = 0x520f5421u;  // HavePlayedEvent.Dm_Deku_0000
+} // namespace navi
+bool NaviGuideMend(bool in_session, std::optional<bool> arrival, std::optional<bool> guide);
+
 // The meeting with Ruto in Jabu-Jabu (HavePlayedEvent.Get_StoneOfWater_MeetRuto), the same way: its flag is shared
 // since 0.15.2. Due when the hole it opens is open (InsideJabuJabuBelly_HoleOpend, set by that event only), the quest
 // is at Step10 or later (that event sets it) and the event's own flag is 0: a group that met her before. Its trigger

@@ -289,6 +289,20 @@ TEST_CASE("story: a group that met Zelda before the meeting's flag was shared ge
     CHECK_FALSE(CoopStory::ZeldaMetMend(true, std::nullopt));
 }
 
+TEST_CASE("story: a joiner behind the group's arrival in the Deku Tree gets Navi's guide (the D-pad)") {
+    namespace n = CoopStory::navi;
+    CHECK(n::kArrival == host::flag_hash("HavePlayedEvent.Dm_Deku_0000"));
+    CHECK(n::kGuide == host::flag_hash("ActionGuide_IsEnd.Navi"));
+    CHECK(CoopStory::Find(n::kArrival) != nullptr);  // shared, so the door skips the arrival
+    CHECK(CoopStory::Find(n::kGuide) == nullptr);    // each player's own
+    CHECK(CoopStory::NaviGuideMend(true, true, false));
+    CHECK_FALSE(CoopStory::NaviGuideMend(false, true, false));  // alone: the game's own way
+    CHECK_FALSE(CoopStory::NaviGuideMend(true, true, true));
+    CHECK_FALSE(CoopStory::NaviGuideMend(true, false, false));  // not there yet: the arrival must still play
+    CHECK_FALSE(CoopStory::NaviGuideMend(true, std::nullopt, false));
+    CHECK_FALSE(CoopStory::NaviGuideMend(true, true, std::nullopt));
+}
+
 TEST_CASE("story: a scene one player saw counts as seen for the other (issue 173)") {
     std::optional<host::SharedFlags> list;
     CoopStory::Merge(list, true);

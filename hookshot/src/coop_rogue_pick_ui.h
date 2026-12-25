@@ -161,6 +161,7 @@ private:
     int icons_ok_ = -1;   // the functions' words: -1 not read yet, 0 another, 1 as checked
     bool refill_ = false;
     bool open_ = false;
+    bool close_due_ = false;   // closed for us, its screen not found again yet: shut once it is
     std::uint64_t open_screen_ = 0;
     std::optional<Shown> shown_;
     std::size_t next_text_ = 0;

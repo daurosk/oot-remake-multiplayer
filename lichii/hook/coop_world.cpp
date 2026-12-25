@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "coop_world.h"
+#include "coop_deeds.h"
 #include "coop_dungeon.h"
 #include "coop_gold_mode.h"
 #include "coop_gs_item.h"
@@ -962,6 +963,9 @@ void WorldSync::LocalBreak(Object& o, std::uint64_t now_us, const char* how, Out
         }
     }
     out.send.emplace_back(std::move(b));
+    if (o.name.starts_with("Obj_Pot_")) {
+        ++CoopDeeds::Tally().pots;  // the dungeon report card
+    }
     out.notes.push_back(Line("world: %016llx %s broken here (%s): sent", o.hash, o.name, how));
     if (IsGoldToken(o.name)) {
         // A token we made carries no placement for the game's own pickup to set: we set its keys.

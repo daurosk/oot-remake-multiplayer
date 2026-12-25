@@ -651,9 +651,9 @@ void StepHud(Levels& L, nui::Game& game, const std::optional<CoopRogueModule::Ru
         }
         L.hud.Step(game, L.hud_life.Screen(), texts, now_ms);
         for (auto& l : L.hud.TakeLines()) Log(l);
-        L.bar.Step(game, texts && playing ? L.hud.Layout() : 0, texts ? run->info.xp : 0, texts ? run->info.xp_need : 0);
+        CoopRogueHud::StepParts(game, L.bar, L.icons, texts.has_value(), L.hud_life.Screen(), L.hud.Layout(), playing,
+                                texts ? run->info.xp : 0, texts ? run->info.xp_need : 0, slots, now_ms);
         for (auto& l : L.bar.TakeLines()) Log(l);
-        L.icons.Step(game, texts ? L.hud.Layout() : 0, slots, now_ms);
         for (auto& l : L.icons.TakeLines()) Log(l);
     } else {
         L.bar.Step(game, 0, 0, 0);   // (a load: what it found is forgotten, no call made)
@@ -862,6 +862,13 @@ bool Step(nui::Game& game, std::uint64_t now_ms, std::string_view build, bool so
         CoopRogueModule::MenuLeave();
     }
     return heap;
+}
+
+std::uint64_t ResultScreen() {
+    if (!g_live.load(std::memory_order_acquire)) return 0;
+    Levels& L = The();
+    std::lock_guard lock(L.mutex);
+    return L.result.IsOpen() ? L.result_life.Screen() : 0;
 }
 
 CoopHoldView::Mode ViewHold() noexcept {

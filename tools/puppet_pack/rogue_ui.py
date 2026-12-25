@@ -111,11 +111,11 @@ PART_TYPE = 6                          # a part pane's kind (snail_uiedit.TYPE_D
 RESULT = "CoopRogueResult_00"          # hookshot/src/coop_rogue_result.h kScreen
 RESULT_SOURCE = "GameOver_00"
 RESULT_ROW_CLASS = "UIGameOverScreen"
-RESULT_TEXT = "T_Text_00"              # the run's numbers (coop_rogue_result.h kTextPath)
+RESULT_TEXT = "T_Text_00"              # the lowest line: what the buttons do (coop_rogue_result.h kTextPane)
 RESULT_TITLE = "P_Capture_00"          # where the title shows (its lower edge: the lines' top)
 RESULT_LINE = "T_RogueResult_%02d"     # coop_rogue_result.h LinePath
 RESULT_LINES = 6                       # CoopRogueResult::kLines
-RESULT_ORDER = (0, 1, 2, 3, 5, 4)      # from the top (CoopRogueResult::Panes): 4 players, the feats' line, the buttons' line
+RESULT_ORDER = (0, 1, 2, 3, 5, 4)      # from the top, T_Text_00 below them (CoopRogueResult::Panes): the run, 4 players, the feats' line
 RESULT_TEXT_WIDTH = 2600.0
 RESULT_HIDE = ("Pa_Button_00", "Pa_Button_01", "C_CaptureBG_00", "P_CaptureBG_00", "C_CaptureBlur_00",
                "C_CaptureBlur_01", "N_TextBack_00", "P_CaptureBlur_01", "P_CaptureBlur_Effect_01")

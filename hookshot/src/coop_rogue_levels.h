@@ -44,6 +44,8 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t 
 // owner-trial-pick-while-downed-0152: my pick or my result card is open: its presses are its own, never a give up, next
 // player or revive (CoopDbno::OnPad's `page`). The pad's thread; no run: false in its first line.
 bool PageOpen() noexcept;
+// The result card's screen while it is open, else 0 (what stands behind it is hidden: coop_card_cover.h). The game's thread.
+std::uint64_t ResultScreen();
 // owner-trial-pick-camera-zoom-0152: what the gameplay view does now (coop_hold_view.h): ours while the party's pause
 // has its hold in the game (the last view before it is shown: the hold has no capture over the world as a menu has),
 // other while another hold stops a run's world. No run, or no Step for kViewFreshMs: free. Any thread; one load.

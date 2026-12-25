@@ -10,6 +10,7 @@
 // - the Life step (Hookshot patch 0007) asks the guard for our Link only.
 
 #include "coop_dbno_game.h"
+#include "coop_deeds.h"
 #include "coop/protocol/scene_place.hpp"
 #include "coop_hallway.h"
 #include "coop_hv_mode.h"
@@ -307,6 +308,10 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
         const std::uint8_t reviver = was ? was->reviver : 0;
         if (auto line = TheirLine(was, *s, NameOf(client, s->player_number), NameOf(client, reviver))) {
             g.Line(std::move(*line));
+        }
+        if (was && was->state == State::downed && s->state == State::up && reviver != 0 &&
+            reviver == CoopModData::MyNumber()) {
+            ++CoopDeeds::Tally().revives;  // the dungeon report card
         }
         if (!was || was->state != s->state) {
             LOG_INFO(Core, "coop: dbno: P{} is {}", s->player_number, StateName(s->state));

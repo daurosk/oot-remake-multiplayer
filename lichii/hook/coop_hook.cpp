@@ -93,6 +93,8 @@
 #include "coop_pvp_native_game.h"
 #include "coop_lobby_game.h"
 #include "coop_dbno_game.h"
+#include "coop_deeds.h"
+#include "coop_dungeon_card.h"
 #include "coop_hallway.h"
 #include "coop_horse_call.h"  // row 294: the game's horse manager asked for Epona co-op registered mid-area
 #include "coop_mod_share.h"
@@ -1358,6 +1360,67 @@ public:
         }
         if (thread_.joinable()) {
             thread_.join();
+        }
+    }
+
+    // The dungeon report card (coop_dungeon_card.h): our dungeon and our deeds in, our value out, everybody's read
+    // back for the native step. In a session only: alone there is no card. A lost link keeps the counts.
+    void DungeonCardFrame(bool connected, bool playing, const std::optional<std::string>& scene,
+                          const std::optional<std::array<float, 3>>& position,
+                          std::optional<EmulatorMemory>& memory) {
+        namespace Card = CoopDungeonCard;
+        auto& tally = CoopDeeds::Tally();
+        Card::In in;
+        in.hits = tally.hits.exchange(0);
+        in.revives = tally.revives.exchange(0);
+        in.pots = tally.pots.exchange(0);
+        in.enemies = tally.enemies.exchange(0);
+        Card::State& card = Card::TheState();
+        std::lock_guard lock(card.mutex);
+        if (CoopSave::OnTitle()) {
+            card.card.Clear();
+            card.players.clear();
+            return;
+        }
+        if (!connected) {
+            return;
+        }
+        in.now_ms = SteadyMs();
+        in.trial = CoopRogue::RunOn();
+        const CoopBoss::Room* room = playing && scene ? CoopBoss::RoomOfScene(*scene) : nullptr;
+        if (room != nullptr && memory) {
+            in.room = room->index;
+            coop::host::GameFlags flags(*memory);
+            for (const CoopChests::Opened& chest : CoopChests::OpenedFlags()) {
+                if (chest.area == *scene && flags.get_bool(chest.flag).value_or(false)) {
+                    ++in.chests;
+                }
+            }
+            if (position) {
+                for (const CoopBossScenes::Boss& boss : CoopBossScenes::Bosses()) {
+                    if (boss.room == room->index) {
+                        const CoopBossScenes::Vec at{(*position)[0], (*position)[1], (*position)[2]};
+                        in.at_boss = CoopBossScenes::InArea(boss, *scene, std::nullopt, *scene, at);
+                        break;
+                    }
+                }
+            }
+        }
+        const std::vector<std::uint8_t> beaten = CoopBossBeaten::TheRecord().Rooms();
+        in.beaten = beaten;
+        card.card.Frame(in);
+        if (const auto ours = card.card.Ours()) {
+            const auto value = Card::Encode(*ours);
+            if (CoopModData::Get(0, Card::kModId, Card::kKey) != value) {
+                CoopModData::Set(Card::kModId, Card::kKey, value);
+            }
+        }
+        card.players.clear();
+        if (card.card.Due()) {
+            for (const auto& [number, name] : CoopModData::Players()) {
+                const auto bytes = CoopModData::Get(number, Card::kModId, Card::kKey);
+                card.players.push_back({name, bytes ? Card::Decode(*bytes) : std::nullopt});
+            }
         }
     }
 
@@ -2932,6 +2995,8 @@ public:
         CoopPuppet::Publish(view.game ? base_ : 0, view.scene, view.position, event,
                             report.connected ? session_.get() : nullptr, report.server_now_us);
         CoopFrameTop::Here("puppets");  // fix-283: the part that just ran (coop_frame_top.h)
+        DungeonCardFrame(report.connected, view.game && view.scene.has_value(), view.scene, view.position, memory);
+        CoopFrameTop::Here("dungeon-card");
         // Proximity voice (docs/voice.md): our microphone out, theirs at their Links.
         CoopVoice::SetHostMuted(CoopLobby::OwnVoiceMuted());
         CoopVoice::Frame(view.game ? view.position : std::nullopt, view.others, view.unheard,

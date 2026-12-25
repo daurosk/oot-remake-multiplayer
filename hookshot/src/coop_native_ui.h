@@ -237,6 +237,10 @@ public:
     // A page Next gave that could not be shown yet: first again, and the banner not busy.
     void PutBack(Shown line);
     bool Busy(std::uint64_t now_ms) const { return now_ms < busy_until_; }
+    // The page on the banner was hidden for `ms` (Banner::Hold): the next one waits as much longer.
+    void Hold(std::uint64_t ms) {
+        if (busy_until_ != 0) busy_until_ += ms;
+    }
     std::size_t waiting() const { return waiting_.size(); }
     // Others' chat lines dropped since the last call (too many waiting, or stale when their turn came): never shown,
     // history only. Our own ("you") and notices are not counted (msg-notice-0131).
@@ -474,6 +478,11 @@ public:
     // gives the game's own colour back once the banner is not ours. True while a held line is up or waits for the
     // game's own banner to end (pages wait).
     bool Step(Game& game, TextRing& ring, const std::optional<std::string>& held, std::uint64_t now_ms);
+    // Nobody could see the banner for `ms` (hidden behind a result card, coop_card_cover.h): our page gets that time
+    // back. Before the frame's Step.
+    void Hold(std::uint64_t ms) {
+        if (page_) until_ += ms;
+    }
     bool up() const { return up_; }              // the held line is up
     bool showing() const { return page_; }       // a page of ours is up
     // Any text on the banner: a page, the held line (down, watching, a knock, the forms strip) or the game's own line,

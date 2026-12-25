@@ -24,6 +24,7 @@
 #include "coop_actor_events.h"
 #include "coop_bomb_share.h"
 #include "coop_copy_gate.h"
+#include "coop_deeds.h"
 #include "coop_enemy_shots.h"
 #include "coop_boss.h"
 #include "coop_boss_native.h"  // (row 178: Table::kFallBelowStart)
@@ -4500,6 +4501,7 @@ TEST_CASE("objects: report 99 review, our own one of a copy killed here is dead,
     b.Bind({{creates[0].key, 0x900}});
     Tick(b, 10100 * kMs, {Enemy(0x900, ~0ULL, 0, 23.0f, kThief)}, 2);
     Tick(b, 12000 * kMs, {}, 2);
+    CoopDeeds::Tally().enemies = 0;
 
     // The guest then walks into the cell: its own logic makes the guard.
     const auto step = Tick(b, 15000 * kMs, {Enemy(0x950, kHash, 4, 23.0f, kThief)}, 2);
@@ -4510,6 +4512,7 @@ TEST_CASE("objects: report 99 review, our own one of a copy killed here is dead,
     }
     CHECK(lowered);
     CHECK(DiedByWord(b, 0x950));  // NEXT2-72: no second drop (the copy's death rolled it; verdict rule 2)
+    CHECK(CoopDeeds::Tally().enemies.exchange(0) == 0);  // (the report card counted the copy's death)
     // ... is never listed (the server keeps the kill: no respawn) and never
     // announced.
     for (const auto& p : All<proto::ObjectPresent>(step)) {
@@ -7133,6 +7136,29 @@ TEST_CASE("objects: a taken falling floor or web part has 6 s for its own end, t
         Tick(sync, 6100 * kMs, {part});
         CHECK(sync.Removes() == std::vector<std::uint64_t>{0x710});
     }
+}
+
+TEST_CASE("objects: the report card counts an enemy that falls here, not one dead before we came or gone alive") {
+    auto& fallen = CoopDeeds::Tally().enemies;
+    const auto told = [&](bool owned, proto::RemoveReason reason) {
+        Sync sync;
+        Tick(sync, 0, {Enemy(0x100, 0x11, 2)}, 2);
+        const proto::ObjectId id = *sync.IdOf(0x100);
+        if (owned) {
+            Own(sync, id, 1);
+        }
+        Tick(sync, 20 * kMs, {Enemy(0x100, 0x11, 2)}, 2);
+        fallen = 0;
+        auto remove = Dead(id, 1);
+        remove.reason = reason;
+        sync.Receive(remove);
+        Tick(sync, 50 * kMs, {Enemy(0x100, 0x11, 2)}, 2);
+        Tick(sync, 100 * kMs, {Enemy(0x100, 0x11, 0)}, 2);
+        return fallen.exchange(0);
+    };
+    CHECK(told(true, proto::RemoveReason::dead) == 1);
+    CHECK(told(false, proto::RemoveReason::dead) == 0);  // killed before we came
+    CHECK(told(true, proto::RemoveReason::gone) == 0);   // its owner's game deleted it, no death
 }
 
 TEST_CASE("objects: a kill from before we came dies through our game, deleted only as a fallback (issue 133)") {

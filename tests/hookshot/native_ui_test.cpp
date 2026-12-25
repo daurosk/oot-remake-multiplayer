@@ -526,6 +526,26 @@ TEST_CASE("native ui: chat-box-340: the banner and the chat window, two screens 
     CHECK(ui::BannerScreen(w.g) == kBanner);
 }
 
+TEST_CASE("native ui: a notice hidden behind a result card keeps the rest of its time") {
+    World w;
+    ui::Banner b;
+    ui::ChatFeed f;
+    f.Update({}, 1000);
+    f.Update({{"Saria joined", true, 0, 0}, {"Mido joined", true, 0, 0}}, 1000);
+    const auto page = f.Next(1000);
+    REQUIRE(page);
+    REQUIRE(b.Show(w.g, w.ring, *page, 1000));
+    const auto time = static_cast<std::uint64_t>(page->seconds * 1000.0f);
+    b.Hold(10000);   // (the card was up for 10 s)
+    f.Hold(10000);
+    b.Step(w.g, w.ring, std::nullopt, 1000 + 10000 + time - 100);
+    CHECK(b.showing());
+    CHECK(f.Busy(1000 + 10000 + time - 100));
+    b.Step(w.g, w.ring, std::nullopt, 1000 + 10000 + time);
+    CHECK_FALSE(b.showing());
+    CHECK_FALSE(f.Busy(1000 + 10000 + time));
+}
+
 TEST_CASE("native ui: a chat line on the game's banner, as f_83419b10 puts one up, in the speaker's colour") {
     World w;
     REQUIRE(ui::ScreenByVtable(w.g, ui::addr::kInfoVtable) == kBanner);

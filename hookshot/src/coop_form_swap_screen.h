@@ -130,7 +130,7 @@ private:
     bool open_ = false;           // ours is open (we opened it and have not closed it)
     std::optional<Shown> shown_;  // what it shows
     std::size_t next_text_ = 0;
-    std::uint64_t present_screen_ = 0, present_at_ms_ = 0;
+    std::uint64_t present_screen_ = 0, present_gen_ = 0, present_at_ms_ = 0;
     bool present_looked_ = false;
     std::vector<std::string> lines_;
     std::vector<std::string> said_;

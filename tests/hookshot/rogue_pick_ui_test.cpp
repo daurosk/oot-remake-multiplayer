@@ -484,6 +484,23 @@ TEST_CASE("rogue pick ui P4: after a load the pictures are made again, with no r
     CHECK(g.visible[PaneOf("Pa_RogueLine_0")]);
 }
 
+TEST_CASE("rogue pick ui: closed after a load or the title: only the screen found again is called") {
+    FakeGame g;
+    g.made = true;
+    g.List();
+    ru::Screen screen;
+    ru::Shown s;
+    s.slots = {true, true, true};
+    screen.Step(g, kOurs, s);
+    REQUIRE(screen.IsOpen());
+    screen.Step(g, 0, std::nullopt);   // (kept-screen-close-0153: not found since: perhaps freed)
+    CHECK_FALSE(screen.IsOpen());
+    CHECK(g.To(kCloseFn).empty());
+    screen.Step(g, kOurs, std::nullopt);
+    screen.Step(g, kOurs, std::nullopt);
+    CHECK(g.To(kCloseFn).size() == 1);
+}
+
 TEST_CASE("rca-trial-levelup-crash-0144 fault 9: a heap that is not StaticScreenHeap: no make, names only") {
     FakeGame g;
     g.IconWords();

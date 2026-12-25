@@ -6260,9 +6260,11 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
         // piece out of their hands on my screen. For the actors the Director dresses itself it is skipped (1; x0 0,
         // which the selected-item step never reads); our own Link and a local co-op player's are never among them.
         // Fast: one read and a compare per published actor.
+        // A new copy the Director has not taken yet counts by its name (DressedByUsOrNew: two small reads more).
         std::uint64_t actor = 0;
+        BridgeGuest guest;
         if (x[0] == 0 || !CoopRuntime::Read(x[0] + 0x110, &actor, sizeof actor) ||
-            !CoopPuppet::TheDirector().DressedByUs(actor)) {
+            !CoopPuppet::TheDirector().DressedByUsOrNew(guest, actor)) {
             return 0;
         }
         // Once per skipped actor (design Not proven 5): the item its item object is left with, and that item's code.
@@ -6309,9 +6311,11 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
         // actor is made, and on our copies of Link it wore OUR save's sword and shield over the other player's. For
         // the actors the Director dresses itself it is skipped (1; x0 0, which its callers do not read); our own Link
         // and a local co-op player's are never among them. Fast: one read and a compare per published actor.
+        // A new copy the Director has not taken yet counts by its name (DressedByUsOrNew: two small reads more).
         std::uint64_t actor = 0;
+        BridgeGuest guest;
         if (x[0] == 0 || !CoopRuntime::Read(x[0] + 0x18, &actor, sizeof actor) ||
-            !CoopPuppet::TheDirector().DressedByUs(actor)) {
+            !CoopPuppet::TheDirector().DressedByUsOrNew(guest, actor)) {
             return 0;
         }
         x[0] = 0;

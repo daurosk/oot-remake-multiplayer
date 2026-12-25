@@ -603,6 +603,19 @@ inline bool ActorNamedCoop(Guest& guest, std::uint64_t actor) {
     return actor != 0 && guest.Read(actor + addr::kActorName, &text, sizeof text) && text != 0 &&
            guest.Read(text, head, 4) && std::string_view(head, 4) == "Coop";
 }
+// A copy of Link co-op dresses for another player, by its name: a real Player (CoopNative_...), or a puppet or look
+// donor (CoopPuppet_...). Not an enemy form (CoopForm_...) or the stand-in (PouchPlayer_...), which we never dress, and
+// not our own Link or a local co-op seat's (Player_<Age>).
+inline bool ActorNamedCopyOfLink(Guest& guest, std::uint64_t actor) {
+    std::uint64_t text = 0;
+    char head[12] = {};
+    if (actor == 0 || !guest.Read(actor + addr::kActorName, &text, sizeof text) || text == 0 ||
+        !guest.Read(text, head, 11)) {
+        return false;
+    }
+    const std::string_view name(head, 11);
+    return name == "CoopNative_" || name == "CoopPuppet_";
+}
 // Review C1 (review-0140-n, design-fix-499 section 3a G1/G2): never write back an EquipmentUser that is being torn
 // down. Our own Link's teardown zeroes the slot too; the write is allowed only when the same Link and eu (state 4,
 // [parts+0x200] == eu, [eu+0x18] == link: ReadEquipSlot) and the same need were read for kFrames calc frames in a
@@ -1381,6 +1394,13 @@ public:
             if (a.load(std::memory_order_relaxed) == actor) return true;
         }
         return false;
+    }
+    // Any thread: DressedByUs, or a copy of ours the Director has not listed yet. The game makes the actor and runs its
+    // setup on its own threads, often before the Director's take: the setup's equip from OUR save then put our shield
+    // (and sword) on another player who has none, and Equip takes off only pieces it wore itself, so it stayed.
+    // A listed actor costs no read; any other two (its name).
+    bool DressedByUsOrNew(Guest& guest, std::uint64_t actor) const {
+        return DressedByUs(actor) || ActorNamedCopyOfLink(guest, actor);
     }
     // Any thread (design-carry-slot P3): the item number of the player whose real Player `actor` is (PLAYER_EQUIP
     // item, their own game's), as of the last calc frame; nullopt for any other actor (a puppet, a donor, our Link, a

@@ -1514,9 +1514,9 @@ TEST_CASE("hookshot: the game's equip from the save (patch 0058, gear-refused-01
     const std::size_t to = module.find("if ((id == HOS_COOP_WRAP_POSE_PLAY", from);
     REQUIRE(to != std::string::npos);
     const std::string branch = module.substr(from, to - from);
-    // One read (the EquipmentUser's actor, +0x18) and the Director's published actors; no name compare, no write.
+    // The EquipmentUser's actor (+0x18) and the Director's published actors, else the actor's name; no write.
     CHECK(branch.find("x[0] + 0x18") != std::string::npos);
-    CHECK(branch.find("TheDirector().DressedByUs(actor)") != std::string::npos);
+    CHECK(branch.find("TheDirector().DressedByUsOrNew(guest, actor)") != std::string::npos);  // (a new copy too, by name)
     CHECK(branch.find("return 0;") < branch.find("return 1;"));  // (everything else runs the game's equip)
     CHECK(branch.find("Write(") == std::string::npos);
     CHECK(branch.find("find(\"") == std::string::npos);
@@ -1634,9 +1634,9 @@ TEST_CASE("hookshot: the game's selected-item step (patch 0066, design-carry-slo
     const std::size_t to = NextWrapBranch(module, from);
     REQUIRE(to != std::string::npos);
     const std::string branch = module.substr(from, to - from);
-    // One read (the item object's actor, +0x110) and the Director's published actors; no write to the game.
+    // The item object's actor (+0x110) and the Director's published actors, else the actor's name; no write to the game.
     CHECK(branch.find("x[0] + 0x110") != std::string::npos);
-    CHECK(branch.find("TheDirector().DressedByUs(actor)") != std::string::npos);
+    CHECK(branch.find("TheDirector().DressedByUsOrNew(guest, actor)") != std::string::npos);  // (a new copy too, by name)
     CHECK(branch.find("return 0;") < branch.find("return 1;"));  // (everything else runs the game's step)
     // design-carry-slot P3b: the only writes are their item object's, by the game's own set item's stores (SetTheirs),
     // and only for an actor whose item the Director knows.

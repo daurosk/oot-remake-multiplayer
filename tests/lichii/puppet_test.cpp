@@ -3448,6 +3448,35 @@ TEST_CASE("puppet gear (gear-refused-0130): a copy our save's piece replaced is 
     CHECK(count("worn again") == 1);
 }
 
+TEST_CASE("copy gear before the take: a copy of ours is known by its name before the Director lists it") {
+    // The game's setup equips a new actor from OUR save as soon as it is ready, on its own thread: before the Director
+    // has taken the actor. Another player with no shield then wore ours on the back, and nothing took it off.
+    Game g;
+    Director d;
+    constexpr std::uint64_t kNew = 0x60001000, kName = 0x60003000;
+    g.guest.Map(kNew, 0x1000);
+    g.guest.Map(kName, 0x100);
+    const auto named = [&](const char* name) {
+        g.guest.Write(kName, name, std::strlen(name) + 1);
+        g.guest.Set<std::uint64_t>(kNew + addr::kActorName, kName);
+        return d.DressedByUsOrNew(g.guest, kNew);
+    };
+    REQUIRE_FALSE(d.DressedByUs(kNew));   // (never taken in this test)
+    CHECK(named("CoopNative_Adult_Pvp"));         // another player's real Player
+    CHECK(named("CoopNative_Child"));
+    CHECK(named("CoopPuppet_Adult_Red_Pvp"));     // a look donor or puppet
+    CHECK(named("CoopPuppet_Child"));
+    CHECK_FALSE(named("Player_Adult"));           // our own Link, a local co-op seat's: the game's equip runs
+    CHECK_FALSE(named("Player_Child"));
+    CHECK_FALSE(named("PouchPlayer_Adult"));      // the stand-in: never dressed by us
+    CHECK_FALSE(named("CoopForm_Stalfos"));       // an enemy form: its own gear
+    CHECK_FALSE(named("Coop"));
+    CHECK_FALSE(d.DressedByUsOrNew(g.guest, 0));
+    CHECK_FALSE(d.DressedByUsOrNew(g.guest, 0x70000000));   // no name readable
+    MakeLive(d, g);
+    CHECK(d.DressedByUsOrNew(g.guest, kActor));   // a listed one, as before
+}
+
 TEST_CASE("puppet gear (gear-refused-0130, patch 0058): the actors we dress are published for the equip skip") {
     Game g;
     Director d;

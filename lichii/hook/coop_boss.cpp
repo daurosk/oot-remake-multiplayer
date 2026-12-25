@@ -6,6 +6,7 @@
 #include "coop_boss.h"
 #include "coop_dungeon.h"
 #include "coop_live_events.h"  // BossDoorOf (StillInside)
+#include "coop_quests.h"
 
 #include <algorithm>
 #include <array>
@@ -303,6 +304,33 @@ constexpr IntroMend kIntroMends[] = {
      "HavePlayedEvent.SageOfFire_DefeatBoss", "HavePlayedEvent.Dm_FireTemple_BossOut"},
 };
 
+// A boss's appear flag an older build shared: set in the save of a player who never met the boss, so the room makes it
+// before that player's own appear event. `step`: the step of `quest` that same appear setting moves it to, right after the
+// flag. Judged by the quest, not by SageOfForest_IsBefore_Step08: only his DEATH setting clears that Bool (romfs
+// SageOfForest.bfevfl), so it is still 1 in our own fight. From the step on the flag is our own and stays: the room has no
+// asker then (ForestTemple_Level_Room_22_Prefab_c724: Delete_EventRequestActor), only the flag makes the boss.
+struct AppearMend {
+    std::string_view appear;
+    std::string_view quest;
+    std::string_view step;
+};
+constexpr AppearMend kAppearMends[] = {
+    {"ForestTemple_SageOfForest_BossAppearance", "SageOfForest", "Step08"},
+};
+
+// Our game's quest is before the mend's step. An unread quest or an unknown value: false (nothing is put back).
+bool BeforeAppearance(const AppearMend& m, const StaleBossFlags::ReadQuest& read_quest) {
+    if (!read_quest) return false;
+    for (const CoopQuests::Quest& quest : CoopQuests::Quests()) {
+        if (m.quest != quest.name) continue;
+        const std::optional<std::uint32_t> value = read_quest(quest.hash);
+        const auto now = value ? CoopQuests::Rank(quest, *value) : std::nullopt;
+        const auto step = CoopQuests::Rank(quest, coop::protocol::flag_hash(m.step));
+        return now && step && *now < *step;
+    }
+    return false;
+}
+
 } // namespace
 
 bool StaleBossFlags::IsIntroMend(std::string_view name) {
@@ -312,7 +340,7 @@ bool StaleBossFlags::IsIntroMend(std::string_view name) {
 std::vector<std::string_view> StaleBossFlags::Check(const std::optional<std::string>& scene,
                                                     const std::optional<Vec>& position,
                                                     const std::function<bool(std::string_view)>& is_set,
-                                                    bool session) {
+                                                    bool session, const ReadQuest& read_quest) {
     if (!scene) {
         scene_.reset();  // loading: the scene after it (the same one too) arms it again
         return {};
@@ -343,6 +371,11 @@ std::vector<std::string_view> StaleBossFlags::Check(const std::optional<std::str
         for (const IntroMend& m : kIntroMends) {
             if (is_set(m.played) && !is_set(m.appear) && !is_set(m.beaten) && !is_set(m.death_flow)) {
                 out.push_back(m.played);
+            }
+        }
+        for (const AppearMend& m : kAppearMends) {
+            if (is_set(m.appear) && BeforeAppearance(m, read_quest)) {
+                out.push_back(m.appear);
             }
         }
     }

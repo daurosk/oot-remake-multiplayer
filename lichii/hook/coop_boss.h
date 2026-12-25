@@ -484,11 +484,16 @@ const char* PhaseName(Sync::Phase phase);
 // played flag back to 0, so the room's appear asker is there again and the door makes the boss: only where the
 // room's logic deletes its asker by that flag (IntroMends: Fire Temple room 26, Volvagia), the boss's own appear
 // flag 0 and its death not played (neither its death setting nor its death flow alone).
+// Also in a session: Phantom Ganon's appear flag got from another player (older builds shared it) in a save whose own
+// quest is still before the step his appearance sets (AppearMends; `read_quest`: a quest Enum's value in GameData by its
+// hash). Not read: nothing is put back.
 class StaleBossFlags {
 public:
+    using ReadQuest = std::function<std::optional<std::uint32_t>(std::uint32_t)>;
     std::vector<std::string_view> Check(const std::optional<std::string>& scene,
                                         const std::optional<Vec>& position,
-                                        const std::function<bool(std::string_view)>& is_set, bool session = false);
+                                        const std::function<bool(std::string_view)>& is_set, bool session = false,
+                                        const ReadQuest& read_quest = {});
     // Whether `name` (one Check gave) is an intro's played flag put back, not an old build's shared flag.
     static bool IsIntroMend(std::string_view name);
 

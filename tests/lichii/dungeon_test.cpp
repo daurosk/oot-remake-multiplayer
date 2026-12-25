@@ -1372,6 +1372,19 @@ TEST_CASE("dungeon: a player's place in a boss fight is never shared, the group'
     CHECK(list->contains(host::FlagKey(host::flag_hash("ForestTemple_BossRoom_LockOpne"), 0)));
 }
 
+TEST_CASE("dungeon: a boss made by its own appear event is never made by another player's flag (Phantom Ganon's intro)") {
+    // The room makes the boss from this flag. Shared, the second player's room made Phantom Ganon before that
+    // player's own appear event, and the intro ran with no rider at the title.
+    std::set<std::uint32_t> listed;
+    for (const auto& f : CoopDungeon::Flags()) listed.insert(f.hash);
+    for (const char* name : {"ForestTemple_SageOfForest_BossAppearance", "Enemy_DungeonBoss_Dodongo_BossAppear",
+                             "Enemy_DungeonBoss_Volvagia_BossAppear", "SageOfSpirit_BossIn"}) {
+        CAPTURE(name);
+        CHECK_FALSE(listed.contains(host::flag_hash(name)));
+    }
+    CHECK(listed.contains(host::flag_hash("ForestTemple_BossRoom_LockOpne")));  // the boss door's lock stays shared
+}
+
 TEST_CASE("dungeon: a player still behind the boss door does not shut it for one who reloads (issue 148)") {
     // The testers' sequence: A stays in the newer game, with the boss door shut behind A; B
     // loads an older save, where it is open. A's game keeps its ShutIn at 1; B's must stay 0.

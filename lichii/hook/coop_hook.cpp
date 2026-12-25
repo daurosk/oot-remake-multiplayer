@@ -2655,7 +2655,9 @@ public:
             for (const std::string_view name : stale_boss_.Check(view.scene, at, [&](std::string_view n) {
                      const auto v = game_store->read(key(n));
                      return v && v->value != 0;
-                 }, report.connected)) {
+                 }, report.connected, [&](std::uint32_t quest) {
+                     return coop::host::GameFlags(*memory).get_enum(quest);
+                 })) {
                 const bool ok = game_store->write(
                     coop::protocol::FlagEntry{key(name), coop::protocol::FlagKind::boolean, 0});
                 if (CoopBoss::StaleBossFlags::IsIntroMend(name)) {

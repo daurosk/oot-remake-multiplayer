@@ -1903,11 +1903,14 @@ Actions Director::Tick(const Local& local, const std::vector<Request>& ours, std
         if (room != nullptr && local.scene == room->scene && Here(b, local)) {
             const Vec to = CoopBoss::ArrivalFor(*room, local.self);
             const float dx = local.position->x - to.x, dy = local.position->y - to.y, dz = local.position->z - to.z;
+            // An event-appear boss is made by our own game's appear event, which sets Link's place itself: no move
+            // in the middle of it (Phantom Ganon's intro). A placed boss (Gohma) has no such event.
+            const bool own_appear = f.phase == Phase::intro && local.event && !CoopBoss::AppearBodies(*room).empty();
             const bool move = f.phase == Phase::intro
                                   ? f.starter != local.self && dx * dx + dy * dy + dz * dz > kNearStart * kNearStart
                                   : f.phase == Phase::fight && !in_room && !f.was_in;
             const bool may_try = f.moves < kMoveTries && (f.moves == 0 || now_us - f.moved_at >= kMoveEveryUs) &&
-                                 !out.move_to;
+                                 !out.move_to && !own_appear;
             // build-boss-rally-pd: a shared-start intro moves only its joiners whose game has the boss (Join puts the
             // others in the room with the intro setting; a late arrival waits at the door: ScheduleStep).
             const bool scheduled = f.phase == Phase::intro && f.start_at != 0 &&

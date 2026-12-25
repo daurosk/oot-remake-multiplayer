@@ -733,6 +733,33 @@ TEST_CASE("boss scenes: row 361: nobody is moved past the door of a boss their g
     }
 }
 
+TEST_CASE("boss scenes: a second player is not moved during the appear event of their own game (Phantom Ganon's intro)") {
+    // Every boss its own event makes: the event sets Link's place itself.
+    for (const std::uint8_t boss : {std::uint8_t{1}, std::uint8_t{3}, std::uint8_t{4}}) {
+        CAPTURE(int(boss));
+        const auto* room = CoopBoss::RoomByIndex(boss);
+        REQUIRE(room != nullptr);
+        const std::string scene(room->scene);
+        const std::string flow(CoopBossScenes::Bosses()[boss].intro);
+        const Vec in_room{room->centre_x, room->y_low + 1.0f, room->centre_z};
+        const Vec spot = CoopBoss::ArrivalFor(*room, 2);
+        const Vec far{spot.x + 15.0f, spot.y, spot.z};
+        Director a;
+        proto::BossScene start = a.Tick(At(in_room, 1, true, scene), Took(flow.c_str()), 1'000'000).send.at(0);
+        start.player_number = 1;
+        Director b;
+        b.SetDoorEntry(false);
+        b.Receive(start);
+        CHECK_FALSE(b.Tick(At(far, 2, false, scene), {}, 1'100'000).move_to);  // no boss here yet
+        Local own = At(far, 2, true, scene);
+        own.boss_made = true;  // our own event made it
+        CHECK_FALSE(b.Tick(own, {}, 2'000'000).move_to);
+        CHECK_FALSE(b.Tick(own, {}, 9'000'000).move_to);
+        own.event = false;  // no event of ours holds Link: moved in as before
+        CHECK(b.Tick(own, {}, 12'000'000).move_to);
+    }
+}
+
 TEST_CASE("boss scenes: fix-boss-intro-unmade-0143: no intro where our game has not made the boss, one chat line") {
     // Fire Temple room 26 deletes its appear asker once HavePlayedEvent.Dm_FireTemple_BossIn is set and makes Volvagia
     // only from her own appear flag: the intro flow asked alone left a save with the intro played and no boss.

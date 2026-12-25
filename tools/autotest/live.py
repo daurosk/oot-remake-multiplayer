@@ -251,6 +251,8 @@ def runner_argv(a, games, port, pipe, d):
         argv.append("--host-in-game")   # (hookshot.py run refuses it with --server, and without --script-b)
         if getattr(a, "b_joins_in_game", False):
             argv.append("--b-joins-in-game")   # (B co-op off at its start: it joins from its own page, live.py join)
+    if getattr(a, "allow_unlinked", False):
+        argv.append("--allow-unlinked")
     argv += ["--port", str(port), "--out", d, "--name", "live", "--pipe", pipe, "--keep-open", "--every", "0",
              "--password", SERVER_PASSWORD, "--scenario-timeout", str(a.boot_timeout)]
     if a.no_restore:
@@ -1738,6 +1740,9 @@ def main(argv=None):
     st.add_argument("--boot-timeout", type=int, default=900)
     st.add_argument("--allow-pack-diff", action="store_true",
                     help="start even when the two homes' puppet packs differ (default: SETUP-FAIL, kit_pack.py)")
+    st.add_argument("--allow-unlinked", action="store_true",
+                    help="start even when the two games are not in one session after the boot (a guest kept out on "
+                         "purpose; default: SETUP-FAIL, hookshot.py wait_linked)")
     st.add_argument("--display", help="the monitor the game windows go to, by device name (default $%s, else %s): "
                                       "tools/autotest/placement.py" % (hookshot.placement.ENV,
                                                                        hookshot.placement.DEFAULT_DISPLAY))

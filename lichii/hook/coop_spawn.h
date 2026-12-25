@@ -180,6 +180,9 @@ struct Copy {
     // fix-trial-prop-base-run-faults-0152: a Trial of Courage prop (coop_rogue_prop_game.h), ours or another game's: made
     // in the props' own slots (Director::kPropSlots), never waiting for the wave's enemies to leave theirs.
     bool prop = false;
+    // A336: with act remove: once its actor is gone its key counts as never made, so a later show makes it again
+    // (a maker's child made by name whose place the maker's own took: that one may go first).
+    bool forget = false;
 };
 
 class Sync {

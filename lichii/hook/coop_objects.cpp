@@ -4439,15 +4439,19 @@ public:
             // design-copy-giveup-retry-0141 phase 2: the rolled copies (Creates: key | kEnemyKey, below) the director
             // still makes; not the extra, horde or token keys (their bits 60-62).
             std::set<std::uint64_t> being_made;
+            std::set<std::uint64_t> queued;
             for (const auto& [key, making] : CoopSpawn::TheDirector().CreateStates()) {
                 using M = CoopSpawn::Director::Making;
                 if ((key >> 60) == (kEnemyKey >> 60) && !IsRogueEnemyKey(key) &&
                     (making == M::asking || making == M::loading || making == M::retrying ||
                      making == M::queued)) {  // (fix-hv-spirit-415-0141: not asked yet is still being made)
                     being_made.insert(key & ~kEnemyKey);
+                    if (making == M::queued) {
+                        queued.insert(key & ~kEnemyKey);
+                    }
                 }
             }
-            sync_.SetBeingMade(std::move(being_made));
+            sync_.SetBeingMade(std::move(being_made), std::move(queued));
         }
         sync_.SetChildSlots(child_slots_);  // design-child-ids-0142 P1 kill switch (LICHII_COOP_CHILD_SLOTS=0)
         {  // design-cool-abilities-owner-request-0152: our area abilities' asks, sent by this Tick
@@ -5292,6 +5296,7 @@ public:
                 c.position = e.position;
                 c.act = e.removed ? CoopSpawn::Act::remove : CoopSpawn::Act::show;
                 c.place = false;
+                c.forget = e.replaced;  // A336: made by name again if our maker's own goes
                 c.remakes = e.remakes;  // issue 124: a copy that sank by itself comes back
                 c.real = e.prop;  // a Trial run's chest or pot is opened and broken here too: never a stand-in
                 c.prop = e.prop;  // (in the props' own slots: the wave's enemies fill the others)

@@ -203,6 +203,120 @@ class RunChecks(unittest.TestCase):
             self.assertIn("SETUP-FAIL server: coop_server exited at start (exit 2)", failed)
 
 
+class HostInGameHeldPort(unittest.TestCase):
+    """lane273c (12-24): a server left from another session held the port, --host-in-game started no server and so never
+    looked; A's in-game host took the next port and B joined the old server."""
+
+    def boot(self, tmp, port, *more):
+        for x in "AB":
+            os.makedirs(os.path.join(tmp, x))
+            open(os.path.join(tmp, x, "longshot.exe" if hookshot.WINDOWS else "longshot"), "w").close()
+        script = os.path.join(tmp, "s.txt")
+        with open(script, "w") as f:
+            f.write("menu host\n")
+        started = []
+        popen, place = hookshot.subprocess.Popen, hookshot.placement.check_display
+
+        def no_game(args, *more, **kw):
+            if "longshot" not in str(args[0]):   # (the port holder's own look-up)
+                return popen(args, *more, **kw)
+            started.append(args)
+            raise OSError("no game in this test")
+        hookshot.subprocess.Popen = no_game
+        hookshot.placement.check_display = lambda d: {"name": "D", "work": (0, 0, 1, 1)}
+        try:
+            code = hookshot.main(["run", "--game-a", os.path.join(tmp, "A"), "--game-b", os.path.join(tmp, "B"),
+                                  "--script-a", script, "--script-b", script, "--out", os.path.join(tmp, "out"),
+                                  "--name", "t", "--every", "0", "--port", str(port), "--no-restore", "--keep-open"]
+                                 + list(more))
+        finally:
+            hookshot.subprocess.Popen, hookshot.placement.check_display = popen, place
+        with open(os.path.join(tmp, "out", "FAILED.txt"), encoding="utf-8") as f:
+            return code, f.read(), started
+
+    def test_held_port_fails_before_a_game_starts(self):
+        port = own_port()
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.bind(("127.0.0.1", port))
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                code, failed, started = self.boot(tmp, port, "--host-in-game")
+        finally:
+            s.close()
+        self.assertEqual((code, started), (1, []))
+        self.assertIn("SETUP-FAIL server: port %d is already held by" % port, failed)
+
+    def test_held_port_is_fine_when_b_pastes_the_hosts_code(self):
+        port = own_port()
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.bind(("127.0.0.1", port))
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                code, failed, started = self.boot(tmp, port, "--host-in-game", "--b-joins-in-game")
+        finally:
+            s.close()
+        self.assertEqual(len(started), 1)
+        self.assertIn("no game in this test", failed)
+
+    def test_free_port_goes_on_to_the_games(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, failed, started = self.boot(tmp, own_port(), "--host-in-game")
+        self.assertEqual(len(started), 1)
+        self.assertIn("no game in this test", failed)
+
+
+class Linked(unittest.TestCase):
+    """After the boot: both games welcomed on the port they were told, as different players."""
+
+    @staticmethod
+    def log(number, port):
+        return "x\n[hos host] coop: welcomed as player %d on 127.0.0.1:%d\ny\n" % (number, port)
+
+    def wait(self, a, b, told):
+        t = [0.0]
+        hookshot.wait_linked({"A": lambda: a, "B": lambda: b}, told, timeout=5, clock=lambda: t[0],
+                             sleep=lambda d: t.__setitem__(0, t[0] + d))
+
+    def test_two_sessions_fail(self):   # lane273c's own two lines
+        with self.assertRaises(RuntimeError) as c:
+            self.wait(self.log(1, 27614), self.log(1, 27613), {"A": 27613, "B": 27613})
+        self.assertIn("SETUP-FAIL link: the games are not in one session: A is player 1 on port 27614, "
+                      "B is player 1 on port 27613; A was to be on port 27613", str(c.exception))
+
+    def test_same_number_and_never_welcomed_fail(self):
+        with self.assertRaisesRegex(RuntimeError, "the same player number"):
+            self.wait(self.log(1, 5), self.log(1, 6), {"A": 5, "B": 6})
+        with self.assertRaisesRegex(RuntimeError, "game B was not welcomed on port 5"):
+            self.wait(self.log(1, 5), "", {"A": 5, "B": 5})
+
+    def test_linked(self):
+        self.wait(self.log(1, 5), self.log(2, 5), {"A": 5, "B": 5})
+        self.wait(self.log(1, 5), self.log(2, 7), {"A": 5, "B": 7})   # (B sent through a proxy's port)
+        self.wait(self.log(1, 5), self.log(1, 9) + self.log(2, 5), {"A": 5, "B": 5})   # (the last welcome counts)
+        logs = {"A": self.log(1, 5), "B": self.log(2, 5), "C": self.log(3, 5)}
+        self.assertIsNone(hookshot.unlinked(logs, dict.fromkeys(logs, 5)))
+        self.assertIn("same player", hookshot.unlinked(dict(logs, C=self.log(2, 5)), dict.fromkeys(logs, 5)))
+
+    def test_told_port(self):
+        self.assertEqual(hookshot.told_port({"LICHII_COOP_SERVER": "10.0.0.5:27"}), 27)
+        self.assertEqual(hookshot.told_port(hookshot.host_in_game_env(28, "a:b")), 28)
+        self.assertIsNone(hookshot.told_port({}))
+        self.assertIsNone(hookshot.told_port({"LICHII_COOP_SERVER": "10.0.0.5:27", "LICHII_COOP_TEST_RELAY": "x"}))
+
+    def test_which_starts_are_checked(self):
+        def on(tags="AB", script="menu host\n", **kw):
+            a = types.SimpleNamespace(**dict(dict(keep_open=True, host_in_game=False, server=None), **kw))
+            return hookshot.links_checked(a, list(tags), {"A": hookshot.parse(script)})
+        self.assertTrue(on(server="s"))
+        self.assertTrue(on(host_in_game=True))
+        self.assertFalse(on("A", server="s"))                       # one game alone, or a relaunch
+        self.assertFalse(on())                                      # their own coop.ini
+        self.assertFalse(on(host_in_game=True, b_joins_in_game=True))
+        self.assertFalse(on(host_in_game=True, script="wait 1\n"))
+        self.assertFalse(on(server="s", keep_open=False))
+        self.assertFalse(on(server="s", allow_unlinked=True))
+
+
 class LiveServerStart(unittest.TestCase):
     def session(self, tmp):
         d = os.path.join(tmp, "s")

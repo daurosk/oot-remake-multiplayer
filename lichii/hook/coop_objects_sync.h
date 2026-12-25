@@ -1269,6 +1269,8 @@ struct EnemyCopy {
     // Trial P2 (N4): a run's elite (its made id has Sync::kRogueEliteBit): our copy plays its kind's tell.
     bool elite = false;
     bool prop = false;  // a Trial run's chest or pot (Sync::PropKind): the game's own actor, never made again
+    // A336: with `removed`: our maker's own actor took its place. Should that one go, it is made by name again.
+    bool replaced = false;
 };
 
 // The server repeats OBJECT_OWNER for every shared object about every 10 s.
@@ -1651,7 +1653,11 @@ public:
     // design-copy-giveup-retry-0141 phase 2: the decided_ keys whose copy the spawn director is still making (asking,
     // loading or retrying; the director's key is decided_'s key | kEnemyKey, coop_objects.cpp Creates). A roll near
     // one is not judged ours while it is, past kCreateWaitUs too.
-    void SetBeingMade(std::set<std::uint64_t> keys) { being_made_ = std::move(keys); }
+    // `queued`: those of them no create was asked for yet (A336: a late maker's own child need not wait for them).
+    void SetBeingMade(std::set<std::uint64_t> keys, std::set<std::uint64_t> queued = {}) {
+        being_made_ = std::move(keys);
+        queued_ = std::move(queued);
+    }
     // design-drop-owner-roll-0142 phase 1: every shared thing of the last walk whose owner is known, for the drop
     // verdict table (CoopDrops::Makers): owned by us, lifeless (no life read, not a boss or part), and told dead by its
     // roller's word (another game's OBJECT_REMOVE dead for it).
@@ -1673,6 +1679,9 @@ public:
     // A copy maker's own fill of a slot waits this long for the owner's word (bound to it), then is deleted; an
     // announced slot that our game has not filled by then is made by the director by name.
     static constexpr std::uint64_t kSlotWaitUs = 1'500'000;
+    // A336: how long after a maker is first seen here its own children pass the create wrap although each stands here
+    // made by name already (it fills its slots as it starts).
+    static constexpr std::uint64_t kLateMakerFillUs = 5'000'000;
     void SetEvent(bool in_event, std::uint64_t now_us = 0, bool ours = true) {
         if (in_event && !in_event_) {
             event_since_ = now_us;
@@ -2944,6 +2953,7 @@ private:
         // bound to it (then the director never makes it: Creates).
         std::optional<coop::protocol::ObjectSlot> slot;
         bool slot_bound = false;
+        bool replaced = false;  // A336: slot_bound, and the director made one by name before (EnemyCopy::replaced)
         // fix-spawn-grief-0144 (review-0144-bj): made from another game's announce of a placement we lacked (a late
         // encounter, a Gold Skulltula): what its owner's announce cap counts.
         bool announced = false;
@@ -2959,6 +2969,7 @@ private:
     bool child_slots_on_ = true;  // SetChildSlots (LICHII_COOP_CHILD_SLOTS=0 off until phase 2)
     std::map<std::uint64_t, std::uint64_t> slot_bound_;       // our actor in an announced slot -> decided key
     std::map<std::uint64_t, std::uint64_t> slot_first_seen_;  // a copy maker's own fill held -> first seen
+    std::set<std::uint64_t> slot_replaced_;  // A336: made by name, replaced by our late maker's own, till it is gone
     std::set<std::uint64_t> word_dead_;  // design-drop-owner-roll P1: told dead by another game's OBJECT_REMOVE dead
     // Row 348: another game's spawn stands for our fresh one `s` (IsRunTimeSpawn): true, and it is taken.
     bool SpawnTwin(const Seen& s, std::uint64_t now_us);
@@ -2975,6 +2986,7 @@ private:
     bool MinionMakerJustLost(std::string_view maker, const coop::protocol::Vec3& at) const;
     std::uint64_t walk_ = 0;  // fix-527-boss K4: Ticks so far (raised at each Tick's start)
     std::set<std::uint64_t> being_made_;  // SetBeingMade
+    std::set<std::uint64_t> queued_;      // SetBeingMade
     // fix-brain-root-null-c9a58-0152: a placed enemy whose owner's game has another kind of enemy at its id (a
     // randomizer seed or a mod on one side only): id -> the owner's kind (component 43). Ours of another kind is off the
     // walk (not shared: our own game's, its own AI), until an owner with our kind sends, that owner is quiet for

@@ -2722,6 +2722,14 @@ void Director::NewFrame(CoopPuppet::Guest& guest, std::uint64_t now_ms) {
                given_up_.count(key) == 0 &&
                std::none_of(slots_.begin(), slots_.end(), [key](const Slot& s) { return s.key == key; });
     });
+    for (const Copy& c : copies_) {  // A336 (Copy::forget): out of its slot, whichever way it went
+        if (c.forget && c.act == Act::remove &&
+            std::none_of(slots_.begin(), slots_.end(), [&c](const Slot& s) { return s.key == c.key; })) {
+            started_.erase(c.key);
+            remade_.erase(c.key);
+            given_up_.erase(c.key);
+        }
+    }
     // Row 392: followed copies (Copy::velocity) no longer wanted or followed: they start again when they are.
     std::erase_if(follow_, [this](const auto& f) {
         const Copy* c = Wanted(f.first);

@@ -753,6 +753,19 @@ TEST_CASE("spawn: a seed copy the owner removed is deleted") {
     CHECK(c->x[0] == actor);
     CHECK_FALSE(d.Step(guest, true, 0, 33));
     CHECK(d.Live().empty());
+
+    // Wanted again under its key: never made twice. A336: made again when its delete said so (Copy::forget).
+    copy.act = Act::show;
+    d.SetInput(base, {copy});
+    CHECK_FALSE(d.Step(guest, false, 0, 50));
+    copy.act = Act::remove;
+    copy.forget = true;
+    d.SetInput(base, {copy});
+    CHECK_FALSE(d.Step(guest, false, 0, 66));
+    copy.act = Act::show;
+    copy.forget = false;
+    d.SetInput(base, {copy});
+    CHECK(d.Step(guest, false, 0, 83));
 }
 
 // Row 479 (design-forms-0433 F3): the last list emptied (a form ended) must delete its live body, not forget it.

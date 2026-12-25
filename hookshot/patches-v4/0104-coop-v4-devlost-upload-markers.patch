@@ -1,6 +1,6 @@
 coop: v4 a lost device's report tells which markers really finished, and the uploads' work has markers
 
-Base: Longshot v4.3.1 (d5018a967) + patches-v4 0001-0099. Apply with: git apply hookshot/patches-v4/0104-coop-v4-devlost-upload-markers.patch
+Base: Longshot v4.3.1 (d5018a967) + patches-v4 0001-0102. Apply with: git apply hookshot/patches-v4/0104-coop-v4-devlost-upload-markers.patch
 
 fix-devlost-amd-760m-0152 (rows 1777 and 2529, integrated AMD 1002:15bf, device lost): log lines only, 0105 is the change of behaviour.
 The AMD marker report listed every number below the last finished marker as 'finished before' without reading its word. Markers are
@@ -10,8 +10,9 @@ after them, not in the draws listed as running. What runs there without a marker
 the uploads' end.
 - gpu/vk/vk_draw.cpp: buffer_markers_report says 'NOT finished, a lower number' for those; buffer_markers_order (new) says whether the
   last finished marker ends its command buffer, how many lower ones had not finished, and an upload's size, layers, levels and format.
-- gpu/vk/vk_texture.cpp: markers for a GPU ASTC decode (a), a group's BC encodes and copies (q) and the uploads' end (U, two steps).
-- Longshot's own checks: gpu/vk/tests/rt (a new case for the order), gpu/vk/tests/texture (stand-ins).
+- gpu/vk/vk_texture.cpp: markers for a GPU ASTC decode (a), a group's BC encodes and copies (q) and the uploads' end (z, two steps; U is 0101's).
+- Longshot's own checks: gpu/vk/tests/rt (a new case for the order), gpu/vk/tests/texture (stand-ins; astc_upload_chunking also gets
+  those it lacked since 0085, 0086 and 0094, which kept it from compiling).
 Nothing is recorded or logged while the markers are off. No change to what is uploaded, when, or how it is split.
 Renderer only: rebuilds the exe, no game site. Solo and co-op alike.
 
@@ -29,7 +30,7 @@ index 3fe0158..7705271 100644
  # (batch 21) the static casters let go past a loading screen
  [rt_statics_orphaned]
 diff --git a/gpu/vk/tests/rt/rt_checkpoints.cpp b/gpu/vk/tests/rt/rt_checkpoints.cpp
-index ab42241..4250f67 100644
+index ab42241..5e95fb9 100644
 --- a/gpu/vk/tests/rt/rt_checkpoints.cpp
 +++ b/gpu/vk/tests/rt/rt_checkpoints.cpp
 @@ -56,6 +56,38 @@ template <class F> static std::string running_after(F mark, int torn = 0) {
@@ -48,7 +49,7 @@ index ab42241..4250f67 100644
 +    checkpoint_mark(CMD, 0x22, 'd');
 +    checkpoint_mark(UP, 0x33, 'a');    // 3
 +    checkpoint_mark(CMD, 0x44, 'd');   // 4
-+    checkpoint_mark(UP, 2, 'U');       // 5
++    checkpoint_mark(UP, 2, 'z');       // 5
 +    finish(3);
 +    buffer_markers_report(), buffer_markers_order();
 +    CHECK(has("NOT finished, a lower number: marker 2 "));
@@ -72,10 +73,20 @@ index ab42241..4250f67 100644
  static void blank(const std::string& t, std::string& code, std::string& bare) {
      code = bare = t;
 diff --git a/gpu/vk/tests/texture/astc_upload_chunking.cpp b/gpu/vk/tests/texture/astc_upload_chunking.cpp
-index f266d70..fed2006 100644
+index f266d70..9528654 100644
 --- a/gpu/vk/tests/texture/astc_upload_chunking.cpp
 +++ b/gpu/vk/tests/texture/astc_upload_chunking.cpp
-@@ -174,6 +174,8 @@ static bool bc3t_ready() { return false; }   // (the texel route: off here, the
+@@ -3,6 +3,9 @@
+ // decoded texels (16 by default, 0 never), write every slice once in order, and keep the barriers and pipelines right after a
+ // flush. Each case runs in a process of its own: the switches are read once, into statics.
+ #include "self_run.h"
++#include "gpu/vk/fault_map.h"
++#include "gpu/vk/free_fence.h"
++#include "gpu/vk/give_back.h"
+ #include "std_all.h"
+ #include <optional>
+ #include <tuple>
+@@ -174,6 +177,8 @@ static bool bc3t_ready() { return false; }   // (the texel route: off here, the
  static bool is_bc5(const Texture&) { return false; }   // (BC5 goes by the texel route only)
  template<class... A> static bool upload_texel_route(A&&...) { return false; }
  void bc3_group_flush() {}
@@ -84,6 +95,15 @@ index f266d70..fed2006 100644
  static bool bc_scratch_layout(VkCommandBuffer cmd, bool) {
      if (cmd != active_cb) fail("bc_scratch_layout on inactive command buffer");
      return true;
+@@ -306,6 +311,8 @@ static const auto& settings_start() {
+     return fixture_settings;
+ }
+ 
++// (Squadala: what texture_begin_recording asks since patches 0085, 0086 and 0094: every recording here is on time)
++static uint64_t vk_retirement_value() { return 0; }
+ #include "cut/tex_upload_state.inc"
+ #include "cut/tex_upload_hooks.inc"
+ // (#1843's small scratch: not made here, every level through the first; RX_VK_PASS_TIMING's spans off)
 diff --git a/gpu/vk/tests/texture/upload_all_zero.cpp b/gpu/vk/tests/texture/upload_all_zero.cpp
 index 4e40d4b..e2419a8 100644
 --- a/gpu/vk/tests/texture/upload_all_zero.cpp
@@ -98,7 +118,7 @@ index 4e40d4b..e2419a8 100644
      va_list ap;
      va_start(ap, fmt);
 diff --git a/gpu/vk/vk_draw.cpp b/gpu/vk/vk_draw.cpp
-index a484370..d010f4c 100644
+index 57ff8fd..298431f 100644
 --- a/gpu/vk/vk_draw.cpp
 +++ b/gpu/vk/vk_draw.cpp
 @@ -8797,7 +8797,8 @@ bool bind_descriptors_ubo_delta(VkCommandBuffer cmd, VkPipelineBindPoint bp, con
@@ -119,17 +139,17 @@ index a484370..d010f4c 100644
      checkpoint_last_seq = seq;   // (Squadala: checkpoint_grid)
      set_checkpoint(cmd, i, seq);
  }
-@@ -8908,6 +8910,9 @@ const char* checkpoint_kind(char c) {
-          : c == 'E' ? "recording end, part" : c == 'k' ? "mirror make fill of pool"
+@@ -8910,6 +8912,9 @@ const char* checkpoint_kind(char c) {
+          : c == 'U' ? "uniform updates into guest memory, count" : c == 'W' ? "write-backs' barrier, ranges"
           // (Squadala, fix-devlost-steamdeck-0144: the present copy into the swapchain image; P's key is its step's name, as R's)
           : c == 'P' ? "present"
 +         // (Squadala, patch 0104: the uploads' work that had no marker)
 +         : c == 'a' ? "ASTC decode of texture" : c == 'q' ? "ASTC group's BC encodes and copies, textures"
-+         : c == 'U' ? "uploads' end, step (1 textures done, 2 all done)"
++         : c == 'z' ? "uploads' end, step (1 textures done, 2 all done)"
           : "?";
  }
  // (the rt passes' names (kind R, rt_mark in vk_rt.h): string literals, each kept once, at the index its markers' key holds.
-@@ -9005,6 +9010,17 @@ void checkpoint_mark(VkCommandBuffer cmd, uint64_t key, char kind) {
+@@ -9007,6 +9012,17 @@ void checkpoint_mark(VkCommandBuffer cmd, uint64_t key, char kind) {
      if (!checkpoints_on()) return;
      const uint32_t seq = ++checkpoint_n, i = (seq - 1) & 0xFFFF;
      checkpoints[i] = {key, texture_frame_no(), seq, kind};
@@ -147,7 +167,7 @@ index a484370..d010f4c 100644
      set_checkpoint(cmd, i, seq);
  }
  
-@@ -9156,13 +9172,44 @@ void buffer_markers_report() {
+@@ -9158,13 +9174,44 @@ void buffer_markers_report() {
          const Checkpoint& k = checkpoints[(s - 1) & 0xFFFF];
          logf("vk:   %s: marker %u (%s, frame %llu)", what, s, checkpoint_what(k.kind, k.prog).c_str(), (unsigned long long)k.frame);
      };
@@ -193,7 +213,7 @@ index a484370..d010f4c 100644
  } // namespace
  
  void draw_records_log(uint64_t lo, uint64_t hi);
-@@ -9206,6 +9253,7 @@ void checkpoints_report() {
+@@ -9208,6 +9255,7 @@ void checkpoints_report() {
      };
      if (marker_words) {
          buffer_markers_report();
@@ -202,7 +222,7 @@ index a484370..d010f4c 100644
          return;
      }
 diff --git a/gpu/vk/vk_internal.h b/gpu/vk/vk_internal.h
-index 0638774..8a4e602 100644
+index 0638774..904617d 100644
 --- a/gpu/vk/vk_internal.h
 +++ b/gpu/vk/vk_internal.h
 @@ -642,6 +642,10 @@ void checkpoint_name_mark(VkCommandBuffer cmd, const char* name);
@@ -211,13 +231,13 @@ index 0638774..8a4e602 100644
  void checkpoint_present_mark(VkCommandBuffer cmd, const char* name);
 +/// (Squadala, patch 0104) RX_VK_CHECKPOINTS: a texture upload's marker (kind u, g, or a: GPU ASTC decode; key: the texture), with its
 +/// size, layers, levels and NVN format for the report. checkpoint_mark's new kinds: q (a group's BC encodes and copies, key their
-+/// count) and U (the end of a recording's uploads, key the step)
++/// count) and z (the end of a recording's uploads, key the step)
 +void checkpoint_upload_mark(VkCommandBuffer cmd, uint64_t key, char kind, uint32_t w, uint32_t h, uint32_t layers, uint32_t levels, uint32_t nvn);
  
  void memory_pool_created(uint64_t gpu, uint64_t size);
  /// Whether guest memory in [lo, hi) is in an imported pool, live or retired (the GPU may read or write it)
 diff --git a/gpu/vk/vk_texture.cpp b/gpu/vk/vk_texture.cpp
-index 0657888..9284c87 100644
+index 0657888..e5dd027 100644
 --- a/gpu/vk/vk_texture.cpp
 +++ b/gpu/vk/vk_texture.cpp
 @@ -794,6 +794,12 @@ size_t pool_trim() {
@@ -314,12 +334,12 @@ index 0657888..9284c87 100644
  }
  bool texture_uploads_recorded() {
      bc3_group_flush();   // (the texel route's pending encodes and copies, before the closing barrier)
-+    if (up_used) checkpoint_mark(up_cmd, 1, 'U');   // (Squadala, patch 0104)
++    if (up_used) checkpoint_mark(up_cmd, 1, 'z');   // (Squadala, patch 0104)
      if (memory_rb_refresh(up_cmd)) up_used = true;   // (readback pages from guest memory, last of the uploads)
      memory_table_flush();   // (vk_memory.cpp: the page table's changes, after this recording's mirror copies)
      if (up_used) {
          full_barrier(up_cmd);   // (before the recording that reads them)
-+        checkpoint_mark(up_cmd, 2, 'U');   // (Squadala, patch 0104: the draws' command buffer runs next)
++        checkpoint_mark(up_cmd, 2, 'z');   // (Squadala, patch 0104: the draws' command buffer runs next)
          const uint64_t mark = rec::ring_mark();
          for (Arena& a : arenas)
              if (a.value == rec_value) a.ring = mark;

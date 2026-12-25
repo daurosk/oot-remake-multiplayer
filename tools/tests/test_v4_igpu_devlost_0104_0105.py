@@ -41,7 +41,7 @@ class UploadMarkers(unittest.TestCase):
                           "gpu/vk/tests/texture/astc_upload_chunking.cpp", "gpu/vk/tests/texture/upload_all_zero.cpp",
                           "gpu/vk/vk_draw.cpp", "gpu/vk/vk_internal.h",
                           "gpu/vk/vk_texture.cpp"])
-        self.assertIn("patches-v4 0001-0099", self.head)
+        self.assertIn("patches-v4 0001-0102", self.head)
         self.assertIn("Renderer only: rebuilds the exe, no game site.", self.head)
 
     def test_a_lower_number_is_not_called_finished_unread(self):
@@ -52,10 +52,20 @@ class UploadMarkers(unittest.TestCase):
         # (the decode, and again in each submission it is split over; a group's encodes and copies; the uploads' end)
         self.assertEqual(self.added.count("upload_checkpoint(cmd, tex, 'a');"), 3)
         self.assertIn("checkpoint_mark(cmd, g.copies.size(), 'q');", self.added)
-        self.assertIn("if (up_used) checkpoint_mark(up_cmd, 1, 'U');", self.added)
-        self.assertIn("checkpoint_mark(up_cmd, 2, 'U');", self.added)
-        for kind in "aqU":
+        self.assertIn("if (up_used) checkpoint_mark(up_cmd, 1, 'z');", self.added)
+        self.assertIn("checkpoint_mark(up_cmd, 2, 'z');", self.added)
+        for kind in "aqz":
             self.assertIn("c == '%s' ?" % kind, self.added)
+
+    def test_the_new_kinds_are_its_own(self):
+        # (checkpoint_kind takes the first name of a kind: Longshot's kinds, and those the other patches add, as 0101's U and W)
+        used = set("dcimbwugspenoLTOMXAR")
+        folder = os.path.join(ROOT, "hookshot", "patches-v4")
+        for name in sorted(os.listdir(folder)):
+            if name.endswith(".patch") and name != MARKERS:
+                used.update(re.findall(r"\bc == '(\w)' \? \"", lines(split(name)[1], "+")))
+        self.assertLessEqual(set("UWP"), used)
+        self.assertEqual(set(re.findall(r"\bc == '(\w)' \? \"", self.added)) & used, set())
 
     def test_records_only(self):
         # (no GPU work, wait or lock of its own: markers through checkpoint_mark and checkpoint_upload_mark alone)

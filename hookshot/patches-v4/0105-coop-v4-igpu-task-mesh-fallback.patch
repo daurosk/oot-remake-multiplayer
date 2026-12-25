@@ -1,6 +1,6 @@
 coop: v4 the Radeon 760M and 780M draw task + mesh programs through the compute path on Windows
 
-Base: Longshot v4.3.1 (d5018a967) + patches-v4 0001-0099 and 0104. Apply with: git apply hookshot/patches-v4/0105-coop-v4-igpu-task-mesh-fallback.patch
+Base: Longshot v4.3.1 (d5018a967) + patches-v4 0001-0102 and 0104. Apply with: git apply hookshot/patches-v4/0105-coop-v4-igpu-task-mesh-fallback.patch
 
 fix-devlost-amd-760m-0152 (rows 1777, 1782, 2529, 2530 and more; 1002:15bf, two PCs, drivers 26.10.1 and 26.12.1): 'device lost' within
 minutes. In rows 1782 and 2530 the GPU stopped in the first draw of 507e946d64f2d55e, a task + mesh program: the marker before it

@@ -758,6 +758,12 @@ constexpr bool RollsOnToItsWall(std::string_view name, std::string_view animatio
     return name == "Enemy_DungeonBoss_Dodongo" && coop::protocol::anim::IsRoll(animation);
 }
 
+// fix-phantom-ride-handover-0152: 'Run' in one place is his normal wait for the next painting (coop_painting_ride.h):
+// judged as stuck only after kRideStillSteps, past that watch's own help.
+constexpr bool WaitsForPainting(std::string_view name, std::string_view animation) {
+    return name == "Enemy_DungeonBoss_PhantomGanon" && animation == "Run";
+}
+
 constexpr bool RideStartsInOwnGame(std::string_view name, std::string_view animation) {
     return name == "Enemy_DungeonBoss_PhantomGanon" && (animation == "RideJumpAttack_End" || animation == "Run");
 }
@@ -1446,6 +1452,7 @@ public:
     // within kTakeoverWatchSteps is judged this late (8 s), also past the watch's end: a knock-down or a wait its own
     // AI chose lasts as long as in solo play, a real hang is still freed.
     static constexpr std::uint64_t kTakeoverEnteredSteps = 480;
+    static constexpr std::uint64_t kRideStillSteps = 2400;  // WaitsForPainting (40 s)
     // design-boss-softlocks-0144 P3 (ThroneWatch): our Black/White knuckle in 'Sit' this many frames with its partner
     // dead (Boss::throne_partner_dead) gets the brain verb its own brain sets when 'Sit' ends (Enemy_IronKnuckle.brain.root:
     // OneShotBSABrainVerbSetter BrainVerb 12), through the game's set (our caller's call: every copy follows); again

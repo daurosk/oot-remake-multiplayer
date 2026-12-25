@@ -84,6 +84,7 @@
 #include "coop_boss_look.h"
 #include "coop_burn_look_game.h"
 #include "coop_boss_sisters.h"
+#include "coop_painting_ride.h"
 #include "coop_brain_state.h"
 #include "coop_boss_orders.h"
 #include "coop_boss_shooter_table.h"
@@ -900,6 +901,22 @@ public:
 
 private:
     Reader& r_;
+};
+
+// fix-phantom-ride-handover-0152: the same with writes (coop_painting_ride.h: single bytes of his component and the
+// painting performers' flag, as WriteLife writes a life).
+class WriterGuest final : public CoopPuppet::Guest {
+public:
+    explicit WriterGuest(Core::Memory::Memory& memory) : memory_(memory), r_(memory) {}
+    bool Read(std::uint64_t address, void* out, std::size_t size) override { return r_.Read(address, out, size); }
+    bool Write(std::uint64_t address, const void* in, std::size_t size) override {
+        return address >= 0x1000 && memory_.IsValidVirtualAddressRange(address, size) &&
+               memory_.WriteBlockUnsafe(address, in, size);
+    }
+
+private:
+    Core::Memory::Memory& memory_;
+    Reader r_;
 };
 
 // build-enemy-copy-awake-p2-0145: an actor's request tree (+0x468) as "248e9a85:00000201 69eb5887:0002e040" (none:
@@ -4065,6 +4082,17 @@ public:
                     CoopSpawn::TheDirector().SetEnemies(main_, {});  // (a run that ended in a session since)
                 }
             }
+            if (Ready(system) && share_every_.Due(CoopEvery::NowUs())) {
+                // fix-phantom-ride-handover-0152: a copy the session left us in his painting ride (else nothing listed),
+                // at the share walk's rate as in a session (a high refresh rate presents more frames)
+                WriterGuest guest(system.ApplicationMemory());
+                Reader r(system.ApplicationMemory());
+                painting_ride_.StepAlone(
+                    guest, [&r](u64 actor, std::string_view name) { return r.Name(actor) == name; });
+                for (const std::string& note : painting_ride_.TakeNotes()) {
+                    LOG_INFO(Core, "coop: bosses: {}", note);
+                }
+            }
             GsSolo(system, TheLocalEvent().load());  // (connecting, or a session's frame with no scene or clock)
             if (session == nullptr) {
                 TheRogueBusy().store(rogue_run_.Running() || rogue_listed_, std::memory_order_release);
@@ -4778,6 +4806,27 @@ public:
                     break;
                 }
                 CoopMirrorBodiesGame::SetOurs(std::move(ours));
+            }
+            // fix-phantom-ride-handover-0152: Phantom Ganon ours in his painting ride, his next painting never picked.
+            {
+                std::vector<CoopPaintingRide::Body> bodies;
+                for (const CoopBossNative::Boss& b : list) {
+                    if (b.name == CoopPaintingRide::kBoss) {
+                        bodies.push_back({b.actor, b.name, b.role == CoopBossNative::Role::owner, b.animation});
+                    }
+                }
+                std::vector<CoopPaintingRide::Performer> performers;
+                for (const Seen& s : seen) {
+                    if (!bodies.empty() && CoopPaintingRide::IsPerformer(s.name)) {
+                        performers.push_back({s.address, std::string(s.name)});
+                    }
+                }
+                WriterGuest guest(system.ApplicationMemory());
+                static_assert(CoopPaintingRide::kStepsASecond == 1'000'000 / CoopEvery::kTwoFramesUs);
+                painting_ride_.Step(guest, bodies, performers);
+                for (const std::string& note : painting_ride_.TakeNotes()) {
+                    LOG_INFO(Core, "coop: bosses: {}", note);
+                }
             }
             TheMover().WantIdleGate(bosses.CopiesGatedIdle());
             for (const auto& [address, state] : sync_.BossVerbsIn()) {
@@ -13052,6 +13101,7 @@ private:
     CoopRogueArena::AsleepWatch rogue_asleep_;    // field arena F2 rule 3: our own asleep run enemies
     CoopRogueSpawn::PullCheck rogue_pull_;
     bool rogue_field_said_ = false;
+    CoopPaintingRide::Watch painting_ride_;  // fix-phantom-ride-handover-0152
     CoopBossRally::OurReturns our_returns_;  // fix-phantom-ganon-rally-0152
     CoopBossRally::BallPass ball_pass_;      // fix-rally-ball-dies-on-copy-0152
     CoopBossRally::ReturnWatch return_watch_;

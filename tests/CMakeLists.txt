@@ -213,6 +213,7 @@ add_executable(coop_tests
   lichii/boss_beaten_test.cpp
   lichii/core_switches_test.cpp
   lichii/boss_native_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_boss_native.cpp
+  lichii/painting_ride_test.cpp
   lichii/copy_delay_test.cpp
   lichii/copy_awake_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_copy_awake.cpp
   lichii/copy_look_test.cpp

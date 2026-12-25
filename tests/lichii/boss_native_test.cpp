@@ -8741,6 +8741,40 @@ TEST_CASE("design-boss-owner-model-0144 P1c: a boss made ours held still in one 
     CHECK(t.Totals().takeover_stuck == 2);
 }
 
+TEST_CASE("fix-phantom-ride-handover-0152: Phantom Ganon's wait for a painting is not stuck after 3 s, a real hang is") {
+    FakeGuest g;
+    const std::int32_t brain = 6;
+    g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    Table t;
+    t.SetOn(true, true);
+    Boss b = Phantom(Role::copy, 5.0f);
+    b.animation = "Run";
+    t.Publish({b});
+    t.Receive(kActor, BossBsa{3, 6, std::nullopt, {}});
+    while (t.Step(g, false, 0, kMain)) {
+        CHECK_FALSE(t.Step(g, true, 0, kMain));
+    }
+    b.role = Role::owner;
+    b.owner = 1;
+    int asked = 0;
+    const auto run = [&](std::uint64_t steps) {
+        for (std::uint64_t i = 0; i < steps; ++i) {
+            t.Publish({b});
+            if (t.Step(g, false, 0, kMain)) {
+                ++asked;
+                CHECK_FALSE(t.OnBrainVerb(kBsa, brain, true, true));
+                CHECK_FALSE(t.Step(g, true, 0, kMain));
+            }
+        }
+    };
+    run(Table::kRideStillSteps - 5);
+    CHECK(asked == 1);  // the hand-over's own (row 287)
+    CHECK(t.Totals().takeover_stuck == 0);
+    run(10);
+    CHECK(t.Totals().takeover_stuck == 1);
+    CHECK(asked == 2);
+}
+
 TEST_CASE("design-boss-takeover-stuck-0153 P0: the stuck line names the plan, the hand-over and both brains") {
     FakeGuest g;
     const std::int32_t brain = 4;

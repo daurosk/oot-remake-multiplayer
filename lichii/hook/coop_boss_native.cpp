@@ -1116,7 +1116,8 @@ bool Table::TakeoverWatched(const Entry& e) const {
         return true;
     }
     // design-boss-takeover-stuck-0153 P3: a hold entered as ours inside the watch is judged to its own end.
-    return e.takeover_left && e.takeover_rechoices < kMaxTakeoverRechoices && e.still_since != 0 &&
+    // fix-phantom-ride-handover-0152: so is Phantom Ganon's wait for a painting.
+    return (e.takeover_left || WaitsForPainting(e.name, e.still_animation)) && e.takeover_rechoices < kMaxTakeoverRechoices && e.still_since != 0 &&
            e.still_since - e.made_ours_at <= kTakeoverWatchSteps;
 }
 
@@ -1137,7 +1138,9 @@ void Table::StillWatch(Entry& e, const Boss& b, bool member_waits) {
     // design-boss-takeover-stuck-0153 P3: short only for the hold it was handed over in; a state its AI entered as
     // ours (a knock-down, a wait for its partner) may be meant to last.
     const std::uint64_t limit =
-        !takeover ? kIdleStillSteps : e.takeover_left ? kTakeoverEnteredSteps : kTakeoverStillSteps;
+        WaitsForPainting(b.name, b.animation)
+            ? kRideStillSteps
+            : !takeover ? kIdleStillSteps : e.takeover_left ? kTakeoverEnteredSteps : kTakeoverStillSteps;
     const bool judged = b.position && !e.event_held && !e.dying && !(NotBegun(b.name) && !e.hit) &&
                         StallJudged(b.animation, b.life) && !coop::protocol::anim::IsStun(b.animation) &&
                         !coop::protocol::anim::IsPreBattle(b.animation) && !member_waits && (takeover || b.own_attack.value_or(false) || IdleWaitJudged(b.name)) &&
@@ -1182,7 +1185,7 @@ void Table::StillWatch(Entry& e, const Boss& b, bool member_waits) {
     }
     ++e.idle_rechoices;
     ++counts_.idle_stuck;
-    Note(b.name + ": idle: restarted ('" + b.animation + "' " + std::to_string(kIdleStillSteps / 60) +
+    Note(b.name + ": idle: restarted ('" + b.animation + "' " + std::to_string(limit / 60) +
          " s in one place with no hit: its AI lost its fight): its AI chooses again from its root (" +
          std::to_string(e.idle_rechoices) + " of " + std::to_string(kMaxIdleRechoices) + ")");
 }

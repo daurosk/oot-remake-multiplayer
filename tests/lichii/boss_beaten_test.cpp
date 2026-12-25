@@ -933,7 +933,7 @@ TEST_CASE("boss beaten: BOSS_ALIVE for Ganondorf and Ganon waits out the end seq
     CHECK(std::count_if(w.begin(), w.end(), [](const Write& x) { return x.is_enum; }) == 1);
     const Write* quest = EnumWrite(w, dorf->quest);
     REQUIRE(quest != nullptr);
-    CHECK(quest->value == dorf->below.back());  // before Ganondorf's death, not only Ganon's
+    CHECK(quest->value == CoopQuests::OutOfFight(dorf->quest, dorf->below.back()));  // before Ganondorf's fight, not only Ganon's
     // Only Ganon alive in the host's save (it beat Ganondorf): back to before Ganon's death.
     Apply b;
     b.HostAlive(Bit(8) | Bit(9), Bit(9), true);
@@ -949,7 +949,7 @@ TEST_CASE("boss beaten: BOSS_ALIVE for Ganondorf and Ganon waits out the end seq
     const std::vector<Write> w3 = c.Check(std::string("HyruleField"), true, {}, std::ref(mid), kAway);
     const Write* q3 = EnumWrite(w3, dorf->quest);
     REQUIRE(q3 != nullptr);
-    CHECK(q3->value == dorf->below.back());
+    CHECK(q3->value == CoopQuests::OutOfFight(dorf->quest, dorf->below.back()));
 }
 
 TEST_CASE("boss beaten: the host's AliveInSave reads each boss's quest (row 159)") {
@@ -1576,6 +1576,125 @@ TEST_CASE("boss beaten: A256: the mend reads a load's steps once, asks on, and s
     int lists = 0;
     while (!mend.List(io).empty()) ++lists;
     CHECK(lists == CoopBossBeaten::SavedFights::kTries);
+}
+
+// fix-ganondorf-navi-line-0152: a player who left Ganondorf's fight by a co-op Teleport kept Defeat_Ganon at Step05, in
+// GameData, in the game's manager and in the next autosave: "You cannot target Ganondorf without Navi." at every ZL press.
+TEST_CASE("boss beaten: fix-ganondorf-navi-line-0152: Ganondorf's fight step never leaves his castle or a save") {
+    const auto h = [](const char* s) { return coop::protocol::flag_hash(s); };
+    using Step = std::optional<std::uint32_t>;
+    const std::uint32_t quest = h("Step_Defeat_Ganon");
+    const std::uint32_t challenge = h("Defeat_Ganon");
+    const std::uint32_t demo = h("InsideGanonCastle_IsBossAppearDemo");
+    const std::uint32_t entered = h("InsideGanonCastle_IsEnterBossRoom");
+    const std::uint32_t door = h("IsChainLockDoorOpen.4569037702968299446");
+    CHECK(door == 0x41d7e4ceu);
+    CHECK(quest == CoopQuests::kDefeatGanon);
+    CHECK(challenge == CoopQuests::kDefeatGanonName);
+    CHECK(CoopBossBeaten::ForRoom(8)->quest == quest);
+    CHECK(h("Step05") == CoopQuests::kGanondorfFight);
+    CHECK(h("Step04") == CoopQuests::kBeforeGanondorf);
+    CHECK(CoopQuests::OutOfFight(quest, h("Step05")) == h("Step04"));
+    for (const char* s : {"Ready", "Step04", "Step06", "Step08", "Complete"}) {
+        CHECK(CoopQuests::OutOfFight(quest, h(s)) == h(s));
+    }
+    CHECK(CoopQuest::HeldStep(challenge, h("Step05")));
+
+    Flags f;
+    std::uint32_t manager = 0;
+    CoopBossBeaten::GameIo io;
+    io.read_bool = io.read_enum = std::ref(f);
+    io.write_bool = [&](std::uint32_t k, bool v) { return f.v[k] = v ? 1u : 0u, true; };
+    io.write_enum = [&](std::uint32_t k, std::uint32_t v) { return f.v[k] = v, true; };
+    const CoopBossBeaten::SavedFights::Live live = [&](std::uint32_t c) { return c == challenge ? Step(manager) : Step(); };
+    const auto fight = [&] {
+        f.v.clear();
+        f.v[quest] = manager = h("Step05");
+        f.v[demo] = f.v[entered] = f.v[door] = 1;
+        f.v[0x7d776b61u] = h("Ready");  // Get_StoneOfForest: the save's quests read
+    };
+    CoopBossBeaten::SavedFights mend;
+
+    // In the fight, on the way out of the castle and with no scene read: his own.
+    fight();
+    for (const char* scene : {"InsideGanonCastle", "CrumblingGanonCastle", "FinalBattleField", ""}) {
+        CAPTURE(scene);
+        CHECK_FALSE(mend.OutsideCastle(io, scene, live));
+        CHECK(f.v[quest] == h("Step05"));
+    }
+    // Teleported out: as a save made before the fight, the manager too; said once.
+    for (const char* scene : {"KokiriForest_Child", "HyruleField_Adult"}) {
+        CAPTURE(scene);
+        fight();
+        const auto want = mend.OutsideCastle(io, scene, live);
+        REQUIRE(want);
+        CHECK(want->challenge == challenge);
+        CHECK(want->step == h("Step04"));
+        CHECK(want->mend);
+        CHECK(std::find(want->steps.begin(), want->steps.end(), h("Step05")) != want->steps.end());
+        CHECK(f.v[quest] == h("Step04"));
+        CHECK(f.v[demo] == 0);
+        CHECK(f.v[entered] == 0);  // his door's chain back: only the event that takes it off starts his intro
+        CHECK(f.v[door] == 0);
+        CHECK(mend.TakeNotes().size() == 1);
+        CHECK(mend.OutsideCastle(io, scene, live));  // the manager not moved yet: asked again
+        manager = h("Step04");
+        CHECK_FALSE(mend.OutsideCastle(io, scene, live));
+        CHECK(mend.TakeNotes().empty());
+    }
+    // His death played in this save: the step it sets, never back before the fight.
+    fight();
+    f.v[h("HavePlayedEvent.Dm_InsideGanonCastle_BossOut")] = 1;
+    REQUIRE(mend.OutsideCastle(io, "HyruleField_Adult", live));
+    CHECK(f.v[quest] == h("Step06"));
+    CHECK(mend.TakeNotes().size() == 1);
+    // A write the game does not take: tried again, said once.
+    mend.OutsideCastle(io, "HyruleField_Adult", live);
+    fight();
+    CoopBossBeaten::GameIo stuck = io;
+    stuck.write_enum = [](std::uint32_t, std::uint32_t) { return true; };
+    for (int i = 0; i < 5; ++i) mend.OutsideCastle(stuck, "HyruleField_Adult", live);
+    CHECK(mend.TakeNotes().size() == 1);
+    // The play-test bridge's own Step05 (the before-ganondorf preset) waits for its warp into the castle, then ends.
+    fight();
+    CoopBossBeaten::g_test_ganondorf_fight = true;
+    CHECK_FALSE(mend.OutsideCastle(io, "HyruleField_Adult", live));
+    CHECK(f.v[quest] == h("Step05"));
+    CHECK_FALSE(mend.OutsideCastle(io, "InsideGanonCastle", live));
+    CHECK(mend.OutsideCastle(io, "HyruleField_Adult", live));
+    CHECK(f.v[quest] == h("Step04"));
+    mend.TakeNotes();
+    // Every other step is left alone.
+    for (const char* s : {"NotReady", "Ready", "Step04", "Step06", "Step08", "Complete"}) {
+        CAPTURE(s);
+        f.v.clear();
+        f.v[quest] = manager = h(s);
+        CHECK_FALSE(mend.OutsideCastle(io, "HyruleField_Adult", live));
+        CHECK(f.v[quest] == h(s));
+    }
+
+    // A save that holds it, loaded in the castle: put right at the load, not at Try Again.
+    fight();
+    mend.Loaded(true);
+    CHECK(mend.List(io, live).empty());
+    CHECK(f.v[quest] == h("Step05"));
+    mend.Loaded();
+    const auto wants = mend.List(io, live);
+    REQUIRE(wants.size() == 1);
+    CHECK(wants[0].step == h("Step04"));
+    CHECK(f.v[quest] == h("Step04"));
+    manager = h("Step04");
+    CHECK(mend.List(io, live).empty());
+    mend.Event();
+    fight();  // his intro after that is our Link's own
+    CHECK(mend.List(io, live).empty());
+    CHECK(f.v[quest] == h("Step05"));
+
+    // Both frames ask, with our Link's scene.
+    std::ifstream in(std::filesystem::path(COOP_TEST_SOURCE_DIR) / ".." / "lichii/hook/coop_hook.cpp", std::ios::binary);
+    const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    CHECK(text.find("AddOutsideCastle(memory, base_, scene, wants);") != std::string::npos);
+    CHECK(text.find("AddOutsideCastle(memory, base, scene, wants);") != std::string::npos);
 }
 
 // A256, review: alone the mend never ran, and the load waited for the next session. Both frames take the load and mend.

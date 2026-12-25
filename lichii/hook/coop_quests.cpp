@@ -279,6 +279,8 @@ std::int32_t Shown(const Quest& quest, std::int32_t rank) {
 }
 
 std::uint32_t OutOfFight(std::uint32_t quest_hash, std::uint32_t value) {
+    // fix-ganondorf-navi-line-0152: Defeat_Ganon is not shared (no row above), but Ganondorf's fight has a step too.
+    if (quest_hash == kDefeatGanon && value == kGanondorfFight) return kBeforeGanondorf;
     const Quest* quest = Find(quest_hash);
     if (quest == nullptr) return value;
     const auto rank = Rank(*quest, value);

@@ -1271,6 +1271,7 @@ std::string NotAllowed(const Script& script, const std::vector<Kind>& allowed) {
 #include "coop_objects.h"
 #include "coop_rogue_spawn.h"
 #include "coop_save.h"
+#include "coop_saved_fights.h"
 #include "coop_story.h"
 #include "coop_time.h"
 #include "coop_world_snapshot.h"
@@ -1764,7 +1765,11 @@ void SetEnum(Core::System& system, const std::string& name, const std::string& v
                  known ? fmt::format("{:#010x}", *was) : std::string("unknown"));
         return;
     }
-    const bool ok = known && coop::host::GameFlags::set_enum(memory, hash, coop::host::flag_hash(value));
+    const std::uint32_t step = coop::host::flag_hash(value);
+    if (hash == CoopQuests::kDefeatGanon) {  // (before the write: the mend runs on another list)
+        CoopBossBeaten::g_test_ganondorf_fight.store(step == CoopQuests::kGanondorfFight, std::memory_order_relaxed);
+    }
+    const bool ok = known && coop::host::GameFlags::set_enum(memory, hash, step);
     LOG_INFO(Core, "coop: test setenum {} {}: {} (was {})", name, value, ok ? "set" : known ? "NOT set" : "unknown",
              known ? fmt::format("{:#010x}", *was) : std::string("-"));
 }

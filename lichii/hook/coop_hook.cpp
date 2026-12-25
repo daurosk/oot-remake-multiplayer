@@ -587,17 +587,33 @@ CoopBossBeaten::SavedFights::Live LiveQuestSteps(EmulatorMemory& memory, u64 bas
     };
 }
 
-// `kept`: a fight the manager kept over the load is moved out too (fix-boss-retry-cannot-exit-0152; in a session).
-std::vector<CoopQuest::StepWant> SavedFightWants(EmulatorMemory& memory, u64 base, bool kept) {
-    coop::host::GameFlags flags(memory);
+CoopBossBeaten::GameIo SavedFightIo(EmulatorMemory& memory) {
     CoopBossBeaten::GameIo io;
-    io.read_bool = [&](std::uint32_t h) -> std::optional<std::uint32_t> {
-        const auto b = flags.get_bool(h);
+    io.read_bool = [&memory](std::uint32_t h) -> std::optional<std::uint32_t> {
+        const auto b = coop::host::GameFlags(memory).get_bool(h);
         return b ? std::optional<std::uint32_t>(*b ? 1u : 0u) : std::nullopt;
     };
-    io.read_enum = [&](std::uint32_t h) { return flags.get_enum(h); };
-    io.write_bool = [&](std::uint32_t h, bool v) { return coop::host::GameFlags::set_bool(memory, h, v); };
-    io.write_enum = [&](std::uint32_t h, std::uint32_t v) { return coop::host::GameFlags::set_enum(memory, h, v); };
+    io.read_enum = [&memory](std::uint32_t h) { return coop::host::GameFlags(memory).get_enum(h); };
+    io.write_bool = [&memory](std::uint32_t h, bool v) { return coop::host::GameFlags::set_bool(memory, h, v); };
+    io.write_enum = [&memory](std::uint32_t h, std::uint32_t v) {
+        return coop::host::GameFlags::set_enum(memory, h, v);
+    };
+    return io;
+}
+
+// fix-ganondorf-navi-line-0152: each list outside events, our Link in play: Ganondorf's fight carried out of his castle.
+void AddOutsideCastle(EmulatorMemory& memory, u64 base, const std::optional<std::string>& scene,
+                      std::vector<CoopQuest::StepWant>& wants) {
+    auto& mend = TheSavedFights();
+    if (auto w = mend.OutsideCastle(SavedFightIo(memory), scene.value_or(""), LiveQuestSteps(memory, base))) {
+        wants.push_back(std::move(*w));
+    }
+    for (const auto& line : mend.TakeNotes()) LOG_INFO(Core, "coop: story: {}", line);
+}
+
+// `kept`: a fight the manager kept over the load is moved out too (fix-boss-retry-cannot-exit-0152; in a session).
+std::vector<CoopQuest::StepWant> SavedFightWants(EmulatorMemory& memory, u64 base, bool kept) {
+    const CoopBossBeaten::GameIo io = SavedFightIo(memory);
     auto& mend = TheSavedFights();
     if (!mend.Asking() && !mend.Unread()) return {};
     const auto live = LiveQuestSteps(memory, base);
@@ -625,7 +641,8 @@ void SavedFightEvent(EmulatorMemory& memory, u64 base) {
 
 // With no session, or one that shares no flags: the load is used up here, so a later Host or Join reads nothing as the save's. The manager is asked
 // by a caller of its own (the session's is made with it), added with the first ask. `event`: nothing when not read.
-void MendSavedFightsAlone(EmulatorMemory& memory, u64 base, bool in_play, std::optional<bool> event) {
+void MendSavedFightsAlone(EmulatorMemory& memory, u64 base, bool in_play, std::optional<bool> event,
+                          const std::optional<std::string>& scene) {
     static CoopEvery::Every every{CoopEvery::kSecondUs};
     static CoopQuest::Challenges challenges;
     static std::atomic<u64> main_base{0};
@@ -639,6 +656,7 @@ void MendSavedFightsAlone(EmulatorMemory& memory, u64 base, bool in_play, std::o
     if (!every.Due(CoopEvery::NowUs())) return;
     main_base.store(base, std::memory_order_release);
     auto wants = SavedFightWants(memory, base, false);
+    AddOutsideCastle(memory, base, scene, wants);
     for (const auto& line : challenges.TakeNotes()) LOG_INFO(Core, "coop: story: {}", line);
     if (wants.empty()) return;
     static const bool added = [] {
@@ -1512,7 +1530,8 @@ public:
                                     CoopBossBeaten::LoadCheckOpen(CoopEvery::NowUs());
             if (sharing_ && load_mend_.ready() && CoopStory::On() &&
                 (load_check || quest_catch_up_.Due(CoopEvery::NowUs()))) {
-                CatchUpQuests(*memory, quests_in_event);  // issues 173, 171
+                CatchUpQuests(*memory, quests_in_event,
+                              reading ? reading->scene : std::optional<std::string>{});  // issues 173, 171
                 // Row 333: the fortress's carpenter count follows the shared rescues (only with our event state
                 // known: our own rescue adds to it inside its event, before its flags are set).
                 FollowCarpenters(*memory, !(reading && reading->event_running.has_value() &&
@@ -1520,7 +1539,8 @@ public:
             }
             if (!sharing_) {  // (no CatchUpQuests: A256's mend as with no session)
                 MendSavedFightsAlone(*memory, base_, reading.has_value(),
-                                     reading ? reading->event_running : std::optional<bool>{});
+                                     reading ? reading->event_running : std::optional<bool>{},
+                                     reading ? reading->scene : std::optional<std::string>{});
             }
             if (sharing_) {
                 // A small key or token we and another player took at once: ours
@@ -5908,7 +5928,7 @@ private:
     // our Link is in an event.
     CoopEvery::Every quest_catch_up_{CoopEvery::kSecondUs};
     CoopQuest::Challenges challenges_;
-    void CatchUpQuests(EmulatorMemory& memory, bool in_event) {
+    void CatchUpQuests(EmulatorMemory& memory, bool in_event, const std::optional<std::string>& scene) {
         coop::host::GameFlags flags(memory);
         const CoopQuest::ReadBool flag = [&](std::uint32_t h) { return flags.get_bool(h); };
         const CoopQuest::ReadEnum value = [&](std::uint32_t h) { return flags.get_enum(h); };
@@ -5940,6 +5960,7 @@ private:
         }
         // Row 1949, A256: first, so its ask comes before the raises.
         std::vector<CoopQuest::StepWant> wants = SavedFightWants(memory, base_, true);
+        AddOutsideCastle(memory, base_, scene, wants);
         for (const auto& quest : CoopQuest::Quests()) {
             if (auto w = CoopQuest::LiveWant(quest, value)) wants.push_back(std::move(*w));
         }
@@ -6762,7 +6783,7 @@ void LocalFrameOff(Core::System& system, bool writes) {
         CoopMapRefresh::TheRefresher().SetInPlay(facts.position.has_value(), SteadyMs());  // rows 63/76: no refresh off play (alone)
         CoopLifeGauge::TheRefresher().SetInPlay(facts.position.has_value());  // row 238: nor of the HUD gauges
         CoopLifeGauge::TheRefresher().SetSettled(true);  // (the flag is not read alone)
-        MendSavedFightsAlone(memory, base, facts.position.has_value(), solo_running_known);  // rows 1949, A256
+        MendSavedFightsAlone(memory, base, facts.position.has_value(), solo_running_known, scene);  // rows 1949, A256
         static MendClocks mend_since_us{};
         if (facts.position.has_value()) {
             MendStory(memory, mend_since_us, solo_running_known.has_value() && !*solo_running_known);  // issue 84,

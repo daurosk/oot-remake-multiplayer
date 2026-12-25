@@ -5,14 +5,21 @@
 // SavedFightStep in GameData, and the game's ChallengeMgr asked for the same step (CoopQuest::StepWant::mend).
 // One for the game (coop_hook.cpp), with or without a session: a load made alone is used up alone, so a later Host or
 // Join never takes the step of a player who really stands in the boss room for the save's.
+//
+// fix-ganondorf-navi-line-0152: Ganondorf's fight too (Defeat_Ganon Step05). The game shows "You cannot target Ganondorf
+// without Navi." at every ZL press while that quest is past Step04 and not past Step05 (main+0x4ad38c), in any scene. Its
+// own fight cannot be left or saved, so its saves never hold the step; a co-op Teleport out of the fight kept it,
+// and the next autosave too. Put right at our own save load, and at any time our Link stands outside the castle.
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -22,6 +29,10 @@
 #include "coop_quests.h"
 
 namespace CoopBossBeaten {
+
+// The play-test bridge's setenum put Defeat_Ganon at Ganondorf's fight on purpose (the before-ganondorf preset, before its
+// warp into the castle): left alone until our Link stands there (review of fix-ganondorf-navi-line-0152). Test only.
+inline std::atomic<bool> g_test_ganondorf_fight{false};
 
 class SavedFights {
 public:
@@ -100,6 +111,7 @@ public:
                 Ask(quest, *put);
             }
             if (!read_) return {};  // no quest read yet (the load still going): the next list
+            if (const auto put = retry_ ? std::nullopt : PutOutOfGanondorf(io)) wants_.push_back(GanondorfWant(*put));
             if (kept_too) {
                 notes_.push_back("our save load: quests read, " + std::to_string(wants_.size()) +
                                  " fight step(s) to move out");
@@ -115,9 +127,56 @@ public:
         if (tries_ == 0) wants_.clear();
         return out;
     }
+    // A list outside events, our Link in play in `scene`, load or not: nobody fights Ganondorf outside his castle, so
+    // his fight's step there was carried out of it (or is an older build's save). Returns what to ask the manager for.
+    std::optional<CoopQuest::StepWant> OutsideCastle(const GameIo& io, std::string_view scene, const Live& live) {
+        if (scene.empty()) return std::nullopt;
+        if (KeptScene(8, scene)) {
+            g_test_ganondorf_fight.store(false, std::memory_order_relaxed);
+            return std::nullopt;
+        }
+        if (g_test_ganondorf_fight.load(std::memory_order_relaxed)) return std::nullopt;
+        auto step = PutOutOfGanondorf(io);  // (the game takes the write later: read again it may still be the fight's)
+        if (!step) step = io.read_enum(CoopQuests::kDefeatGanon);
+        if (!step || *step == CoopQuests::kGanondorfFight) return std::nullopt;  // unread, or the write was refused
+        const auto at = live ? live(CoopQuests::kDefeatGanonName) : std::nullopt;
+        if (at != std::optional<std::uint32_t>(CoopQuests::kGanondorfFight)) return std::nullopt;
+        return GanondorfWant(*step);
+    }
     std::vector<std::string> TakeNotes() { return std::exchange(notes_, {}); }
 
 private:
+    // GameData's part: the step the quest was moved to, when it was at the fight's.
+    std::optional<std::uint32_t> PutOutOfGanondorf(const GameIo& io) {
+        const auto put = SavedFightStep(CoopQuests::kDefeatGanon, [&](std::uint32_t h) { return Read(io, h); });
+        if (!put) said_ = false;
+        if (!put || !io.write_enum(CoopQuests::kDefeatGanon, *put)) return std::nullopt;
+        // What his door's chain event and his intro set with the step (the first silences the tower's music); a save from
+        // before the fight has them at 0. The door too: only the event that takes its chain off starts the intro, so
+        // with the chain gone nobody at Step04 meets him (CoopDungeon::NotShared; StaleBossFlags runs in a session only).
+        if (*put == CoopQuests::kBeforeGanondorf && io.write_bool) {
+            for (const char* flag : {"InsideGanonCastle_IsBossAppearDemo", "InsideGanonCastle_IsEnterBossRoom",
+                                     "IsChainLockDoorOpen.4569037702968299446"}) {
+                io.write_bool(coop::protocol::flag_hash(flag), false);
+            }
+        }
+        if (std::exchange(said_, true)) return put;  // a write the game has not taken yet: said once
+        notes_.push_back("quest Defeat_Ganon " + Hex(CoopQuests::kGanondorfFight) + " -> " + Hex(*put) +
+                         ": Ganondorf's fight was left or saved without its end: the game said \"You cannot target "
+                         "Ganondorf without Navi.\" at every ZL press (fix-ganondorf-navi-line-0152)");
+        return put;
+    }
+    // The manager to GameData's step.
+    static CoopQuest::StepWant GanondorfWant(std::uint32_t step) {
+        const BeatenSet* ganon = ForRoom(9);  // its `below` and `step`: every step of the quest in order
+        CoopQuest::StepWant w{CoopQuests::kDefeatGanonName,
+                              step,
+                              {ganon->below.begin(), ganon->below.end()},
+                              "Defeat_Ganon",
+                              true};
+        w.steps.push_back(ganon->step);
+        return w;
+    }
     void Ask(const CoopQuests::Quest& quest, std::uint32_t step) {
         CoopQuest::StepWant w{coop::protocol::flag_hash(quest.name), step, {}, quest.name, true};
         for (const char* s : quest.steps) w.steps.push_back(coop::protocol::flag_hash(s));
@@ -131,6 +190,7 @@ private:
     int tries_ = 0;
     bool read_ = false;
     bool retry_ = false;
+    bool said_ = false;  // Ganondorf's note, until the quest is seen out of his fight
     std::vector<CoopQuest::StepWant> wants_;
     std::vector<std::string> notes_;
 };

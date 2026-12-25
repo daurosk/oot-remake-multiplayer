@@ -266,7 +266,7 @@ constexpr std::array kQuests{
 
 // The steps the manager is never moved into (RSDB Challenge: IsBossBattle or
 // IsMiniGame), as {challenge, step}: Murmur3 of the challenge's and step's names.
-constexpr std::array<std::pair<std::uint32_t, std::uint32_t>, 31> kHeld{{
+constexpr std::array<std::pair<std::uint32_t, std::uint32_t>, 32> kHeld{{
     {0xe8dafe6cu, kStep04},      // DoorOfTime Step04
     {0xe873ce22u, 0x085d18f0u},  // Get_Epona GambleRacePlaying
     {kStoneOfFireName, kBossBattle},  // Get_StoneOfFire BossBattle
@@ -298,6 +298,7 @@ constexpr std::array<std::pair<std::uint32_t, std::uint32_t>, 31> kHeld{{
     {0x408de331u, 0x50d665b4u},  // SageOfShadow BeforeBossRoom
     {0x408de331u, 0x576277fau},  // SageOfShadow DefeatBoss (Bongo Bongo)
     {0x408de331u, 0xd52b1014u},  // SageOfShadow GoToWarpPoint
+    {0xe5d9eddfu, kStep05},      // Defeat_Ganon Step05 (Ganondorf; fix-ganondorf-navi-line-0152)
 }};
 
 // ChallengeMgr's layout (coop_quest.h).

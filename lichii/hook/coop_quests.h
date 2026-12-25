@@ -70,8 +70,14 @@ bool HeldInFight(const Quest& quest, std::int32_t rank);
 
 // Row 1949: `value` (a step name's hash) of the quest whose Enum is `quest_hash`, out of its fight: for one of its
 // own (fight) steps the step Shown reads it as (the step a save made before the fight holds), else `value` itself
-// (also for a quest not shared, or a value not in its list).
+// (also for a quest not shared but Defeat_Ganon, or a value not in its list).
 std::uint32_t OutOfFight(std::uint32_t quest_hash, std::uint32_t value);
+// The final battle's quest (each game's own) while Ganondorf's fight runs, and the step before it, which a save made
+// before the fight holds.
+inline constexpr std::uint32_t kDefeatGanon = 0x746f47c0u;      // Enum Step_Defeat_Ganon
+inline constexpr std::uint32_t kDefeatGanonName = 0xe5d9eddfu;  // the challenge: Defeat_Ganon
+inline constexpr std::uint32_t kGanondorfFight = 0x5cde171fu;   // Step05 (his intro sets it, his death Step06)
+inline constexpr std::uint32_t kBeforeGanondorf = 0x27f660feu;  // Step04
 
 // Every shared quest, sorted by hash.
 std::span<const Quest> Quests();

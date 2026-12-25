@@ -7056,7 +7056,8 @@ TEST_CASE("objects: a taken web is removed beside our Link and when it loads lat
     CHECK(CoopObjects::IsTakenObstacle("Obj_InsideTheDekuTree_SpiderWeb_A_01"));
     CHECK(CoopObjects::IsTakenObstacle("Obj_InsideTheDekuTree_InteractiveSpiderWebParts_A_02"));
     CHECK(CoopObjects::IsTakenObstacle("Obj_BrokenRock_A_01"));
-    CHECK_FALSE(CoopObjects::IsTakenObstacle("Obj_InsideTheDekuTree_FallingFloor_A_01"));
+    CHECK(CoopObjects::IsTakenObstacle("Obj_InsideTheDekuTree_FallingFloor_A_01"));  // fix-deku-bridge-far-0153
+    CHECK_FALSE(CoopObjects::IsTakenObstacle("Obj_ShadowTemple_FallingFloor_A_01"));  // stays as ground
     CHECK_FALSE(CoopObjects::IsTakenObstacle("Obj_Heart_Piece"));
     CHECK_FALSE(CoopObjects::IsTakenObstacle("Obj_TBox_A_01"));
     CHECK_FALSE(CoopObjects::IsTakenObstacle("Obj_RupeeToken_Silver"));
@@ -7091,6 +7092,36 @@ TEST_CASE("objects: a taken web is removed beside our Link and when it loads lat
     bool late = false;
     for (const auto& n : sync.TakeNotes()) late |= n.find("loaded here later still standing") != std::string::npos;
     CHECK(late);
+}
+
+TEST_CASE("objects: every keyed obstacle taken while we were rooms away goes when it comes back (fix-deku-bridge-far-0153)") {
+    // Lane NEXT2-246: player 2 broke the Deku Tree's bridge while player 1 was in the entrance hall. The piece had been
+    // on player 1's walk, left it, and came back at the same address still standing: it fell again under player 1.
+    // That its game had the key by then is inferred; no log line shows it.
+    for (const char* name : {"Obj_InsideTheDekuTree_FallingFloor_A_01", "Obj_InsideTheDekuTree_FallingFloor_A_02",
+                             "Obj_InsideTheDekuTree_SpiderWeb_A_01", "Obj_InsideTheDekuTree_InteractiveSpiderWebParts_A_01",
+                             "Obj_DodongoCave_CrackWall_A_01", "Obj_BrokenRock_A_01", "Obj_RedIce_A_01", "Obj_Ice_A_01"}) {
+        for (const bool beside : {false, true}) {
+            CAPTURE(name);
+            CAPTURE(beside);
+            Sync sync;
+            Seen thing;
+            thing.address = 0x700;
+            thing.name = name;
+            thing.hash = 0xe9f286aa47fef9b1;
+            thing.position = {5.0f, 2.0f, 1.0f};
+            sync.SetPlayer(beside ? proto::Vec3{5.5f, 2.0f, 1.0f} : proto::Vec3{35.0f, 2.0f, 1.0f});
+            sync.SetInSight([](const proto::Vec3&) { return true; });
+            Tick(sync, 0, {thing});
+            for (const std::uint64_t t : {10, 20, 30}) Tick(sync, t * kMs, {});
+            sync.Take(thing.hash);
+            for (std::uint64_t t = 40; t <= 5000; t += 40) Tick(sync, t * kMs, {});
+            CHECK(sync.Removes().empty());
+            Tick(sync, 5040 * kMs, {thing});
+            CHECK(sync.Removes() == std::vector<std::uint64_t>{0x700});
+            CHECK(sync.EndAsks(5040 * kMs).empty());  // it ended long ago: gone, no second fall
+        }
+    }
 }
 
 TEST_CASE("objects: a pickup loaded after its take's window is still left alone (fix-owner-deku-spider-web-0152)") {

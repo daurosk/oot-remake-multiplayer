@@ -474,7 +474,7 @@ bool IsGuardReaction(std::string_view name);
 // going away, so its actor stays; the room shows it done when it loads again
 // (issue 138).
 bool RemovedWhenTaken(std::string_view name);
-// fix-owner-deku-spider-web-0152: of those, an obstacle (a web, a cracked wall or floor, a rock, red ice): removed
+// fix-owner-deku-spider-web-0152: of those, an obstacle (a web, a Deku Tree falling floor, a cracked wall or floor, a rock, red ice): removed
 // even beside our Link and whenever it loads in the scene of its take (no item to take twice).
 bool IsTakenObstacle(std::string_view name);
 

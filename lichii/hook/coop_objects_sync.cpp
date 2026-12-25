@@ -147,10 +147,12 @@ bool RemovedWhenTaken(std::string_view name) {
 // the near rule (a pickup we may be taking ourselves) is not for it: the owner's B1 floor web stayed for the partner
 // who stood beside it while the web burnt, and the bind window had closed by the time he walked off. Nor is the bind
 // window: one loaded later in this scene still stands only if its game did not read the key it made it with.
-// Not a falling floor (its fall comes as the others' moves; it may hold our Link up).
+// fix-deku-bridge-far-0153: the Deku Tree's falling floors too. Loaded and in sight, one falls by its own end
+// (CoopObstacleEnd); but the bridge another player broke while we were rooms away came back to our walk still standing
+// after the bind window, and nothing took it away. (The Shadow Temple's floor is not RemovedWhenTaken: it stays.)
 bool IsTakenObstacle(std::string_view name) {
-    if (!RemovedWhenTaken(name) || name.find("FallingFloor_") != std::string_view::npos) return false;
-    constexpr std::string_view kParts[] = {"SpiderWeb", "_CrackWall_", "_CrackFloor_", "WallCrack",
+    if (!RemovedWhenTaken(name)) return false;
+    constexpr std::string_view kParts[] = {"SpiderWeb", "InsideTheDekuTree_FallingFloor_", "_CrackWall_", "_CrackFloor_", "WallCrack",
                                            "Obj_BrokenRock_", "Obj_RedIce_", "Obj_Ice_"};
     for (const std::string_view p : kParts) {
         if (name.find(p) != std::string_view::npos) return true;

@@ -2343,7 +2343,7 @@ try {
     $lhome = Join-Path $sk 'launcher-home'
     $lcoop = "$lhome\profile\squadala\coop.ini"
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $lcoop), "$lhome\longshot-9\squadala", "$sk\launcher-shots" | Out-Null
-    $lenvHad = @{}; foreach ($n in 'SQUADALA_HOME', 'OOT_COOP_LAUNCHER_GAME', 'OOT_COOP_LAUNCHER_SCALE') { $lenvHad[$n] = [Environment]::GetEnvironmentVariable($n) }
+    $lenvHad = @{}; foreach ($n in 'SQUADALA_HOME', 'OOT_COOP_LAUNCHER_GAME', 'OOT_COOP_LAUNCHER_SCALE', 'OOT_COOP_LAUNCHER_UNSEEN', 'OOT_COOP_LAUNCHER_STAMP_MS', 'OOT_COOP_LAUNCHER_CLIP_FILE', 'OOT_COOP_LAUNCHER_GAME_AFTER', 'STUB_SECONDS', 'STUB_EXIT') { $lenvHad[$n] = [Environment]::GetEnvironmentVariable($n) }
     try {
         $env:SQUADALA_HOME = $lhome; $env:OOT_COOP_LAUNCHER_GAME = '0'
         [System.IO.File]::WriteAllText($lopt, "# top comment`r`n# color = blue`r`npvp = on`r`n# LICHII_COOP_VOICE=open`r`nlocal_players = 3`r`nlocal_layout = monitors`r`n")
@@ -2419,17 +2419,137 @@ try {
         $lshots = @(); $lnodesk = ''
         foreach ($scale in 100, 125, 150, 175, 200) {
             $env:OOT_COOP_LAUNCHER_SCALE = "$scale"
-            foreach ($pg in 'play', 'player', 'kit', 'starting') {
+            foreach ($pg in 'play', 'host', 'hostpublic', 'hosthv', 'hosttrial', 'hostcode', 'hoststarting', 'join', 'local', 'player', 'kit', 'starting', 'focus', 'hover') {
                 $png = "$sk\launcher-shots\$pg-$scale.png"
                 $lr = Invoke-Launcher $lexe "--shot $pg ""$png"""
                 if ($lr[0] -eq 4) { $lnodesk = $lr[1]; continue }
                 $size = ''
                 if (Test-Path -LiteralPath $png) { $img = [System.Drawing.Image]::FromFile($png); $size = "$($img.Width)x$($img.Height)"; $img.Dispose() }
-                if ($lr[0] -ne 0 -or $lr[1] -match 'cut:' -or $size -ne "$(720 * $scale / 100)x$(484 * $scale / 100)") { $lshots += "$pg $scale%: exit $($lr[0]) $size $($lr[1] -replace '\r?\n', ' | ')" }
+                if ($lr[0] -ne 0 -or $lr[1] -match 'cut:' -or $size -ne "$(960 * $scale / 100)x$(600 * $scale / 100)") { $lshots += "$pg $scale%: exit $($lr[0]) $size $($lr[1] -replace '\r?\n', ' | ')" }
             }
         }
         if ($lnodesk) { Write-Host "SKIP launcher window pictures: $lnodesk" }
-        Check ($lshots.Count -eq 0) "launcher window: every page is drawn at 100 to 200% with no text cut (720x484 at 100%: fits 1280x720) [$($lshots -join '; ')]"
+        Check ($lshots.Count -eq 0) "launcher window: every page is drawn at 100 to 200% with no text cut (960x600 at 100%: fits 1280x720) [$($lshots -join '; ')]"
+        # design-launcher-look2: the Host page's rows are the game's own coop-options.ini lines (--set runs the page's own code):
+        # one game mode at a time, who can join (a public game gets a room name), the players, the room, approve joins (its own
+        # line for a public game), and Trial of Courage's arena, kit and shrines. Other lines and the line ends stay.
+        [System.IO.File]::WriteAllText($lopt, "# top comment`r`n# race = on`r`npvp = on`r`n")
+        $lset = @()
+        function Get-LauncherValues { $r = Invoke-Launcher $lexe '--get'; $g = @{}; foreach ($line in ($r[1] -split "\r?\n")) { $i = $line.IndexOf('='); if ($i -gt 0) { $g[$line.Substring(0, $i)] = $line.Substring($i + 1) } }; return $g }
+        function Set-LauncherValue([string]$What, [string]$Value) { $r = Invoke-Launcher $lexe "--set $What ""$Value"""; return ($r[0] -eq 0 -and $r[1] -eq 'saved') }
+        $lg = Get-LauncherValues
+        if ("$($lg['mode'])|$($lg['who'])|$($lg['players'])|$($lg['room'])|$($lg['approve'])|$($lg['arena'])|$($lg['kit'])|$($lg['shrines'])" -cne 'normal|friends|4||off|||on') { $lset += "defaults: $($lg['mode'])|$($lg['who'])|$($lg['players'])|$($lg['room'])|$($lg['approve'])|$($lg['arena'])|$($lg['kit'])|$($lg['shrines'])" }
+        if (-not (Set-LauncherValue 'mode' 'race') -or (Read-File $lopt) -cne "# top comment`r`nrace = on`r`npvp = on`r`n") { $lset += "race: $((Read-File $lopt) -replace '\r?\n', '|')" }
+        if (-not (Set-LauncherValue 'mode' 'hv') -or (Read-File $lopt) -cne "# top comment`r`n# race = on`r`npvp = on`r`nheroes_villains = on`r`n" -or (Get-LauncherValues)['mode'] -cne 'hv') { $lset += "hv: $((Read-File $lopt) -replace '\r?\n', '|')" }
+        if (-not (Set-LauncherValue 'mode' 'trial') -or (Read-File $lopt) -cne "# top comment`r`n# race = on`r`npvp = on`r`n# heroes_villains = on`r`n") { $lset += "trial (no line of its own: the others off): $((Read-File $lopt) -replace '\r?\n', '|')" }
+        [void](Set-LauncherValue 'who' 'public'); $lg = Get-LauncherValues
+        if ($lg['who'] -cne 'public' -or $lg['room'] -notmatch '^[a-z]+-\d{4}$' -or $lg['approve'] -cne 'on' -or (Read-File $lopt) -notmatch '(?m)^public_game = on\r$') { $lset += "public: who $($lg['who']) room $($lg['room']) approve $($lg['approve'])" }
+        if (-not (Set-LauncherValue 'approve' 'off') -or (Read-File $lopt) -notmatch '(?m)^public_approve_joins = off\r$' -or (Read-File $lopt) -match '(?m)^approve_joins') { $lset += 'approve off of a public game is public_approve_joins = off' }
+        [void](Set-LauncherValue 'who' 'friends'); $lg = Get-LauncherValues
+        if ($lg['who'] -cne 'friends' -or $lg['approve'] -cne 'off' -or (Read-File $lopt) -notmatch '(?m)^# public_game = on\r$') { $lset += "friends: who $($lg['who']) approve $($lg['approve'])" }
+        if (-not (Set-LauncherValue 'approve' 'on') -or (Read-File $lopt) -notmatch '(?m)^approve_joins = on\r$') { $lset += 'approve on of a private game is approve_joins = on' }
+        if (-not (Set-LauncherValue 'players' '16') -or (Read-File $lopt) -notmatch '(?m)^max_players = 16\r$') { $lset += 'players 16' }
+        if (-not (Set-LauncherValue 'room' 'my_room-1') -or (Read-File $lopt) -notmatch '(?m)^relay_room = my_room-1\r$') { $lset += 'room my_room-1' }
+        if (-not (Set-LauncherValue 'arena' 'HyruleField') -or -not (Set-LauncherValue 'kit' 'magic') -or -not (Set-LauncherValue 'shrines' 'off') -or (Read-File $lopt) -notmatch '(?m)^trial_arena = HyruleField\r\ntrial_kit = magic\r\ntrial_shrines = off\r$') { $lset += "trial rows: $((Read-File $lopt) -replace '\r?\n', '|')" }
+        $lg = Get-LauncherValues
+        if ("$($lg['players'])|$($lg['room'])|$($lg['approve'])|$($lg['arena'])|$($lg['kit'])|$($lg['shrines'])" -cne '16|my_room-1|on|HyruleField|magic|off') { $lset += "read back: $($lg['players'])|$($lg['room'])|$($lg['approve'])|$($lg['arena'])|$($lg['kit'])|$($lg['shrines'])" }
+        $lwas = Read-File $lopt
+        foreach ($a in '--set mode chaos', '--set who nobody', '--set players 1', '--set players 17', '--set players x', '--set room ab', '--set room "bad room"', '--set room abcdefghijklmnopqrstuvwxy', '--set approve maybe', '--set arena Moon', '--set kit axe', '--set shrines maybe') { $lr = Invoke-Launcher $lexe $a; if ($lr[0] -ne 1 -or $lr[1] -notmatch 'not saved' -or (Read-File $lopt) -cne $lwas) { $lset += "taken: $a [$($lr[1])]" } }
+        $env:OOT_COOP_LAUNCHER_GAME = '1'
+        foreach ($a in '--set mode race', '--set who public', '--set players 8', '--set room abc', '--set approve off', '--set arena ""', '--set kit sword', '--set shrines on') { $lr = Invoke-Launcher $lexe $a; if ($lr[0] -ne 1 -or $lr[1] -notmatch 'A game is running' -or (Read-File $lopt) -cne $lwas) { $lset += "game runs: $a [$($lr[1])]" } }
+        $env:OOT_COOP_LAUNCHER_GAME = '0'
+        if (-not (Set-LauncherValue 'arena' '') -or -not (Set-LauncherValue 'kit' '') -or -not (Set-LauncherValue 'shrines' 'on') -or (Read-File $lopt) -notmatch '(?m)^# trial_arena = HyruleField\r\n# trial_kit = magic\r\n# trial_shrines = off\r$') { $lset += "trial rows back to the game's own: $((Read-File $lopt) -replace '\r?\n', '|')" }
+        Check ($lset.Count -eq 0) "launcher Host page: mode, who can join, players, room, approve joins and Trial of Courage's arena, kit and shrines are the game's own lines; a value the game would not take, or a game that runs, saves nothing [$($lset -join '; ')]"
+        # Keyboard only: each page's Tab order, from the header to its main button.
+        $lr = Invoke-Launcher $lexe '--order'
+        $lord = @{}; foreach ($line in ($lr[1] -split "\r?\n")) { $i = $line.IndexOf(': '); if ($i -gt 0) { $lord[$line.Substring(0, $i)] = $line.Substring($i + 2) } }
+        if ($lr[0] -eq 4) { Write-Host "SKIP launcher Tab order: $($lr[1])" }
+        else {
+            Check ($lr[0] -eq 0 -and $lord['play'] -match '^\[Play\] \[Player\] \[Kit and help\] \[You: .*\] \[Play\] \[Host a game\..*\] \[Join a game\..*\] \[Local co-op\..*\]$' -and
+                $lord['host'] -match '\[Back to Play\] \[Game mode: Normal\..*\] \[Who can join\] \[Players: .*\] \[Approve joins\] \[Host: start the game and host\]$' -and
+                $lord['join'] -match '\[Back to Play\] \[Code, room or address\] \[Paste from the clipboard\] \[Password\] \[Join: start the game and join\]$' -and
+                $lord['local'] -match '\[Back to Play\] \[Number of players: .*\] \[Start local co-op\]$' -and $lord['player'] -match '\[Name\] \[Tunic colour\] \[Voice chat\]$' -and $lord['kit'] -match '\[Update now\..*\[Desktop shortcut\.') "launcher window: Tab goes through each page in reading order and ends on its main button [$($lr[1] -replace '\r?\n', ' | ')]"
+        }
+        # The one-shot request (session-request.ini beside the game's coop.ini): written by Host / Join / Trial of Courage before
+        # the start, stamped anew while the start runs, deleted when the start fails or a join's clipboard changed, left for
+        # the game otherwise and never made again once the game took it. A code or a password is in no file and no command
+        # line. A stub kit: its start waits STUB_SECONDS and ends with STUB_EXIT; a file stands for the clipboard; the window
+        # is off screen and never takes the focus.
+        $lf = Join-Path $sk 'launcher-flow'
+        New-Item -ItemType Directory -Force -Path "$lf\Squadala files\scripts" | Out-Null
+        Copy-Item -LiteralPath $lexe -Destination "$lf\Squadala.exe"
+        [System.IO.File]::WriteAllText("$lf\Squadala files\scripts\start.ps1", "# a stub`r`n")
+        [System.IO.File]::WriteAllText("$lf\Start Squadala.bat", "@echo off`r`necho started %*> ""%~dp0Squadala files\played.txt""`r`n""%SystemRoot%\System32\PING.EXE"" -n %STUB_SECONDS% 127.0.0.1 >nul`r`nexit /b %STUB_EXIT%`r`n")
+        [System.IO.File]::WriteAllText($lcoop, "port = 27510`nname = Bo`n")      # (the game's own settings folder: the request goes beside it)
+        $lreq = "$lhome\profile\squadala\session-request.ini"; $lclip = "$sk\launcher-clip.txt"; $lplayed = "$lf\Squadala files\played.txt"
+        $env:OOT_COOP_LAUNCHER_UNSEEN = '1'; $env:OOT_COOP_LAUNCHER_STAMP_MS = '400'; $env:OOT_COOP_LAUNCHER_CLIP_FILE = $lclip
+        $lsecret = 'KOKIRI-SECRET-77'
+        function Invoke-LauncherFlow([string]$Arg, [string]$After, [int]$Seconds, [int]$Exit, [scriptblock]$Mid) {
+            $env:OOT_COOP_LAUNCHER_GAME_AFTER = $After; $env:STUB_SECONDS = "$Seconds"; $env:STUB_EXIT = "$Exit"
+            Remove-Item -LiteralPath $lreq, $lplayed -Force -ErrorAction SilentlyContinue
+            $si = New-Object System.Diagnostics.ProcessStartInfo "$lf\Squadala.exe", $Arg
+            $si.UseShellExecute = $false; $si.RedirectStandardOutput = $true; $si.CreateNoWindow = $true
+            $p = [System.Diagnostics.Process]::Start($si)
+            $made = @(); $texts = @(); $cmds = @(); $until = (Get-Date).AddSeconds($Seconds + 8); $t0 = Get-Date; $did = $false
+            while (-not $p.HasExited -and (Get-Date) -lt $until) {
+                $text = ''; try { if (Test-Path -LiteralPath $lreq) { $text = [System.IO.File]::ReadAllText($lreq) } } catch { }
+                $m = ([regex]::Match($text, 'made = (\d+)')).Groups[1].Value
+                if ($m -and $made -notcontains $m) { $made += $m; $texts += $text }
+                if (-not $did -and ((Get-Date) - $t0).TotalSeconds -gt 1.5) {
+                    $did = $true
+                    $cmds = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($lf) } | ForEach-Object { $_.CommandLine })
+                    if ($Mid) { & $Mid }
+                }
+                Start-Sleep -Milliseconds 150
+            }
+            return @{ p = $p; alive = (-not $p.HasExited); made = $made; texts = $texts; cmds = $cmds; left = (Test-Path -LiteralPath $lreq); started = (Read-File $lplayed) }
+        }
+        function Stop-LauncherFlow($R) { if (-not $R.p.HasExited) { try { $R.p.Kill() } catch { } }; [void]$R.p.WaitForExit(5000); $R.p.Dispose() }
+        try {
+            # Host, and the start fails: the request is there while the start runs, stamped anew, and gone after.
+            [System.IO.File]::WriteAllText($lclip, 'what the player had copied')
+            $lr = Invoke-LauncherFlow '--host -NoUpdate' '0' 4 1 $null
+            Check ($lr.made.Count -ge 3 -and (($lr.texts | Where-Object { $_ -cne "request = 1`r`nmade = $(([regex]::Match($_, 'made = (\d+)')).Groups[1].Value)`r`naction = host`r`n" }) -eq $null) -and -not $lr.left -and -not $lr.alive -and $lr.started -match 'started -NoUpdate') "launcher request: Host writes request = 1, made, action = host, stamps it anew while the start runs ($($lr.made.Count) stamps) and deletes it when the start fails [left $($lr.left), alive $($lr.alive), $($lr.started)] [$($lr.texts[0] -replace '\r?\n', '|')]"
+            Stop-LauncherFlow $lr
+            # Join: the line goes over the clipboard only. Changed on the way: the request is gone before the game could take it.
+            [System.IO.File]::WriteAllText($lclip, "$lsecret hostpass-$lsecret")
+            $script:lmid = $null
+            $lr = Invoke-LauncherFlow '--join' '1' 5 0 { [System.IO.File]::WriteAllText($lclip, 'something else'); Start-Sleep -Milliseconds 1500; $script:lmid = Test-Path -LiteralPath $lreq }
+            Check ($lr.made.Count -ge 1 -and $script:lmid -eq $false -and -not $lr.left -and -not $lr.alive) "launcher request: a join whose clipboard changed while the game starts is taken back at once (no join of something else) [gone mid-start $script:lmid, left $($lr.left)]"
+            Stop-LauncherFlow $lr
+            [System.IO.File]::WriteAllText($lclip, "$lsecret hostpass-$lsecret")
+            $lr = Invoke-LauncherFlow '--join' '1' 4 0 $null
+            $lsaid = $lr.p.StandardOutput.ReadToEnd()
+            Check ($lr.left -and -not $lr.alive -and (Read-File $lreq) -match '(?m)^action = join\r$') "launcher request: a join that starts leaves the request for the game and the window closes [left $($lr.left), alive $($lr.alive)]"
+            Check ($lr.cmds.Count -ge 2 -and -not (($lr.cmds + $lr.texts + @($lsaid, $lr.started, (Read-File $lreq))) -join "`n").Contains($lsecret)) "launcher request: the code and the password are in no command line ($($lr.cmds.Count) seen), not in the request file and not in what the launcher prints"
+            Stop-LauncherFlow $lr
+            # Host with a game after: the window waits; once the game took the file it is never made again; the code the game
+            # copies shows with Copy.
+            [System.IO.File]::WriteAllText($lclip, 'what the player had copied')
+            $lr = Invoke-LauncherFlow '--host' '1' 3 0 $null
+            $lwait = "$($lr.alive) $($lr.left)"
+            Remove-Item -LiteralPath $lreq -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 1500
+            $lremade = Test-Path -LiteralPath $lreq
+            [System.IO.File]::WriteAllText($lclip, "$lsecret hostpass")
+            $lline = $lr.p.StandardOutput.ReadLineAsync(); $lgot = if ($lline.Wait(8000)) { $lline.Result } else { '' }
+            Check ($lwait -eq 'True True' -and -not $lremade -and -not $lr.p.HasExited -and $lgot -match '^Your game is hosting\. The code is on the clipboard' -and -not $lgot.Contains($lsecret)) "launcher request: a host waits for the game, never makes the request again once the game took it, and shows the game's code when it comes [waits $lwait, made again $lremade, said: $lgot]"
+            Stop-LauncherFlow $lr
+            # Trial of Courage: alone (action = trial) and with friends (action = host, mode = trial).
+            $lr = Invoke-LauncherFlow '--trial' '1' 3 0 $null
+            Check ($lr.left -and -not $lr.alive -and (Read-File $lreq) -match '^request = 1\r\nmade = \d+\r\naction = trial\r\n$') "launcher request: Trial of Courage alone asks action = trial and the window closes [$((Read-File $lreq) -replace '\r?\n', '|')]"
+            Stop-LauncherFlow $lr
+            $lr = Invoke-LauncherFlow '--host-trial' '0' 3 1 $null
+            Check ($lr.made.Count -ge 2 -and (($lr.texts | Where-Object { $_ -notmatch '^request = 1\r\nmade = \d+\r\naction = host\r\nmode = trial\r\n$' }) -eq $null) -and -not $lr.left) "launcher request: Trial of Courage with friends asks action = host with mode = trial, each stamp too, deleted when the start fails [$($lr.texts[0] -replace '\r?\n', '|')]"
+            Stop-LauncherFlow $lr
+            # No settings folder of the game yet (never started): nothing is started, and it says what to do.
+            $env:SQUADALA_HOME = "$lhome\none"
+            Remove-Item -LiteralPath $lplayed -Force -ErrorAction SilentlyContinue
+            $lr = Invoke-Launcher "$lf\Squadala.exe" '--host'
+            Check ($lr[0] -eq 1 -and $lr[1] -match 'Press Play once, then host from here' -and -not (Test-Path -LiteralPath $lplayed)) "launcher request: before the game's first start Host starts nothing and says to press Play once [$($lr[0]): $($lr[1])]"
+            $env:SQUADALA_HOME = $lhome
+        } finally {
+            Remove-Item -LiteralPath $lf, $lclip -Recurse -Force -ErrorAction SilentlyContinue
+        }
     } finally {
         foreach ($n in $lenvHad.Keys) { [Environment]::SetEnvironmentVariable($n, $lenvHad[$n]) }
         if ($null -ne $loptHad) { [System.IO.File]::WriteAllBytes($lopt, $loptHad) } else { Remove-Item -LiteralPath $lopt -Force -ErrorAction SilentlyContinue }

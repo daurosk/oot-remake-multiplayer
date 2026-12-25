@@ -2988,7 +2988,7 @@ namespace Squadala
                 shrinesSwitch.On = Settings.TrialShrines(top);
                 if (!Motion) shrinesSwitch.Hot = shrinesSwitch.Want;
                 shrinesSwitch.Enabled = !locked;
-                string who = pub ? "Public: anyone joins from the public list" + (room.Length > 0 ? " as " + room : "") + ", no password." : loadedWho == "steam" ? "Only your Steam friends see and join it." : "Friends join with your code.";
+                string who = pub ? "Public: anyone joins from the public list, no password." : loadedWho == "steam" ? "Only your Steam friends see and join it." : "Friends join with your code.";
                 summary.Text = trial
                     ? Settings.Arenas[arenaSeg.Index][1] + ", " + Settings.Kits[kitChooser.Index][1] + (shrinesSwitch.On ? ", shrines." : ", no shrines.") + "\nWith friends: " + (pub ? "public" : loadedWho == "steam" ? "Steam friends" : "your code") + ", up to " + playersStep.Value + " players."
                     : Settings.Modes[ModeAt(mode)][1] + (mode == "normal" ? " game" : "") + ".\n" + who + "\nUp to " + playersStep.Value + " players" + (approve ? ", each let in by you." : ".");
@@ -3091,7 +3091,9 @@ namespace Squadala
             if (asked != "trial" && Settings.HostWho(top) == "public" && !Settings.RoomOk(Settings.HostRoom(top))) { status.Text = "A public game needs a room name: 3 to 24 letters, digits, - or _."; return; }
             if (Kit.ZipProblem(top) == null)
             {
-                string problem = Request.Make(asked);
+                // (Trial of Courage is not started with Race or Heroes vs Villains on: one game mode at a time, as the game says)
+                string problem = asked != "host" && Settings.HostMode(top) != "normal" ? Settings.SetHostMode(top, "trial") : null;
+                if (problem == null) problem = Request.Make(asked);
                 if (problem != null) { status.Text = problem; return; }
                 request = asked;
                 taken = false;
@@ -3225,6 +3227,7 @@ namespace Squadala
             request = null;
             timer.Stop();
             Show(meter, false);
+            if (unseen) Program.Say(say);       // (tests: the line the player reads; never the code)
             LoadSettings();
             status.Text = say;
             hostNote.Text = say;

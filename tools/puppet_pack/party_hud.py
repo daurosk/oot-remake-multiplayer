@@ -11,7 +11,9 @@ part heart and one line (its "xN"), Pa_CoopFoe*, for the enemy the player Z-targ
 middle). The last set is SLOTS copies of the game's magic gauge part, Pa_CoopBar_*: a player's health as one bar in place
 of the hearts (Settings > Map > Party health). They show RED_BAR, our copy of the gauge's layout PaMpGauge_00 with its
 green parts red (red_bar), so Link's own magic gauge keeps its colour. A layout that already has some of the sets (an older
-pack's) gets the others alone. Every copy is stored
+pack's) gets the others alone. Behind the other players' set is one dark band
+of the game's own (BACK, its PaMenuMessage_00 with the picture P_MessageBase_00), and one behind the enemy's line: bright snow and
+grass took the light text (the module sizes each to what shows, and hides the band's own texts). Every copy is stored
 VISIBLE at its own alpha 0 (row 434, design-heart-ring-434 P2: the game calculates it from the layout's first frame, so
 the module lights it in place by its alpha alone; a never-calculated part draws at the canvas centre) and at the
 source's place: the co-op module (hookshot/src/coop_party_hud.h) places, shows and sets them with the
@@ -37,6 +39,9 @@ HEART_SIZE = (144.0, 144.0)                  # the two heart layouts' own size (
 LABEL_SIZE = (1000.0, 76.0)                  # PaEnemyLocation_00's text panes
 HEART_SCALE = (0.75, 0.75)                   # smaller than Link's own
 LABEL_SCALE = (0.75, 0.75)
+BACK = "PaMenuMessage_00"                    # the game's black band behind a menu's message (P_MessageBase_00, one picture
+                                             # that stretches; its text T_Message_00 is hidden by the module)
+BACK_SIZE = (2200.0, 360.0)                  # its P_MessageBase_00's own size
 BAR = "PaMpGauge_00"      # the game's magic gauge: a player's health as a bar (Settings > Map > Party health)
 RED_BAR = "PaCoopBar_00"  # our red copy of it, what the bars show
 BAR_SIZE = (1256.0, 155.2)   # Pa_MpGauge_00's own size
@@ -75,6 +80,8 @@ def label(slot):
 
 MORE = "Pa_CoopMore_0"
 SELF = "Pa_CoopSelf_0"                           # our own line: "You" and our voice state
+PARTY_BACK = "Pa_CoopBack_0"                     # the band behind the other players' set
+FOE_BACK = "Pa_CoopFoeBack_0"                    # the band behind the enemy hearts' line
 FOE_NAME = "Pa_CoopFoeName_0"                    # the enemy hearts' line ("xN")
 FOE_GAUGE = "Pa_CoopFoeGauge_0"                  # the enemy hearts' part heart
 
@@ -100,6 +107,12 @@ def foe_names():
     return [FOE_NAME] + [foe_heart(i) for i in range(HEARTS)] + [FOE_GAUGE]
 
 
+def back_names():
+    """The dark bands. Each goes in just before its set (under it), so only together with it: a layout with the set
+    already (an older pack's) stays without."""
+    return [PARTY_BACK, FOE_BACK]
+
+
 def bar(slot):
     return "Pa_CoopBar_%d" % slot
 
@@ -111,10 +124,12 @@ def bar_names():
 
 def names():
     """Every copy's name, in the order they are added."""
-    return party_names() + foe_names() + bar_names()
+    return [PARTY_BACK] + party_names() + [FOE_BACK] + foe_names() + bar_names()
 
 
 def _copy(name):
+    if name in back_names():
+        return ui_pack.Copy(SOURCE, name, alpha=0.0, part_layout=BACK, size=BACK_SIZE, scale=(1.0, 1.0))
     if name.startswith("Pa_CoopHeart_") or name.startswith("Pa_CoopFoeHeart_"):
         return ui_pack.Copy(SOURCE, name, alpha=0.0, part_layout=WHOLE, size=HEART_SIZE, scale=HEART_SCALE)
     if name.startswith("Pa_CoopGauge_") or name == FOE_GAUGE:
@@ -173,12 +188,14 @@ def add_party(layout, bars=True):
     if SOURCE not in have:
         raise ui_pack.UiPackError("%s has no %s" % (LAYOUT, SOURCE))
     want = []
-    for group, what in ((party_names(), "co-op hearts"), (foe_names(), "enemy hearts"),
-                        (bar_names() if bars else [], "health bars")):
+    for back, group, what in ((PARTY_BACK, party_names(), "co-op hearts"), (FOE_BACK, foe_names(), "enemy hearts"),
+                              (None, bar_names() if bars else [], "health bars")):
         if all(n in have for n in group):
             continue
         if any(n in have for n in group):
             raise ui_pack.UiPackError("%s has some of the %s but not all" % (LAYOUT, what))
+        if back is not None and back not in have:
+            want.append(back)
         want.extend(group)
     if not want:
         return bytes(layout)

@@ -467,7 +467,7 @@ class BuildTest(unittest.TestCase):
 
     def test_the_health_bars_red_layout_is_in_the_archive(self):
         hud = [(party_hud.LAYOUT, test_party_hud.status())] + [
-            (n + ".buil", b"x") for n in (party_hud.WHOLE, party_hud.PART, party_hud.LABEL)]
+            (n + ".buil", b"x") for n in (party_hud.WHOLE, party_hud.PART, party_hud.LABEL, party_hud.BACK)]
         green = test_party_hud.gauge()
         red = party_hud.RED_BAR + ".buil"
         for gauge, bars in (([(party_hud.BAR + ".buil", green)] * 4, True), ([(party_hud.BAR + ".buil", b"x")], False)):

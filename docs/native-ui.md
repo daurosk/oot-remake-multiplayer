@@ -35,6 +35,9 @@ scroll mark; `hookshot/src/coop_chat_log.*`, `coop_chatbox.*`).
 | H | the same 8 rows without a typing line, for 10 s; no key taken |
 | A room notice, the held line | the banner, as below |
 
+Behind the rows and the typing line is the game's own dark band (`Pa_CoopChatBack_0`, a copy of `PaMenuMessage_00`,
+[game-ui.md](game-ui.md)), sized to the rows that show, or to the whole box when it is open (in place of the dialogue log's faint panel). It fades with the last row.
+
 The name is placed by `CoopNativeUi::Width` (the game's font table): the drawn width the game keeps at +0x13c is
 filled a frame late and stays 0 on these panes (row 429). The rows hide (lines kept) during loads, the title, the
 game's menus, cutscenes and talk, game over, and while the game's place title or a tip shows in that corner: shown =

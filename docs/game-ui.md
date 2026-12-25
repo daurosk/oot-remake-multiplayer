@@ -218,6 +218,15 @@ of its text (`PaEnemyLocation_00`) under `N_ScaleL_00` (`tools/puppet_pack/party
 `Pa_CoopHeart_*`, `Pa_CoopGauge_*`, `Pa_CoopName_*`, the lines `Pa_CoopMore_0` and `Pa_CoopSelf_0`, and the enemy
 hearts' own set `Pa_CoopFoeName_0`, `Pa_CoopFoeHeart_00..19`, `Pa_CoopFoeGauge_0` (Settings > Map > Enemy hearts,
 the top middle; `hookshot/src/coop_party_hud.h`). A pack without the enemy set shows no enemy hearts.
+Two more, `Pa_CoopBack_0` (drawn under the players' set) and `Pa_CoopFoeBack_0` (under the enemy's line), are the game's
+black band behind a menu's message, `PaMenuMessage_00` with its picture `P_MessageBase_00`: `PaEnemyLocation_00` is light
+text with nothing dark behind it, lost on bright snow and grass. The module gives the picture the size of what shows
+(`BackingFor`) and full alpha (stored at 0.5), and hides the part's own text (`T_Message_00`). The picture
+(`MenuMessageBase_00`, 1467 x 240, black) stretches as one: its alpha goes from 0 at each side to 0.73 at 14% and is
+even from a quarter in; its top 33 and bottom 31 rows are clear. So it is larger than what it covers. An older pack has
+no band. Not usable for this: `PaImportantInfo_00`'s window `W_Bg_00` (`CtrlGuideBG_00`: full dark in its middle alone;
+sized to a list it showed as a dark block about 90 px wide), and the dialogue log's `PaMessageLogSplitBg_00` (a cream
+tint that darkens nothing).
 Three more copies, `Pa_CoopBar_0..2`, show `PaCoopBar_00`, the pack's copy of the game's magic gauge layout
 `PaMpGauge_00` made red: the players' health as a bar (Settings > Map > Party health). The gauge's pictures are green
 themselves, so the copy's materials get a red white colour and a red black colour (a multiply would only darken them);

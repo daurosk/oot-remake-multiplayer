@@ -1752,6 +1752,18 @@ class Kit(unittest.TestCase):
         self.assertFalse(pr.is_problem("[hos host] coop: bosses: Enemy_DungeonBoss_Dodongo: aim slot 1: owner (9.2, 73.4, -77.6), ours before (0.0, 0.0, 0.0): ours: no place: not written (it aims as its own)"))
         self.assertTrue(pr.is_problem("[hos host] coop: bosses: Enemy_DungeonBoss_Dodongo: aim slot 1: owner (9.2, 73.4, -77.6), ours before (0.0, 0.0, 0.0): ours: write failed: not written (it aims as its own)"))
 
+    def test_scrub_copy_stun_and_boss_door_guess_0152(self):
+        for line in (
+            "[hos Presentation Thread] coop: scrubs: brother Two 9b04ae25f50c7fca stunned in its owner P2's game: shown here, not sent",
+            "[hos host] coop: boss door guess: DodongoCavern: the door's forward (-X) points out of the room; confirmed by 'DodongoCavern asked ... -> taken' and no 'no boss made after the event', overturned by '-> refused' or 'taken, but no boss made'",
+        ):
+            self.assertFalse(pr.is_problem(line), line)
+        for line in (
+            "[hos host] coop: scrubs: brother Two 9b04ae25f50c7fca stunned in its owner P2's game: not sent",
+            "[hos host] coop: boss door: DodongoCavern asked for the door event -> refused",
+        ):
+            self.assertTrue(pr.is_problem(line), line)
+
     def test_filter43_routine_lines_0152(self):
         for line in (
             "[hos host] coop: hv preflight: Saria no ready fail",

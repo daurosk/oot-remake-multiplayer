@@ -261,6 +261,9 @@ void Director::Reset() {
     stages_asked_.clear();
     event_ = false;
     max_life_.reset();
+    // fix-boss-end-black-0153: the next session's server clock starts at 0 again. With the old one's time kept, now
+    // stood still until the new clock passed it: no start, join or fallback came due.
+    last_now_ = 0;
     std::lock_guard lock(inbox_mutex_);
     inbox_.clear();
 }

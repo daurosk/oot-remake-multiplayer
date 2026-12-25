@@ -122,6 +122,7 @@ void DoorSeen::Reset() {
     echo_.clear();
     watch_.clear();
     plays_.clear();
+    sends_.clear();  // server times: a new session's clock starts low, a kept one would hold our sends back
 }
 
 void DoorSeen::Take(const Pending& p, const Door& door, std::uint64_t now_us, Out& out) {

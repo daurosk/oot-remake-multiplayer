@@ -55,6 +55,8 @@ bool SwitchOn();
 // Since row 388 it only closes the native gate (no hit is refused for it: no invincible frames in PvP).
 void NoteHurt(std::uint64_t server_us);
 std::uint64_t LastHurt();
+// Any thread: a new connection. Its server clock may start again at 0, so the last one's time means nothing.
+void ForgetHurt();
 
 // Present thread (both PvP glues, every frame): our Link's down/dead state into the one UpWatch (gap 10), from
 // coop_dbno's screen state, our Link's life and `status` (our PLAYER_STATUS). Rising: kept off for that (Local).

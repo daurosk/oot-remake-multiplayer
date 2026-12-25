@@ -315,6 +315,7 @@ public:
               std::vector<coop::protocol::Message>& send, std::vector<Create>& creates,
               std::vector<Remove>& removes);
 
+    // Out of the session: everything forgotten, the server's clock too.
     void Reset();
 
     // design-drop-owner-roll-0142 P1: our game's own rolls that passed the create wrap's verdict (Makers::TakeRolls),
@@ -401,6 +402,7 @@ private:
     static bool Clash(const Drop& a, const Drop& b);
     void Sort(Drop& x, std::uint64_t now_us, std::vector<Remove>& removes);
     void Personal(Drop& d, std::uint64_t now_us, std::vector<Remove>& removes);
+    void ForgetScene();  // another scene: its drops and waits, not the clock
     // Our own roll with no source (TakeSource none): adopted as another game's drop for the same thing, kept as our
     // player's own supply, deleted (beaten), or told unsourced.
     void Unsourced(const Seen& s, std::uint64_t now_us, std::vector<Remove>& removes);

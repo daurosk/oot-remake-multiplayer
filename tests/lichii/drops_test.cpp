@@ -804,6 +804,26 @@ TEST_CASE("drops: a delete that never comes true is asked of the remover, never 
     CHECK(asked);
 }
 
+TEST_CASE("fix-boss-end-black-0153: drops: a new session's clock starts low: all our drops are still told") {
+    Game a(1);
+    a.now = 840'000'000;  // the first hosting's clock
+    a.Tick();
+    a.sync.Reset();
+    a.now = 1'000'000;  // the next server's starts again
+    a.Tick();
+    // More than one second's worth of messages: the rest needs the clock to go on.
+    constexpr std::size_t kDrops = 60;
+    for (std::size_t i = 0; i < kDrops; ++i) {
+        a.seen.push_back(Lying(0x2000 + i * 0x100, static_cast<float>(i) * 20.0f, kBlue));
+    }
+    std::size_t told = 0;
+    for (int i = 0; i < 100; ++i) {
+        a.Tick(100);
+        told += Of<proto::DropSpawn>(a.send).size();
+    }
+    CHECK(told == kDrops);
+}
+
 TEST_CASE("drops: after a short loss of the session the drops lying here are kept, not doubled") {
     Game b(2);
     b.Tick();

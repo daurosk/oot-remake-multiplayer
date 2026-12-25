@@ -913,7 +913,8 @@ inline PathBCount CountPathB(const Tables& t, std::uint32_t weapon, const proto:
 // shows the life replay sets the game's own (5.5).
 class Mercy {
 public:
-    bool Refuses(std::uint64_t now_us) const { return last_ && now_us < *last_ + CoopPvp::kMercyUs; }
+    // (InSharedMercy: a time ahead of now is an ended session's, whose clock was higher. It refuses nothing.)
+    bool Refuses(std::uint64_t now_us) const { return last_ && CoopPvp::InSharedMercy(*last_, now_us); }
     void Taken(std::uint64_t now_us) { last_ = now_us; }
     // The other path (today's PVP_HIT) hurt us at `at_us` (CoopPvp::LastHurt, the same server clock): its mercy
     // holds here too (row 309); an older time changes nothing.

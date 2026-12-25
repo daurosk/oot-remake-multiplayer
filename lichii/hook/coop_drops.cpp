@@ -129,6 +129,13 @@ void Sync::Receive(const proto::Message& message) {
 }
 
 void Sync::Reset() {
+    // fix-boss-end-black-0153: the next session's server clock starts at 0 again (as CoopBossScenes::Director::Reset).
+    last_now_ = 0;
+    rolls_.clear();  // stamped with the old clock
+    ForgetScene();
+}
+
+void Sync::ForgetScene() {
     scene_.clear();
     first_walk_ = true;
     old_.clear();
@@ -584,7 +591,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
     now_us = std::max(now_us, last_now_);
     last_now_ = now_us;
     if (scene != scene_) {
-        Reset();
+        ForgetScene();
         scene_ = scene;
         tokens_ = kSendsPerSecond;
         tokens_at_ = now_us;

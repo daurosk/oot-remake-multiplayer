@@ -100,6 +100,10 @@ void NoteHurt(std::uint64_t server_us) {
 }
 
 
+void ForgetHurt() {
+    SharedLastHurt().store(0, std::memory_order_relaxed);
+}
+
 std::uint64_t LastHurt() {
     return SharedLastHurt().load(std::memory_order_relaxed);
 }

@@ -396,3 +396,24 @@ TEST_CASE("door seen: at most two sends a second, a scene change forgets everyth
     a.Tick(300 * kMs, {House("Wait")});
     CHECK(a.seen.Plays().empty());
 }
+
+TEST_CASE("fix-boss-end-black-0153: door seen: a new session's clock starts low: our opening is sent") {
+    Game a;
+    std::vector<Door> doors;
+    for (std::uint64_t i = 0; i < DoorSeen::kSendsPerWindow; ++i) {
+        Door d = House("Wait");
+        d.placement = kHouse + i;
+        d.address = kAddress + 0x1000 * i;
+        doors.push_back(d);
+    }
+    const std::uint64_t old_clock = 840'000 * kMs;  // 14 minutes hosted
+    a.Tick(old_clock, doors);
+    for (auto& d : doors) d.command = "Push_R_ByPlayer";
+    a.Tick(old_clock + 100 * kMs, doors);
+    REQUIRE(a.sent.size() == DoorSeen::kSendsPerWindow);
+    a.seen.Reset();  // the session ended; we host again: the clock is at 5 s
+    a.sent.clear();
+    a.Tick(5'000 * kMs, {House("Wait")});
+    a.Tick(5'100 * kMs, {House("Push_R_ByPlayer")});
+    CHECK(a.sent.size() == 1);
+}

@@ -2519,6 +2519,40 @@ TEST_CASE("build-boss-rally-pd (review): the owner that held and started the int
     CHECK(a.phase(kVolv) == Phase::outro);
 }
 
+TEST_CASE("fix-boss-end-black-0153: a new session's clock starts low: the shared death still starts at T") {
+    // NEXT2-234: a server's clock starts at 0. After a first hosting of 14 minutes the third one's held death waited for
+    // the first one's time: the owner's scene never started.
+    Director d;
+    Local link = FireAt(VolvRoom(), 1);
+    link.boss_made = true;
+    link.boss_ours = true;
+    link.boss_alive = true;
+    d.Tick(link, {}, 840'000'000);
+    d.Reset();  // out of the session (CoopBossGame's gate)
+
+    SUBCASE("the owner's held ask") {
+        d.Tick(link, {}, 180'000'000);
+        Actions out = d.Tick(link, {Request{"Dm_FireTemple_BossOut", false}}, 180'100'000);
+        REQUIRE(out.send.size() == 1);
+        CHECK_FALSE(out.play);
+        out = d.Tick(link, {}, 180'350'000);
+        CHECK(out.play == std::optional<std::string>("Dm_FireTemple_BossOut"));
+    }
+    SUBCASE("the other player's join") {
+        link.self = 2;
+        link.boss_ours = false;
+        link.boss_alive = false;  // our copy reads dead already
+        d.Tick(link, {}, 180'000'000);
+        proto::BossScene death = Scene(1, kVolv, proto::BossSceneKind::outro_start, VolvRoom(), kFire);
+        death.start_in_ms = 250;
+        d.Receive(death);
+        Actions out = d.Tick(link, {}, 180'100'000);
+        CHECK_FALSE(out.play);
+        out = d.Tick(link, {}, 180'350'000);
+        CHECK(out.play.has_value());
+    }
+}
+
 TEST_CASE("build-boss-rally-pd (review R4): a held death not taken at T + 1 s is asked again at once, logged") {
     Director a;
     Local owner = FireAt(VolvRoom(), 1);

@@ -403,6 +403,13 @@ TEST_CASE("pvp: row 309: one mercy for both paths (a native hurt keeps today's P
     CHECK_FALSE(m.Refuses(5 * kS + kMercyUs));
 }
 
+TEST_CASE("fix-boss-end-black-0153: pvp: a new session's clock starts low: the last session's hurt gives no mercy") {
+    CoopPvpNative::Mercy m;
+    m.Since(840 * kS);  // hurt 14 minutes into the last session
+    CHECK(m.Refuses(840 * kS + 1));
+    CHECK_FALSE(m.Refuses(5 * kS));  // we host again: 5 s on the new clock
+}
+
 TEST_CASE("pvp: row 371: our replay written, its fall with no hit id is taken once (a 2-quarter slash cost 4)") {
     using CoopPvp::PendingGive;
     // Our Link's Life keeps its last hit id at 0xffffffff when it takes our replay: the fall comes with no id.

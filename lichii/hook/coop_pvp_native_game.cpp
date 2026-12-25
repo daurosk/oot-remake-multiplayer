@@ -388,6 +388,7 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
         g.made.Clear();
         g.casts.Clear();
         g.say_now = true;
+        CoopPvp::ForgetHurt();
         g.reset = true;  // review LOW 1: the seq gate (and the rings, mercy) start again on a new connection
         g.strikes.clear();
         g.results.clear();

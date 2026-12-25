@@ -3809,6 +3809,7 @@ public:
                 CoopCopyDelay::Instance().Reset();  // build-sync-enemies-0144 P3: the next session learns its own
                 digest_.Reset();
                 world_.Reset();
+                ForgetRoomClocks();
                 ForgetGold();  // issue 89: the next save's keys are read afresh
                 block_retry_.clear();
                 ForgetBosses();  // (not connected, or no scene: the title)
@@ -6318,6 +6319,7 @@ private:
             sync_.Reset();
             digest_.Reset();
             world_.Reset();
+            ForgetRoomClocks();
             ForgetGold();  // issue 89: a new game process, its own keys
             block_retry_.clear();
             ForgetBosses();
@@ -12355,6 +12357,26 @@ private:
         gold_baseline_scene_.clear();
         gold_baseline_tokens_ = 0;
         gold_sweep_.Reset();
+    }
+    // The room's syncs that keep server times and otherwise start over only on a scene change. Each hosting's clock
+    // starts at 0: hosting or joining again in the same scene, they would send nothing (or follow a player who is
+    // gone) until the new clock passed the old one. What the ended session still had waiting goes too. Same thread
+    // as Share.
+    void ForgetRoomClocks() {
+        platforms_.Reset();
+        counters_.Reset();
+        doors_.Reset();
+        mover_probe_ = {};
+        mover_probe_due_us_ = 0;
+        counter_said_us_ = 0;
+        actor_events_said_us_ = 0;
+        {
+            std::lock_guard lock(platforms_mutex_);
+            platforms_in_.clear();
+            counters_in_.clear();
+        }
+        std::lock_guard lock(doors_mutex_);
+        doors_in_.clear();
     }
     Sync sync_;
     CoopDigest::Log digest_;  // sync digest lines (Share)

@@ -159,6 +159,7 @@ inline constexpr std::uint64_t kSlotFlags = 0x120;          // u32 (bit 1: a pla
 inline constexpr std::uint64_t kSlotSinceSet = 0x124;       // f32 FrameTimeSinceTargetSet
 inline constexpr std::uint64_t kSlotKind = 0x12a;           // u8: 2 an actor target
 inline constexpr std::uint8_t kKindActor = 2;
+inline constexpr std::uint8_t kAffiliationPlayer = 3;
 inline constexpr std::uint64_t kRecordActor = 0x40;
 inline constexpr std::uint64_t kRecordGeneration = 0x48;
 // The game's own calls that put an actor in a slot (named for phase 1; nothing here calls them):

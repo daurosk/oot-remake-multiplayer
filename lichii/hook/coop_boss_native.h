@@ -765,9 +765,30 @@ constexpr bool IsFightBrain(std::int32_t verb) { return verb == 12 || verb == 14
 // ours. If our Link is no longer in the fight, its own fight phase goes back to waiting (and clears its targets).
 inline constexpr std::int32_t kBrainWait = 1;
 inline constexpr std::int32_t kBrainLandBattle = 12;
-constexpr bool IsSkippedWake(bool plain, std::int32_t own_ask, std::int32_t owner_brain) {
-    return plain && own_ask == kBrainLandBattle && owner_brain == kBrainWait;
+// fix-stalfos-stops-for-good-0152: 18, where an enemy waits when it need not or cannot walk home (Bokoblin.brain.
+// returntohomeposition.module [0]: no way home found), is the same wait module (EnemyBase.brain.root, Stalfos.brain.root:
+// 1 and 18 are one child), with the same way out. A Stalfos in it was handed over three times with no wake.
+inline constexpr std::int32_t kBrainWander = 18;
+constexpr bool IsWaitBrain(std::int32_t verb) { return verb == kBrainWait || verb == kBrainWander; }
+// Kinds whose 18 is where they rest, not a standstill (their brain.root: the fight's LostSightOfEnemyBrainVerb is 18, or
+// 18 is their own wander or guard phase). They go there from the fight without the walk home (16) that clears the
+// targets, and a Poe keeps a player outside its territory in slot 0 there: OldTargetWatch would wake them on and on.
+constexpr bool RestsInWander(std::string_view name) {
+    return name.starts_with("Enemy_Poe") || name.starts_with("Enemy_Keese") || name.starts_with("Enemy_Floormaster") ||
+           name.starts_with("Enemy_Stinger") || name.starts_with("Enemy_TorchSlug") || name.starts_with("Enemy_Biri") ||
+           name.starts_with("Enemy_Guay_Flock") || name.starts_with("Enemy_Dodongo") || name == "Enemy_Moblin";
 }
+constexpr bool IsSkippedWake(bool plain, std::int32_t own_ask, std::int32_t owner_brain) {
+    return plain && own_ask == kBrainLandBattle && IsWaitBrain(owner_brain);
+}
+// The same standstill in the game that ran the enemy all along (a Link moved out of a closed room in the fight, as a
+// Teleport to a friend in the same map does): after its fight it waits in 18 while its Target slot 0 still names a
+// player, who is then never new to its search. Seen so for this many frames on end: its fight verb is set, and its
+// own fight goes on with that player, or leaves them and walks home. Again after kOldTargetAgainSteps at the soonest.
+inline constexpr std::uint64_t kOldTargetSteps = 180;
+inline constexpr std::uint64_t kOldTargetAgainSteps = 1200;
+// Still in that wait after this many frames with no such target: said once per wait (what slot 0 holds).
+inline constexpr std::uint64_t kLongWanderSteps = 600;
 
 // Row 287 (painting ride, run-probe-8bf5f256): Phantom Ganon's ride after a ride-jump is his Disappear (verb 96, AS
 // 'RideJumpAttack_End': PhantomGanon.action.disappear.module, whose OneShotPhantomGanonRequestSendDisappearNotification
@@ -916,6 +937,7 @@ struct Counts {
     // verbs set instead of that wait (LostFight).
     std::uint64_t made_ours_lost_fight = 0;
     std::uint64_t fight_put_back = 0;
+    std::uint64_t old_target_wakes = 0;  // fix-stalfos-stops-for-good-0152: ours, woken from a wait with an old target
     std::uint64_t made_ours_wakes = 0;  // fix-scrub-brother-stays-down-0152: a copy's skipped wake made as ours
     std::uint64_t takeover_stuck = 0;  // design-boss-owner-model-0144 P1c: stuck soon after its take-over: re-chosen
     // fix-twinrova-hostquit-koume-hangs-0144 F1: a sister's after-attack verb put in before her re-choice (each put);
@@ -1703,6 +1725,12 @@ private:
         // other phase was put in since; and, made ours, that wake is still to be made (with `rechoose`).
         bool own_wake = false;
         bool wake_due = false;
+        // fix-stalfos-stops-for-good-0152 (OldTargetWatch), as ours in its wait after a fight: since when it waits, since
+        // when slot 0 names a player on end, when it was last woken from it, and the long wait's line said.
+        std::uint64_t wander_since = 0;
+        std::uint64_t old_target_since = 0;
+        std::uint64_t old_target_woken = 0;
+        bool wander_said = false;
         std::uint64_t unlock_until = 0;  // build-twinrova-sisters-idle-0144: `rechoose` waits until this step
         // Row 149: made ours between moves (resume) at this step, its old owner's move state not yet put in (StateChanged).
         std::optional<std::uint64_t> resumed_at;
@@ -1960,6 +1988,7 @@ private:
     bool TakeoverWatched(const Entry& e) const;
     // fix-pr-511-handover-r3-0152: a boss whose fight runs, its brain (`brain`) in the wait for a new target.
     static bool LostFight(const Entry& e, std::optional<std::int32_t> brain, std::string_view animation);
+    void OldTargetWatch(CoopPuppet::Guest& guest, Entry& e, std::int32_t brain);  // fix-stalfos-stops-for-good-0152
     void StillWatch(Entry& e, const Boss& b, bool member_waits);  // P1c: the take-over and idle stuck watch (Publish)
     // design-boss-takeover-stuck-0153 P0: "; plan <name>, <n> late, ..." inside the stuck line's brackets (the reports'
     // tally leaves it out, problem_report.py fingerprint; short: a report keeps 300 characters of a line).

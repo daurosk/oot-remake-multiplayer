@@ -14,6 +14,7 @@
 #include <thread>
 
 #include "coop_boss_native.h"
+#include "coop_boss_watch.h"
 
 using namespace CoopBossNative;
 
@@ -3808,9 +3809,111 @@ TEST_CASE("native boss: fix-scrub-brother-stays-down-0152: a copy's skipped wake
         CHECK(t.Totals().session_end_copies == 0);
     }
     CHECK(IsSkippedWake(true, kBrainLandBattle, kBrainWait));
+    CHECK(IsSkippedWake(true, kBrainLandBattle, kBrainWander));  // fix-stalfos-stops-for-good-0152: the same wait
     CHECK_FALSE(IsSkippedWake(false, kBrainLandBattle, kBrainWait));  // a boss: its own rules
     CHECK_FALSE(IsSkippedWake(true, kBrainLandBattle, 16));           // its owner's goes home: not a wake
     CHECK_FALSE(IsSkippedWake(true, kBrainWait, kBrainWait));
+}
+
+TEST_CASE("native boss: fix-stalfos-stops-for-good-0152: a Stalfos handed over in its wait 18 is woken") {
+    // Lane pg496-0250: "its own brain asked phase 12 as a copy (the owner's 18)", three times, and no wake.
+    for (const bool session_ends : {false, true}) {
+        CAPTURE(session_ends);
+        FakeGuest g;
+        const std::int32_t wander = kBrainWander;
+        g.Write(kBsa + addr::kBsaBrainVerb, &wander, 4);
+        auto wait = ActionFromRequest(GameRequest(40, 0));
+        REQUIRE(wait);
+        wait->flags = 0;
+        Table t;
+        t.SetOn(true, true);
+        t.SetTurns(true);
+        Boss b = Baba(Role::copy);
+        b.name = "Enemy_Stalfos";
+        b.attacking = false;
+        t.Publish({b});
+        CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(40, kNode), true, false));
+        t.Receive(kActor, BossBsa{3, kBrainWander, wait, {}});
+        REQUIRE(t.Step(g, false, 0, kMain));
+        REQUIRE(t.Step(g, true, kBlock, kMain));
+        CHECK_FALSE(t.Step(g, true, 0, kMain));
+        CHECK(t.OnBrainVerb(kBsa, kBrainLandBattle, false, false));
+        b.role = Role::owner;
+        if (session_ends) {
+            t.EndSession();
+            t.Publish({});
+        } else {
+            t.Publish({b});
+        }
+        const auto c = t.Step(g, false, 0, kMain);
+        REQUIRE(c);
+        CHECK(c->function == kMain + addr::kSetBrainVerb);
+        CHECK(c->x[1] == static_cast<std::uint32_t>(kBrainLandBattle));  // (before the fix: 18 again, or no call)
+        CHECK_FALSE(t.Step(g, true, 0, kMain));
+        CHECK(t.Totals().made_ours_wakes == 1);
+    }
+}
+
+TEST_CASE("native boss: fix-stalfos-stops-for-good-0152: ours, in its wait 18 after a fight with a player still in slot 0") {
+    namespace A = CoopBossWatch::aim_addr;
+    constexpr std::uint64_t kTable = 0x7100000, kTarget = 0x7200000, kRecord = 0x7300000, kLink = 0x7400000;
+    std::string name = "Enemy_Stalfos";
+    const auto run = [&](std::int32_t first, std::int32_t then, bool plain, std::uint8_t kind, std::uint8_t side,
+                         int steps, std::vector<std::uint32_t>& verbs) {
+        FakeGuest g;
+        const std::uint32_t generation = 5;
+        const auto put = [&g](std::uint64_t at, const auto& v) { g.Write(at, &v, sizeof v); };
+        put(kActor + A::kActorComponents, kTable);
+        put(kTable + A::kComponentTarget, kTarget);
+        put(kTarget + A::kSlots + A::kSlotKind, kind);
+        put(kTarget + A::kSlots + A::kSlotAffiliation, side);
+        put(kTarget + A::kSlots + A::kSlotLinkRecord, kRecord);
+        put(kTarget + A::kSlots + A::kSlotLinkGeneration, generation);
+        put(kRecord + A::kRecordGeneration, generation);
+        put(kRecord + A::kRecordActor, kLink);
+        Table t;
+        t.SetOn(true, true);
+        Boss b = Baba(Role::owner);
+        b.name = name;
+        b.plain = plain;
+        put(kBsa + addr::kBsaBrainVerb, first);
+        t.Publish({b});
+        (void)t.Step(g, false, 0, kMain);
+        put(kBsa + addr::kBsaBrainVerb, then);
+        bool made = false;
+        for (int i = 0; i < steps; ++i) {
+            const auto c = t.Step(g, made, 0, kMain);
+            made = c.has_value();
+            if (c && c->function == kMain + addr::kSetBrainVerb) verbs.push_back(static_cast<std::uint32_t>(c->x[1]));
+        }
+        return t.Totals().old_target_wakes;
+    };
+    const int soon = static_cast<int>(kOldTargetSteps) - 10, late = static_cast<int>(kOldTargetSteps) + 20;
+    std::vector<std::uint32_t> verbs;
+    CHECK(run(12, kBrainWander, true, 2, 3, soon, verbs) == 0);  // its own search has its time first
+    CHECK(verbs.empty());
+    CHECK(run(12, kBrainWander, true, 2, 3, late, verbs) == 1);
+    CHECK(verbs == std::vector<std::uint32_t>{static_cast<std::uint32_t>(kBrainLandBattle)});
+    verbs.clear();
+    // It stays in that wait: again, but not before kOldTargetAgainSteps.
+    CHECK(run(12, kBrainWander, true, 2, 3, late + static_cast<int>(kOldTargetAgainSteps), verbs) == 2);
+    verbs.clear();
+    const int longer = static_cast<int>(kLongWanderSteps) + 20;
+    CHECK(run(12, kBrainWander, true, 0, 3, longer, verbs) == 0);           // nobody in the slot
+    CHECK(run(12, kBrainWander, true, 2, 1, longer, verbs) == 0);           // another enemy (a leader)
+    CHECK(run(12, kBrainWait, true, 2, 3, longer, verbs) == 0);             // home: the wait it is made for
+    CHECK(run(12, 16, true, 2, 3, longer, verbs) == 0);                     // on its way home
+    CHECK(run(kBrainWait, kBrainWander, true, 2, 3, longer, verbs) == 0);   // it never fought
+    CHECK(run(12, kBrainWander, false, 2, 3, longer, verbs) == 0);          // a boss: its own rules
+    for (const char* rests : {"Enemy_Poe", "Enemy_Keese_Fire", "Enemy_Floormaster_Little", "Enemy_Stinger", "Enemy_TorchSlug",
+                              "Enemy_Biri", "Enemy_Guay_Flock", "Enemy_Dodongo", "Enemy_Moblin"}) {
+        CAPTURE(rests);
+        name = rests;
+        CHECK(run(12, kBrainWander, true, 2, 3, longer, verbs) == 0);  // 18 is where this kind rests
+    }
+    CHECK_FALSE(RestsInWander("Enemy_Moblin_Club"));
+    CHECK_FALSE(RestsInWander("Enemy_BabyDodongo"));
+    CHECK(verbs.empty());
 }
 
 TEST_CASE("native boss: row 361: resumed between moves only when its own AI's LAST ask is the owner's move") {

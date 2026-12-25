@@ -12,6 +12,8 @@
 #include <utility>
 #include <variant>
 
+#include "coop_boss_watch.h"
+
 namespace CoopBossNative {
 
 namespace {
@@ -3682,6 +3684,50 @@ void Table::Receive(std::uint64_t actor, const BossBsa& sent, const std::optiona
     }
 }
 
+void Table::OldTargetWatch(CoopPuppet::Guest& guest, Entry& e, std::int32_t brain) {
+    if (!e.plain || !e.fought || brain != kBrainWander || RestsInWander(e.name) || e.dying || e.released ||
+        e.actor == 0) {
+        e.wander_since = e.old_target_since = 0;
+        e.wander_said = false;
+        return;
+    }
+    if (e.wander_since == 0) {
+        e.wander_since = steps_;
+    }
+    namespace A = CoopBossWatch::aim_addr;
+    const auto read = [&guest](std::uint64_t at, void* out, std::size_t size) { return guest.Read(at, out, size); };
+    const auto target = CoopBossWatch::SlotZeroActor(e.actor, read);
+    std::uint64_t table = 0, slots = 0;
+    std::uint8_t side = 0;
+    const bool player = target && *target != 0 && read(e.actor + A::kActorComponents, &table, 8) &&
+                        read(table + A::kComponentTarget, &slots, 8) &&
+                        read(slots + A::kSlots + A::kSlotAffiliation, &side, 1) && side == A::kAffiliationPlayer;
+    if (!player) {
+        e.old_target_since = 0;
+        if (steps_ - e.wander_since >= kLongWanderSteps && !std::exchange(e.wander_said, true)) {
+            Note(e.name + " " + Hex(e.actor) + ": waits " + std::to_string(kLongWanderSteps / 60) +
+                 " s where its fight ended (brain " + std::to_string(brain) + "), its target slot 0 " +
+                 (!target ? "not read" : *target == 0 ? "empty" : "no player (side " + std::to_string(side) + ")") +
+                 ": left to its own search");
+        }
+        return;
+    }
+    if (e.old_target_since == 0) {
+        e.old_target_since = steps_;
+    }
+    if (steps_ - e.old_target_since < kOldTargetSteps || e.rechoose ||
+        (e.old_target_woken != 0 && steps_ - e.old_target_woken < kOldTargetAgainSteps)) {
+        return;
+    }
+    e.old_target_woken = steps_;
+    e.old_target_since = 0;
+    e.rechoose = true;
+    e.wake_due = true;
+    ++counts_.old_target_wakes;
+    Note(e.name + " " + Hex(e.actor) + ": waits where its fight ended (brain " + std::to_string(brain) +
+         ") with a player still its target (" + Hex(*target) + "), who is never new to its search: its fight verb is set");
+}
+
 bool Table::StepOne(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e, std::uint64_t main_base,
                     std::optional<CoopPuppet::Call>& call) {
     // The own asks follow the brain verb the game itself says (also one its own AI or an event set): a request of
@@ -3867,6 +3913,7 @@ bool Table::StepOne(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e, std::
                 call = std::move(c);
                 return true;
             }
+            OldTargetWatch(guest, e, own);
             if (e.rechoose && !e.dying && steps_ >= e.unlock_until && e.after_attack_at == 0 &&
                 (!read || RefuseBrain(e, own, "set again when made ours"))) {
                 // rca-brain-root-null-c9a58-0144: the verb it is in, unread or with no node (0: its brain not started),
@@ -3883,7 +3930,7 @@ bool Table::StepOne(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e, std::
                 const bool lost = LostFight(e, own, e.seen_animation);
                 // fix-scrub-brother-stays-down-0152: a plain enemy still waiting: its skipped wake instead (the verb it is
                 // in, set again, enters no phase: its search never finds the target it already has).
-                const bool wake = e.wake_due && own == kBrainWait;
+                const bool wake = e.wake_due && IsWaitBrain(own);
                 e.wake_due = wake;  // (it left its wait by itself: nothing to make)
                 const std::int32_t verb = lost ? *FightBrainOf(e.name) : wake ? kBrainLandBattle : own;
                 if (lost) {

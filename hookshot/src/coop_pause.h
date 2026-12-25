@@ -138,8 +138,8 @@ std::string PageNote();
 std::string PageSays(std::uint64_t* gen);
 // The page's own actions, through the menu's requests and its rules: hosting at once with the kit's settings (its
 // room name, relay, port, approval), as the menu's Host does; and leaving (or stopping hosting), as its Leave does.
-// Co-op that came with the game's start (ByLauncher) is neither started nor stopped (PageSays why). A Host refused or
-// failed: PageSays why.
+// Leave ends co-op that came with the game's start (ByLauncher) too, for this run; Host is refused while that is in a
+// game. A Host refused or failed: PageSays why.
 void HostNow();
 void LeaveNow();
 // Co-op came with the game's start (Host.bat, Join.bat, coop.ini): the page's rows open the menu instead.

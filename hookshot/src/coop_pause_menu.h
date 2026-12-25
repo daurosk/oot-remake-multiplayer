@@ -237,7 +237,7 @@ struct Session {
     // `title_row`: that save is still played, so once out of the game the first page has a Title screen row.
     bool leave_to_title = false;
     bool title_row = false;
-    bool by_launcher = false;  // co-op came with the game's start (Host.bat, Join.bat, coop.ini): not stopped here
+    bool by_launcher = false;  // co-op came with the game's start (Host.bat, Join.bat, coop.ini): Leave ends it for this run
     // kJoined: why Resync from host is held off now ("" it can be pressed: CoopSave::ResyncHeld). The page's state is
     // the join's; this is the save's own answer (row 620: a host migration, a reconnect, a fixed save folder, race mode).
     std::string resync_held;

@@ -332,10 +332,6 @@ const char* const kHostingNoJoinTitle =
 const char* const kHostingNoJoin =
     "You are hosting. To join a friend, stop hosting first: Your game, then Stop hosting.";
 
-const char* const kByLauncher =
-    "Co-op started with the game (Host.bat, Join.bat or coop.ini). To host or join another game, quit and start the "
-    "game again.";
-
 }  // namespace
 
 // design-unstuck-row-0143: the Unstuck row's help when it can be pressed (English only: no new zh lines)
@@ -2017,7 +2013,7 @@ std::vector<Menu::Line> Menu::Lines() const {
 }
 
 // The Host and Join pages of co-op that came with the game's start (Host.bat, Join.bat, coop.ini): nothing to
-// start or stop here, so they say what is on and where the players are (the page's help: kByLauncher).
+// start while it is in a game, so they say where to leave it (LauncherLines).
 // The title's Join list: the last game again, the games (this network's first), then Enter a code or address.
 // The Local co-op page when this game can start this PC's other games (LocalGames::offered), or is one of them: how
 // many games, one press to start them (this game hosts them; each other game is its own player with its own controller,
@@ -2362,8 +2358,8 @@ void Menu::RefreshFound() {
 }
 
 void Menu::LauncherLines(std::vector<Line>& out) const {
-    // design-menu-ux 4.4: one NOTE; Your game works as a host's / guest's (the help: kByLauncher)
-    out.push_back({Note("Started in co-op: restart to change it."), Act::kNone, {}});
+    // design-menu-ux 4.4: one NOTE; Your game works as a host's / guest's, and its Leave the game ends such co-op too
+    out.push_back({Note("Leave this game first (Your game page)."), Act::kNone, {}});
 }
 
 bool Menu::Selectable(const Line& line) const {
@@ -4850,8 +4846,6 @@ View Menu::view() const {
         v.help = JoinedTr(session_.lines);
     } else if (line != nullptr) {
         v.help = line->help_done ? line->help : CoopI18n::Tr(line->help);
-    } else if (session_.by_launcher && (page_ == Page::kHost || page_ == Page::kJoin)) {
-        v.help = CoopI18n::Tr(kByLauncher);   // (LauncherLines' page has no row to select)
     }
     if (mine && (host_page || join_page)) {
         v.hint = session_.code;

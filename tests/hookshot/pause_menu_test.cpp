@@ -812,7 +812,7 @@ TEST_CASE("pause tab: co-op that came with the game's start: Your game works as 
     CHECK(Has(m, "Leave the game"));   // (design 4.4: Your game works as a guest's)
     CHECK_FALSE(m.TakeRequest().has_value());
     // Host and Join (only by Open: F-keys, the title): one NOTE, nothing to press, nothing started
-    const std::vector<std::string> launcher{"Started in co-op: restart to change it."};
+    const std::vector<std::string> launcher{"Leave this game first (Your game page)."};
     m.Open(Page::kHost);
     CHECK(Names(m) == launcher);
     CHECK(m.view().selected == -1);

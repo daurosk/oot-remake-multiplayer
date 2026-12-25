@@ -152,7 +152,7 @@ std::uint64_t NowMs() {
 
 std::mutex g_mutex;   // everything below
 CoopPauseMenu::Menu g_menu;
-bool g_coop_on = false;      // co-op came with the game's start (coop.ini named a server): not started or stopped here
+bool g_coop_on = false;      // co-op came with the game's start (coop.ini named a server): Leave ends it for this run
 bool g_shown = false;        // the tab shows in Hookshot's menu
 std::atomic<bool> g_shown_any{false};   // g_shown, for the present's and window's threads (TabShown: no co-op lock)
 bool g_native = false;       // the title's own rows show its pages instead (OpenNative): no overlay
@@ -308,22 +308,28 @@ bool LauncherLive() {
     return g_coop_on && Lobby().connected;
 }
 
-// The player ends co-op that came with the game's start: Leave while it is in a game, or their own Host or Join while
-// it is not. The client goes as the menu's own does (CoopHook::End; CoopHook::Begin may run again), and coop.ini's
-// server and join password lines are commented out, so the next start of this game by hand is solo (a launcher
-// writes them again at its own start).
+// The player ends co-op that came with the game's start: Leave (keep_ini), or their own Host or Join while it is not in
+// a game. The client goes as the menu's own does (CoopHook::End; CoopHook::Begin may run again). Host and Join comment
+// out coop.ini's server and join password lines, which named no game running, so the next start of this game by hand is
+// solo (a launcher writes them again at its own start). Leave keeps them: it ends co-op for this run, and the next start
+// joins as its settings say.
 // A local co-op seat (player 2-9 of this PC's session, v4 profileB..): its coop.ini's session lines are player 1's game
 // on this PC (127.0.0.1 only), the one game it can join; they are kept, and its own Join goes there (Join).
 bool ThisLocalSeat() {
     return CoopLocalStart::LocalSeat(std::getenv(CoopLocalStart::kProfileEnv));
 }
 
-void EndLauncher(const char* why) {
+void EndLauncher(const char* why, bool keep_ini = false) {
     if (!g_coop_on) return;
     g_coop_on = false;
     CoopHookshot::StopSteamWay();   // (Steam ways: it began beside the start's session)
     CoopHook::End();
     CoopLobby::Forget();   // (the Lobby tab shows nobody once co-op is left, as the menu's own Leave)
+    if (keep_ini) {
+        LOG_INFO(Core, "coop: multiplayer tab: co-op that came with the game's start ended: {} (its settings are kept: "
+                       "the next start of the game joins as they say)", why);
+        return;
+    }
     const std::string before = ReadText(CoopIni());
     const std::string after = ThisLocalSeat() ? before   // (kept: the way back to player 1's game; the kit writes them anyway)
                                               : CoopTitleMenu::IniUnset(CoopTitleMenu::IniUnset(before, "server"), "password");
@@ -1695,8 +1701,7 @@ void SetEndNote(std::vector<std::string> lines) {
     g_menu.SetNote(std::move(lines));
 }
 
-// The same line in the chat, once per end: Leave (every end of a session that goes through it), the launcher's session
-// left (LeaveNow) and the tries given up.
+// The same line in the chat, once per end: Leave (every end of a session that goes through it) and the tries given up.
 void SaySaveInChat() {
     if (!CoopSave::PlaysCoopSave()) return;
     LOG_INFO(Core, "coop: multiplayer tab: co-op ended with the co-op save folder's file played: said so");
@@ -1756,6 +1761,9 @@ void Leave(bool to_title) {
     g_join_planned = g_join_keeps = false;
     g_room_fallback.clear();
     LOG_INFO(Core, "coop: multiplayer tab: {}", g_doing == "hosting" ? "stop hosting" : "leave the friend's game");
+    // (co-op that came with the game's start has no session of HostMenu's to stop: its client is ended here, the server
+    // and the other players go on; fix-leave-config-session-0152: the menu's Leave left it running)
+    EndLauncher("the player left", true);
     CoopHookshot::HostMenu().LeaveSoon();
     CoopTitle::StopSaveWait();
     g_doing.clear();
@@ -4241,7 +4249,7 @@ void SayOnPage(const char* otherwise) {
     LOG_INFO(Core, "coop: multiplayer tab: the pause menu's Multiplayer page says: {}", t);
 }
 
-constexpr const char* kSayLauncher = "Co-op came with the game's start: start the game again to change it.";
+constexpr const char* kSayLauncher = "Leave this game first (Your game page).";
 constexpr const char* kSayRefused = "Co-op did not start.";
 
 // A title or - menu row's Join: refused, the page says why (also when the refusal comes with a name lookup's answer).
@@ -4300,7 +4308,7 @@ void HostNow() {
     MenuLock lock(__func__);
     FreshMain();
     LOG_INFO(Core, "coop: multiplayer tab: host from the pause menu's Multiplayer page");
-    if (LauncherLive()) {   // (the main page's Host row says why: kByLauncher; not in a game: Host() ends it first)
+    if (LauncherLive()) {   // (the Host page says why: LauncherLines; not in a game: Host() ends it first)
         LOG_INFO(Core, "coop: multiplayer tab: not hosting: co-op came with the game's start");
         SayOnPage(kSayLauncher);
         return;
@@ -4312,20 +4320,6 @@ void HostNow() {
 
 void LeaveNow() {
     MenuLock lock(__func__);
-    if (g_coop_on) {   // co-op the launcher started (Nucleus Co-op, Host.bat): left here as any join, its server stays
-        FreshMain();
-        LOG_INFO(Core, "coop: multiplayer tab: leaving the session the game started with (the launcher's): co-op "
-                       "stops here, the server and the other players go on");
-        const bool to_title = LeaveWalks();
-        EndLauncher("the player left");   // (its client goes; coop.ini's server line too: the next start by hand is solo)
-        g_player_left = true;
-        g_doing.clear();
-        if (to_title) return WalkToTitle();
-        RefreshSession(true);
-        SetEndNote({"Co-op stopped. You play on alone.", "Host or Join to play together again."});
-        SaySaveInChat();
-        return;
-    }
     Act(Request{Request::Kind::kLeave, {}});
 }
 

@@ -139,9 +139,6 @@ constexpr Entry kzh_Hans[] = {
     {"Starting your game...", "正在创建房间…"},
     {"Hosting: waiting for friends", "房间已开：等待朋友加入"},
     {"In a friend's game", "已在朋友房间"},
-    {"Co-op started with the game (Host.bat, Join.bat or coop.ini). To host or join another game, quit and start the "
-     "game again.",
-     "本局联机是随游戏启动的（Host.bat、Join.bat 或 coop.ini）。要另开或加入其他房间，请退出游戏重开。"},
     {"Not now.", "现在不行。"},
     {"To host or join another game, start the game again.", "要另开或加入其他房间，请重开游戏。"},
 
@@ -1036,7 +1033,6 @@ constexpr Entry kzh_Hans[] = {
     {"Resync from host: the host's save is coming. Load a save once the chat says Success.", "重新获取房主存档：房主的存档马上到。等聊天显示 Success 再载入存档。"},
     {"Resync from host: this game cannot switch its save folder (see the log).", "重新获取房主存档：这个游戏切不了存档目录（见日志）。"},
     {"Co-op did not start.", "联机没有启动。"},
-    {"Co-op came with the game's start: start the game again to change it.", "联机是随游戏启动的：想改就重启游戏。"},
     {"Copy your friend's code first, then choose Paste code and join.", "先复制朋友的邀请码，再选「粘贴邀请码并加入」。"},
     {"No last game to join again: paste your friend's code.", "没有上次的房间可回：粘贴朋友的邀请码。"},
     {"The server is not up yet", "服务器还没起来"},
@@ -1468,9 +1464,6 @@ constexpr Entry kzh_Hant[] = {
     {"Starting your game...", "正在建立房間…"},
     {"Hosting: waiting for friends", "房間已開：等待朋友加入"},
     {"In a friend's game", "已在朋友房間"},
-    {"Co-op started with the game (Host.bat, Join.bat or coop.ini). To host or join another game, quit and start the "
-     "game again.",
-     "本局連線是隨遊戲啟動的（Host.bat、Join.bat 或 coop.ini）。要另開或加入其他房間，請退出遊戲重開。"},
     {"Not now.", "現在不行。"},
     {"To host or join another game, start the game again.", "要另開或加入其他房間，請重開遊戲。"},
 
@@ -2350,7 +2343,6 @@ constexpr Entry kzh_Hant[] = {
     {"Resync from host: the host's save is coming. Load a save once the chat says Success.", "重新取得房主存檔：房主的存檔馬上到。等聊天顯示 Success 再載入存檔。"},
     {"Resync from host: this game cannot switch its save folder (see the log).", "重新取得房主存檔：這個遊戲切不了存檔目錄（見日誌）。"},
     {"Co-op did not start.", "連線沒有啟動。"},
-    {"Co-op came with the game's start: start the game again to change it.", "連線是隨遊戲啟動的：想改就重啟遊戲。"},
     {"Copy your friend's code first, then choose Paste code and join.", "先複製朋友的邀請碼，再選「貼上邀請碼並加入」。"},
     {"No last game to join again: paste your friend's code.", "沒有上次的房間可回：貼上朋友的邀請碼。"},
     {"The server is not up yet", "伺服器還沒起來"},

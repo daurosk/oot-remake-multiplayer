@@ -4,6 +4,7 @@
 
 #include "coop_test_paths.hpp"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -480,21 +481,64 @@ TEST_CASE("co-op ended: every note goes through SetEndNote, and the chat has the
         for (auto at = pause.find(what); at != std::string::npos; at = pause.find(what, at + 1)) ++n;
         return n;
     };
-    // (Leave, the launcher's session left, a walk to the title that did not get there)
-    CHECK(count("SetEndNote({\"Co-op stopped. You play on alone.\"") == 3);
+    // (Leave, a walk to the title that did not get there)
+    CHECK(count("SetEndNote({\"Co-op stopped. You play on alone.\"") == 2);
     CHECK(count("SetEndNote({CoopPauseTab::kHostEndedSays});") == 1);
     CHECK(count("SetEndNote({CoopPauseTab::kGaveUpSays});") == 1);
     CHECK(count("SetEndNote({says});") == 1);   // (the link loop)
     CHECK(count("SetEndNote({\"Turned away: \"") == 1);
     CHECK(count("SetNote({\"Co-op stopped") == 0);
-    CHECK(count("    SaySaveInChat();") == 4);   // (Leave, LeaveNow's launcher, the tries given up, the walk not there)
+    CHECK(count("    SaySaveInChat();") == 3);   // (Leave, the tries given up, the walk not there)
     // guest-leave-to-title-0153: only the player's own Leave and the Title screen row walk; the three ends nobody asked
     // for (the link loop, the host ended, turned away) call Leave() as it is.
     CHECK(count("Leave(LeaveWalks());") == 1);
     CHECK(count("Leave(true);") == 1);
     CHECK(count("            Leave();\n") == 3);
-    CHECK(count("return WalkToTitle();") == 2);   // (Leave, LeaveNow's launcher)
+    CHECK(count("return WalkToTitle();") == 1);   // (Leave)
     CHECK(count("return g_doing != \"hosting\" && CoopSave::PlaysCoopSave() && !CoopRaceMode::InForce();") == 1);
+}
+
+TEST_CASE("leave: the menu's Leave also ends co-op that came with the game's start (fix-leave-config-session-0152)") {
+    std::ifstream file(std::filesystem::path(COOP_TEST_SOURCE_DIR) / ".." / "hookshot" / "src" / "coop_pause.cpp", std::ios::binary);
+    std::string pause((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    pause.erase(std::remove(pause.begin(), pause.end(), '\r'), pause.end());
+    const auto body = [&pause](const std::string& head) {
+        const auto at = pause.find("\n" + head + " {\n");
+        REQUIRE(at != std::string::npos);
+        return pause.substr(at, pause.find("\n}\n", at) - at);
+    };
+    // the one Leave every row, page and window asks for ends the start's client, before the walk to the title returns
+    const std::string leave = body("void Leave(bool to_title)");
+    const auto ends = leave.find("EndLauncher(\"the player left\", true);");
+    REQUIRE(ends != std::string::npos);
+    CHECK(ends < leave.find("return WalkToTitle();"));
+    CHECK(leave.find("g_player_left = true;") < ends);
+    // the test step's Leave is that same one, with no branch of its own
+    CHECK(body("void LeaveNow()").find("Act(Request{Request::Kind::kLeave, {}});") != std::string::npos);
+    CHECK(body("void LeaveNow()").find("g_coop_on") == std::string::npos);
+    // the client is stopped, and the settings are kept: returned before coop.ini is written
+    const std::string end = body("void EndLauncher(const char* why, bool keep_ini = false)");
+    const auto stop = end.find("CoopHook::End();"), keep = end.find("if (keep_ini) {");
+    REQUIRE(stop != std::string::npos);
+    REQUIRE(keep != std::string::npos);
+    CHECK(stop < keep);
+    CHECK(keep < end.find("WriteText("));
+}
+
+TEST_CASE("auto-rejoin: co-op that came with the game's start, left by the player: the last game is not joined by itself") {
+    for (const std::uint64_t left_at : {std::uint64_t{500}, std::uint64_t{kStartDelayMs + 60000}}) {
+        CAPTURE(left_at);
+        Planner p;
+        Facts f = IdleOn();
+        f.reconnect = true;
+        f.launcher = true, f.idle = false;
+        const std::uint64_t t = 1000;
+        CHECK_FALSE(p.Tick(f, t));
+        f.launcher = false, f.idle = true, f.player_left = true;   // (Leave)
+        CHECK_FALSE(p.Tick(f, t + left_at));
+        f.player_left = false;
+        for (std::uint64_t s = 1; s <= 600; ++s) CHECK_FALSE(p.Tick(f, t + left_at + s * 1000));
+    }
 }
 
 TEST_CASE("auto-rejoin: the host ended the session: no reconnect tries, with reconnect on and Auto-rejoin on or off") {

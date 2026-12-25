@@ -2391,6 +2391,9 @@ try {
         $lmutex = New-Object System.Threading.Mutex $false, 'Local\Squadala-launcher-start'
         try { $lr = Invoke-Launcher $lexe '--set color red' } finally { $lmutex.Dispose() }
         Check ($lr[0] -eq 1 -and $lr[1] -match 'is starting' -and (Read-File $lopt) -match '(?m)^color = cyan') "launcher page: nothing is saved while another Squadala window's start runs [$($lr[1])]"
+        $lheld = Enter-KitStartLock $k
+        try { $lr = Invoke-Launcher $lexe '--set color red' } finally { if ($lheld) { $lheld.ReleaseMutex(); $lheld.Dispose() } }
+        Check ($null -ne $lheld -and $lr[0] -eq 1 -and $lr[1] -match 'is starting' -and (Read-File $lopt) -match '(?m)^color = cyan') "launcher page: nothing is saved while Start Squadala.bat itself runs (its start lock) [$($lr[1])]"
         $lnames = @()
         $lkana = -join [char[]](0x30EA, 0x30F3, 0x30AF)
         foreach ($head in [byte[]]@(), [byte[]](0x23, 0x20, 0xE9, 0x0A)) {
@@ -2453,6 +2456,7 @@ try {
         if (-not (Set-LauncherValue 'arena' 'HyruleField') -or -not (Set-LauncherValue 'kit' 'magic') -or -not (Set-LauncherValue 'shrines' 'off') -or (Read-File $lopt) -notmatch '(?m)^trial_arena = HyruleField\r\ntrial_kit = magic\r\ntrial_shrines = off\r$') { $lset += "trial rows: $((Read-File $lopt) -replace '\r?\n', '|')" }
         $lg = Get-LauncherValues
         if ("$($lg['players'])|$($lg['room'])|$($lg['approve'])|$($lg['arena'])|$($lg['kit'])|$($lg['shrines'])" -cne '16|my_room-1|on|HyruleField|magic|off') { $lset += "read back: $($lg['players'])|$($lg['room'])|$($lg['approve'])|$($lg['arena'])|$($lg['kit'])|$($lg['shrines'])" }
+        foreach ($scale in 100, 150, 200) { $env:OOT_COOP_LAUNCHER_SCALE = "$scale"; $lr = Invoke-Launcher $lexe "--shot hosttrial ""$sk\launcher-shots\hyrule-$scale.png"""; if ($lr[0] -notin 0, 4) { $lset += "Hyrule Field's hint at ${scale}%: $($lr[1])" } }
         $lwas = Read-File $lopt
         foreach ($a in '--set mode chaos', '--set who nobody', '--set players 1', '--set players 17', '--set players x', '--set room ab', '--set room "bad room"', '--set room abcdefghijklmnopqrstuvwxy', '--set approve maybe', '--set arena Moon', '--set kit axe', '--set shrines maybe') { $lr = Invoke-Launcher $lexe $a; if ($lr[0] -ne 1 -or $lr[1] -notmatch 'not saved' -or (Read-File $lopt) -cne $lwas) { $lset += "taken: $a [$($lr[1])]" } }
         $env:OOT_COOP_LAUNCHER_GAME = '1'

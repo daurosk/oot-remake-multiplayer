@@ -228,6 +228,13 @@ namespace Squadala
             finally { Marshal.FinalReleaseComObject(shell); }
         }
 
+        // A folder as the window shows it: the player's own folder without its name (it is often theirs; pictures get shared).
+        public static string Shown(string folder)
+        {
+            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            return home.Length > 3 && folder.StartsWith(home + "\\", StringComparison.OrdinalIgnoreCase) ? "%USERPROFILE%" + folder.Substring(home.Length) : folder;
+        }
+
         // The kit's version: VERSION.txt's first line, "kit: Squadala-v0.15.0 (release v0.15.0)".
         public static string Version(string top)
         {
@@ -618,10 +625,25 @@ namespace Squadala
         public const string StartName = "Local\\Squadala-launcher-start";
         public static bool StartRunning()
         {
+            return Held(StartName) || Held(KitLockName(Path.Combine(Kit.Top(), Kit.HomeName)));
+        }
+
+        // The start's own lock (start-checks.ps1 Enter-KitStartLock), held from "Start Squadala.bat" too, with no window of ours.
+        public static string KitLockName(string kit)
+        {
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            {
+                byte[] h = sha.ComputeHash(Encoding.UTF8.GetBytes(Path.GetFullPath(kit).TrimEnd('\\').ToLowerInvariant()));
+                return "Local\\OoT-Coop-Start-" + BitConverter.ToString(h, 0, 8).Replace("-", "").ToLowerInvariant();
+            }
+        }
+
+        private static bool Held(string name)
+        {
             try
             {
                 System.Threading.Mutex m;
-                if (!System.Threading.Mutex.TryOpenExisting(StartName, out m)) return false;
+                if (!System.Threading.Mutex.TryOpenExisting(name, out m)) return false;
                 m.Dispose();
                 return true;
             }
@@ -1065,6 +1087,17 @@ namespace Squadala
             catch (Exception) { return ""; }
         }
 
+        // A join's line is on it no more. One that cannot be read now (another program has it open) is not a changed one.
+        public static bool Lost(string line)
+        {
+            try
+            {
+                if (!String.IsNullOrEmpty(stand)) return Get() != line;
+                return (Clipboard.ContainsText() ? Clipboard.GetText() : "") != line;
+            }
+            catch (Exception) { return false; }
+        }
+
         public static bool Set(string text)
         {
             try
@@ -1352,7 +1385,7 @@ namespace Squadala
         protected override bool ProcessMnemonic(char c)
         {
             if (NoKeys || !Visible || !IsMnemonic(c, Text)) return false;
-            Win.SelectNextControl(this, true, true, false, false);
+            Win.SelectNextControl(this, true, true, true, false);     // (nested: a Field's text box)
             return true;
         }
     }
@@ -2165,6 +2198,7 @@ namespace Squadala
         private readonly Seg arenaSeg;
         private readonly Chooser kitChooser;
         private readonly Switch shrinesSwitch;
+        private bool steamSeen;                 // the game's page had saved Steam friends only: offered until this window closes
         private bool trialChosen;               // Trial of Courage is the chosen card (no line of the file says it: until this window closes)
         // Join a game
         private readonly Field joinField, passField;
@@ -2280,7 +2314,7 @@ namespace Squadala
                 Btn t = Put(new Btn(this, 2), -1, tx, 14, wide[i], 36, 5);
                 t.Text = names[i];
                 int to = goes[i];
-                t.Click += delegate { SelectPage(to, false); };
+                t.Click += delegate { SelectPage(to, to == Home); };     // (Play: Enter plays, as the status line says)
                 tabs[i] = t;
                 tx += wide[i] + 12;
             }
@@ -2346,7 +2380,7 @@ namespace Squadala
             playersStep.AccessibleName = "Players: the most in your game, you included";
             playersStep.Changed += delegate { Commit(Settings.SetHostPlayers(this.top, playersStep.Value.ToString()), "Saved: up to " + playersStep.Value + " players."); };
             playersNote = Say(HostPage, "The most in your game, you included.", 322, 0, 290, 20, 9F, FontStyle.Regular, Look.Soft);
-            approveLabel = Say(HostPage, "&Approve joins", 44, 0, 0, 0, 9.75F, FontStyle.Bold, Color.Empty);
+            approveLabel = Say(HostPage, "Appro&ve joins", 44, 0, 0, 0, 9.75F, FontStyle.Bold, Color.Empty);
             approveSwitch = Put(new Switch(this), HostPage, 176, 0, 100, 32, 5);
             approveSwitch.AccessibleName = "Approve joins";
             approveSwitch.Changed += delegate { Commit(Settings.SetHostApprove(this.top, approveSwitch.On ? "on" : "off"), approveSwitch.On ? "Saved: you let in each player who asks to join." : "Saved: players join without asking."); };
@@ -2371,7 +2405,7 @@ namespace Squadala
             for (int i = 0; i < arenas.Length; i++) arenas[i] = Settings.Arenas[i][1];
             arenaSeg.Items = arenas;
             arenaSeg.Changed += delegate { Commit(Settings.SetTrialArena(this.top, Settings.Arenas[arenaSeg.Index][0]), "Saved: the arena is " + Settings.Arenas[arenaSeg.Index][1] + "." + (arenaSeg.Index == 2 ? " The game takes it once your story has reached the field." : "")); };
-            kitLabel = Say(HostPage, "&Kit", 44, 0, 0, 0, 9.75F, FontStyle.Bold, Color.Empty);
+            kitLabel = Say(HostPage, "K&it", 44, 0, 0, 0, 9.75F, FontStyle.Bold, Color.Empty);
             kitChooser = Put(new Chooser(this), HostPage, 176, 0, 240, 34, 5);
             kitChooser.AccessibleName = "Kit";
             string[] kits = new string[Settings.Kits.Length];
@@ -2519,7 +2553,7 @@ namespace Squadala
             panels[KitPage].Add(Box(492, 340, 444, 84));
             Txt kitName = Say(KitPage, "Squadala " + (ver.Length > 0 ? ver : "test build"), 612, 356, 0, 0, 11F, FontStyle.Bold, Color.Empty);
             kitName.NoKeys = true;
-            Txt kitWhere = Say(KitPage, "This kit: " + top, 612, 382, 310, 20, 9F, FontStyle.Regular, Look.Soft);
+            Txt kitWhere = Say(KitPage, "This kit: " + Kit.Shown(top), 612, 382, 310, 20, 9F, FontStyle.Regular, Look.Soft);
             kitWhere.Wrap = false; kitWhere.MayCut = true; kitWhere.NoKeys = true;
 
             // ---- under every page: what happens now ----
@@ -2855,7 +2889,8 @@ namespace Squadala
             AcceptButton = which == Home && start == null && !waiting ? playButton : null;
             Invalidate(true);
             if (!focus) return;
-            if (which == HostPage) { foreach (Card c in modeCards) if (c.Chosen) c.Focus(); }
+            if (which == Home) playButton.Focus();
+            else if (which == HostPage) { foreach (Card c in modeCards) if (c.Chosen) c.Focus(); }
             else if (which == JoinPage) joinField.Box.Focus();
             else if (which == LocalPage) { foreach (Card c in countCards) if (c.Chosen) c.Focus(); }
             else if (which == PlayerPage) { if (nameField.Enabled) nameField.Box.Focus(); else swatches.Focus(); }
@@ -2945,7 +2980,7 @@ namespace Squadala
                     : hasName ? "" : "Your name is made at the game's first start: press Play once, then it can be changed here.";
 
                 // the header's card: who plays
-                string tunic = loadedColor.Length == 0 ? "tunic by player number" : loadedColor + " tunic";
+                string tunic = loadedColor.Length == 0 ? "default tunic" : loadedColor + " tunic";
                 string voice = loadedVoice == "open" ? "open mic" : loadedVoice == "ptt" ? "push to talk" : "voice off";
                 playerCard.Text = name.Length > 0 ? name : "Player";
                 playerCard.Line2 = Cap(tunic) + ", " + voice;
@@ -2962,7 +2997,8 @@ namespace Squadala
                 foreach (Card c in modeCards) { c.Chosen = Settings.Modes[modeCards.IndexOf(c)][0] == mode; c.Enabled = !locked; }
                 loadedWho = Settings.HostWho(top);
                 // (Steam friends only: offered when the game's own page saved it, so its Steam link is there)
-                whoSeg.Items = loadedWho == "steam" ? new string[] { "With the code", "Public list", "Steam friends" } : new string[] { "Friends with the code", "Anyone (public list)" };
+                steamSeen |= loadedWho == "steam";
+                whoSeg.Items = steamSeen ? new string[] { "With the code", "Public list", "Steam friends" } : new string[] { "Friends with the code", "Anyone (public list)" };
                 whoSeg.Index = loadedWho == "public" ? 1 : loadedWho == "steam" ? 2 : 0;
                 whoSeg.Enabled = !locked;
                 whoSeg.AccessibleDescription = whoSeg.Items[whoSeg.Index];
@@ -2993,6 +3029,8 @@ namespace Squadala
                     ? Settings.Arenas[arenaSeg.Index][1] + ", " + Settings.Kits[kitChooser.Index][1] + (shrinesSwitch.On ? ", shrines." : ", no shrines.") + "\nWith friends: " + (pub ? "public" : loadedWho == "steam" ? "Steam friends" : "your code") + ", up to " + playersStep.Value + " players."
                     : Settings.Modes[ModeAt(mode)][1] + (mode == "normal" ? " game" : "") + ".\n" + who + "\nUp to " + playersStep.Value + " players" + (approve ? ", each let in by you." : ".");
                 if (!waiting && code.Length == 0) hostNote.Text = "The game opens and hosts by itself. Your code shows here.";
+                if (code.Length > 0 && !running && !GameNow()) code = "";      // (that game has ended: Host is there again)
+                trialNote.Text = arenaSeg.Index == 2 ? "Hyrule Field opens once your story has reached it. With friends, you press Start run." : "With friends, the game hosts and opens its Trial page: you press Start run.";
                 HostRows(trial, pub, code.Length > 0);
                 soloButton.Enabled = !running;
                 hostButton.Enabled = !running;
@@ -3088,6 +3126,7 @@ namespace Squadala
             CommitRoom();
             if (Settings.GameRunning()) { status.Text = Settings.HostGameRuns; return; }
             if (Settings.StartRunning()) { status.Text = "Another Squadala window is starting the game."; return; }
+            if (asked != "trial" && roomField.Shown && roomField.Box.Text.Trim() != loadedRoom) { roomField.Box.Focus(); return; }     // (not saved: CommitRoom said why)
             if (asked != "trial" && Settings.HostWho(top) == "public" && !Settings.RoomOk(Settings.HostRoom(top))) { status.Text = "A public game needs a room name: 3 to 24 letters, digits, - or _."; return; }
             if (Kit.ZipProblem(top) == null)
             {
@@ -3160,7 +3199,7 @@ namespace Squadala
         private void Restamp()
         {
             stamped = DateTime.UtcNow;
-            if (request == "join" && Clip.Get() != joinLine)
+            if (request == "join" && Clip.Lost(joinLine))
             {
                 Request.Drop();
                 request = null;
@@ -3182,7 +3221,7 @@ namespace Squadala
             bool game = GameNow();
             if (!game || asked == "join" || asked == "trial")
             {
-                if (!taken && (!game || (asked == "join" && Clip.Get() != joinLine))) Request.Drop();
+                if (!taken && (!game || (asked == "join" && Clip.Lost(joinLine)))) Request.Drop();
                 request = null;
                 timer.Stop();
                 Close();

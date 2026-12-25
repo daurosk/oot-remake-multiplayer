@@ -4156,6 +4156,7 @@ void Frame(void* ctx, int site) {
         // The play-test bridge's hold (docs/playtest.md): first, before any co-op work and with no lock of ours held,
         // so a held frame has not run at all and nothing else waits on it. Off: one atomic load.
         CoopPlaytest::AtFrame();
+        CoopPauseWorld::NoteFrame();  // (how old a menu's last update is, in frames)
         CoopGameClock::NoteFrame();   // the game's clock: one frame ran (coop_game_clock.h), solo too
     }
     CoopWindowBrand::Tick(CoopRuntime::GameDir());  // the window's title and icon, co-op on or idle (solo too)
@@ -5689,7 +5690,7 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
                 static std::atomic<int> said{0};
                 if (said.fetch_add(1) < 8) {
                     LOG_INFO(Core, "coop: pause world: the map change event {} is refused while the world runs under a "
-                                   "menu (asked again once the menu shuts; said 8 times at most)", name);
+                                   "menu (not kept here: it goes only if its asker asks again; said 8 times at most)", name);
                 }
                 x[0] = 0;
                 return 1;
@@ -5705,6 +5706,15 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
                 x[0] = 0;
                 return 1;
             }
+            // carried-warp-269: our Link is in another player's hands: an event started now waits for him for ever (black).
+            // Refused, the lift let go, and asked again by us once he stands (coop_teleport_game.h). The last gate: what
+            // another one refuses is not ours to ask again.
+            if (named && CoopTeleport::RefuseWhileHeld(name, x[1], [](std::uint64_t a, void* out, std::size_t n) {
+                    return CoopRuntime::Read(a, out, n);
+                })) {
+                x[0] = 0;
+                return 1;
+            }
             request_arg = x[1];   // (carry-chest-0130 probe: the game's own answer is read at phase 1)
         } else if (phase == 1) {
             // carry-chest-0130 log-only probe: the manager (main+0xd7a820) refused a request our Link starts.
@@ -5716,6 +5726,7 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
             if (named) {
                 named = false;
                 if (std::string_view(name) == "OutOfNoEscapeArea") SayNoEscapeAsk(x[0] != 0);  // row 509 (F3)
+                if (x[0] != 0) CoopTeleport::NoteEventTaken(name);
                 CoopLiveEvents::TheGameRequests().Push(name, x[0] != 0);
                 CoopEventRun::NoteRequest(name, x[0] != 0);  // (design-pause-run-v2: the kept latch, the log's event)
             }

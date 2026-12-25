@@ -240,7 +240,10 @@ The owner: rows 298 and 299 must be on by default, the host can still turn each 
   at 0 with the hold's bit still set (the world paused after the menu). The first release of a session is logged in
   full, the rest are quiet.
 - **Stale state:** `WorldRuns` (our Link's input off, PLAYER_STATUS without in_menu) is true only while screen updates
-  keep coming (`Fresh`, 250 ms): with no screen update after a menu went, our Link is never left without input.
+  keep coming (`Fresh`, 250 ms, or `FreshByFrames`, 15 of the game's own frames): with no screen update after a menu
+  went, our Link is never left without input. The frames count because a game that stood still (a hitch, the test
+  bridge's hold) updated no screen either: by time alone a map change asked right after it was let in under the open
+  menu and the picture stayed black. The bridge's `menu close` shuts Longshot's menu, not the game's - menu: press B.
 - Tests: `tests/hookshot/pause_world_test.cpp` (PlanFor, the menu gate, Fresh), `tests/hookshot/pause_menu_test.cpp` (the rows on by
   default, the ini lines), `tests/lichii/pause_world_mode_test.cpp` (the default choice in force when we host).
 
@@ -607,8 +610,11 @@ same mechanism.
 
 While the world runs under a menu, the game's map change event (`Dm_SY_BancChangeGo`: a loading zone, Longshot's
 teleport) is refused at the request (`CoopPauseWorld::RefuseMapChangeUnderMenu`, the request wrap answers "not taken");
-a loading zone asks again while Link stands in it, Longshot's teleport is asked again by the player once the menu is shut.
-Our own askers never ask under a game menu (`local.menu`): `/teleport` and the bridge's map change wait for it, and
+a loading zone asks again while Link stands in it. Longshot's teleport (its Cheats page, the control `teleport`, the
+play-test `warp` with no entrance) asks once more 1.5 s later and is then dropped: ask it again once the menu is shut.
+Our own askers never ask under a game menu (`local.menu`): `/teleport` and a map ask (`MapAsk`: the Trial's
+arena, a carried player's map change, the play-test `warp` with an entrance) wait for it, 5 min at most (the Trial's
+arena ends sooner: its own limits, 30 s once asked and 90 s for the gathering, count under a menu too), and
 the down-but-not-out respawn's entrance change is not asked there (the respawn falls back as for any failed move). Run under the open menu it ended
 in about 1 s with no load, and the player was left on a black screen with no position (NEXT2-101, an adult teleport
 from the Fire Temple with the Multiplayer > Game rules > Difficulty page open). In solo the menu's hold keeps such an

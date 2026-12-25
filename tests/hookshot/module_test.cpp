@@ -2929,7 +2929,9 @@ TEST_CASE("hookshot: map-icons-255-4: the bridge's map change warps run with no 
     REQUIRE(at != std::string::npos);
     const std::string body = tp.substr(at, tp.find("\n}\n", at) - at);
     for (const char* part : {"g.starter.active()", "g.trip.phase() != Trip::Phase::idle", "if (g.map_ask.active()) return true;",
-                             "g.events_open || g.underway || g.entrance_until_us != 0"}) {
+                             "g.events_open || g.underway || g.entrance_until_us != 0",
+                             // (PR 525: kept while our Link was held, then the session was left: still asked again)
+                             "if (!g.held_asks.empty()) return true;", "g.relay_until_us != 0"}) {
         CHECK(body.find(part) != std::string::npos);
     }
     const std::string bridge = ReadFile(kRepo / "hookshot" / "src" / "coop_playtest.cpp");

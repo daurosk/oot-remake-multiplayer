@@ -949,6 +949,56 @@ bool LetGoWanted(const Local& local, bool map_held, bool travelling) {
            !local.world_held;
 }
 
+// carried-warp-269 (coop_teleport.h).
+bool HeldRefuses(HeldNow held, std::string_view name) {
+    return held == HeldNow::hands || (held == HeldNow::landing && name == kMapChangeEvent);
+}
+
+bool AskerRepeats(std::string_view name) {
+    return name == "DmF_SY_FallDown" || name == "OutOfNoEscapeArea";
+}
+
+const HeldAsk::Arg* HeldAsk::Find(std::string_view arg) const {
+    const auto it = std::find_if(args.begin(), args.end(), [&](const Arg& a) { return a.name == arg; });
+    return it == args.end() ? nullptr : &*it;
+}
+
+bool HeldAsks::Keep(HeldAsk ask, std::string scene, std::uint64_t now_us) {
+    if (kept_.size() >= kMost ||
+        std::any_of(kept_.begin(), kept_.end(), [&](const Kept& k) { return k.ask.name == ask.name; })) {
+        return false;
+    }
+    kept_.push_back({std::move(ask), std::move(scene), now_us, 0});
+    return true;
+}
+
+bool HeldAsks::Taken(std::string_view name) {
+    return std::erase_if(kept_, [&](const Kept& k) { return k.ask.name == name; }) != 0;
+}
+
+HeldAsks::Act HeldAsks::Tick(const Local& local, bool map_change, std::uint64_t now_us) {
+    Act act;
+    if (!local.in_hands) let_go_ = false;
+    std::erase_if(kept_, [&](Kept& k) {
+        if (now_us > k.last_us) {
+            if (!local.world_held && !local.menu) k.waited_us += now_us - k.last_us;
+            k.last_us = now_us;
+        }
+        const char* why = local.loading_banc || (local.scene && *local.scene != k.scene) ? "the map changed"
+                          : k.waited_us >= kMostUs                                      ? "no free frame in 20 s"
+                                                                                        : nullptr;
+        if (why != nullptr) act.dropped.emplace_back(k.ask.name, why);
+        return why != nullptr;
+    });
+    if (kept_.empty() || map_change || !local.scene || !local.link || local.in_hands || local.event || local.menu ||
+        local.world_held || LoadReserved(local)) {
+        return act;
+    }
+    act.ask = std::move(kept_.front().ask);
+    kept_.erase(kept_.begin());
+    return act;
+}
+
 bool LoadUnderway::Tick(bool ours, const Local& local, std::uint64_t now_us) {
     const bool arriving = local.event && local.reserved_banc && local.scene && *local.reserved_banc == *local.scene;
     const bool game = local.loading_banc || local.load_pending || LoadReserved(local) || arriving;
@@ -968,10 +1018,17 @@ void MapAsk::Want(std::string scene, std::string start, bool retry, std::uint64_
     busy_left_ = kBusyFrames;
     since_us_ = now_us;
     last_us_ = now_us;
+    menu_us_ = 0;
     form_ = AskForm::map_change;
     pending_.clear();
     pending_asked_ = false;
     event_since_ = false;
+    relayed_from_.reset();
+}
+
+void MapAsk::WantRelayed(std::string scene, std::string start, std::string from, std::uint64_t now_us) {
+    Want(std::move(scene), std::move(start), false, now_us);
+    relayed_from_ = std::move(from);
 }
 
 void MapAsk::Refused(AskForm next, std::string pending) {
@@ -1036,6 +1093,12 @@ void MapAsk::Asked(std::uint64_t now_us) {
 }
 
 MapAsk::Act MapAsk::Tick(const Local& local, bool game, std::uint64_t now_us) {
+    if (relayed_from_ && phase_ == Phase::held && asks_ == 0 &&
+        (local.loading_banc || local.load_pending || LoadReserved(local) ||
+         (local.scene && *local.scene != *relayed_from_))) {
+        Fail("the game changes the map itself");
+        return Act::overtaken;
+    }
     if (active() && asks_ > 0 && (!game || !local.link || local.loading_banc)) {
         // Link stood when we asked: gone or loading since, the game left that scene (our load, its reservation missed
         // between two reads, or the player's own way out). Never asked again into what comes after it.
@@ -1046,6 +1109,17 @@ MapAsk::Act MapAsk::Tick(const Local& local, bool game, std::uint64_t now_us) {
         since_us_ = now_us;   // (the party's pause: nothing asked into it, and a game that stands still takes nothing)
         last_us_ = now_us;
         return Act::none;
+    }
+    if (!local.menu) {
+        menu_us_ = 0;
+    } else if (active() && game && local.link && !local.loading_banc) {
+        // A357: the event is refused, or waits, until the menu shuts: a player who reads a page does not lose the ask.
+        if (menu_us_ == 0) menu_us_ = now_us;
+        if (now_us - menu_us_ < Trip::kMenuWaitUs) {
+            since_us_ = now_us;
+            last_us_ = now_us;
+            return Act::none;
+        }
     }
     if (phase_ == Phase::held) {
         // No game, no Link or a load: held, nothing used up but the time (a run file's load, a scene's arrival).

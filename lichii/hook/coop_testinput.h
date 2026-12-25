@@ -214,6 +214,23 @@ std::string WarpProblem(std::string_view scene, std::string_view start);
 // loaded (Link is nowhere: the title, a load), which the line says in words instead of "scene ?".
 std::string WarpGiveUpLine(std::string_view target, double seconds, const std::optional<std::string>& scene);
 
+// carried-warp-269: a test warp's wait for its scene, on a clock of its own: it outlives the script that asked it (the
+// script is one step long, so the warp was written once and forgotten, with no line when a Game Over's reload wrote over
+// it). Every kAgainS the request is written again, never while a load runs (#197); past kGiveUpS it is given up.
+class WarpWait {
+public:
+    static constexpr double kAgainS = 0.5;
+    static constexpr double kGiveUpS = 90.0;
+    enum class Act : std::uint8_t { none, done, again, give_up };
+    WarpWait(std::string scene, double now) : scene_(std::move(scene)), since_(now), asked_(now) {}
+    Act Tick(const std::optional<std::string>& scene, bool loading, double now);
+    double Waited(double now) const { return now - since_; }
+
+private:
+    std::string scene_;
+    double since_, asked_;
+};
+
 // Reads a script. On a bad line returns nothing and sets `error` to
 // "line N: why".
 std::optional<Script> Parse(std::string_view text, std::string& error);

@@ -43,6 +43,8 @@ std::atomic<MenuKind> g_runs_kind{MenuKind::kNone};   // the menu kind Follow la
 std::atomic<bool> g_forms_live{false};     // design-pause-run phase 2: FormsInputOff at the last Follow (OurInputOff)
 std::atomic<bool> g_menu_up{false};        // OnScreen's menu_up last time (state `menu_up`, for the test)
 std::atomic<std::uint64_t> g_last_us{0};   // the last OnScreen (steady clock): WorldRuns only while it is Fresh
+std::atomic<std::uint64_t> g_frame{0};     // the game's frames (NoteFrame)
+std::atomic<std::uint64_t> g_last_frame{0};   // g_frame at the last OnScreen
 // Row 462 (design-fix-462b): OnScreen's turn. Patch 0030 calls hos_coop_game_screen for every menu screen's update, on
 // several of the game's worker threads at once; every plain global below is read and written only by the thread that
 // has the turn. Taken with try_to_lock (a second caller skips, never waits: our game calls inside a turn take the
@@ -50,6 +52,11 @@ std::atomic<std::uint64_t> g_last_us{0};   // the last OnScreen (steady clock): 
 std::mutex g_turn_mutex;
 thread_local bool t_in_turn = false;
 std::atomic<bool> g_skip_said{false};      // the skip's line, once a process
+// The last OnScreen is recent, in time or in the game's frames. Any thread.
+bool ScreensFresh(std::uint64_t now_us) {
+    return Fresh(g_last_us.load(std::memory_order_relaxed), now_us) ||
+           FreshByFrames(g_last_frame.load(std::memory_order_relaxed), g_frame.load(std::memory_order_relaxed));
+}
 bool g_let_go = false;                     // a menu hold let go since the menu last came up (the game's thread)
 bool g_was_up = false;
 std::uint64_t g_last_menu_us = 0;          // the last update with a menu kind in front (PostGamePause's tail, InTail)
@@ -982,6 +989,7 @@ void OnScreen(void* ctx, MenuKind (*kind_now)(), Reads (*reads_now)()) noexcept 
         const std::uint64_t now_us = NowUs();
         g_menu_up.store(menu_up, std::memory_order_relaxed);
         g_last_us.store(now_us, std::memory_order_relaxed);
+        g_last_frame.store(g_frame.load(std::memory_order_relaxed), std::memory_order_relaxed);
         const std::uint64_t last_menu_was = g_last_menu_us;   // (fix-title-stuck-root-0144 item 4: before this update)
         if (menu_up) g_last_menu_us = now_us;
         // (the gate: no menu kind in front, no hold goes but PostGamePause in its tail: LoadCheck once its load starts
@@ -1281,23 +1289,27 @@ void OnScreen(void* ctx, MenuKind (*kind_now)(), Reads (*reads_now)()) noexcept 
     }
 }
 
+void NoteFrame() noexcept {
+    g_frame.fetch_add(1, std::memory_order_relaxed);
+}
+
 bool WorldRuns() noexcept {
-    return g_world_runs.load(std::memory_order_relaxed) && Fresh(g_last_us.load(std::memory_order_relaxed), NowUs());
+    return g_world_runs.load(std::memory_order_relaxed) && ScreensFresh(NowUs());
 }
 
 bool OurInputOff() noexcept {
     // (design-pause-live-world C2 / review B2: a row we hold hidden over the live world, from the atomic, while fresh)
     // (fix-title-stuck-session-world-0144: under the hold at System's question too, as under the picture it keeps)
     const bool picture_live = (g_hidden_state.load(std::memory_order_relaxed) != 0 || g_hold_on.load()) &&
-                              Fresh(g_last_us.load(std::memory_order_relaxed), NowUs());
+                              ScreensFresh(NowUs());
     // (design-pause-run phase 2: under the forms swap strip, while the world is free)
     const bool forms_live = g_forms_live.load(std::memory_order_relaxed) &&
-                            Fresh(g_last_us.load(std::memory_order_relaxed), NowUs());
+                            ScreensFresh(NowUs());
     return InputOff(WorldRuns(), g_runs_kind.load(std::memory_order_relaxed), picture_live) || forms_live;
 }
 
 bool CameraInputOff() noexcept {
-    return CameraOff(g_front_kind.load(std::memory_order_relaxed)) && Fresh(g_last_us.load(std::memory_order_relaxed), NowUs());
+    return CameraOff(g_front_kind.load(std::memory_order_relaxed)) && ScreensFresh(NowUs());
 }
 
 bool RefuseMapChangeNow(std::string_view event_name) noexcept {
@@ -1361,7 +1373,7 @@ bool TitleHoldPending() noexcept {
     const bool spent = QuestionSpent(g_q_start_us.load(), g_answer_n.load(), g_no_q.load(), g_no_answers.load());
     const bool q_waits = QuestionWaits(question_up, spent, g_hold_on.load());
     const bool under_menu = (q_waits || page_up) && g_front_kind.load(std::memory_order_relaxed) == MenuKind::kMenu &&
-                            Fresh(g_last_us.load(std::memory_order_relaxed), now);
+                            ScreensFresh(now);
     const std::uint64_t start = PendingStart(question_up);
     return HoldPending(g_hold_live.load(), under_menu, start != 0 && g_hold_held_for.load() == start,
                        start != 0 && g_hold_failed_for.load() == start, start != 0 && now >= start ? now - start : 0);

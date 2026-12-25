@@ -367,6 +367,14 @@ std::string WarpGiveUpLine(std::string_view target, double seconds, const std::o
     return line + ")";
 }
 
+WarpWait::Act WarpWait::Tick(const std::optional<std::string>& scene, bool loading, double now) {
+    if (scene && *scene == scene_) return Act::done;
+    if (now - since_ > kGiveUpS) return Act::give_up;
+    if (loading || now - asked_ < kAgainS) return Act::none;
+    asked_ = now;
+    return Act::again;
+}
+
 bool AllDigits(std::string_view s) {
     return !s.empty() && std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isdigit(c) != 0; });
 }
@@ -1291,7 +1299,6 @@ namespace CoopTestInput {
 namespace {
 
 using Clock = std::chrono::steady_clock;
-constexpr double kWarpGiveUpS = 90.0;
 
 MenuOpener g_menu_opener;  // (set once at the module's start, before any script runs)
 
@@ -1325,9 +1332,7 @@ struct State {
     struct PendingWarp {
         std::string scene;
         std::string start;
-        double since = 0.0;
-        double asked = 0.0;
-        std::optional<std::array<float, 2>> from;  // Link before the warp
+        WarpWait wait;
         int asks = 1;                              // times the request was written (the first one logs)
         bool said_waiting = false;                 // "no save loaded yet" said once
     };
@@ -1946,6 +1951,53 @@ bool NowKind(Kind k) {
     }
 }
 
+// The test warp's own clock (WarpWait), in seconds.
+double WarpNow() {
+    return static_cast<double>(CoopEvery::NowUs()) / 1e6;
+}
+
+// A warp is asked again every 0.5 s until Link is in that scene: the game takes the request only while an event runs
+// (the one after a save is loaded, a talk), so a warp is best asked before the save is loaded.
+void WarpFrame(Core::System& system, const std::optional<std::array<float, 2>>& player) {
+    if (!g_state.warp || g_state.main == 0) return;
+    State::PendingWarp& w = *g_state.warp;
+    CoopHook::EmulatorMemory memory(system.ApplicationMemory(), g_state.main);
+    coop::host::PlayerReader reader(memory);
+    coop::host::GameFlags flags(memory);
+    const auto scene = reader.read_scene();
+    const bool loading = flags.get_bool(coop::host::flag_hash("Sequence_IsLoadingBanc")).value_or(false);
+    const double now = WarpNow();
+    switch (w.wait.Tick(scene, loading, now)) {
+    case WarpWait::Act::none:
+        break;
+    case WarpWait::Act::done:
+        LOG_INFO(Core, "coop: test warp done after {:.1f} s ({} asks), Link at {:.2f} {:.2f}", w.wait.Waited(now),
+                 w.asks, player ? (*player)[0] : 0.0f, player ? (*player)[1] : 0.0f);
+        g_state.warp.reset();
+        break;
+    case WarpWait::Act::give_up: {
+        // Our request is taken back while it still stands, or a later talk would load it.
+        const auto banc = coop::host::flag_hash("Sequence_ReservedNextBanc");
+        const bool ours = !loading && flags.get_string64(banc) == std::optional<std::string>(w.scene);
+        const bool emptied = ours && coop::host::GameFlags::set_string64_now(memory, banc, "");
+        LOG_ERROR(Core, "{} after {} asks; its request {}", WarpGiveUpLine(w.scene, WarpWait::kGiveUpS, scene), w.asks,
+                  emptied ? "is taken back" : ours ? "was NOT taken back" : "no longer stands");
+        g_state.warp.reset();
+        break;
+    }
+    case WarpWait::Act::again:
+        // The request stays written until the game takes it, so a re-ask is silent: at the title (no save
+        // loaded) it used to print its line twice a second for the whole 90 s.
+        if (!scene && !w.said_waiting) {
+            w.said_waiting = true;
+            LOG_INFO(Core, "coop: test warp to {}: no save loaded yet, asking again every 0.5 s", w.scene);
+        }
+        Warp(system, w.scene, w.start, false);
+        ++w.asks;
+        break;
+    }
+}
+
 // One test-only step the runner (or the play-test bridge's PlayNow) asked for, done now. `now`: the running
 // script's clock (a warp's retries count from it); `player`: Link's x, z this frame. `bridge`: asked by the play-test
 // bridge (PlayNow), not a commands file (trialkill is the bridge's only).
@@ -1958,7 +2010,7 @@ void Do(Core::System& system, const Runner::Request& request, double now,
         LOG_INFO(Core, "coop: test trialkill: {}", bridge ? "asked" : "refused (the play-test bridge only)");
     } else if (request.kind == Kind::warp) {
         if (Warp(system, request.name, request.start, true)) {
-            g_state.warp = State::PendingWarp{request.name, request.start, now, now, player};
+            g_state.warp = State::PendingWarp{request.name, request.start, WarpWait(request.name, WarpNow())};
         }
     } else if (request.kind == Kind::wear) {
         Wear(system, request.start, request.name);
@@ -2153,6 +2205,7 @@ void OnFrame(Core::System& system) {
             LOG_INFO(Core, "coop: test {} file {}", kWhat, g_state.path.string());
         }
     }
+    if (g_state.warp) WarpFrame(system, PlayerXZ(system));  // (also after its script ended)
     if (g_state.path.empty() && !g_state.running) {
         return;  // (no commands file: only a script the play-test bridge began)
     }
@@ -2190,33 +2243,6 @@ void OnFrame(Core::System& system) {
     }
     for (const auto& request : r.runner->TakeRequests()) {
         Do(system, request, now, player, false);
-    }
-    // A warp is asked again every 0.5 s until Link is in that scene: the game
-    // takes the request only while an event runs (the one after a save is
-    // loaded, a talk), so a warp is best asked before the save is loaded.
-    if (g_state.warp) {
-        State::PendingWarp& w = *g_state.warp;
-        CoopHook::EmulatorMemory memory(system.ApplicationMemory(), g_state.main);
-        coop::host::PlayerReader reader(memory);
-        const auto scene = reader.read_scene();
-        if (scene && *scene == w.scene) {
-            LOG_INFO(Core, "coop: test warp done after {:.1f} s ({} asks), Link at {:.2f} {:.2f}", now - w.since,
-                     w.asks, player ? (*player)[0] : 0.0f, player ? (*player)[1] : 0.0f);
-            g_state.warp.reset();
-        } else if (now - w.since > kWarpGiveUpS) {
-            LOG_ERROR(Core, "{} after {} asks", WarpGiveUpLine(w.scene, kWarpGiveUpS, scene), w.asks);
-            g_state.warp.reset();
-        } else if (now - w.asked >= 0.5) {
-            // The request stays written until the game takes it, so a re-ask is silent: at the title (no save
-            // loaded) it used to print its line twice a second for the whole 90 s.
-            if (!scene && !w.said_waiting) {
-                w.said_waiting = true;
-                LOG_INFO(Core, "coop: test warp to {}: no save loaded yet, asking again every 0.5 s", w.scene);
-            }
-            Warp(system, w.scene, w.start, false);
-            ++w.asks;
-            w.asked = now;
-        }
     }
     Output out = r.runner->Current();
     {

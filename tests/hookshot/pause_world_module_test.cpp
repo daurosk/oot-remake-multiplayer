@@ -282,6 +282,26 @@ TEST_CASE("pause world module: screen updates on several threads take turns (row
     CHECK(g_skip_lines.load() >= 1);        // (four threads met: the skip was said)
 }
 
+// fix-map-change-menu-stale (A357): a hitch or the test bridge's hold between the menu's last update and a warp's event
+// made WorldRuns false by its age alone; the map change ran under the open menu and the picture stayed black. The fake
+// game has no picture, so WorldRuns is never true here: CameraInputOff reads the same freshness (ScreensFresh).
+TEST_CASE("pause world module: a game that stood still still counts its menu as open") {
+    const Session session = Fresh();
+    g_kind = P::MenuKind::kQuick;
+    P::NoteFrame();
+    P::OnScreen(nullptr, &KindNow);
+    REQUIRE(P::CameraInputOff());
+    Pass(1000);       // (no frame ran)
+    P::NoteFrame();   // the first frame after it asks before its screens update
+    CHECK(P::CameraInputOff());
+    // The screens stopped while the game runs on: our Link is never left without input.
+    for (int i = 0; i < 20; ++i) {
+        P::NoteFrame();
+        Pass(16);
+    }
+    CHECK_FALSE(P::CameraInputOff());
+}
+
 TEST_CASE("pause world module: after the storm the turn is free and the picture whole (row 462)") {
     const Session session = Fresh();
     std::vector<std::thread> workers;

@@ -894,6 +894,48 @@ struct ActorList {
 };
 } // namespace
 
+TEST_CASE("carried-warp-269: a room asker's refused event is asked again through its own performer, or not at all") {
+    for (const char* const kind : {"EventRequestActor", "EventProxyRequestActor"}) {
+        Mem m;
+        m.Put64(kMain + addr::kManagerPtr, kHolder);
+        m.Put64(kHolder, kManager);
+        ActorList list(m);
+        constexpr std::uint64_t kAsker = 0x9800000000, kParts = 0x9840000000, kPerformer = 0x9850000000;
+        list.Add(kAsker, kind, {1.5f, 95.5f, -73.5f});
+        PutStarter(m, kAsker);
+        m.Put64(kAsker + CoopPuppet::addr::kActorParts, kParts);
+        m.Put64(kParts + addr::kPerformerSlot, kPerformer);
+        m.Put64(kPerformer + addr::kPerformerActor, kAsker);
+        m.Put32(kPerformer + addr::kPerformerState, 3);   // busy
+        CoopLiveEvents::Requester r;
+        std::vector<std::uint64_t> order;
+        std::uint64_t performer = 0;
+        const auto run = [&] {
+            order.clear();
+            auto call = r.Step(m, false, 0, kMain);
+            while (call) {
+                order.push_back(call->function - kMain);
+                if (call->function == kMain + addr::kPerformerRequest) performer = call->x[0];
+                call = r.Step(m, true, RunWithArgs(m, *call, 8), kMain);
+            }
+        };
+        r.WantWith("Gimmick_Story", {}, kAsker, true);
+        run();
+        CHECK(order == std::vector<std::uint64_t>{addr::kMalloc});
+        CHECK(r.Waiting() == 1);
+        m.Put32(kPerformer + addr::kPerformerState, 0);
+        run();
+        CHECK(order == std::vector<std::uint64_t>{addr::kPerformerRequest});
+        CHECK(performer == kPerformer);
+        // Gone while the ask waited: not asked by name alone.
+        r.WantWith("Gimmick_Story", {}, kAsker, true);
+        m.Put64(kAsker + 0x10000 + 0x40, 0x9600000000);
+        run();
+        CHECK(order.empty());
+        CHECK(r.Waiting() == 0);
+    }
+}
+
 TEST_CASE("live events: a room gimmick event is started by our room's asker, so the room's graph moves") {
     Mem m;
     m.Put64(kMain + addr::kManagerPtr, kHolder);

@@ -124,6 +124,13 @@ inline constexpr std::uint64_t kFreshUs = 250000;
 inline bool Fresh(std::uint64_t last_us, std::uint64_t now_us) {
     return last_us != 0 && now_us >= last_us && now_us - last_us <= kFreshUs;
 }
+// The same by the game's own frames: a game that stood still (a hitch, the test bridge's hold) has updated no screen,
+// but no menu went either. In time alone the update was old then, and a map change was let in under the open menu.
+// Frames never counted (0): time only.
+inline constexpr std::uint64_t kFreshFrames = 15;
+inline bool FreshByFrames(std::uint64_t last_frame, std::uint64_t frame) {
+    return last_frame != 0 && frame >= last_frame && frame - last_frame <= kFreshFrames;
+}
 std::string Json(const Snapshot& s);
 
 // ---- design-pause-run phase 1: the live picture (reports/design-pause-run.md; docs/pause-world.md "Phase 0 reading") ----
@@ -594,7 +601,8 @@ PartyHoldResult PartyHoldStep(const TakeIo& io, const Snapshot& s, bool want, bo
 // (Main's selector picks the menu case before the Event case, docs/scenes.md "Free-play scene change", so its
 // ChangeBancOnEvent never ran): our Link had no position and the picture stayed black. The request wrap refuses it
 // (x0 0, the manager's own "not taken"): its asker sees a refusal (an exit asks again while Link stands in it,
-// Longshot's teleport when the player asks again; /teleport, the bridge and the respawn never ask under a game menu).
+// Longshot's teleport once more 1.5 s later, then only when the player asks again; /teleport, the bridge's own map
+// change and the respawn never ask under a game menu).
 inline bool RefuseMapChangeUnderMenu(std::string_view event_name, bool world_runs) {
     return world_runs && event_name == "Dm_SY_BancChangeGo";
 }
@@ -945,6 +953,8 @@ struct Reads {
     bool menu_open = false;   // the menu manager's own menu_open (coop_hookshot.cpp's kind read)
 };
 void OnScreen(void* ctx, MenuKind (*kind_now)(), Reads (*reads_now)() = nullptr) noexcept;
+// The game ran one frame (the frame site, any menu or none): tells a game that stood still from screens that stopped.
+void NoteFrame() noexcept;
 // A game menu is in front and the world runs under it (this menu's hold let go, nothing else holds the world): our
 // Link's input is held off (the input-off wrap) and PLAYER_STATUS sends neither in_menu nor paused. Any thread.
 bool WorldRuns() noexcept;

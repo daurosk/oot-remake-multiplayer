@@ -1242,3 +1242,17 @@ TEST_CASE("The bossvar act line reads actor, key, value and frames") {
         CHECK_FALSE(Parse(bad, error));
     }
 }
+
+// carried-warp-269: asked in a Game Over, the reload wrote over the request and nothing asked or said a word again.
+TEST_CASE("test warp: asked again until its scene, never into a load, given up in the end") {
+    using CoopTestInput::WarpWait;
+    using Act = WarpWait::Act;
+    const std::optional<std::string> field = "HyruleField_Adult", forest = "KokiriForest_Adult";
+    WarpWait w("KokiriForest_Adult", 100.0);
+    CHECK(w.Tick(field, false, 100.4) == Act::none);
+    CHECK(w.Tick(field, false, 100.6) == Act::again);
+    CHECK(w.Tick(std::nullopt, true, 110.0) == Act::none);   // Try Again loads
+    CHECK(w.Tick(field, false, 115.0) == Act::again);        // written again after it
+    CHECK(w.Tick(forest, false, 116.0) == Act::done);
+    CHECK(w.Tick(field, false, 191.0) == Act::give_up);
+}

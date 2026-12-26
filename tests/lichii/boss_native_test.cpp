@@ -3250,7 +3250,8 @@ TEST_CASE("fix-pr-511-handover-r3-0152: made ours in the wait its old owner's br
         (void)t.TakeNotes();
     };
     for (const char* who : {"Enemy_DungeonBoss_Volvagia", "Enemy_DungeonBoss_Dodongo", "Enemy_DungeonBoss_Morpha",
-                            "Enemy_DungeonBoss_BongoBongo", "Enemy_DungeonBoss_BongoBongo_LeftHand"}) {
+                            "Enemy_DungeonBoss_BongoBongo", "Enemy_DungeonBoss_BongoBongo_LeftHand", "Enemy_DeadHand",
+                            "Enemy_MiddleBoss_GerudoThief_02"}) {
         for (const bool asked : {false, true}) {
             // Whether or not her own brain had asked its fight as a copy (skipped, answered as taken: never again).
             CAPTURE(who);
@@ -3343,6 +3344,158 @@ TEST_CASE("fix-pr-511-handover-r3-0152: made ours in the wait its old owner's br
     }
     static_assert(CoopBossNative::FightBrainOf("Enemy_DungeonBoss_Ganondorf") == 14);
     static_assert(!CoopBossNative::FightBrainOf("Enemy_DungeonBoss_Barinade"));
+}
+
+TEST_CASE("fix-flare-lizalfos-takeover-wait-0152: a mid-boss made ours in its wait: woken if it found a player, else left") {
+    namespace A = CoopBossWatch::aim_addr;
+    constexpr std::uint64_t kTable = 0x7100000, kTarget = 0x7200000, kRecord = 0x7300000, kLink = 0x7400000;
+    struct Run {
+        std::vector<std::int32_t> set = {};
+        std::uint64_t stuck = 0, wakes = 0, lost = 0;
+    };
+    // `owner_was`: the old owner's brain before its wait; `ask`: what the copy's own brain asked there (0: nothing).
+    const auto run = [&](const char* name, std::int32_t owner_was, std::int32_t wait, std::int32_t ask, bool in_slot,
+                         std::uint64_t steps) {
+        FakeGuest g;
+        const auto write = [&g](std::uint64_t at, const auto& v) { g.Write(at, &v, sizeof v); };
+        const std::uint32_t generation = 5;
+        write(kActor + A::kActorComponents, kTable);
+        write(kTable + A::kComponentTarget, kTarget);
+        write(kTarget + A::kSlots + A::kSlotKind, std::uint8_t{2});
+        write(kTarget + A::kSlots + A::kSlotAffiliation, std::uint8_t{3});
+        write(kTarget + A::kSlots + A::kSlotLinkRecord, in_slot ? kRecord : std::uint64_t{0});
+        write(kTarget + A::kSlots + A::kSlotLinkGeneration, generation);
+        write(kRecord + A::kRecordGeneration, generation);
+        write(kRecord + A::kRecordActor, kLink);
+        write(kBsa + addr::kBsaBrainVerb, wait);
+        Run r;
+        const auto step = [&](Table& t) {
+            auto c = t.Step(g, false, 0, kMain);
+            for (int i = 0; c && i < 4; ++i) {
+                std::uint64_t result = 0;
+                if (c->function == kMain + addr::kSetBrainVerb) {
+                    r.set.push_back(static_cast<std::int32_t>(c->x[1]));
+                    write(kBsa + addr::kBsaBrainVerb, r.set.back());
+                } else if (c->function == kMain + addr::kMalloc) {
+                    result = kBlock;
+                }
+                c = t.Step(g, true, result, kMain);
+            }
+        };
+        const auto boss = [&](Role role) {
+            Boss b = Phantom(role);
+            b.name = name;
+            b.attacking = false;
+            b.animation = "Wait";
+            b.position = coop::protocol::Vec3{1.0f, 2.0f, 3.0f};
+            b.life = 60;
+            return b;
+        };
+        const auto move = [] {
+            auto a = ActionFromRequest(GameRequest(40, 0));
+            REQUIRE(a);
+            a->flags = 0;
+            return a;
+        };
+        Table t;
+        t.SetOn(true, true);
+        t.SetTurns(true);
+        t.Publish({boss(Role::copy)});
+        CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(40, kNode), true, false));
+        std::uint32_t seq = 3;
+        for (const std::int32_t brain : {owner_was, wait}) {
+            t.Receive(kActor, BossBsa{seq++, brain, move(), {}});
+            for (int i = 0; i < 4; ++i) {
+                step(t);
+            }
+        }
+        if (ask != 0) {
+            CHECK(t.OnBrainVerb(kBsa, ask, false, false, wait));  // (skipped)
+        }
+        r.set.clear();
+        for (std::uint64_t i = 0; i < steps; ++i) {
+            t.Publish({boss(Role::owner)});
+            step(t);
+        }
+        r.stuck = t.Totals().takeover_stuck;
+        r.wakes = t.Totals().old_target_wakes;
+        r.lost = t.Totals().made_ours_lost_fight;
+        return r;
+    };
+    using Set = std::vector<std::int32_t>;
+    struct Kind {
+        const char* name;
+        std::int32_t wait, fight;
+    };
+    for (const Kind& k : {Kind{"Enemy_MiddleBoss_FlareDancer", 1, 12}, Kind{"Enemy_MiddleBoss_Lizalfos", 1, 56},
+                          Kind{"Enemy_MiddleBoss_Lizalfos", 18, 56}, Kind{"Enemy_DeadHand", 18, 12},
+                          Kind{"Enemy_MiddleBoss_GerudoThief", 18, 12}, Kind{"Enemy_MiddleBoss_BigOcto", 1, 12}}) {
+        CAPTURE(k.name);
+        CAPTURE(k.wait);
+        // Its own search as a copy found our Link: that ask, skipped, is made at the hand-over.
+        const Run asked = run(k.name, k.wait, k.wait, k.fight, true, 10);
+        CHECK(asked.set == Set{k.fight});
+        CHECK(asked.lost == 1);
+        // Nobody came near yet (the reports' Flare Dancer: 'Wait', owner 1, brain ?): it waits on, nothing restarted.
+        const Run early = run(k.name, k.wait, k.wait, 0, false, Table::kTakeoverWatchSteps + 60);
+        CHECK(early.set.empty());
+        CHECK(early.stuck == 0);
+        CHECK(early.wakes == 0);
+        // It holds a player with no ask seen (found in our event): woken after 3 s, once.
+        const Run held = run(k.name, k.wait, k.wait, 0, true, kOldTargetSteps + 20);
+        CHECK(held.set == Set{k.fight});
+        CHECK(held.wakes == 1);
+        CHECK(held.stuck == 0);
+    }
+    // A Lizalfos whose fight was lost while it was the waiting half (20).
+    CHECK(run("Enemy_MiddleBoss_Lizalfos", kBrainStandby, 1, 0, true, 10).set == Set{56});
+    // Not theirs: Meg goes by her own rules, a dungeon boss rests nowhere in 18.
+    CHECK_FALSE(WaitsForTarget("Enemy_MiddleBoss_Poe_Meg", 1));
+    CHECK_FALSE(WaitsForTarget("Enemy_DungeonBoss_Volvagia", kBrainWander));
+}
+
+TEST_CASE("fix-flare-lizalfos-takeover-wait-0152: a Lizalfos standing by for its fighting partner is not stuck after 3 s") {
+    constexpr std::uint64_t kActor2 = 0x7500000, kBsa2 = 0x7600000;
+    const auto stuck_after = [&](std::int32_t brain, std::int32_t partner, std::int32_t partner_life, std::uint64_t steps) {
+        FakeGuest g;
+        g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+        g.Write(kBsa2 + addr::kBsaBrainVerb, &partner, 4);
+        const auto pair = [&](Role role) {
+            Boss b = Phantom(role);
+            b.name = "Enemy_MiddleBoss_Lizalfos";
+            b.attacking = false;
+            b.animation = "Provoke";
+            b.position = coop::protocol::Vec3{1.0f, 2.0f, 3.0f};
+            b.life = 60;
+            Boss p = b;
+            p.actor = kActor2;
+            p.bsa = kBsa2;
+            p.animation = "Run";
+            p.life = partner_life;
+            return std::vector<Boss>{b, p};
+        };
+        Table t;
+        t.SetOn(true, true);
+        t.Publish(pair(Role::copy));
+        (void)t.Step(g, false, 0, kMain);
+        for (std::uint64_t i = 0; i < steps; ++i) {
+            auto bosses = pair(Role::owner);
+            bosses[1].position = coop::protocol::Vec3{static_cast<float>(i), 2.0f, 3.0f};
+            t.Publish(bosses);
+            auto c = t.Step(g, false, 0, kMain);
+            for (int n = 0; c && n < 4; ++n) {
+                c = t.Step(g, true, 0, kMain);
+            }
+        }
+        return t.Totals().takeover_stuck;
+    };
+    const std::uint64_t soon = Table::kTakeoverStillSteps + 20, late = Table::kTakeoverEnteredSteps + 20;
+    CHECK(stuck_after(kBrainStandby, 12, 60, soon) == 0);
+    CHECK(stuck_after(kBrainStandby, 12, 60, late) == 1);  // a real hang is still freed
+    CHECK(stuck_after(kBrainInaccessible, 12, 60, soon) == 0);
+    CHECK(stuck_after(kBrainStandby, 12, 0, soon) == 1);  // its partner is dead: nobody calls it
+    CHECK(stuck_after(kBrainStandby, kBrainStandby, 60, soon) == 1);
+    CHECK(stuck_after(12, 12, 60, soon) == 1);
 }
 
 TEST_CASE("native boss: row 178: a boss on the brain path gets no issue-157 animation replay, a plain enemy does") {

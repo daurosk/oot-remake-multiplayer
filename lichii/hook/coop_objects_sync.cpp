@@ -8580,9 +8580,13 @@ void Sync::Poses(std::uint64_t now_us, std::vector<PoseWrite>& out, bool draws) 
         // design-boss-copies-0152 P1: a rests until one send step before b when nothing came between them (its owner
         // had nothing to say). Not a hand-over's stand-in: that one's copy moves on from where it stood.
         const std::uint64_t send_step = SampleStepUs(IsBossOrPart(o.name));
-        const auto held_from = [&speed_of, send_step](const Received& a, const Received& b) {
+        // Nor one that still turned as it came to a (on the spot its speed is 0): the gap is then lost samples, and it
+        // turns on through them.
+        const auto held_from = [&o, &speed_of, send_step](std::size_t i) {  // (from i - 1 to i)
+            const Received& a = o.received[i - 1];
             const float v = speed_of(a);
-            return bl::HeldFrom(a.time, b.time, !a.seed && v * v <= kCopyMovingSq, send_step);
+            const bool turned = i >= 2 && !o.received[i - 2].seed && Turned(o.received[i - 2].rotation, a.rotation);
+            return bl::HeldFrom(a.time, o.received[i].time, !a.seed && !turned && v * v <= kCopyMovingSq, send_step);
         };
         // How fast the samples turn it from the one before i to i (JumpBlend::Turn; a stand-in's turn is a jump).
         const auto turn_rate = [&o, &held_from](std::size_t i) {
@@ -8595,7 +8599,7 @@ void Sync::Poses(std::uint64_t now_us, std::vector<PoseWrite>& out, bool draws) 
                 return 0.0f;
             }
             return bl::Angle(bl::Mul(*b.rotation, bl::Conj(*a.rotation))) /
-                   (static_cast<float>(b.time - held_from(a, b)) / 1e6f);
+                   (static_cast<float>(b.time - held_from(i)) / 1e6f);
         };
         float turning = 0.0f;  // (the pair shown and the one before it: a draw may step over a sample)
         if (t >= last.time) {
@@ -8617,7 +8621,7 @@ void Sync::Poses(std::uint64_t now_us, std::vector<PoseWrite>& out, bool draws) 
             const Received& a = o.received[i - 1];
             const Received& b = o.received[i];
             turning = std::max(turn_rate(i), turn_rate(i - 1));
-            const std::uint64_t from = held_from(a, b);
+            const std::uint64_t from = held_from(i);
             const std::uint64_t span = b.time - from;
             const float f = t > from ? static_cast<float>(t - from) / static_cast<float>(span) : 0.0f;
             at = t < from ? bl::Point{a.position, {}}  // (held)

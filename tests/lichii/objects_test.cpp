@@ -1563,6 +1563,43 @@ TEST_CASE("design-boss-copies-0152 P1: a copy that rested a second starts its tu
     CoopCopyDelay::Instance().Reset();
 }
 
+TEST_CASE("design-boss-copies-0152 P1: a copy turning on the spot turns on evenly through lost samples") {
+    // 120 degrees a second, no speed, sent each 66 ms: two in a row lost (a 200 ms gap) is no rest.
+    CoopCopyDelay::Instance().Reset();
+    Sync sync;
+    Tick(sync, 0, {Enemy(0x100, 0x11, 2, 0.0f)});
+    const proto::ObjectId id = *sync.IdOf(0x100);
+    Own(sync, id, 2);
+    std::uint64_t next = 1000'000;
+    float before = 0.0f, most = 0.0f;
+    bool first = true;
+    for (std::uint64_t now = 1010'000; now < 2000'000; now += 16'667) {
+        for (; next + 10'000 <= now; next += 66'667) {
+            if (next > 1450'000 && next < 1550'000) continue;  // lost
+            const float half = 120.0f * static_cast<float>(next - 1000'000) / 1e6f / 57.29578f / 2.0f;
+            proto::ObjectSample m;
+            m.player_number = 2;
+            m.id = id;
+            m.state.time = {next, 0};
+            m.state.position = proto::Vec3{0.0f, 0.0f, 0.0f};
+            m.state.velocity = proto::Vec3{0.0f, 0.0f, 0.0f};
+            m.state.rotation = proto::Quat{0.0f, std::sin(half), 0.0f, std::cos(half)};
+            sync.Receive(m);
+        }
+        Tick(sync, now, {Enemy(0x100, 0x11, 2, 0.0f)});
+        std::vector<CoopObjects::PoseWrite> poses;
+        sync.Poses(now, poses);
+        REQUIRE(poses.size() == 1);
+        REQUIRE(poses[0].rotation);
+        const float yaw = std::fabs(CoopObjects::YawDegrees(*poses[0].rotation));
+        if (!first) most = std::max(most, yaw - before);
+        first = false;
+        before = yaw;
+    }
+    CHECK(most <= 5.5f);  // even: 2 degrees a draw (held as a rest: 8)
+    CoopCopyDelay::Instance().Reset();
+}
+
 TEST_CASE("design-boss-copies-0152 P1: a resting boss another player may see is sampled as a moving one") {
     const auto count = [](Seen s, const std::string& other_scene) {
         Sync sync;

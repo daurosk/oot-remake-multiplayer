@@ -2219,7 +2219,8 @@ public:
     void SetRallyMakers(std::vector<std::string_view> makers) { rally_makers_ = std::move(makers); }
     // P-A: our copy's rally return (the boss shooter table's TakeReturns), sent to the boss's owner as DAMAGE cause
     // rally_return with the next Tick (by the boss's address; dropped if it is not a copy then).
-    void SendRallyReturn(std::uint64_t address, const coop::protocol::RallyReturn& rally);
+    // fix-rally-ball-waits-for-player-0152: `over`: not sent back, the ball ended here (cause rally_over).
+    void SendRallyReturn(std::uint64_t address, const coop::protocol::RallyReturn& rally, bool over = false);
     // design-cool-abilities-owner-request-0152 (the walk's thread, before Tick): an area ability of ours reached the enemy
     // at `address`, another player's: DAMAGE amount 0 with the area cause of condition `type` to its owner with the next
     // Tick (dropped if it is not a copy then). False: not in the walk, or no area condition.
@@ -2230,8 +2231,13 @@ public:
         std::uint64_t address = 0;
         coop::protocol::RallyReturn rally;
         std::uint8_t from = 0;
+        bool over = false;  // rally_over: it ended in their game, no return
     };
     std::vector<RallyIn> TakeRallyIn() { return std::exchange(rally_in_, {}); }
+    // fix-rally-ball-waits-for-player-0152: player `from`'s return was not taken: a stun of theirs after it is no ball's.
+    void BallNotBack(std::uint64_t address, std::uint8_t from) {
+        if (const auto it = objects_.find(address); it != objects_.end()) it->second.ball_back_at.erase(from);
+    }
     // fix-rally-ball-dies-on-copy-0152: player `from`'s applied return whose ball ended before it reached our boss: his
     // own knock-down move is asked (TakeKnockDowns), unless he is down already or that player's stun is on its way.
     void BallLost(std::uint64_t address, std::uint8_t from, std::uint8_t self, std::uint64_t now_us);
@@ -2706,7 +2712,7 @@ private:
         std::uint64_t own_death_at = 0;  // issue 133: its own death animation last read here (LifelessKillHere)
         std::uint64_t picture_die_at = 0;  // row 175: our copy's own death here went to its owner (PictureDeathHere)
         bool picture_kill_due = false;     // row 175: that kill is still to send
-        std::vector<coop::protocol::RallyReturn> rally_out;  // P-A: our returns still to send (SendRallyReturn)
+        std::vector<std::pair<coop::protocol::RallyReturn, bool>> rally_out;  // P-A: our returns still to send (SendRallyReturn)
         std::uint8_t area_out = 0;  // the area conditions still to ask its owner (SendAreaCond; bit = the type)
         std::string picture_die;           // row 175: its own death animation then (played again if cut off)
         bool picture_cut = false;          // row 175: something else showed after it (cut off, or finished)

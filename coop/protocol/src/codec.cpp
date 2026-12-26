@@ -1884,8 +1884,8 @@ Error encode_body(const Damage& m, Writer& w) {
   COOP_TRY(check_object_id(m.id));
   if (m.amount < 0 || !all_finite(m.position)) return Error::bad_value;
   if (m.hit_at && !all_finite(*m.hit_at)) return Error::bad_value;
-  // Protocol 28: the rally tail only with cause rally_return, and that cause always with it.
-  if (m.rally.has_value() != (m.cause == static_cast<std::uint8_t>(DamageCause::rally_return))) return Error::bad_value;
+  // Protocol 28: the rally tail only with causes rally_return and rally_over, and those always with it.
+  if (m.rally.has_value() != names_rally_ball(m.cause)) return Error::bad_value;
   if (m.rally && (!std::isfinite(m.rally->link_distance) || m.rally->link_distance < 0.0f)) return Error::bad_value;
   w.u8(m.player_number);
   write_object_id(m.id, w);
@@ -3334,7 +3334,7 @@ Error decode_body(Reader& r, Damage& m) {
   // 28: 16 more at the end for a rally_return's ball (16, 28, 168, 180; none of them one of the others).
   constexpr std::size_t kRecordBytes = kHitRecordWords * 4;
   constexpr std::size_t kRallyBytes = 16;
-  const bool rally = m.cause == static_cast<std::uint8_t>(DamageCause::rally_return);
+  const bool rally = names_rally_ball(m.cause);
   std::size_t tail = r.left();
   if (rally) {
     if (tail < kRallyBytes) return Error::bad_value;

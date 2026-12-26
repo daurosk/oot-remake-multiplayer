@@ -157,7 +157,21 @@ public:
     };
     // Copy `key` plays `name` and is `gap` frames off its owner (FrameGap; infinity when its
     // frame cannot be read), at game frame time `now_ms`.
-    Verdict Check(std::uint64_t key, std::string_view name, float gap, std::uint64_t now_ms);
+    // `slack`: how far off it may be.
+    Verdict Check(std::uint64_t key, std::string_view name, float gap, std::uint64_t now_ms,
+                  float slack = kFrameSlack);
+
+    // design-boss-copies-0152 P3: a frame set seeks the slot's animation and leaves its timer (+0x10c) as it was, so
+    // read from the timer alone a set that took looked refused: set again, then given up, and a loop stayed out of
+    // step ('Rolling_Loop' "39.0 frames off"). What a set (or the set after a play) moved the animation by is kept
+    // per slot until its next play; the copy's place in its animation is its timer plus that.
+    // Where slot `key`, playing `name` with its timer at `timer`, is in its animation. A timer that fell back is
+    // another play (what was kept is gone); one found at the set frame was written by the set after all (0 kept).
+    float Place(std::uint64_t key, std::string_view name, float timer, std::uint64_t now_ms, float run);
+    // Check said `set`: the slot, its timer at `timer`, is put at `frame` (`run`: frames a game frame).
+    void NoteSet(std::uint64_t key, float frame, float timer, std::uint64_t now_ms, float run);
+    // We play `name` on the slot from its start and then set it at `frame` (0: not set). Starts afresh.
+    void Played(std::uint64_t key, std::string_view name, float frame, std::uint64_t now_ms, float run);
     // Only these copies are kept (the rest left or are ours).
     void Keep(const std::unordered_set<std::uint64_t>& keys);
     std::size_t Size() const { return entries_.size(); }
@@ -169,6 +183,13 @@ private:
         float gap_at_set = 0.0f;
         int misses = 0;
         bool given_up = false;
+        float bias = 0.0f;         // P3: its animation's frame less its timer
+        float last_timer = 0.0f;
+        bool set_unread = false;   // no timer read since the last set: whether the set wrote it is not known yet
+        float set_frame = 0.0f;
+        float set_timer = 0.0f;
+        std::uint64_t set_at = 0;
+        float set_run = 1.0f;
     };
     std::unordered_map<std::uint64_t, Entry> entries_;
 };

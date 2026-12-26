@@ -139,6 +139,24 @@ TEST_CASE("actor events: a judged give is told to its step once, only an owner's
     CHECK_FALSE(PassStops(20, 21, true, true));  // not a death: her stops stay hers
     CHECK_FALSE(PassStops(21, 21, false, false)); // our own game's hit: judged here, stops and all
     CHECK_FALSE(PassStops(1, 0, true, true));     // (already dead)
+    // fix-boss-life-late-parts-0152: the owner's life for a copy passes them short of a death (Volvagia's stop at 20).
+    CHECK(PassStops(9, 20, true, false, true));
+    CHECK_FALSE(PassStops(0, 20, true, false, true));
+    CHECK_FALSE(PassStops(1, 0, true, false, true));
+    CoopActorEvents::LifeTable gives;
+    bool owners = false;
+    REQUIRE(gives.Give(0x5000, 9, true, CoopActorEvents::kNoHitId, nullptr, true));
+    CHECK(gives.Take(0x5000, nullptr, CoopActorEvents::kNoHitId, nullptr, &owners) == 9);
+    CHECK(owners);
+    REQUIRE(gives.Give(0x5000, 2, true));  // (said per give: the next one is not the owner's)
+    CHECK(gives.Take(0x5000, nullptr, CoopActorEvents::kNoHitId, nullptr, &owners) == 2);
+    CHECK_FALSE(owners);
+    REQUIRE(gives.Give(0x5000, 3, true, 0x1005, nullptr, true));  // tied to a replay that did not land
+    CHECK(gives.Take(0x5000, nullptr, 0x1004, nullptr, &owners) == 3);
+    CHECK(owners);
+    REQUIRE(gives.Give(0x5000, 3, true, 0x1006, nullptr, true));  // it landed: dropped, nothing of the owner's
+    CHECK(gives.Take(0x5000, nullptr, 0x1006, nullptr, &owners) == 0);
+    CHECK_FALSE(owners);
     table.Give(0x700, 5, true);
     table.Clear();
     CHECK(CoopActorEvents::Step(ring, table, 0x700, 0, &judged) == 0);

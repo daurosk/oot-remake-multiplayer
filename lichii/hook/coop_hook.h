@@ -159,6 +159,7 @@ struct MapView {
     // rca-trial-start-warp-0144: our Link's actor exists (PlayerReading::link_actor). The place and scene come from the
     // GameUI copy, which outlives Link (issue #341): after a load they are read 80-100 frames before Link stands.
     bool link = false;
+    bool solo = false;  // no session: our own Link as co-op idle reads it (what only a session may do asks this)
     std::vector<MapPlayer> others;
 };
 // Fills `out` (its vectors and strings keep their room: no allocation once

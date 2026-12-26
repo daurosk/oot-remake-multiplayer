@@ -503,6 +503,26 @@ void Table::Publish(const std::vector<Boss>& bosses) {
         const auto i = static_cast<std::size_t>(&b - bosses.data());
         return acting_in_group[g] - (acting[i] ? 1 : 0) > 0;
     };
+    // fix-flare-lizalfos-takeover-wait-0152: per boss, whether it stands in a wait of its fight that lasts as long as
+    // others make it: its target cannot be reached, or a living partner of its name fights (a Lizalfos pair's other half
+    // comes in on that one's call). (Read here too, before by_bsa_ is moved from.)
+    std::vector<bool> standby(bosses.size(), false);
+    const auto brain_of = [this](const Boss& m) -> std::optional<std::int32_t> {
+        const auto it = by_bsa_.find(m.bsa);
+        return it != by_bsa_.end() && it->second.actor == m.actor ? it->second.read_brain : std::nullopt;
+    };
+    for (std::size_t i = 0; i < bosses.size(); ++i) {
+        const Boss& m = bosses[i];
+        if (m.plain || !IsMidBoss(m.name)) {
+            continue;
+        }
+        const std::optional<std::int32_t> brain = brain_of(m);
+        standby[i] = brain == kBrainInaccessible ||
+                     (brain == kBrainStandby && std::any_of(bosses.begin(), bosses.end(), [&](const Boss& o) {
+                          return o.actor != m.actor && o.name == m.name && o.life.value_or(0) > 0 &&
+                                 brain_of(o) == kBrainLandBattle;
+                      }));
+    }
     for (const Boss& b : bosses) {
         if (b.actor == 0 || b.bsa == 0) {
             continue;
@@ -570,6 +590,8 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                 e.plain_runs.clear();  // (NoteVariation: the new owner's first plain move has its own line)
                 e.resumed_at.reset();
                 e.roll_rechoose = false;
+                e.corner_again = false;
+                e.close_after_stun = false;
                 // Row 361 (3-player Phantom Ganon idle in his phase-2 Fly, no light ball): "its own AI asked that same
                 // move" is its LAST ask in that slot as a copy (own_last_verb), not any ask ever learnt (own_asks
                 // keeps every move it asked in any copy time, for its nodes). A copy's other asks are skipped and
@@ -594,10 +616,11 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                 const bool own_ask_other = own_other_verb.has_value();
                 const bool in_ride = RideStartsInOwnGame(b.name, b.animation);
                 const bool in_roll = RollsOnToItsWall(b.name, b.animation);
+                const bool roll_done = RollIsDone(b.name, b.animation, e.owner_animation);
                 const bool in_stun = coop::protocol::anim::IsStun(b.animation);  // (fix-kd-down-stall-0144)
                 const MadeOurs plan = PlanMadeOurs(turns_, b.attacking, actions_on_ && e.put_action.has_value(),
                                                    own_ask_same, e.own_node != 0, own_ask_other, in_ride, in_roll,
-                                                   in_stun);
+                                                   in_stun, roll_done);
                 if (e.role == Role::copy && b.role == Role::owner && e.wanted && !OwnTime(e) && !from_hit &&
                     plan == MadeOurs::roll_on) {
                     // Row 361: its old owner left, loaded or was handed past mid-roll: the roll goes on here to the
@@ -657,7 +680,15 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                     GiveBackPlay(e, b.name, b.actor);
                 } else if (e.role == Role::copy && b.role == Role::owner && e.wanted && !OwnTime(e) && !from_hit) {
                     e.takeover_plan = in_stun ? TakeoverPlan::stun : TakeoverPlan::rechoose;  // (or restart, below)
-                    if (in_stun) {
+                    if (roll_done) {
+                        // fix-king-dodongo-roll-hits-0152: its next corner is chosen already (carried, put in first).
+                        e.rechoose = true;
+                        e.corner_again = true;
+                        ++counts_.made_ours_roll_done;
+                        Note(b.name + ": made ours after its roll ('" + b.animation + "', its old owner's '" +
+                             e.owner_animation + "'): the next corner is its old owner's choice, so its AI chooses "
+                             "again from there, no second corner");
+                    } else if (in_stun) {
                         // fix-kd-down-stall-0144: its old owner's stun (its chance time) ran in that game's AI only.
                         e.rechoose = true;
                         ++counts_.made_ours_mid_stun;
@@ -723,6 +754,15 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                 }
                 if (e.role == Role::copy && b.role == Role::owner && !OwnTime(e)) {
                     QueueLockClear(e, b.name, b.actor);  // (a sister's; build-twinrova-sisters-idle-0144 P1)
+                    if (KingGuardCloses(b.name, b.animation) && !e.dying) {
+                        // (fix-king-dodongo-roll-hits-0152) Made ours by our own hit in his stun (row 169): our own
+                        // interrupt runs its chance time on, so he stays open for it and is closed when it is over.
+                        if (from_hit && KingStunned(b.animation)) {
+                            e.close_after_stun = true;
+                        } else {
+                            board_puts_.push_back({b.actor, true, false});
+                        }
+                    }
                 }
                 EndStartHold(e, "role changed");
                 e.refused_plays.clear();
@@ -977,7 +1017,7 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                 // was made ours in is judged by CopiedMoveWatch, whose re-choice puts her after-attack verb in first.)
                 // (fix-darklink-takeover-restart-0152: a mirror boss is never judged still: its own Link's fight.)
                 if (takeover_watch_ && !e.mirror && !e.rechoose && e.home_until == 0 && !(e.copied_fly && e.fly_wait_asked && !e.copied_move.empty())) {
-                    StillWatch(e, b, member_waits(b));  // design-boss-owner-model-0144 P1c
+                    StillWatch(e, b, member_waits(b), standby[static_cast<std::size_t>(&b - bosses.data())]);  // design-boss-owner-model-0144 P1c
                 }
                 if (takeover_watch_ && !e.mirror) {
                     CopiedMoveWatch(e, b);  // build-twinrova-midbeam-0144 (also while `rechoose`: it waits there)
@@ -995,6 +1035,22 @@ void Table::Publish(const std::vector<Boss>& bosses) {
             PlanAfterEvent(e, b);  // fix-boss-takeover-edges-0145 (2)
         }
         ThroneWatch(e, b);  // design-boss-softlocks-0144 P3
+        if (e.close_after_stun && (b.role != Role::owner || e.dying)) {
+            e.close_after_stun = false;
+        } else if (e.close_after_stun && !b.animation.empty() && !KingStunned(b.animation)) {
+            e.close_after_stun = false;
+            if (KingGuardCloses(b.name, b.animation)) {
+                board_puts_.push_back({b.actor, true, false});
+            }
+        }
+        if (e.corner_again && (b.role != Role::owner || e.dying)) {
+            e.corner_again = false;
+        } else if (e.corner_again &&
+                   (!RollsOnToItsWall(b.name, b.animation) || b.animation == "Rolling_Start")) {
+            // fix-king-dodongo-roll-hits-0152: his next move plays, so our old roll module has ended (its leg's Leave ran).
+            e.corner_again = false;
+            board_puts_.push_back({b.actor, false, true});
+        }
         if (e.roll_rechoose && (b.role != Role::owner || e.dying || e.plain)) {
             e.roll_rechoose = false;  // (a copy again, or its death: nothing of ours to choose)
         } else if (e.roll_rechoose && !RollsOnToItsWall(b.name, b.animation)) {
@@ -1019,6 +1075,7 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                  " s after it was made ours ('" + b.animation + "'): alive, the take-over watch ends");
         }
         e.seen_animation = b.animation;  // (boss-3p G1: EndSession's made-ours plan)
+        e.owner_animation = b.role == Role::copy ? b.owner_animation : std::string{};
         e.seen_attacking = b.attacking;
         e.seen_position = b.position;
         e.awake = b.role != Role::copy || b.awake;  // build-enemy-copy-asleep-0145 (an owner's: never consulted)
@@ -1145,11 +1202,11 @@ bool Table::TakeoverWatched(const Entry& e) const {
 }
 
 bool Table::LostFight(const Entry& e, std::optional<std::int32_t> brain, std::string_view animation) {
-    return !e.plain && !e.dying && !e.event_held && e.fought && brain == kWaitBrainVerb &&
-           FightBrainOf(e.name).has_value() && !coop::protocol::anim::IsPreBattle(animation);
+    return !e.plain && !e.dying && !e.event_held && e.fought && brain &&
+           WaitsForTarget(e.name, *brain) && !coop::protocol::anim::IsPreBattle(animation);
 }
 
-void Table::StillWatch(Entry& e, const Boss& b, bool member_waits) {
+void Table::StillWatch(Entry& e, const Boss& b, bool member_waits, bool standby) {
     const auto moved = [&] {
         float d2 = 0.0f;
         for (std::size_t i = 0; i < 3; ++i) {
@@ -1168,8 +1225,11 @@ void Table::StillWatch(Entry& e, const Boss& b, bool member_waits) {
     const std::uint64_t limit =
         WaitsForPainting(b.name, b.animation)
             ? kRideStillSteps
-            : !takeover ? kIdleStillSteps : e.takeover_left ? kTakeoverEnteredSteps : kTakeoverStillSteps;
-    const bool judged = b.position && !e.event_held && !e.dying && !(NotBegun(b.name) && !e.hit) &&
+            : !takeover ? kIdleStillSteps : e.takeover_left || standby ? kTakeoverEnteredSteps : kTakeoverStillSteps;
+    // fix-flare-lizalfos-takeover-wait-0152: a mid-boss that waits for the first player it finds (a Flare Dancer handed
+    // over before anyone came near: 'Wait', brain 1) is not stuck. One that has found a player: OldTargetWatch.
+    const bool unfound = IsMidBoss(b.name) && !e.fought && !e.hit && e.read_brain && IsWaitBrain(*e.read_brain);
+    const bool judged = b.position && !e.event_held && !e.dying && !(NotBegun(b.name) && !e.hit) && !unfound &&
                         StallJudged(b.animation, b.life) && !coop::protocol::anim::IsStun(b.animation) &&
                         !coop::protocol::anim::IsPreBattle(b.animation) && !member_waits && (takeover || b.own_attack.value_or(false) || IdleWaitJudged(b.name)) &&
                         (takeover ? e.takeover_rechoices < kMaxTakeoverRechoices : e.idle_rechoices < kMaxIdleRechoices);
@@ -1541,7 +1601,7 @@ bool Table::OnBrainVerb(std::uint64_t bsa, std::int32_t verb, bool force, bool o
     }
     Keep(*e, BossBrain{verb, force});
     e->own_brain_last = verb;  // (design-boss-takeover-stuck-0153 P0: for the stuck line only)
-    e->fought = e->fought || IsFightBrain(verb);
+    e->fought = e->fought || IsBegunBrain(e->name, verb);
     ++counts_.copy_skipped;
     ++e->own_skipped;
     if (e->plain) {
@@ -1601,6 +1661,78 @@ void Table::KeepEarly(std::uint64_t bsa, const Request& request, const std::opti
     }
 }
 
+Request ProvokeInstead(const Request& reaction) {
+    using namespace addr;
+    Request r = reaction;
+    std::memcpy(r.data() + kReqVerb, &kVerbProvoke, sizeof kVerbProvoke);
+    r[kReqHasPlug] = 0;
+    const auto flags = static_cast<std::uint16_t>(Get<std::uint16_t>(r, kReqFlags) & ~kReqStartOver);
+    std::memcpy(r.data() + kReqFlags, &flags, sizeof flags);
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    std::memcpy(r.data() + kReqPlaces, &nan, sizeof nan);
+    return r;
+}
+
+Table::Reaction Table::JudgeReaction(Entry& e, const Request& request, bool changed, bool can_swap,
+                                    bool can_repeat) {
+    const std::int32_t verb = Get<std::int32_t>(request, addr::kReqVerb);
+    if (verb != addr::kVerbSmallHit && verb != addr::kVerbMediumHit) {
+        if (Get<std::int32_t>(request, addr::kReqSlot) == 0) {
+            e.reaction_since.reset();
+            e.reaction_swapped = false;
+            if (verb >= addr::kVerbDownFirst && verb <= addr::kVerbDownLast) {
+                if (e.down_verb != verb || changed) {
+                    e.down_asked = steps_;
+                }
+                e.down_verb = verb;
+            } else {
+                e.down_verb = 0;
+            }
+        }
+        return Reaction::runs;
+    }
+    if (e.plain || e.dying || e.event_held || !CoopObjects::ReactionNeverEnds(e.name)) {
+        return Reaction::runs;
+    }
+    if (e.knock_waits && e.restart_action && e.restart_action->slot == Get<std::int32_t>(request, addr::kReqSlot) &&
+        steps_ - e.knock_since <= kKnockAskSteps) {
+        e.reaction_since.reset();
+        e.reaction_swapped = false;
+        return Reaction::runs;  // (not in the game: OnActionVerb holds it for the knock-down we ask this frame)
+    }
+    if (!e.reaction_since || steps_ - e.reaction_last > kDownBeginSteps) {  // (a new one: not asked every frame since)
+        e.reaction_since = steps_;
+        e.reaction_swapped = false;
+    }
+    e.reaction_last = steps_;
+    // Past the down; or let in while the animation still named the down, and asked again ever since: the reaction
+    // plays no animation of its own, so the down's name can stay for good.
+    const bool stuck = steps_ - *e.reaction_since >= kReactionStuckSteps;
+    if (!e.reaction_swapped && !stuck && !CoopObjects::SwordHitHangs(e.name, e.hold_animation)) {
+        return Reaction::runs;
+    }
+    ++counts_.endless_reactions;
+    // Its down was asked a moment ago and its animation is not read yet: nothing may take the slot from it.
+    // The same for a knock-down we asked (KnockDown), until its fall is seen or given up.
+    const bool fall_unseen = e.knock_taken != 0 && !e.knock_fell && steps_ - e.knock_taken <= kKnockNoFallSteps;
+    if (fall_unseen && can_repeat && e.knock_node != 0) {
+        return Reaction::knock_fall;  // (OnActionVerb gives the game the fall's repeat, and notes it)
+    }
+    const bool down_begins = (e.down_verb != 0 && steps_ - e.down_asked <= kDownBeginSteps) || fall_unseen;
+    const bool leave_out = down_begins || !can_swap;
+    const bool first = !e.reaction_swapped;
+    if (changed || (first && !leave_out)) {
+        Note(e.name + ": hit in '" + e.hold_animation + "'" + (stuck ? ", stuck in" : ", past its down:") +
+             " its reaction (verb " + std::to_string(verb) + ") that never ends, " +
+             (leave_out ? "left out" : "its Provoke instead"));
+    }
+    if (leave_out) {
+        return Reaction::left_out;
+    }
+    e.reaction_swapped = true;
+    return first ? Reaction::swapped_first : Reaction::swapped;
+}
+
 bool Table::OnActionVerb(std::uint64_t bsa, const Request& request, bool changed, bool own,
                          std::optional<std::string> plug_name, std::optional<Request>* renamed,
                          std::uint64_t* answer, std::optional<std::int32_t> brain,
@@ -1634,8 +1766,25 @@ bool Table::OnActionVerb(std::uint64_t bsa, const Request& request, bool changed
                                                                     false};
     }
     if (e->role == Role::owner) {
+        // ganondorf-hang-0153: a hit past its down (another player's, whose copy was still down).
+        const Reaction reaction =
+            own ? Reaction::runs : JudgeReaction(*e, request, changed, renamed != nullptr, replaced != nullptr);
+        if (reaction == Reaction::left_out) {
+            ++e->hold_asks;  // (its AI is acting: the stall check, Hold)
+            return true;
+        }
+        Request swapped{};
+        const bool is_swapped = reaction == Reaction::swapped || reaction == Reaction::swapped_first;
+        if (is_swapped) {
+            swapped = ProvokeInstead(request);
+            *renamed = swapped;
+            plug_name.reset();
+            // The first one starts a move, also when the game's own ask was a repeat of the reaction already running.
+            changed = changed || reaction == Reaction::swapped_first;
+        }
+        const Request& ask = is_swapped ? swapped : request;
         if (!own) {
-            NoteGameAsk(*e, request);  // (every ask of its AI here reaches the game)
+            NoteGameAsk(*e, ask);  // (every ask of its AI here reaches the game, as the game reads it)
             if (const auto node = Get<std::uint64_t>(request, addr::kReqNode); node != 0) {
                 e->owner_node = node;  // fix-phantom-ganon-rally-0152: for KnockDown
             }
@@ -1657,7 +1806,7 @@ bool Table::OnActionVerb(std::uint64_t bsa, const Request& request, bool changed
         if (!own && (e->knock_waits || e->knock_taken != 0)) {
             // fix-phantom-return-stall-0152 (Entry::knock_waits): its AI's own ask while a knock-down waits or plays.
             const auto slot = Get<std::int32_t>(request, addr::kReqSlot);
-            const auto verb = Get<std::int32_t>(request, addr::kReqVerb);
+            const auto verb = Get<std::int32_t>(ask, addr::kReqVerb);
             if (e->knock_waits && e->restart_action && slot == e->restart_action->slot) {
                 if (steps_ - e->knock_since <= kKnockAskSteps) {
                     ++counts_.knock_asks_held;
@@ -1683,7 +1832,8 @@ bool Table::OnActionVerb(std::uint64_t bsa, const Request& request, bool changed
                 // where its AI's next ask is the move he gets up into.
                 const bool last = e->knock_fell && (!stun || KnockDownLastAnimation(e->seen_animation));
                 const bool over = last || (!e->knock_fell && played > kKnockNoFallSteps) || played > kKnockPlaySteps;
-                if (!over && !KnockFallPasses(verb, Get<std::uint16_t>(request, addr::kReqFlags))) {
+                if (!over && (reaction == Reaction::knock_fall ||
+                              !KnockFallPasses(verb, Get<std::uint16_t>(request, addr::kReqFlags)))) {
                     // Every ask of its AI for another move, a repeat (changed 0) too: the game puts any other verb in
                     // the slot whatever that argument says (main+0xc0f44 -> 0xc120c), which cut his fall after a frame.
                     // fix-phantom-only-flies-r4-0152 (Entry::knock_node): and with no ask at all his fall's module
@@ -1735,7 +1885,7 @@ bool Table::OnActionVerb(std::uint64_t bsa, const Request& request, bool changed
             return false;  // KnockDown's ask: our game's alone (Entry::restart_unsent)
         }
         bool plug = false;
-        if (auto a = ActionFromRequest(request, &plug)) {
+        if (auto a = ActionFromRequest(ask, &plug)) {
             a->changed = changed;
             Stream(*e, "ours asks slot " + std::to_string(a->slot) + " verb " + std::to_string(a->verb) +
                            " (changed " + std::to_string(changed ? 1 : 0) + (plug ? ", by plug)" : ")"));
@@ -1787,9 +1937,9 @@ bool Table::OnActionVerb(std::uint64_t bsa, const Request& request, bool changed
             if (variant) {
                 BossVariant entry{e->mine.seq, std::move(*variant)};
                 if (!entry.name.empty()) {
-                    entry.places = PlacesOf(request);  // row 222: its places (bsa's action has none for a plug ask)
+                    entry.places = PlacesOf(ask);  // row 222: its places (bsa's action has none for a plug ask)
                 }
-                entry.kind = Get<std::uint32_t>(request, addr::kReqKind3);  // row 222: its places' kind (KindFor)
+                entry.kind = Get<std::uint32_t>(ask, addr::kReqKind3);  // row 222: its places' kind (KindFor)
                 NoteVariation(*e, e->mine.action->verb, entry.name, entry.seq, "sent");
                 e->mine_variants.push_back(entry);
                 e->mine_action_variant = std::move(entry);
@@ -2556,11 +2706,15 @@ std::vector<std::uint64_t> Table::EndSession() {
                              e.start_hold->verb != e.put_action->verb) ||
                             (own_last != e.own_last_verb.end() && own_last->second != e.put_action->verb);
         }
+        if (KingGuardCloses(e.name, e.seen_animation)) {
+            board_puts_.push_back({e.actor, true, false});  // (fix-king-dodongo-roll-hits-0152, as in Publish)
+        }
         const bool in_ride = RideStartsInOwnGame(e.name, e.seen_animation);
         const bool in_roll = RollsOnToItsWall(e.name, e.seen_animation);
         const MadeOurs plan = PlanMadeOurs(turns_, e.seen_attacking, actions_on_ && e.put_action.has_value(),
                                            own_ask_same, e.own_node != 0, own_ask_other, in_ride, in_roll,
-                                           coop::protocol::anim::IsStun(e.seen_animation));
+                                           coop::protocol::anim::IsStun(e.seen_animation),
+                                           RollIsDone(e.name, e.seen_animation, e.owner_animation));
         std::string what;
         const bool brain_elsewhere =
             e.wanted && PlainBrainElsewhere(e.plain, e.own_brain_want, e.wanted->brain_verb);  // (as Publish's)
@@ -3736,8 +3890,13 @@ void Table::Receive(std::uint64_t actor, const BossBsa& sent, const std::optiona
 }
 
 void Table::OldTargetWatch(CoopPuppet::Guest& guest, Entry& e, std::int32_t brain) {
-    if (!e.plain || !e.fought || brain != kBrainWander || RestsInWander(e.name) || e.dying || e.released ||
-        e.actor == 0) {
+    const bool enemy = e.plain && e.fought && brain == kBrainWander && !RestsInWander(e.name);
+    // fix-flare-lizalfos-takeover-wait-0152: a boss too, in the wait only a new target ends: natively it leaves it in the
+    // frame it finds one, so a player who stays in its slot 0 there was found by a search whose wake was never made (as a
+    // copy, or in our event). Also when nobody saw its fight here.
+    const bool boss = !e.plain && !e.mirror && WaitsForTarget(e.name, brain) && !e.event_held && !NotBegun(e.name) &&
+                      !coop::protocol::anim::IsPreBattle(e.seen_animation);
+    if ((!enemy && !boss) || e.dying || e.released || e.actor == 0) {
         e.wander_since = e.old_target_since = 0;
         e.wander_said = false;
         return;
@@ -3755,7 +3914,7 @@ void Table::OldTargetWatch(CoopPuppet::Guest& guest, Entry& e, std::int32_t brai
                         read(slots + A::kSlots + A::kSlotAffiliation, &side, 1) && side == A::kAffiliationPlayer;
     if (!player) {
         e.old_target_since = 0;
-        if (steps_ - e.wander_since >= kLongWanderSteps && !std::exchange(e.wander_said, true)) {
+        if (enemy && steps_ - e.wander_since >= kLongWanderSteps && !std::exchange(e.wander_said, true)) {
             Note(e.name + " " + Hex(e.actor) + ": waits " + std::to_string(kLongWanderSteps / 60) +
                  " s where its fight ended (brain " + std::to_string(brain) + "), its target slot 0 " +
                  (!target ? "not read" : *target == 0 ? "empty" : "no player (side " + std::to_string(side) + ")") +
@@ -3773,7 +3932,8 @@ void Table::OldTargetWatch(CoopPuppet::Guest& guest, Entry& e, std::int32_t brai
     e.old_target_woken = steps_;
     e.old_target_since = 0;
     e.rechoose = true;
-    e.wake_due = true;
+    e.wake_due = enemy;
+    e.fought = true;  // (a boss: Step sets its fight verb, LostFight)
     ++counts_.old_target_wakes;
     Note(e.name + " " + Hex(e.actor) + ": waits where its fight ended (brain " + std::to_string(brain) +
          ") with a player still its target (" + Hex(*target) + "), who is never new to its search: its fight verb is set");
@@ -3787,7 +3947,7 @@ bool Table::StepOne(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e, std::
     const bool read = guest.Read(bsa + addr::kBsaBrainVerb, &now, sizeof now);
     if (read) {
         e.read_brain = now;  // bsc-watch (CopyBrainVerbs): this read, kept
-        e.fought = now != 0 && (e.fought || IsFightBrain(now));  // (0: its brain starts again, its fight too)
+        e.fought = now != 0 && (e.fought || IsBegunBrain(e.name, now));  // (0: its brain starts again, its fight too)
         SwitchOwnAsks(e, now);
     }
     std::int32_t slot0 = 0;
@@ -4927,6 +5087,11 @@ void Table::StateChanged(std::uint64_t actor) {
 std::vector<Table::StartPlay> Table::TakeStartPlays() {
     std::lock_guard lock(mutex_);
     return std::exchange(start_plays_, {});
+}
+
+std::vector<Table::BoardPut> Table::TakeBoardPuts() {
+    std::lock_guard lock(mutex_);
+    return std::exchange(board_puts_, {});
 }
 
 std::vector<std::uint64_t> Table::TakeLockClears() {

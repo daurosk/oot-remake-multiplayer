@@ -1342,6 +1342,11 @@ TEST_CASE("boss rally P-A: DAMAGE rally_return carries its ball, a reflect call 
   Message back;
   REQUIRE(decode(with, back) == Error::none);
   CHECK(std::get<Damage>(back) == d);
+  // fix-rally-ball-waits-for-player-0152: rally_over names its ball the same way.
+  Damage over = d;
+  over.cause = static_cast<std::uint8_t>(DamageCause::rally_over);
+  REQUIRE(decode(must_encode(over), back) == Error::none);
+  CHECK(std::get<Damage>(back) == over);
   d.hit_at = Vec3{18.5f, 61.0f, 67.8f};  // the hit place and the ball together (tail 28)
   REQUIRE(decode(must_encode(d), back) == Error::none);
   CHECK(std::get<Damage>(back) == d);
@@ -1511,6 +1516,36 @@ TEST_CASE("object samples carry where a boss turns its look-IK bones, component 
   bad = bytes;
   bad[at + 1 + 37] = 2;
   CHECK(decode(bad, back) != Error::none);
+}
+
+TEST_CASE("object samples carry the fields a boss's shots left, component 51 (fix-twinrova-field)") {
+  CHECK(static_cast<int>(ObjectComponent::shot_fields) == 51);
+  ObjectSample s{0, test::kPlacedId, 3, {}};
+  s.state.time = {100, 1};
+  Message back;
+  s.state.shot_fields = ShotFields{};
+  REQUIRE(decode(must_encode(s), back) == Error::none);
+  CHECK(std::get<ObjectSample>(back) == s);
+  ShotField f{2, 77, 1, {}, {2, BossShooterKind::shoot, 2, "", std::vector<std::uint8_t>(0x78, 0x11), {}}};
+  f.tail.fill(0xff);  // (the game's NaNs)
+  s.state.shot_fields = ShotFields{2, {f}, {1, 2}};
+  REQUIRE(decode(must_encode(s), back) == Error::none);
+  CHECK(std::get<ObjectSample>(back) == s);
+  Bytes out;
+  const auto refused = [&](auto&& change) {
+    ObjectSample bad = s;
+    change(*bad.state.shot_fields);
+    return encode(bad, out) == Error::bad_value;
+  };
+  CHECK(refused([](ShotFields& v) { v.seq = 1; }));
+  CHECK(refused([](ShotFields& v) { v.live = {2, 1}; }));
+  CHECK(refused([](ShotFields& v) { v.live = {3}; }));
+  CHECK(refused([](ShotFields& v) { v.live = {0}; }));
+  CHECK(refused([](ShotFields& v) { v.recent[0].seq = 1; }));
+  CHECK(refused([](ShotFields& v) { v.recent[0].shot_key = 0; }));
+  CHECK(refused([](ShotFields& v) { v.recent[0].shot_index = -1; }));
+  CHECK(refused([](ShotFields& v) { v.recent.push_back(v.recent[0]); }));
+  CHECK(refused([](ShotFields& v) { std::fill_n(v.recent[0].shoot.plain.begin() + kShotFieldPlace, 4, 0xff); }));
 }
 
 TEST_CASE("object samples carry the bodies of a boss Shooter's calls, component 39 (design-ganon-copy-shots-0144)") {
@@ -2463,6 +2498,15 @@ TEST_CASE("a Link effect has its number, channel and layout, its end flag, and o
 }
 
 TEST_CASE("an emote has its number, channel and layout, and only a known range of ids passes") {
+  CHECK(static_cast<int>(MessageType::rogue_wave) == 503);
+  CHECK(channel_of(MessageType::rogue_wave) == kChannelSession);
+  CHECK_FALSE(ring_lane_of(MessageType::rogue_wave));
+  {
+    Bytes w;
+    CHECK(encode(RogueWave{0, 0, 1, {}, {}}, w) == Error::bad_value);
+    CHECK(encode(RogueWave{0, 1, 1, {kMaxWavePlace * 2, 0, 0}, {}}, w) == Error::bad_value);
+    CHECK(encode(RogueWave{0, 1, 1, {}, {0, std::nanf(""), 0}}, w) == Error::bad_value);
+  }
   CHECK(static_cast<int>(MessageType::emote) == 615);
   CHECK(channel_of(MessageType::emote) == kChannelSession);
   CHECK_FALSE(allowed_on_channel(MessageType::emote, kChannelPlayerSamples));

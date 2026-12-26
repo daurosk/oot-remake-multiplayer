@@ -83,9 +83,13 @@ struct Hold {
     // design-trial-cool-abilities-0152 P2: the fire's centre stood still this frame (Moved): a Row::moving_only row
     // waits (not a blanket hold).
     bool still = false;
-    bool Any() const { return downed || event || menu || loading; }
+    // fix-trial-spawns-powers-0152: the party's pause (CoopRogue::PartyHeld: a player picks a card): the world waits, so
+    // nothing starts. Before, a ward picked ran out behind the pick screens (rc4: 'up 2000 ms', 'down', then the
+    // pause's end) and the next came 14 s later.
+    bool party = false;
+    bool Any() const { return downed || event || menu || loading || party; }
     // Only the down holds (no event, menu or load with it).
-    bool OnlyDowned() const { return downed && !event && !menu && !loading; }
+    bool OnlyDowned() const { return downed && !event && !menu && !loading && !party; }
     bool Holds(const Row& row) const {
         return Any() || (in_form && !FiresInForm(row)) || (still && row.moving_only);
     }

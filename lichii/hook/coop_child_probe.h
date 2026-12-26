@@ -61,13 +61,28 @@ inline bool IsHolderChild(std::string_view child) {
     return false;
 }
 
+// Barinade's parts, which each game's own boss makes once as she loads: every game has the same ones, so they take no
+// slot, are never stopped at their create and never made by name. Named by a slot, a copy's own arm waits for the owner's
+// word and is deleted when the owner's game has it under another id (it was seen there before she had an owner).
+inline constexpr std::string_view kEachGamesOwn[] = {
+    "Enemy_DungeonBoss_Barinade_Arm",
+    "Enemy_DungeonBoss_Barinade_Attention",
+    "Enemy_DungeonBoss_Barinade_Jellyfish",
+};
+inline bool IsEachGamesOwn(std::string_view child) {
+    for (const std::string_view n : kEachGamesOwn) {
+        if (n == child) return true;
+    }
+    return false;
+}
+
 // Phase 2: the create wrap's stop rule for a copy maker's own fill. `maker` is the shared thing found in the create's
 // caller frame (CoopDrops::Makers::InFrame) and `maker_ours` whether our game owns it: a child of a holder of that
 // maker's kind made by a copy is stopped before it exists, unless the owner announced a child of that maker we have
 // not bound yet (`awaited`): then the fill is that child, bound by its slot (design 2: "a copy maker's own fill of a
 // slot the owner has not announced is stopped"; an announced one is bound, so the maker's holder keeps its real child).
 inline bool StopsChildCreate(std::string_view child, std::string_view maker, bool maker_ours, bool awaited = false) {
-    if (maker_ours || awaited || maker.empty()) return false;
+    if (maker_ours || awaited || maker.empty() || IsEachGamesOwn(child)) return false;
     for (const Holder& h : kHolders) {
         if (h.child == child && h.maker == maker) return true;
     }
@@ -189,60 +204,74 @@ inline std::string Line(std::string_view child, std::uint64_t child_at, std::str
     return s;
 }
 
-// design-child-ids-0142 phase 1: a child's slot in its maker. `prefix` is the pointer path from the maker to the
-// block that holds the child's handle (each offset read as a pointer and followed), `item` the handle's word in that
-// block. Guess (until the phase 0 lines of two games are compared): the first (shortest) path the search finds is the
-// holder's slot, and it is the same in every game for the same child place (design N1, N2).
+// fix-phantom-ganon-nonowner-0152: a child's slot, read from the maker's own ActorHolder component as the game's getter
+// main+0x2db7f60 reads it: a table of the maker's holders keyed by the holder's name hash, each with its list of slots.
+// The item is the place in that list, the same in every game. (Before, the first pointer path to the child was taken
+// for the slot: any other link the maker keeps to it could come first, so two games named one child by two items and
+// the copy maker's own child was deleted.)
+namespace holder {
+inline constexpr std::uint64_t kActorComponents = 0x270;
+inline constexpr std::uint64_t kComponent = 0x110;  // in the component table: ActorHolder
+inline constexpr std::uint64_t kEntries = 0x28;     // in ActorHolder: the holders, kEntrySize each
+inline constexpr std::uint64_t kCapacity = 0x34;    // u32 (open addressing from hash % capacity, hash 0: free)
+inline constexpr std::uint64_t kEntrySize = 0x20;   // +0 u32 name hash, +0x10 s32 slots, +0x18 the slot pointers
+inline constexpr std::uint64_t kSlotRequest = 0x18;     // in a slot: its running create request (0: none)
+inline constexpr std::uint64_t kSlotRecord = 0x30;      // the slot's actor link (main+0x379ca0): the actor's record
+inline constexpr std::uint64_t kSlotGeneration = 0x38;  // u32, -1: linked to nobody
+inline constexpr std::uint64_t kRecordActor = 0x40;
+inline constexpr std::uint64_t kRecordGeneration = 0x48;  // u32
+inline constexpr std::uint32_t kMaxHolders = 64;          // more is no holder table
+inline constexpr std::int32_t kMaxSlots = 255;            // the wire's item is a u8
+}  // namespace holder
+
 struct SlotRead {
-    std::vector<std::uint64_t> prefix;
-    std::uint8_t item = 0;
+    std::optional<std::uint8_t> item;  // the slot that is linked to the child
+    bool pending = false;              // not found, and a slot of this holder still waits for the actor it asked for
 };
 
-// The block `prefix` leads to from `maker` (0: a read failed or a word is no pointer).
 template <typename Read>
-std::uint64_t FollowPrefix(Read&& read, std::uint64_t maker, const std::vector<std::uint64_t>& prefix) {
-    std::uint64_t at = maker;
-    for (const std::uint64_t off : prefix) {
-        std::uint64_t next = 0;
-        if (!read(at + off, &next, sizeof(next)) || next < 0x10000 || (next & 7) != 0) return 0;
-        at = next;
-    }
-    return at;
-}
-
-// The child's slot: first through `learned` (the prefix found for this maker kind and holder before: one block read),
-// else by a bounded search (FindPaths, the first path). nullopt: not in this maker's memory within the budget.
-template <typename Read>
-std::optional<SlotRead> FindSlot(Read&& read, std::uint64_t maker, std::uint64_t child,
-                                 const std::vector<std::uint64_t>* learned, const Limits& limits) {
-    if (learned != nullptr) {
-        const std::size_t depth = learned->size();
-        const std::uint64_t block = FollowPrefix(read, maker, *learned);
-        const std::size_t bytes = limits.bytes[depth < 5 ? depth : 4];
-        std::vector<std::uint64_t> words(bytes / 8, 0);
-        if (block != 0 && read(block, words.data(), bytes)) {
-            for (std::size_t i = 0; i < words.size() && i < 256; ++i) {
-                if (words[i] == child) return SlotRead{*learned, static_cast<std::uint8_t>(i)};
+SlotRead FindSlot(Read&& read, std::uint64_t maker, std::uint64_t child, std::uint32_t holder_hash) {
+    namespace h = holder;
+    SlotRead out;
+    const auto ptr = [&read](std::uint64_t at) {
+        std::uint64_t v = 0;
+        return read(at, &v, sizeof(v)) && v >= 0x10000 && (v & 7) == 0 ? v : std::uint64_t{0};
+    };
+    const auto word = [&read](std::uint64_t at, std::uint32_t fallback) {
+        std::uint32_t v = 0;
+        return read(at, &v, sizeof(v)) ? v : fallback;
+    };
+    if (child == 0 || holder_hash == 0) return out;
+    const std::uint64_t components = ptr(maker + h::kActorComponents);
+    const std::uint64_t component = components != 0 ? ptr(components + h::kComponent) : 0;
+    const std::uint64_t entries = component != 0 ? ptr(component + h::kEntries) : 0;
+    const std::uint32_t capacity = component != 0 ? word(component + h::kCapacity, 0) : 0;
+    if (entries == 0 || capacity == 0 || capacity > h::kMaxHolders) return out;
+    for (std::uint32_t n = 0; n < capacity; ++n) {
+        const std::uint64_t entry = entries + ((holder_hash % capacity + n) % capacity) * h::kEntrySize;
+        const std::uint32_t hash = word(entry, 0);
+        if (hash == 0) return out;  // a free place ends the search, as in the game's
+        if (hash != holder_hash) continue;
+        const auto count = static_cast<std::int32_t>(word(entry + 0x10, 0));
+        const std::uint64_t slots = ptr(entry + 0x18);
+        if (slots == 0 || count > h::kMaxSlots) return out;
+        for (std::int32_t i = 0; i < count; ++i) {
+            const std::uint64_t slot = ptr(slots + static_cast<std::uint64_t>(i) * 8);
+            if (slot == 0) continue;
+            const std::uint32_t generation = word(slot + h::kSlotGeneration, ~0u);
+            if (generation == ~0u) {
+                out.pending = out.pending || ptr(slot + h::kSlotRequest) != 0;
+                continue;
+            }
+            const std::uint64_t record = ptr(slot + h::kSlotRecord);
+            if (record != 0 && word(record + h::kRecordGeneration, ~0u) == generation &&
+                ptr(record + h::kRecordActor) == child) {
+                return {static_cast<std::uint8_t>(i), false};
             }
         }
+        return out;
     }
-    const Found f = FindPaths(read, maker, child, limits);
-    for (const auto& offsets : f.offsets) {
-        if (offsets.empty() || offsets.back() / 8 > 255) continue;
-        SlotRead s;
-        s.prefix.assign(offsets.begin(), offsets.end() - 1);
-        s.item = static_cast<std::uint8_t>(offsets.back() / 8);
-        return s;
-    }
-    return std::nullopt;
-}
-
-// The search budget for the live slot read (once per child life, only while sharing): smaller than the probe's.
-inline Limits SlotLimits() {
-    Limits l;
-    l.max_blocks = 6000;
-    l.max_hits = 1;
-    return l;
+    return out;
 }
 
 }  // namespace CoopChildProbe

@@ -103,6 +103,9 @@ enum class ObjectComponent : std::uint16_t {
   // A boss's final rally volley: who has sent a ball back (ObjectState::rally_done). Older builds skip it by its
   // length (no version change).
   rally_done = 44,
+  // fix-twinrova-field: the ice or fire the owner's boss's shots left on the floor (ShotFields below). 46 to 50 are
+  // taken by other branches. Older builds skip it by its length (no version change).
+  shot_fields = 51,
 };
 
 // Component 43's value: FNV-1a (32 bits) of the actor name, never 0.
@@ -409,6 +412,30 @@ constexpr std::optional<std::size_t> ShooterPlainBytes(BossShooterKind kind, std
 bool ValidShooterBody(const BossShooterBody& b);
 std::size_t ShooterBodyBytes(const BossShooterBody& b);
 
+// Component 51 (fix-twinrova-field): the fields (`ChemicalArea`) that the shots of the owner's boss part left on the
+// floor, newest last, so the copies' shots leave them at the same place (lichii/hook/coop_boss_fields.h). `seq` 0 and
+// none: the owner sends them, none yet. `shot_key`, `shot_index`: the shot's record in the owner's Shooter; `tail`: the
+// field's prepare params from +0x1930 (as component 30's); `shoot`: its shoot call (kind shoot, class 2, the same seq).
+inline constexpr std::size_t kMaxShotFields = 3;
+// `live`: the seqs of the fields still up in the owner's game, rising: a copy's ends when it leaves this list.
+inline constexpr std::size_t kMaxLiveShotFields = 8;
+inline constexpr std::size_t kShotFieldPlace = 0x198c - 0x1920;  // in shoot.plain: 3 x f32, the field's place
+struct ShotField {
+  std::uint32_t seq = 0;
+  std::uint32_t shot_key = 0;
+  std::int32_t shot_index = -1;
+  std::array<std::uint8_t, kBossShooterTail> tail{};
+  BossShooterBody shoot;
+  bool operator==(const ShotField&) const = default;
+};
+struct ShotFields {
+  std::uint32_t seq = 0;  // the newest field's seq
+  std::vector<ShotField> recent;
+  std::vector<std::uint32_t> live;
+  bool operator==(const ShotFields&) const = default;
+};
+bool ValidShotField(const ShotField& f);
+
 // Components 25-28 (protocol 18, sync plan S1): keyed values of an object (25 its AI blackboard; 26-28 a room's) (docs/protocol.md "Keyed
 // values"). A key is an owner (u64: a placement hash, or 0 for the object itself) and a name (u32: Murmur3 of the
 // game's own name for it: a blackboard key, a plug, a word, an event). The server keeps one merged list per component in the object's
@@ -567,6 +594,7 @@ struct ObjectState {
   std::optional<std::uint8_t> shot_look{};          // design-trial-weapon-looks-0144 P5: its Trial look bits (40)
   std::optional<std::vector<std::uint8_t>> anim_plays{};  // design-boss-copy-smooth-0151 S1: play count per slot (41)
   std::optional<BossLookIk> look_ik{};              // fix-twinrova-beam: where its look-IK bones turn (45)
+  std::optional<ShotFields> shot_fields{};          // fix-twinrova-field: what its shots left on the floor (51)
   std::optional<std::uint32_t> actor{};              // fix-brain-root-null-c9a58-0152: a placed enemy's ActorKind (43)
   bool operator==(const ObjectState&) const = default;
 };
@@ -752,10 +780,19 @@ enum class DamageCause : std::uint8_t {
   // both to the owner and nothing else; the owner's game puts its real one there and takes the hit there.
   hook_pull = 20,
   hook_drop = 21,
+  // fix-rally-ball-waits-for-player-0152: the boss's rally ball of Damage::rally ended in the sender's game and its Link
+  // did not send it back (it hit them, or it missed). The owner's ball that waits at that player for this word flies on.
+  // Amount 0; the server relays it to the owner and nothing else, as rally_return.
+  rally_over = 22,
 };
 constexpr bool is_hook_cause(std::uint8_t cause) {
   return cause == static_cast<std::uint8_t>(DamageCause::hook_pull) ||
          cause == static_cast<std::uint8_t>(DamageCause::hook_drop);
+}
+// The causes that name a rally ball (Damage::rally): with it always, no other cause ever.
+constexpr bool names_rally_ball(std::uint8_t cause) {
+  return cause == static_cast<std::uint8_t>(DamageCause::rally_return) ||
+         cause == static_cast<std::uint8_t>(DamageCause::rally_over);
 }
 // The game's BadCondition type an area cause asks for (Burning 0, Frozen 1, stun 6); -1: no area cause.
 constexpr int area_cond_type(std::uint8_t cause) {
@@ -773,7 +810,7 @@ constexpr DamageCause area_cause(int type) {
          : type == 6 ? DamageCause::area_stun
                      : DamageCause::unknown;
 }
-// DAMAGE rally_return's ball (protocol 28, after hit_record on the wire; 16 bytes): the shooter key, the OWNER's
+// DAMAGE rally_return's (and rally_over's) ball (protocol 28, after hit_record on the wire; 16 bytes): the shooter key, the OWNER's
 // record of it (the copy maps its own), the owner's shoot seq the sender knew (the ball's id: one return each), and
 // how far the sender's Link was from the ball on its screen (metres).
 struct RallyReturn {
@@ -800,7 +837,7 @@ struct Damage {
   // game takes the same hit (bomb, arrow, fire, hammer ...) instead of a stand-in sword hit. Optional, after
   // hit_at (or after position when there is no hit_at) on the wire.
   std::optional<HitRecord> hit_record{};
-  std::optional<RallyReturn> rally{};  // protocol 28: cause rally_return only
+  std::optional<RallyReturn> rally{};  // protocol 28: causes rally_return and rally_over only
   bool operator==(const Damage&) const = default;
 };
 

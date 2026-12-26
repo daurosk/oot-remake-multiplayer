@@ -619,6 +619,20 @@ inline bool valid_link_sound_name(std::string_view name) {
   return true;
 }
 
+// ROGUE_WAVE (503, design-element-fx-0152 phase 3): the sender's element sword threw its element at the enemy it is
+// locked on (Trial of Courage). A picture only: each other game in its place flies the same band from start to end; the
+// enemy's condition goes its own way. An element this build does not know is ignored; an older game skips the type.
+inline constexpr std::uint8_t kWaveStorm = 1, kWaveFrost = 2, kWaveFlame = 3;
+inline constexpr float kMaxWavePlace = 100000.0f;  // metres from the scene's origin, each axis
+struct RogueWave {
+  std::uint8_t player_number = kPlayerSelf;  // 0 from a client, 1 to 16 relayed
+  std::uint8_t element = kWaveStorm;         // not 0
+  std::uint8_t serial = 0;                   // the sender's count of its waves
+  Vec3 start{};
+  Vec3 end{};
+  bool operator==(const RogueWave&) const = default;
+};
+
 struct Emote {
   std::uint8_t player_number = kPlayerSelf;  // 0 from a client, 1 to 16 relayed
   std::uint8_t id = 0;                       // 1 to kMaxEmoteId

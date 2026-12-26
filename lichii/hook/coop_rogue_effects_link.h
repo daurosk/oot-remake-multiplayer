@@ -123,6 +123,7 @@ struct Orders {
     std::optional<std::int32_t> max;
     std::optional<std::int32_t> mp;
     std::vector<std::string_view> keys;       // one-shot looks on our Link's effect user
+    bool ward_moved = false;                  // the ward's end is WardUntil now: the party's pause stands its time still
     std::vector<std::string> lines;           // what happened (logged by the caller)
     bool Any() const { return ward_up_ms || ward_end || life || max || mp || !keys.empty(); }
 };
@@ -159,7 +160,7 @@ public:
     // (Stepped: the ward and its look come at the next Step, the cooldown starts there).
     bool StepReady() const { return step_ready_; }
     void Stepped() { stepped_ = true; }
-    std::uint64_t WardUntil() const { return ward_until_; }
+    std::uint64_t WardUntil() const { return ward_until_; }  // (moved on by a party's pause: Orders::ward_moved)
     // What is due at `now_ms`. `vitals`: none while our Link's records cannot be read (no heal, gift or vessel then).
     Orders Step(std::uint64_t now_ms, const Hold& hold, const std::optional<Vitals>& vitals);
 
@@ -177,6 +178,7 @@ private:
     std::vector<Owned> owned_;
     bool ward_on_ = false;
     std::uint64_t ward_until_ = 0;
+    std::uint64_t step_ms_ = 0;       // the last Step (a party's pause moves a ward's end by the time between two)
     bool wave_ = false;
     std::int32_t vessel_ = 0;         // quarters of max we added and still hold
     std::int32_t vessel_target_ = 0;  // the Heart Vessel's quarters last put in force

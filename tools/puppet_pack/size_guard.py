@@ -146,7 +146,8 @@ MARGIN = 0x1000   # (build.PACK_SIZE_MARGIN: build imports this module)
 
 # Loose game files (no actor pack) a mod replaces with a longer copy, held to the `grown` rule as a pack member:
 # the ELink2 effect table with the weapon-look keys (build.weapon_look_elink, design-trial-weapon-looks-0144 P1).
-GROWN_FILES = (("ELink2", "elink2.Product.*.belnk.zs"),)
+# and the list of always-loaded effect files with the element looks' files (build.element_effect_list).
+GROWN_FILES = (("ELink2", "elink2.Product.*.belnk.zs"), ("Effect", "EffectFileInfo.Product.*.byml.zs"))
 
 
 def grown_files(dicts, romfs, game_table, mod_romfs, mod_table):

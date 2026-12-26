@@ -78,6 +78,7 @@ inline constexpr int kRogueChestLid = 99;   // design-trial-spoils-chests-0153: 
 inline constexpr int kSwitchLook = 101;     // switch-look: another player's pressed switch looks pressed on ours (coop_switch_look.h)
 
 inline constexpr int kSavedFights = 100;   // A256: a save's quest steps put right with no session (coop_hook.cpp)
+inline constexpr int kBossFields = 106;     // fix-twinrova-field: the fields the owner's boss shots left (coop_boss_fields.h); 102 to 105 are other branches'
 
 inline constexpr std::array kAll{kSpawn,     kShotReflect, kFairy,       kMover,     kDrops,   kGrass,        kTime,
                                  kSwitchStand, kBrainState, kBossTable, kBossOrders, kLiftRide,    kDbnoBody,  kSwitchShare, kBossRooms, kBossShots, kBossShooter, kBossAim, kHorseLives, kEventResult, kEyeSwitch,
@@ -86,7 +87,7 @@ inline constexpr std::array kAll{kSpawn,     kShotReflect, kFairy,       kMover,
                                  kHeldGravity, kLiftHeldStill, kPvpStun, kHookState, kFormScream, kHvProbe, kHvGame, kHvSpirit, kSwordEquip,
                                  kRogueEffects, kFormSwapEffect, kFormSwapCopies, kEnemySound, kBossGuard, kBurnLook, kTorchFlame,
                                  kObstacleEnd, kGsItem,   kBossLook, kRogueFx, kRoguePropFlame,
-                                 kRogueChestLid, kSavedFights, kSwitchLook, kTimeBlock};
+                                 kRogueChestLid, kSavedFights, kSwitchLook, kTimeBlock, kBossFields};
 
 constexpr bool Unique() {
     for (std::size_t i = 0; i < kAll.size(); ++i) {

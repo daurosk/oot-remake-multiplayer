@@ -3272,7 +3272,13 @@ TEST_CASE("row 501: another player's held bomb: arms first, kept carry variables
           std::string::npos);
     CHECK(src.find("kCarryVarsEvery") == std::string::npos);  // F2: read back every frame
     CHECK(src.find("if (any && !all) slot.as_vars.ReassertCarry();") != std::string::npos);
-    CHECK(src.find("!CoopNativePlayer::IsNativeCharacter(slot.actor_name) &&  // row 501 tidy") != std::string::npos);
+    // fix-playable-npc-carry-0152: a character's real Player takes its player's poses while it holds, at the world build.
+    CHECK(src.find("(CoopPose::CharacterPoseOn() || !CoopNativePlayer::IsNativeCharacter(slot.actor_name)) &&") !=
+          std::string::npos);
+    CHECK(src.find("r.character != 0 && !CoopPose::Fits(r.number, now_ms),") != std::string::npos);
+    CHECK(src.find("(pose_fits_ & (std::uint64_t{1} << PlayerOf(slot.number))) == 0 &&") != std::string::npos);
+    CHECK(src.find("!slot.native && BodyTakesPose(slot.actor_name) &&") != std::string::npos);
+    CHECK(src.find("if (pose_copy_ && BodyTakesPose(slot.actor_name) &&") != std::string::npos);
     CHECK(src.find("g_bomb_held[r.number].load(std::memory_order_relaxed) != 0 || bomb_real;") != std::string::npos);
     const std::string spawn = SourceOf("coop_spawn.cpp");
     CHECK(spawn.find("CoopPuppet::SetBombHolders(bomb_holders, bombs_in_hands);") != std::string::npos);

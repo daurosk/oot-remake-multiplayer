@@ -736,7 +736,9 @@ bool Director::HolderTakesPose(const Slot& slot) const {
                             static_cast<OurCarry>(g_our_carry.load(std::memory_order_relaxed)) != OurCarry::none;
     return slot.phase == Phase::live && slot.actor != 0 && slot.native && !slot.native_parked &&
            slot.number < kDonorBase && !IsCharacterActor(slot.actor_name) &&
-           !CoopNativePlayer::IsNativeCharacter(slot.actor_name) &&  // row 501 tidy: a character's real Player too
+           // fix-playable-npc-carry-0152: a character's real Player too, at the world build. With its own carry layer
+           // alone its hand stayed low, and what it held (our Link, a bomb) lay across it.
+           (CoopPose::CharacterPoseOn() || !CoopNativePlayer::IsNativeCharacter(slot.actor_name)) &&
            ((slot.object_actor != 0 && slot.object_last_held) || (slot.third_carried != 0 && slot.third_last_held) ||
             carries_us);
 }
@@ -746,13 +748,17 @@ void Director::PoseFrame(Guest& guest, std::uint64_t now_ms) {
         return;
     }
     std::vector<std::pair<std::uint8_t, std::uint64_t>> puppets;
+    std::vector<std::pair<std::uint8_t, std::uint64_t>> characters;  // CoopPose::NoteBodies: drawn or parked
     const Slot* holder = nullptr;  // carry-fable-5: the first real Player that takes poses (its proof lines below)
     for (const auto& slot : slots_) {
-        // A Character Select character's puppet takes no pose: copied onto one, the sender's pose left it
-        // stiff (seen 2026-11-18: Sheik stiff with the copy, moving with the animation commands), so it plays
-        // the player's animation commands on its own model, as a puppet without a pose does.
+        // A Character Select character's puppet takes them too, at the world build only (BodyTakesPose,
+        // fix-playable-npc-carry-0152): copied at the first SVC, before its own animation, they left it stiff
+        // (2026-11-18, Sheik). A pose of another skeleton is refused, and its animation commands show it as before.
         // (design-no-pack-visible-players-0143: a stand-in takes no pose: another skeleton, the game's own)
-        if (slot.phase == Phase::live && slot.actor != 0 && !slot.native && !OwnSkeleton(slot.actor_name) &&
+        if (slot.phase == Phase::live && slot.actor != 0 && !slot.native && IsCharacterActor(slot.actor_name)) {
+            characters.emplace_back(PlayerOf(slot.number), slot.actor);
+        }
+        if (slot.phase == Phase::live && slot.actor != 0 && !slot.native && BodyTakesPose(slot.actor_name) &&
             !CoopStandIn::IsStandIn(slot.actor_name)) {
             // Row 376: a drawn look donor takes its player's poses (PoseNumberOf), a parked one none.
             if (const std::uint8_t number = PoseNumberOf(slot.number, slot.shown != Show::hide); number != 0) {
@@ -764,6 +770,11 @@ void Director::PoseFrame(Guest& guest, std::uint64_t now_ms) {
         }
     }
     CoopPose::OnCalcFrame(guest, input_.main_base, puppets, now_ms);
+    CoopPose::NoteBodies(guest, characters, now_ms);
+    pose_fits_ = 0;
+    for (const auto& [number, actor] : characters) {
+        if (number < 64 && CoopPose::Fits(number, now_ms)) pose_fits_ |= std::uint64_t{1} << number;
+    }
     // anim-sync-all P1/P2: each player's copies of their other bodies (their Epona, their shots' stand-ins: the
     // hookshot chain) take those bodies' poses.
     {
@@ -1214,6 +1225,16 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
             }
         }
         t.sounds.clear();
+    }
+    // fix-puppet-voices-0152: every live body of another player, shown or not (a hidden donor, a parked real Player and a
+    // spare run their animation events too): its own voice keys are answered while their game sends their voice.
+    for (auto& slot : slots_) {
+        if (slot.phase != Phase::live || slot.actor == 0 || CoopStandIn::IsStandIn(slot.actor_name)) continue;
+        const std::uint8_t player =
+            PlayerOf(slot.number >= kFreshBase ? static_cast<std::uint8_t>(slot.number - kFreshBase) : slot.number);
+        if (player < 1 || player > coop::protocol::kMaxPlayers) continue;  // (a local co-op player's: its own voice)
+        CoopLinkSound::NoteBodyVoice(CoopPuppetSound::SoundUser(guest, slot.actor), CoopLinkSound::VoiceRelayed(player),
+                                     slot.block, now_ms);
     }
     // design-nayru-puppet: every frame, each heard player's held Link effects (Nayru's Love) on the body shown now
     // (the real Player, or their donor standing in: the rule above), also on the frame the body swaps.
@@ -3586,7 +3607,7 @@ std::optional<Call> Director::Next(Slot& slot, Guest& guest, std::uint64_t now_m
                 return c;
             }
         }
-        if (pose_copy_ && !OwnSkeleton(slot.actor_name) &&
+        if (pose_copy_ && BodyTakesPose(slot.actor_name) &&
             PoseNumberOf(slot.number, slot.shown != Show::hide) != 0 &&  // row 376: a drawn donor: its player's
             CoopPose::Drives(PoseNumberOf(slot.number, slot.shown != Show::hide), now_ms) &&
             CoopPose::Writes(PoseNumberOf(slot.number, slot.shown != Show::hide), now_ms)) {
@@ -3628,7 +3649,7 @@ std::optional<Call> Director::Next(Slot& slot, Guest& guest, std::uint64_t now_m
         if (auto c = Animate(slot, *t, guest, now_ms)) {
             return c;
         }
-        // Row 307: a character's puppet takes no pose copy, so its AS reads the player's walk/run variables
+        // Row 307: a character's puppet no pose drives (above): its AS reads the player's walk/run variables
         // (coop_as_vars.h Writer). A Link puppet's pose copy shows the sender's blend already.
         // fix-carry-npc-horizontal-0144-2: not while carried (CoopLiftPlayer::held_probe::CopyTakesAsVars), one line
         // each way per carry.
@@ -4725,7 +4746,9 @@ void Director::LiveSounds(Slot& slot, Guest& guest, std::uint64_t user, std::uin
                 std::size_t end = playing.find(", ", at);
                 if (end == std::string::npos) end = playing.size();
                 const std::string name = playing.substr(at, end - at);
+                // (fix-puppet-voices-0152: a voice listed here is the relayed one: its own is answered)
                 if (!name.empty() && name != "none" && slot.live_sounds.size() < 64 &&
+                    !(CoopLinkSound::VoiceRelayed(player) && CoopLinkSound::VoiceKey(name)) &&
                     std::find(slot.live_sounds.begin(), slot.live_sounds.end(), name) == slot.live_sounds.end()) {
                     slot.live_sounds.push_back(name);
                 }
@@ -7424,7 +7447,9 @@ std::optional<Call> Director::ThirdHoldCall(Slot& slot, Guest& guest, bool endin
     // fix-carry-npc-horizontal-0144-3 (third_hold::CarrierArmsFirst): a character carrier's arms first, then the bind
     // (row 501 F1's gate, as ObjectHoldCall's): while ARMING, CarrierPoseCall writes the carry variables and asks
     // 'CommonUpper' (third_arming counts as held there), and no lift try is spent until they show or time out.
-    const bool arms_first = th::CarrierArmsFirst(OwnSkeleton(slot.actor_name) ||
+    // fix-playable-npc-carry-0152: not while its player's own bones raise them (HolderTakesPose), as a Link's.
+    const bool arms_first = (pose_fits_ & (std::uint64_t{1} << PlayerOf(slot.number))) == 0 &&
+                            th::CarrierArmsFirst(OwnSkeleton(slot.actor_name) ||
                                                  CoopNativePlayer::IsNativeCharacter(slot.actor_name));
     slot.third_arming = want && !held && !busy && arms_first;
     slot.third_arming_frames = slot.third_arming ? slot.third_arming_frames + 1 : 0;
@@ -9824,7 +9849,8 @@ Input Planner::Plan(std::uint64_t main_base, const std::optional<std::string>& s
             // stop and start (owner 0140b G2 97175-98335). Told to coop_spawn (HoldsBombAsRealPlayer), which makes
             // a stand-in copy in those hands again as the game's Item_Bomb (object_hold::RemakeAsGameBomb).
             const bool bomb_real = CoopLiftPlayer::object_hold::BombHolderReal(
-                g_bomb_in_hands[r.number].load(std::memory_order_relaxed) != 0, r.character != 0,
+                g_bomb_in_hands[r.number].load(std::memory_order_relaxed) != 0,
+                r.character != 0 && !CoopPose::Fits(r.number, now_ms),
                 CoopPose::Comes(r.number, now_ms));
             if (bomb_real) {
                 g_bomb_real.fetch_or(std::uint32_t{1} << r.number, std::memory_order_relaxed);
@@ -9857,7 +9883,8 @@ Input Planner::Plan(std::uint64_t main_base, const std::optional<std::string>& s
             // come (CoopPose::Comes: a connected player of this build) their donor is the body shown at ANY
             // distance, as it already was for every action; the real Player stays kept, parked (NativeKept), and
             // is the body shown only where it must be: while it holds (an object, a bomb, a player: below) and for
-            // a player whose poses do not come. Not a Character Select character: its puppet takes no pose either.
+            // a player whose poses do not come. A Character Select character as Link, while their poses are of the
+            // body we show (CoopPose::Fits, fix-playable-npc-carry-0152); else its real Player, as before.
             // design-native-copies-default-0144 P1 (owner 12-16: "Do them for 0.15.0"): that blanket rule is replaced by
             // what the player does. In PLAIN MOVE (PlainMove: standing and moving, nothing in hand but pieces their real Player
             // holds too (P3), a fresh sample) the
@@ -9866,7 +9893,7 @@ Input Planner::Plan(std::uint64_t main_base, const std::optional<std::string>& s
             // LICHII_COOP_NATIVE_BODY=0 (settings_.native_body): the row-431 rule.
             const bool lifter_bit = (g_third_lifters.load(std::memory_order_relaxed) & (1u << r.number)) != 0;
             bool body_test = false;
-            const bool body_case = r.character == 0 && !object_holder && !our_carrier && !lifter_bit &&
+            const bool body_case = (r.character == 0 || CoopPose::Fits(r.number, now_ms)) && !object_holder && !our_carrier && !lifter_bit &&
                                    CoopPose::Comes(r.number, now_ms);
             // design-native-copies-uses-0144 U1: LIVE = PLAIN MOVE or a use their own game confirmed that their real
             // Player plays too (LiveUse: a roll, the shield, a sword swing with its harmless twin). A use starts only
@@ -10644,6 +10671,10 @@ std::map<std::uint16_t, std::uint16_t> PackCharacterNumbers(std::string_view man
 
 bool Director::OwnSkeleton(std::string_view actor) const {
     return IsCharacterActor(actor) || CoopSkins::OwnSkeleton(own_skeleton_actors_, actor);
+}
+
+bool Director::BodyTakesPose(std::string_view actor) const {
+    return !OwnSkeleton(actor) || (IsCharacterActor(actor) && CoopPose::CharacterPoseOn());
 }
 
 bool IsCharacterActor(std::string_view actor) {
@@ -11615,6 +11646,8 @@ void OnEvent(const coop::net::Event& event) {
             std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now().time_since_epoch())
                 .count());
+        // fix-puppet-voices-0152: their game sends their Link's sounds: their bodies here say no voice of their own.
+        if (sound->piece == 0) CoopLinkSound::NoteVoiceRelayed(sound->player_number);
         QueueSound(sound->player_number, CoopLinkSound::Sound{sound->name, now_ms, false, false, sound->piece});
     } else if (const auto* effect = std::get_if<coop::protocol::LinkEffect>(&event.message);
                event.kind == EventKind::message && effect != nullptr) {

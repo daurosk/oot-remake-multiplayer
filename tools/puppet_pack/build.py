@@ -8,6 +8,7 @@ Writes, under <mod folder>/romfs:
   RSDB/ActorInfo.Product.<v>.rstbl.byml.zs        (game table plus two rows)
   RSDB/GameActorInfo.Product.<v>.rstbl.byml.zs    (game table plus two rows)
   ELink2/elink2.Product.<v>.belnk.zs                (game file plus the weapon-look keys, weapon_looks.py)
+  Effect/EffectFileInfo.Product.<v>.<gfx>.byml.zs   (game file plus the element looks' effect files, always loaded)
   System/Resource/ResourceSizeTable.Product.<v>.<platform>.rsizetable.zs (plus new entries)
 and <mod folder>/coop_puppet.json describing what it made, and <mod folder>/coop_rooms.txt:
 where each dungeon room's placements stand (dungeon_rooms.py; the hook guesses a player's room
@@ -44,6 +45,7 @@ if __package__ in (None, ""):
 from . import merge_tables  # noqa: E402
 from . import parts  # noqa: E402  (the make's parts and their store, design-pack-parts-0144)
 from . import elink, weapon_looks  # noqa: E402  (design-trial-weapon-looks-0144 P1)
+from . import power_looks  # noqa: E402  (design-trial-powers-0152 P1a)
 from . import ainb, asb_carry, banner_wide, bfres, byml, coop_models, longpath, native_copy, charsel_ui, coop_chat, coop_menu, coop_talk, dumpcheck, dungeon_rooms, enemy_forms, spirit_fairy, form_icons, form_swap_ui, hud, look_cap, look_items, look_live, look_metal, map_captures, map_icons, msbt, nup, pause_menu, pick_icons, rogue_ui, rstb, sarc, skin, talk_marks, title_menu, tunic, tunic_extra, ui_pack, voice_cache, zs  # noqa: E402
 
 TITLE_ID = "0400486024DEC000"
@@ -1601,6 +1603,10 @@ ELINK_GLOB = ("ELink2", "elink2.Product.*.belnk.zs")
 STATIC_EFFECT_GLOB = ("Effect", "static.*.vsetb.byml.zs")
 
 
+EFFECT_LIST_GLOB = ("Effect", "EffectFileInfo.Product.*.byml.zs")
+ELEMENT_EFFECT_GLOBS = tuple(("Effect", f"{name}.*.vsetb.byml.zs") for name in weapon_looks.ELEMENT_FILES)
+
+
 def static_effect_sets(romfs, dicts):
     """The set names of the game's always-loaded effect file (Effect/static.*.vsetb.byml: Esets), or None."""
     hits = sorted(glob.glob(os.path.join(romfs, *STATIC_EFFECT_GLOB)))
@@ -1609,11 +1615,52 @@ def static_effect_sets(romfs, dicts):
     return {str(s) for s in byml.loads(dicts.decompress(read(hits[0])))["Esets"]}
 
 
-def weapon_look_elink(romfs, dicts, table, log):
+def element_effect_list(romfs, dicts, table, log, base=None):
+    """(the EffectFileInfo file's path, its new bytes, the added files' set names): the game's list of effect files it
+    loads at its start (StaticEsetb, in the game: just "static") with weapon_looks.ELEMENT_FILES added, and their
+    textures in StaticTexture. The game takes the list as a list (main+0xca2710 registers each name, main+0x3bd07d0
+    looks a set up in the asset's own file and then in each of them), and an actor with the same file shares it.
+    base: another list to add to (a skin's own copy), else the game's. None, with a line, when a file is missing."""
+    hits = sorted(glob.glob(os.path.join(romfs, *EFFECT_LIST_GLOB)))
+    try:
+        if len(hits) != 1:
+            raise ValueError(f"{len(hits)} files for {'/'.join(EFFECT_LIST_GLOB)}")
+        path = hits[0]
+        game = dicts.decompress(read(path))
+        info = byml.loads(dicts.decompress(read(base)) if base else game)
+        files, textures = info["StaticEsetb"], info["StaticTexture"]
+        listed, loaded, sets = {str(f) for f in files}, {str(t) for t in textures}, set()
+        for name, parts in zip(weapon_looks.ELEMENT_FILES, ELEMENT_EFFECT_GLOBS):
+            found = sorted(glob.glob(os.path.join(romfs, *parts)))
+            if len(found) != 1 or name not in info["BinaryDict"]:
+                raise ValueError(f"no single {'/'.join(parts)}")
+            effects = byml.loads(dicts.decompress(read(found[0])))
+            sets |= {str(s) for s in effects["Esets"]}
+            if name not in listed:
+                files.append(name)
+            for t in effects["Textures"]:
+                if str(t["name"]) not in loaded:
+                    loaded.add(str(t["name"]))
+                    textures.append(str(t["name"]))
+        new = byml.dumps(info)
+        key = strip_zs(rel(romfs, path))
+        size = table.get(key)
+        if size is None:
+            raise ValueError(f"the size table has no {key}")
+    except (ValueError, KeyError, IndexError, TypeError, struct.error) as e:
+        log(f"note: the element effect files are not loaded: {e}")
+        return None
+    table.set(key, size + 2 * max(0, len(new) - len(game)) + PACK_SIZE_MARGIN)
+    log(f"{rel(romfs, path)}: {len(files)} effect files loaded at the start (+{len(new) - len(game)} bytes)")
+    return path, new, sets
+
+
+def weapon_look_elink(romfs, dicts, table, log, element_sets=()):
     """(the ELink2 file's path, its new bytes) with the weapon-look keys (weapon_looks.py: Coop_Look_Frost / _Flame /
     _Storm / _Edge / _Powder on each held piece's own ELink user, design-trial-weapon-looks-0144 P1 + P4), its
     size-table entry raised by twice
-    what it grew and the margin; None (the game's own file is used, the weapons show no look) when the file, the
+    what it grew and the margin. element_sets: the sets element_effect_list adds to the always-loaded ones (none:
+    the auras and the powers only). None (the game's own file is used, no look at all) when the file, the
     static effect file or its entry is missing, or the file is one this reader does not give back byte for byte."""
     hits = sorted(glob.glob(os.path.join(romfs, *ELINK_GLOB)))
     if len(hits) != 1:
@@ -1628,7 +1675,10 @@ def weapon_look_elink(romfs, dicts, table, log):
         static = static_effect_sets(romfs, dicts)
         if static is None:
             raise elink.ELinkError("no single " + "/".join(STATIC_EFFECT_GLOB))
-        added = weapon_looks.apply(e, static, log)
+        if not element_sets:   # (no list: said by element_effect_list; the auras and the powers use the static file only)
+            log("note: the weapons show no element look")
+        added = weapon_looks.apply(e, static | set(element_sets), log, weapons=bool(element_sets))
+        added += power_looks.apply(e, static, log)   # (Link's own users: the Trial powers' Coop_Power_* keys)
         new = e.write()
         elink.ELink(new).check()
     except (ValueError, KeyError, IndexError, struct.error) as e:   # (ELinkError, BymlError, zstd's: ValueErrors)
@@ -1642,7 +1692,7 @@ def weapon_look_elink(romfs, dicts, table, log):
         log(f"note: the size table has no {key}: the weapons show no element look")
         return None
     table.set(key, size + 2 * max(0, len(new) - len(old)) + PACK_SIZE_MARGIN)
-    log(f"{rel(romfs, path)}: {len(added)} look keys on {len({u for u, _ in added})} users (weapon looks + upgrade aura) "
+    log(f"{rel(romfs, path)}: {len(added)} look keys on {len({u for u, _ in added})} users (weapon looks + upgrade aura + powers) "
         f"(+{len(new) - len(old)} bytes)")
     return path, new
 
@@ -4434,11 +4484,13 @@ def make_puppets(out, log, rec, romfs, dicts, ai_rows, sp, heaps, sound, player_
 
 
 def make_native(out, log, rec, romfs, dicts, ai_rows, sp, characters, cloth, link_projects, pvp_on, sound,
-                player_footsteps, skins=(), gai=None):
+                player_footsteps, skins=(), gai=None, voiced=None):
     """The "native" part (parts.py): the remote players' real Player copies (native_copy.add_native_copies), with their
     rows and size-table entries. pvp_on: the pack says "pvp" (no _Pvp copy left out by the puppets part). skins
     (design-custom-models-0145 phase 3): [[id, hash, {age: project}]] of the model-only skins the puppets part made: each
-    gets its real Player copy CoopNative_<Age>_Skin_<id> (the module shows a wearer as it when the pack lists it)."""
+    gets its real Player copy CoopNative_<Age>_Skin_<id> (the module shows a wearer as it when the pack lists it).
+    voiced (character_voices, with "lists"; None: no voice lists): each copy's row names the sound list its puppet's
+    does (puppet_sound_list_for), so a real Player speaks with its character's voice too (fix-puppet-voices-0152)."""
     out_romfs = os.path.join(out, "romfs")
     mod_dir = out   # (the part's folder: the pack's, or its store's temp folder)
     table, new_ai, new_gai = rec.table, rec.ai, rec.gai
@@ -4458,7 +4510,8 @@ def make_native(out, log, rec, romfs, dicts, ai_rows, sp, characters, cloth, lin
             anims = character_mod_anims(characters, v, members, dicts, lambda *_: None)
             native_characters[v] = [
                 {"file": n, "project": character_project(v, n), "params": character_own_sets(anims, n, has_file),
-                 "cloth_path": character_cloth(v, n, has_file) if cloth else None, "heaps": characters["heaps"][v]}
+                 "cloth_path": character_cloth(v, n, has_file) if cloth else None, "heaps": characters["heaps"][v],
+                 "sound_list": puppet_sound_list_for(voiced, v, characters["numbers"][n]) if voiced else None}
                 for n in files]
     # rc17 (native-pvp-0130): in a pack that says "pvp", each copy's PvP twin (CoopNative_<Age>_Pvp, and
     # CoopNative_<Age>_C<nnn>_Pvp for a character) too, so with PvP on (the default) the other players are still
@@ -4469,6 +4522,7 @@ def make_native(out, log, rec, romfs, dicts, ai_rows, sp, characters, cloth, lin
                                                   client_chains=sp.client_chains, characters=native_characters,
                                                   attention_members=sp.attention_members or None,
                                                   own_steps=sound and not player_footsteps,
+                                                  sound_lists={v: puppet_sound_list(v) for v in VARIANTS} if voiced else None,
                                                   skins={v: [{"skin": sid, "project": projects[v]}
                                                              for sid, _, projects in skins or () if v in projects]
                                                          for v in VARIANTS})
@@ -4477,7 +4531,8 @@ def make_native(out, log, rec, romfs, dicts, ai_rows, sp, characters, cloth, lin
     native_gear = native_copy.add_gear_twins(romfs, out_romfs, dicts, table, ai_rows,
                                              {r["__RowId"]: r for r in gai or ()}, new_ai, new_gai, log) \
         if native_copies else []
-    return {"native_copies": [c["actor"] for c in native_copies], "native_gear": [g["actor"] for g in native_gear]}
+    return {"native_copies": [c["actor"] for c in native_copies], "native_gear": [g["actor"] for g in native_gear],
+            "sound_lists": {c["actor"]: c["sound_list"] for c in native_copies if c.get("sound_list")}}
 
 
 def make_actors_small(out, log, rec, romfs, dicts, ai_rows, sp, stand_in_effects, enemy_forms_on):
@@ -4951,11 +5006,13 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
     stages.start("native")
     made_native = part("native", lambda out, say, rec: make_native(
         out, say, rec, romfs, dicts, ai_rows, sp, characters, cloth, link_projects, pvp_on, sound, player_footsteps,
-        native_skins, gai),
+        native_skins, gai, voiced),
         {"characters": characters, "mod": mod_key, "cloth": cloth, "link_projects": link_projects, "pvp": pvp_on,
-         "sound": sound, "player_footsteps": player_footsteps, "skins": native_skins}, reads=parts.READS["native"])
+         "sound": sound, "player_footsteps": player_footsteps, "skins": native_skins,
+         "voices": sorted(voiced["lists"]) if voiced else None}, reads=parts.READS["native"])
     native_copies = made_native["native_copies"]
     native_gear = made_native.get("native_gear", [])
+    sound_lists = {**sound_lists, **made_native["sound_lists"]}
     stages.start("actors-small")
     if side_wait:   # (the side process fetches the same forms' files into the same romfs folder: none written by both)
         side_wait.pop()()
@@ -5056,9 +5113,14 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
                 if kept and cache.get("partial") is not None:   # (row 526: the stopped make's archives are in it now)
                     cache["partial"].discard()
     tag_file = pvp_cursor_tags(romfs, dicts, table, [r["__RowId"] for r in new_ai], log)
-    elink_file = weapon_look_elink(romfs, dicts, table, log)
+    own_list = [p for p in sorted(glob.glob(os.path.join(out_romfs, *EFFECT_LIST_GLOB)))]   # (a skin's: --skin-effects)
+    effect_list = element_effect_list(romfs, dicts, table, log, own_list[0] if own_list else None)
+    elink_file = weapon_look_elink(romfs, dicts, table, log, effect_list[2] if effect_list else ())
+    if elink_file is None:
+        effect_list = None   # (nothing would play them: the game loads its own list)
     for path, new in ((ai_path, ai_new), (gai_path, gai_new), *((tag_file,) if tag_file else ()),
-                      *((elink_file,) if elink_file else ()), (rs_path, table.dumps())):
+                      *((elink_file,) if elink_file else ()),
+                      *((effect_list[:2],) if effect_list else ()), (rs_path, table.dumps())):
         r = rel(romfs, path)
         write(os.path.join(out_romfs, r), recompress(dicts, read(path), new))
         log(f"wrote {r}")
@@ -5126,6 +5188,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
         **({"tag_table": rel(romfs, tag_file[0])} if tag_file else {}),   # (pvp-cursor: the _Pvp rows' enemy cursor)
         # design-trial-weapon-looks-0144 P1: the ELink2 file with the weapon-look keys (None: the game's own is used)
         "elink2": rel(romfs, elink_file[0]) if elink_file else None,
+        "effect_list": rel(romfs, effect_list[0]) if effect_list else None,   # (the element looks' effect files)
         "title_rows": bool(title_rows),  # asked for (--title-rows); title_menu: what was made
         "title_menu": title_files,
         "pause_menu": pause_files,

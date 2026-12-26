@@ -54,10 +54,12 @@ std::string LabelPart(std::size_t index) {
                                                      : std::string("Pa_CoopSelf_0");
 }
 
+}  // namespace
+
 // As the game's pane mover (f_8022a3e0, coop_native_tags.cpp MovePane): x, y at +0x6c, then the layout is told.
-bool MovePane(Game& game, std::uint64_t pane, const std::array<float, 2>& at) {
+bool MovePane(CoopNativeUi::Game& game, std::uint64_t pane, const std::array<float, 2>& at) {
     std::uint32_t flags = 0;
-    if (pane == 0 || !ReadValue(game, pane + addr::kPaneFlags, flags)) return false;
+    if (pane == 0 || !game.Read(pane + addr::kPaneFlags, &flags, sizeof flags)) return false;
     if (!game.Write(pane + addr::kPaneXY, at.data(), sizeof(float) * 2)) return false;
     if ((flags & (1u << 20)) == 0) return true;
     std::uint32_t word[2] = {};
@@ -70,8 +72,6 @@ bool MovePane(Game& game, std::uint64_t pane, const std::array<float, 2>& at) {
     }
     return game.Call(game.At(addr::kPaneMarkB), {pane, 0, 0, 0, 0}).has_value();
 }
-
-}  // namespace
 
 Plan PlanHearts(const std::vector<int>& quarters) {
     Plan p;
@@ -332,7 +332,7 @@ bool Hud::Find(Game& game, std::uint64_t layout, std::vector<std::string>* log) 
     gauges_ = {};
     glows_ = {};
     labels_ = {};
-    back_ = {}, foe_back_ = {};
+    foe_back_ = {};
     // Enemy hearts lit may still be: the same layout can come back after a load. Put out by the next Step, foe or not.
     foe_left_ = foe_left_ || foe_lit_;
     foe_looked_ = foe_found_ = foe_lit_ = false;   // (the enemy hearts' set: looked for at the first foe on this layout)
@@ -461,7 +461,6 @@ bool Hud::Find(Game& game, std::uint64_t layout, std::vector<std::string>* log) 
     }
     all = slots_ > 0;
     labels_[kMore].pane = pane(LabelPart(kMore));
-    FindBack(game, back_, "Pa_CoopBack_0");
     labels_[kSelf].pane = pane(LabelPart(kSelf));   // (an older pack without it: no own line, the hearts still show)
     // The run-time slots' name lines, made as their hearts are: the pack's line of the game's text (PaEnemyLocation_00);
     // without the pack the game's own line of the same two text panes, the pause menu's category title (MenuOverlay_00's
@@ -1334,9 +1333,6 @@ bool Hud::Step(Game& game, const std::vector<Block>& blocks, std::optional<doubl
     if (cover_right_ > 0.0f && top < first_top) {   // (tag-hud-0130: something shown; parent units to the canvas)
         covered_ = Covered{frame_.left, frame_.left + cover_right_ * frame_.scale_x, frame_.top + top * frame_.scale_y,
                            frame_.top + first_top * frame_.scale_y};
-        SetBack(game, back_, BackingFor(kLabelLeft, cover_right_, top, first_top));
-    } else {
-        SetBack(game, back_, std::nullopt);
     }
     if (log && primed_ > 0 && !said_primed_) {   // (row 434: an older pack, once per layout)
         said_primed_ = true;

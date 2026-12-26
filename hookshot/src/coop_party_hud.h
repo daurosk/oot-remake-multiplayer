@@ -256,6 +256,9 @@ std::array<float, 2> BarAt(float top);        // the part's place: under the nam
 float BarRight();                             // the body's right edge
 // Where the fill stops: full at 0, empty at `last`. No hearts known: empty.
 float BarFrame(const std::vector<int>& quarters, std::int32_t last);
+// As the game's pane mover (f_8022a3e0): the pane's own x, y, then its layout is told (also CoopRogueHud::Place).
+bool MovePane(CoopNativeUi::Game& game, std::uint64_t pane, const std::array<float, 2>& at);
+
 // The first block's top from the bottom of the game's own HUD (GameHudBottom: a fraction of the canvas's 2160 down
 // from its 16:9 top), in the parent's frame `frame` as it is now (row 326); kDefaultTop none or not on the picture.
 // `own`: our own line ("You" and our voice state) goes first, so the blocks start one line lower.
@@ -414,14 +417,15 @@ private:
     // `centre`: the line's middle at that x instead (the foe's), and not counted in covered().
     void SetLabel(Game& game, std::size_t index, const std::string& text, float y, float alpha,
                   std::vector<std::string>* log, std::optional<float> centre = std::nullopt);
-    // The dark bands: behind the other players' set, and behind the foe's line. A pack without them: nothing.
+    // The dark band behind the foe's line. A pack without it: nothing. (The pack's Pa_CoopBack_0, behind the other
+    // players' set, is never lit: the owner wants no band there, 0.15.2.)
     struct Back {
         std::uint64_t pane = 0, picture = 0;   // the part, its W_Bg_00
         Lit lit;
         float alpha = -1.0f;
         std::optional<Backing> now;
     };
-    Back back_, foe_back_;
+    Back foe_back_;
     void FindBack(Game& game, Back& back, const char* part);
     void SetBack(Game& game, Back& back, const std::optional<Backing>& want);
     int ShowHearts(Game& game, int s, const std::vector<int>& quarters, const std::string& who, float top, float dx,

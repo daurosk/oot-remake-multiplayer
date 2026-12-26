@@ -126,6 +126,22 @@ TEST_CASE("rogue items: Effects in block order scale, make, cond, only the item'
     CHECK_FALSE(ri::Strikes(l.All(), Item::hammer));
 }
 
+TEST_CASE("rogue items: a sword throws its element row's condition") {
+    ri::Loadout l;
+    l.Arm("finisher_edge", 1, true);
+    CHECK_FALSE(ri::WaveOf(l.All(), CoopRogueArsenal::kHeldMaster));  // (no element)
+    l.Arm("frost_hammer", 1, true);
+    CHECK_FALSE(ri::WaveOf(l.All(), CoopRogueArsenal::kHeldMaster));  // (not a sword's)
+    l.Arm("storm_blade", 3, true);
+    for (const std::uint32_t weapon : {CoopRogueArsenal::kHeldKokiri, CoopRogueArsenal::kHeldMaster}) {
+        const auto w = ri::WaveOf(l.All(), weapon);
+        REQUIRE(w);
+        CHECK(w->row->id == "storm_blade");
+        CHECK(w->chance == 30);
+        CHECK(w->row->on_hit.cond_type == 6);
+    }
+}
+
 TEST_CASE("rogue items: SCALE on the item's hit only, a sum of 0 stays 0 (U5)") {
     ri::Loadout l;
     l.Arm("razor_boomerang", 1, false);

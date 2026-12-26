@@ -198,6 +198,17 @@ std::vector<Owned> Effects(std::span<const Owned> owned, Item item, std::uint32_
     return out;
 }
 
+std::optional<SwordWave> WaveOf(std::span<const Owned> owned, std::uint32_t weapon) {
+    for (const Owned& o : Effects(owned, Item::sword, weapon)) {
+        const auto& h = o.row->on_hit;
+        if (h.block == HitBlock::cond && !h.on_attacker && !h.spin_only && !h.finisher_only &&
+            o.row->element != ra::Element::none) {
+            return SwordWave{o.row, ra::At(*o.row, h.chance, o.level)};
+        }
+    }
+    return std::nullopt;
+}
+
 std::int32_t Scale(std::span<const Owned> owned, Item item, std::int32_t sum, std::vector<const Row*>* said,
                    Blow blow, std::uint32_t* carry) {
     if (sum <= 0) return sum;

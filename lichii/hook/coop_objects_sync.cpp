@@ -2655,6 +2655,21 @@ std::vector<std::pair<std::uint64_t, std::uint16_t>> Sync::RallyDoneIn() const {
     return out;
 }
 
+std::vector<std::pair<std::uint64_t, proto::ShotFields>> Sync::ShotFieldsIn() const {
+    std::vector<std::pair<std::uint64_t, proto::ShotFields>> out;
+    for (const auto& [address, o] : objects_) {
+        // Each sample once: coop_boss_fields.h ends a copy's field when the news stops.
+        if (!o.shot_fields_in || !std::exchange(o.shot_fields_fresh, false)) {
+            continue;
+        }
+        const auto owner = owners_.find(o.id);
+        if (owner != owners_.end() && owner->second.player != 0 && owner->second.player != self_) {
+            out.emplace_back(address, *o.shot_fields_in);
+        }
+    }
+    return out;
+}
+
 const proto::BossShooterBodies* Sync::BossShooterBodiesIn(std::uint64_t address) const {
     const auto o = objects_.find(address);
     return o != objects_.end() && o->second.shooter_body_in ? &*o->second.shooter_body_in : nullptr;
@@ -3310,6 +3325,7 @@ proto::ObjectState Sync::StateOf(Object& o, std::uint64_t now_us) {
         state.shooter = o.shooter;  // rows 222, 286: its Shooter's calls
         state.shooter_body = o.shooter_body;  // (component 39)
     }
+    state.shot_fields = o.shot_fields;  // fix-twinrova-field (component 51)
     if (o.look_ik) {
         state.look_ik = o.look_ik;  // fix-twinrova-beam: where its look-IK bones turn (component 45)
     }
@@ -4262,6 +4278,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         o.part_orders = s.part_orders;  // S4
         o.shooter = s.shooter;
         o.shooter_body = s.shooter_body;
+        o.shot_fields = s.shot_fields;
         o.look_ik = s.look_ik;
         o.look = s.look;  // row 344
         o.status = s.status;  // design-enemy-status-looks P1
@@ -4912,6 +4929,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         o.part_orders = s->part_orders;  // S4
         o.shooter = s->shooter;
         o.shooter_body = s->shooter_body;
+        o.shot_fields = s->shot_fields;
         o.look_ik = s->look_ik;
         o.look = s->look;  // row 344
         o.status = s->status;  // design-enemy-status-looks P1
@@ -5661,6 +5679,8 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                                  (o.orders && o.sent_orders_seq != o.orders->seq) ||  // row 222: a new order at once
                                  (o.part_orders && o.sent_part_orders_key != PartOrdersKey(*o.part_orders)) ||  // S4
                                  (o.shooter && o.sent_shooter_seq != o.shooter->seq) ||  // rows 222, 286: a new shot at once
+                                 (o.shot_fields && (o.sent_shot_fields_seq != o.shot_fields->seq ||  // a new field at once
+                                                   o.sent_shot_fields_live != o.shot_fields->live)) ||  // or one over
                                  o.look_ik != o.sent_look_ik ||  // fix-twinrova-beam: a beam's aim at once
                                  (o.shots && o.sent_shots_seq != o.shots->seq) ||  // PR #335: a new bullet awake at once
                                  LookChanged(o.look, o.sent_look) ||  // row 344: a stun's start and end at once
@@ -5704,6 +5724,10 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                 }
                 if (o.shooter) {
                     o.sent_shooter_seq = o.shooter->seq;
+                }
+                if (o.shot_fields) {
+                    o.sent_shot_fields_seq = o.shot_fields->seq;
+                    o.sent_shot_fields_live = o.shot_fields->live;
                 }
                 if (o.shots) {
                     o.sent_shots_seq = o.shots->seq;
@@ -7087,6 +7111,7 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             o->shooter_in.reset();
             o->shooter_body_in.reset();
             o->look_ik_in.reset();
+            o->shot_fields_in.reset();
             o->rally_done_in.reset();
             o->shots_in.reset();
             o->newest_sample = {};  // (the new owner, and a forgotten object, start anew)
@@ -7184,6 +7209,10 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             }
             // fix-twinrova-beam: where the owner's look-IK bones turn (not in it: its component is off, ours lets go).
             o->look_ik_in = sample->state.look_ik;
+            if (sample->state.shot_fields) {
+                o->shot_fields_in = sample->state.shot_fields;  // fix-twinrova-field: what its shots left
+                o->shot_fields_fresh = true;
+            }
             if (sample->state.shooter_body) {
                 // Component 39: each sample holds only its newest, and several may come between two walks.
                 std::vector<proto::BossShooterBody>& have =

@@ -901,6 +901,38 @@ Not proven in a game yet: the probe run (two games, hs-twinrova-native) must sho
 `N owner's put in, M own skipped` in the copy's, and both games' sisters in the same attack through a forced
 hand-over.
 
+## The fields Twinrova's shots leave (fix-twinrova-field)
+
+**Seen** (two games, phase 1): the owner's 21 ice beams left 18 fields of ice on the floor, the other game's 20 left one.
+Fire: 15 fields there from 22 beams, but 1.5 to 5 m from the owner's.
+
+**Cause (read from main, build e0f3ccfa, and from the logs).** The beams and the balls are split shots: every game makes its
+own. The field is an actor of the shot's own Shooter (key `ChemicalArea`, node OneShotShooterShootShockwave,
+main+0x2941170), left by the shot's own AI under what it hit, or where it met the floor. A copy's shot does not hit the
+owner's Link: it flies on, so a field came only from the floor behind that Link, and the owner's was never sent. Not
+known: why the ice beam's floor hit leaves nothing in the copy (the fix does not need it).
+
+**Fix (module, OBJECT_SAMPLE component 51, no version change).** The owner sends each field its shot left, with the
+shot's record. A copy's shot leaves none of its own (prepare and shoot are answered as taken, so its AI goes on); the
+copy's caller makes the owner's with the same two verbs of the copy's own shot's Shooter (prepare main+0x2eb1ed0, shoot
+main+0x2eb2a40), at the owner's place. If that shot does not fly here within 1.5 s the field is left out and logged. An
+owner that does not send them, and co-op idle: every shot leaves its own, as before.
+
+**The end of a field (seen: two games, A399).** A field ends early in the game whose own Link it catches, so the
+owner's was gone while the copy's, which had caught nobody, ran its full time. The owner now also sends the seqs of
+its fields still up, and the copy puts its own to sleep (`OneShotShootableRequestSleep`, main+0x2eb26b0) when its
+seq leaves that list, when no news came for 3 s, or when the boss changes hands. Not covered: a copy's field that
+catches the copy's own Link still ends there first. The sleep is asked only while the boss part and the shot are still live actors. Assumed, not seen in a game: a field that is over has its
+record out of states 2 to 4. Code `coop_boss_fields.{h,cpp}`;
+log `coop: boss fields: ...`. Tests: boss_fields_test, codec_test (component 51), objects_test.
+
+| Case | Covered |
+|---|---|
+| Koume's fire beam, Kotake's ice beam, and both sent back by a shield | yes, the same key |
+| Twinrova's fire and ice balls | yes, the same key; not checked in a game |
+| `GuardBreakBullet` of the beams and balls | no: it acts on the Link that guards, in that player's own game (assumed) |
+| Ganon's and Phantom Ganon's thunder (`Child`, `Shockwave`) | no: made where the shot itself strikes, not under a player |
+
 ## Where a boss's bones look: the sisters' broom and their beams (fix-twinrova-beam)
 
 **Seen** (two games, Twinrova phase 1, the guest watching): Kotake's ice beam goes into the owner's Mirror Shield and

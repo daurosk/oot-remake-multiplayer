@@ -17755,16 +17755,18 @@ TEST_CASE("fix-trial-props-host-reload-0152: a host who leaves hands the props o
 TEST_CASE("fix-spawn-grief-0144: a flood of made enemies is capped by rate and by live count") {
   GuardHarness h;
   std::uint64_t n = 0;
-  // A burst of 16 at once, then one each 500 ms.
-  for (int i = 0; i < 20; ++i) {
-    h.receive(3, ObjectSpawn{0, ObjectId{ObjectKind::made, 3, ++n}, "Enemy_IronKnuckle_White", 0, state_at(1, 1)},
-              kChannelOwnership);
+  // Made and removed at once, again and again: a burst of 32, then one each 125 ms.
+  for (int i = 0; i < 36; ++i) {
+    const ObjectId id{ObjectKind::made, 3, ++n};
+    h.receive(3, ObjectSpawn{0, id, "Enemy_IronKnuckle_White", 0, state_at(1, 1)}, kChannelOwnership);
+    h.receive(3, ObjectRemove{0, id, 0, RemoveReason::gone, {}}, kChannelOwnership);
   }
-  CHECK(h.session.object_count() == 16);
+  CHECK(h.session.object_count() == 0);
   CHECK(h.session.stats().spawn_refused_fast == 4);
   CHECK(h.said("in Graveyard: Enemy_IronKnuckle_White: too fast") == 1);
   // Spread out over time: at most 24 alive.
-  for (int i = 0; i < 20; ++i) {
+  const std::uint64_t first_alive = n + 1;
+  for (int i = 0; i < 36; ++i) {
     h.now += 1'000'000;
     h.receive(3, ObjectSpawn{0, ObjectId{ObjectKind::made, 3, ++n}, "Enemy_IronKnuckle_White", 0, state_at(1, 1)},
               kChannelOwnership);
@@ -17772,7 +17774,7 @@ TEST_CASE("fix-spawn-grief-0144: a flood of made enemies is capped by rate and b
   CHECK(h.session.object_count() == 24);
   CHECK(h.session.stats().spawn_refused_many == 12);
   // One removed: one more may come.
-  h.receive(3, ObjectRemove{0, ObjectId{ObjectKind::made, 3, 1}, 0, RemoveReason::dead, {}}, kChannelOwnership);
+  h.receive(3, ObjectRemove{0, ObjectId{ObjectKind::made, 3, first_alive}, 0, RemoveReason::dead, {}}, kChannelOwnership);
   h.now += 1'000'000;
   h.receive(3, ObjectSpawn{0, ObjectId{ObjectKind::made, 3, ++n}, "Enemy_IronKnuckle_White", 0, state_at(1, 1)},
             kChannelOwnership);
@@ -17787,19 +17789,40 @@ TEST_CASE("fix-spawn-grief-0144: the host's Trial run raises the enemy caps, a g
   GuardHarness h;
   h.receive(3, ModData{0, "coop", "trial_run", {1, 2, 3}}, kChannelSession);  // a guest's: not the host's
   std::uint64_t n = 0;
-  for (int i = 0; i < 20; ++i) {
+  for (int i = 0; i < 28; ++i) {
     h.receive(3, ObjectSpawn{0, ObjectId{ObjectKind::made, 3, ++n}, "Enemy_Moblin", 0, state_at(1, 1)},
               kChannelOwnership);
   }
-  CHECK(h.session.stats().spawn_refused_fast == 4);
+  CHECK(h.session.object_count() == 24);
+  CHECK(h.session.stats().spawn_refused_many == 4);
   h.receive(1, ModData{0, "coop", "trial_run", {1, 2, 3}}, kChannelSession);  // the host's run is on
   h.now += 10'000'000;
   for (int i = 0; i < 32; ++i) {
     h.receive(3, ObjectSpawn{0, ObjectId{ObjectKind::made, 3, ++n}, "Enemy_Moblin", 0, state_at(1, 1)},
               kChannelOwnership);
   }
-  CHECK(h.session.stats().spawn_refused_fast == 4);
-  CHECK(h.session.object_count() == 48);
+  CHECK(h.session.stats().spawn_refused_fast == 0);
+  CHECK(h.session.stats().spawn_refused_many == 4);
+  CHECK(h.session.object_count() == 56);
+}
+
+TEST_CASE("fix-stalchild-spawn-rate-0152: a running Link's night Stalchildren all reach the others") {
+  // Player logs: HyruleField_Adult at night, 'Enemy_Stalchild: too fast (live 0)', 59 refused in one session. The field's
+  // spawner makes them around the running Link and takes them away about a second later: 9 a second for 10 s.
+  GuardHarness h;
+  h.receive(1, present_in("HyruleField_Adult", {}), kChannelOwnership);
+  h.receive(2, present_in("HyruleField_Adult", {}), kChannelOwnership);
+  h.clear();
+  const auto made = [](std::uint64_t v) { return ObjectId{ObjectKind::made, 1, v}; };
+  for (std::uint64_t n = 1; n <= 90; ++n) {
+    h.receive(1, ObjectSpawn{0, made(n), "Enemy_Stalchild", 0, state_at(1, 1)}, kChannelOwnership);
+    if (n > 10) h.receive(1, ObjectRemove{0, made(n - 10), 0, RemoveReason::gone, {}}, kChannelOwnership);
+    h.now += 111'000;
+  }
+  CHECK(messages_to<ObjectSpawn>(h, 2).size() == 90);
+  CHECK(messages_to<ObjectRemove>(h, 2).size() == 80);
+  CHECK(h.session.stats().spawn_refused_fast == 0);
+  CHECK(h.session.object_count() == 10);
 }
 
 TEST_CASE("fix-rando-owed-token-item-0152: a Gold Skulltula's seed item is named through the server, by placed source only") {

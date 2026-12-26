@@ -75,9 +75,9 @@ TEST_CASE("fix-dmt-rocks-spawn-guard-0152: exactly the trail's two rocks pass, a
 TEST_CASE("spawn guard: a maker's budget (burst, refill, live, trial)") {
   Budget b;
   std::uint64_t now = 1'000'000;
-  for (int i = 0; i < 16; ++i) CHECK(b.Take(Kind::enemy, false, 0, now) == Verdict::ok);
+  for (int i = 0; i < 32; ++i) CHECK(b.Take(Kind::enemy, false, 0, now) == Verdict::ok);
   CHECK(b.Take(Kind::enemy, false, 0, now) == Verdict::fast);
-  now += 500'000;
+  now += 125'000;
   CHECK(b.Take(Kind::enemy, false, 0, now) == Verdict::ok);
   CHECK(b.Take(Kind::enemy, false, 0, now) == Verdict::fast);
   // Shots have their own budget.
@@ -87,6 +87,37 @@ TEST_CASE("spawn guard: a maker's budget (burst, refill, live, trial)") {
   CHECK(b.Take(Kind::enemy, true, 64, now + 60'000'000) == Verdict::many);
   CHECK(b.Take(Kind::refused, true, 0, now) == Verdict::actor);
   CHECK(Text(Verdict::many) == "too many alive");
+}
+
+TEST_CASE("fix-stalchild-spawn-rate-0152: the night spawner's fastest minute in the player logs is all taken") {
+  // One game's Stalchildren in Hyrule Field at night, its Link on the move: 19 in the first second, 53 in 5 s, 91 in
+  // 10 s, 174 in 30 s, 261 in 60 s (each window's peak, here all from the same start).
+  struct Step {
+    std::uint64_t until_us;
+    int total;
+  };
+  constexpr Step kPeaks[] = {{1'000'000, 19}, {5'000'000, 53}, {10'000'000, 91}, {30'000'000, 174}, {60'000'000, 261}};
+  Budget b;
+  const std::uint64_t start = 1'000'000;
+  std::uint64_t from = 0;
+  int made = 0;
+  for (const Step& s : kPeaks) {
+    const int count = s.total - made;
+    for (int i = 0; i < count; ++i) {
+      const std::uint64_t at = start + from + (s.until_us - from) * static_cast<std::uint64_t>(i) /
+                                                  static_cast<std::uint64_t>(count);
+      CHECK(b.Take(Kind::enemy, false, 12, at) == Verdict::ok);
+    }
+    made = s.total;
+    from = s.until_us;
+  }
+  // A game that makes them without end is still held to 8 a second.
+  Budget flood;
+  int taken = 0;
+  for (int ms = 0; ms < 10'000; ms += 10) {
+    taken += flood.Take(Kind::enemy, false, 0, start + static_cast<std::uint64_t>(ms) * 1000) == Verdict::ok ? 1 : 0;
+  }
+  CHECK(taken <= 32 + 80);
 }
 
 TEST_CASE("fix-regress-hookshot-0144: WORLD_MOVE is judged per moving object") {

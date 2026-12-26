@@ -79,6 +79,7 @@
 #include "coop_actor_events.h"
 #include "coop_boss_native.h"
 #include "coop_boss_guard.h"
+#include "coop_boss_fields.h"
 #include "coop_weak_point_log.h"  // build-boss-weak-points-p0-0152: log lines only
 #include "coop_boss_look.h"
 #include "coop_burn_look_game.h"
@@ -4090,6 +4091,7 @@ public:
                 }
                 CoopBossOrders::TheTable().Publish({});  // row 222: no owner or copy: our managers decide again
                 CoopBossShooter::TheTable().Publish({});  // rows 222, 286: our bosses' AI shoots again
+                CoopBossFields::TheTable().Publish({});   // fix-twinrova-field: every shot leaves its own field again
                 if (!scene || scene->empty() || !Ready(system)) {
                     CoopBossLook::TheTable().Set({}, SteadyNowMs());  // fix-twinrova-beam: no scene: its bosses are gone
                 }
@@ -4346,6 +4348,27 @@ public:
                                       std::uint64_t result, std::uint64_t now_ms) {
                                        return CoopBossShooter::TheTable().Step(guest, after_call, result,
                                                                                TheBossMain().load(), now_ms);
+                                   });
+                // fix-twinrova-field: the fields the owners' shots left, by our copies' shots (coop_boss_fields.h).
+                CoopSvc::AddCaller(CoopBossFields::Table::kCallerOrder,
+                                   [](CoopPuppet::Guest& guest, bool after_call,
+                                      std::uint64_t result, std::uint64_t now_ms) {
+                                       return CoopBossFields::TheTable().Step(
+                                           guest, after_call, result, TheBossMain().load(), now_ms,
+                                           [](std::uint64_t part, std::uint32_t key, std::int32_t index) {
+                                               return CoopBossShooter::TheTable().LocalRecord(part, key, index);
+                                           },
+                                           // Alive()'s reads; asleep too: a shot that hit may sleep with its
+                                           // field still on the floor.
+                                           [&guest](std::uint64_t a) {
+                                               u32 state = 0;
+                                               u64 owner = 0, vtable = 0;
+                                               return a != 0 && guest.Read(a + kActorState, &state, 4) &&
+                                                      (state == kStateAlive || state == kStateAsleep) &&
+                                                      guest.Read(a + kActorNode + kNodeOwner, &owner, 8) &&
+                                                      owner == a && guest.Read(a, &vtable, 8) &&
+                                                      vtable == TheBossMain().load() + kActorVtable;
+                                           });
                                    });
                 // design-boss-owner-model-0144 P2: boss copies held unhittable with their owner's (coop_boss_guard.h).
                 CoopSvc::AddCaller(CoopBossGuard::Table::kCallerOrder,
@@ -5063,6 +5086,15 @@ public:
                     if (const auto* bodies = sync_.BossShooterBodiesIn(address)) {
                         shooter.ReceiveBodies(address, *bodies);  // component 39
                     }
+                }
+                // fix-twinrova-field (coop_boss_fields.h): the same parts, then what the owners' shots left.
+                CoopBossFields::Table& fields = CoopBossFields::TheTable();
+                fields.Publish(members);
+                for (const auto& [address, state] : sync_.ShotFieldsIn()) {
+                    fields.Receive(address, state, SteadyNowMs());
+                }
+                for (const std::string& note : fields.TakeNotes()) {
+                    LOG_INFO(Core, "coop: boss fields: {}", note);
                 }
                 // P-A: other games' rally returns on our bosses (the table decides: one per shot, near the aimed
                 // player), and our own Link's returns on our copies, to their owners.
@@ -6768,6 +6800,7 @@ private:
             CoopProjectiles::TheOwnShots().Reset();
             CoopBossOrders::TheTable().Reset();  // row 222: its block and nodes were the old game's
             CoopBossShooter::TheTable().Reset();  // rows 222, 286: its block, templates and records too
+            CoopBossFields::TheTable().Reset();   // fix-twinrova-field: its block too
             CoopBossLook::TheTable().Reset();     // fix-twinrova-beam: its block too
             CoopBrainState::TheTable().Reset();   // row 149: its block and blackboards too
             CoopShooterProbe::TheProbe().Reset();
@@ -9036,6 +9069,7 @@ private:
                     s.part_orders = CoopBossOrders::TheTable().RootOrders(a);  // S4: a root's orders per part, ours
                     s.shooter = CoopBossShooter::TheTable().OwnerShots(a, SteadyNowMs());  // rows 222, 286: ours
                     s.shooter_body = CoopBossShooter::TheTable().OwnerBodies(a, SteadyNowMs());  // (component 39)
+                    s.shot_fields = CoopBossFields::TheTable().OwnerFields(a, SteadyNowMs());  // (component 51)
                     if (CoopBossLook::TheTable().On() && CoopBossLook::SendsLook(s.name)) {
                         ReaderGuest look_guest(r);
                         s.look_ik = CoopBossLook::ReadSlots(look_guest, a);  // fix-twinrova-beam (component 45)

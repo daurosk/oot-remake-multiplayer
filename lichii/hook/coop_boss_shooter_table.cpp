@@ -780,6 +780,13 @@ Answer Table::OnCall(const Reader& read, Kind kind, std::uint64_t x0, std::uint6
     return OwnCall(Role::copy, kind, false);
 }
 
+std::optional<std::int32_t> Table::LocalRecord(std::uint64_t actor, std::uint32_t key, std::int32_t index) const {
+    std::lock_guard lock(mutex_);
+    const auto it = entries_.find(actor);
+    return it == entries_.end() || it->second.member.role != Role::copy ? std::nullopt
+                                                                        : it->second.records.Local(key, index);
+}
+
 void Table::OnDone(const Seen& seen, std::uint64_t x0, std::uint64_t now_ms) {
     if (!seen.valid) {
         return;

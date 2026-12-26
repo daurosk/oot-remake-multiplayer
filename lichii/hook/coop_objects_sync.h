@@ -157,6 +157,7 @@ struct Seen {
     std::optional<coop::protocol::BossShooterCalls> shooter;
     // design-ganon-copy-shots-0144: the same calls' bodies (component 39).
     std::optional<coop::protocol::BossShooterBodies> shooter_body{};
+    std::optional<coop::protocol::ShotFields> shot_fields{};  // fix-twinrova-field: what its shots left (component 51)
     // fix-twinrova-beam (coop_boss_look.h): for one of ours, where its look-IK bones turn (component 45).
     std::optional<coop::protocol::BossLookIk> look_ik{};
     // Row 149 (coop_brain_state.h): for one of ours, the move state in its AI blackboard (sent in its samples,
@@ -2371,6 +2372,8 @@ public:
     // The final rally volley (component 44): for our copies (by address), who has sent a ball back by the owner's newest
     // sample (0: nobody), kept for a hand-over to us.
     std::vector<std::pair<std::uint64_t, std::uint16_t>> RallyDoneIn() const;
+    // fix-twinrova-field: the fields the shots of other games' bosses left (component 51), by our copy's address.
+    std::vector<std::pair<std::uint64_t, coop::protocol::ShotFields>> ShotFieldsIn() const;
     // The bodies that came with a copy's owner's calls, its newest few (nullptr: none).
     const coop::protocol::BossShooterBodies* BossShooterBodiesIn(std::uint64_t address) const;
     // Row 149 (coop_brain_state.h): the last owner's blackboard move state (by address), for our copies and for one
@@ -2544,6 +2547,9 @@ private:
         std::optional<coop::protocol::BossShooterCalls> shooter;     // rows 222, 286: ours, as last read
         std::optional<coop::protocol::BossShooterBodies> shooter_body;     // component 39: ours, as last read
         std::optional<coop::protocol::BossShooterBodies> shooter_body_in;  // component 39: a copy's, newest few
+        std::optional<coop::protocol::ShotFields> shot_fields;     // component 51: ours, as last read
+        std::optional<coop::protocol::ShotFields> shot_fields_in;  // component 51: a copy's, the owner's latest
+        mutable bool shot_fields_fresh = false;                    // component 51: a sample since ShotFieldsIn
         std::optional<coop::protocol::BossLookIk> look_ik;       // component 45: ours, as last read
         std::optional<coop::protocol::BossLookIk> sent_look_ik;  // component 45: as last sent
         std::optional<coop::protocol::BossLookIk> look_ik_in;    // component 45: a copy's, the owner's latest
@@ -2585,6 +2591,8 @@ private:
         std::string sent_slots;  // issue 150: the slot names last sent
         std::optional<std::uint32_t> sent_bsa_seq;  // native boss sync: the boss verbs' seq last sent
         std::optional<std::uint32_t> sent_shots_seq;  // Twinrova hand-over: the shots' seq last sent
+        std::uint32_t sent_shot_fields_seq = 0;  // component 51: as last sent
+        std::vector<std::uint32_t> sent_shot_fields_live;
         std::optional<std::uint32_t> sent_orders_seq;  // row 222: the battle orders' seq last sent
         std::optional<std::uint64_t> sent_part_orders_key;  // S4: PartOrdersKey of the part orders last sent
         std::optional<std::uint32_t> sent_shooter_seq;  // rows 222, 286: the Shooter calls' seq last sent

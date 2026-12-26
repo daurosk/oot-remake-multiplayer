@@ -2997,6 +2997,9 @@ private:
         bool said_dead = false;  // its owner's remove said dead (HolderSleeps: not put back to sleep)
         // larvae-targets-2: the director's copy of it was on our walk: the wait for our own maker's slot is over.
         bool by_name = false;
+        // fix-gohma-larvae-invisible-0152: its maker is gone here, so nothing of ours fills its slot any more
+        // (EndSlotWaits): made by name at once. Kept once set: a copy asked for is not taken off the list again.
+        bool maker_gone = false;
         // fix-spawn-grief-0144 (review-0144-bj): made from another game's announce of a placement we lacked (a late
         // encounter, a Gold Skulltula): what its owner's announce cap counts.
         bool announced = false;
@@ -3187,6 +3190,9 @@ private:
     std::set<std::uint64_t> gold_taken_;
     std::vector<GoldDeath> gold_deaths_;
     void HoldEncounters(std::uint64_t now_us);
+    // fix-gohma-larvae-invisible-0152: ends the kSlotWaitUs wait of the children whose maker cannot fill their slot
+    // here any more (Decided::maker_gone).
+    void EndSlotWaits();
     // fix-placed-announce-burst-0151: live copies made here from that player's announces (HoldEncounters' cap).
     std::size_t AnnouncedCopies(std::uint8_t player) const;
     std::map<std::uint64_t, std::uint64_t> bound_;  // actor to director key

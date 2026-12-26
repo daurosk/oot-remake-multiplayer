@@ -16810,6 +16810,90 @@ TEST_CASE("objects: an announced slot our maker never fills is made by name (des
     CHECK(creates[0].name == "Enemy_Leever");
 }
 
+// fix-gohma-larvae-invisible-0152: the owner's larva came with its egg's slot, the egg went a moment later, and the
+// larva was made here only 1.5 s after that.
+namespace {
+proto::ObjectSpawn OwnersLarva(const proto::ObjectId& egg) {
+    proto::ObjectSpawn s;
+    s.player_number = 1;
+    s.id = {proto::ObjectKind::made, 1, 4};
+    s.actor = kLarva;
+    s.state.position = proto::Vec3{1.0f, 0.0f, 0.0f};
+    s.state.slot = proto::ObjectSlot{egg, 0xb043ce46u, 8};  // Murmur3("Gohma_Larva"), coop_holders.inc
+    return s;
+}
+}  // namespace
+
+TEST_CASE("objects: a larva is made as soon as its egg is gone here (fix-gohma-larvae-invisible-0152)") {
+    Sync b;
+    SUBCASE("an egg its boss laid (made)") {
+        proto::ObjectSpawn laid;
+        laid.player_number = 1;
+        laid.id = {proto::ObjectKind::made, 1, 1};
+        laid.actor = kEgg;
+        laid.state.position = proto::Vec3{0.0f, 0.0f, 0.0f};
+        Tick(b, 10 * kMs, {}, 2, kDeku);
+        b.Receive(laid);
+        Tick(b, 20 * kMs, {}, 2, kDeku);
+        REQUIRE(b.Creates().size() == 1);
+        b.Bind({{b.Creates()[0].key, 0x100}});
+        const std::vector<Seen> egg{Enemy(0x100, 0, 1, 0.0f, kEgg)};
+        Tick(b, 30 * kMs, egg, 2, kDeku);
+        REQUIRE(*b.IdOf(0x100) == laid.id);
+        b.Receive(OwnersLarva(laid.id));
+        Tick(b, 40 * kMs, egg, 2, kDeku);
+        for (const auto& c : b.Creates()) CHECK(c.name != kLarva);  // the egg still stands: it may hatch here
+        b.Receive(proto::ObjectRemove{1, laid.id, 0, proto::RemoveReason::gone, {}});
+        Tick(b, 50 * kMs, egg, 2, kDeku);
+    }
+    SUBCASE("the room's own egg (placed)") {
+        const std::vector<Seen> egg{Enemy(0x100, 0, 1, 0.0f, kEgg)};
+        Tick(b, 0, egg, 2, kDeku);
+        const proto::ObjectId id = *b.IdOf(0x100);
+        Own(b, id, 1, 1);
+        Tick(b, 30 * kMs, egg, 2, kDeku);
+        b.Receive(OwnersLarva(id));
+        Tick(b, 40 * kMs, egg, 2, kDeku);
+        CHECK(b.Creates().empty());
+        b.Receive(proto::ObjectRemove{1, id, 1, proto::RemoveReason::gone, {}});
+        Tick(b, 50 * kMs, egg, 2, kDeku);
+    }
+    SUBCASE("a player who came in after the egg was gone") {
+        Tick(b, 40 * kMs, {}, 2, kDeku);
+        b.Receive(OwnersLarva({proto::ObjectKind::made, 1, 1}));
+        Tick(b, 50 * kMs, {}, 2, kDeku);
+    }
+    const auto larvae = [&b] {
+        const auto all = b.Creates();
+        return std::count_if(all.begin(), all.end(), [](const auto& c) { return c.name == kLarva && !c.removed; });
+    };
+    CHECK(larvae() == 1);
+    Tick(b, 60 * kMs, {}, 2, kDeku);
+    CHECK(larvae() == 1);  // still listed while it is being made
+}
+
+TEST_CASE("objects: a child whose maker is deleted here is made at once, and stays listed (fix-gohma-larvae-invisible-0152)") {
+    Sync sync;
+    Tick(sync, 10 * kMs, {BigLeever()});
+    Own(sync, kBigLeever, 2);
+    sync.Receive(OwnersLeever(1, 3.0f, 0));
+    Tick(sync, 20 * kMs, {BigLeever()});
+    CHECK(sync.Creates().empty());
+    SUBCASE("deleted in its owner's game with no death: deleted here too") {
+        sync.Receive(proto::ObjectRemove{2, kBigLeever, 0, proto::RemoveReason::gone, {}});
+        Tick(sync, 30 * kMs, {BigLeever()});
+        CHECK(sync.Creates().size() == 1);
+        Tick(sync, 40 * kMs, {});
+        Tick(sync, 50 * kMs, {});
+        CHECK(sync.Creates().size() == 1);
+    }
+    SUBCASE("killed: ours plays its own death and may fill the slot itself (a Deku Baba's stick)") {
+        sync.Receive(proto::ObjectRemove{2, kBigLeever, 0, proto::RemoveReason::dead, {}});
+        Tick(sync, 30 * kMs, {BigLeever()});
+        CHECK(sync.Creates().empty());
+    }
+}
+
 // A336 (NEXT2-261): player 1's horse was announced by its slot, and made by name here before our own Phantom Ganon came.
 // He then filled the slot himself, and that horse, the one he holds, was deleted.
 namespace {

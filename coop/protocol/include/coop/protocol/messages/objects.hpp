@@ -747,7 +747,16 @@ enum class DamageCause : std::uint8_t {
   // design-trial-pots-and-drops-0153 phase 2: the sender's own Link broke its copy of the owner's Trial prop (a pot) by a
   // hit or a throw of his. Any other cause on a prop: it only left near him. The owner gives a pot's power for this alone.
   prop_hit = 19,
+  // fix-rally-ball-waits-for-player-0152: the boss's rally ball of Damage::rally ended in the sender's game and its Link
+  // did not send it back (it hit them, or it missed). The owner's ball that waits at that player for this word flies on.
+  // Amount 0; the server relays it to the owner and nothing else, as rally_return. (20 and 21 are taken by another branch.)
+  rally_over = 22,
 };
+// The causes that name a rally ball (Damage::rally): with it always, no other cause ever.
+constexpr bool names_rally_ball(std::uint8_t cause) {
+  return cause == static_cast<std::uint8_t>(DamageCause::rally_return) ||
+         cause == static_cast<std::uint8_t>(DamageCause::rally_over);
+}
 // The game's BadCondition type an area cause asks for (Burning 0, Frozen 1, stun 6); -1: no area cause.
 constexpr int area_cond_type(std::uint8_t cause) {
   switch (static_cast<DamageCause>(cause)) {
@@ -764,7 +773,7 @@ constexpr DamageCause area_cause(int type) {
          : type == 6 ? DamageCause::area_stun
                      : DamageCause::unknown;
 }
-// DAMAGE rally_return's ball (protocol 28, after hit_record on the wire; 16 bytes): the shooter key, the OWNER's
+// DAMAGE rally_return's (and rally_over's) ball (protocol 28, after hit_record on the wire; 16 bytes): the shooter key, the OWNER's
 // record of it (the copy maps its own), the owner's shoot seq the sender knew (the ball's id: one return each), and
 // how far the sender's Link was from the ball on its screen (metres).
 struct RallyReturn {
@@ -791,7 +800,7 @@ struct Damage {
   // game takes the same hit (bomb, arrow, fire, hammer ...) instead of a stand-in sword hit. Optional, after
   // hit_at (or after position when there is no hit_at) on the wire.
   std::optional<HitRecord> hit_record{};
-  std::optional<RallyReturn> rally{};  // protocol 28: cause rally_return only
+  std::optional<RallyReturn> rally{};  // protocol 28: causes rally_return and rally_over only
   bool operator==(const Damage&) const = default;
 };
 

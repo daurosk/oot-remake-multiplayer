@@ -153,8 +153,10 @@ except the split shots below.
   two Links): every copy's Shooter makes the owner's shot (one native ball per screen from the same call); a
   return goes to the owner, whose Ganon answers it (volley, knockdown), and comes back to every game as a reflect.
   Every ball goes to a random player in the room who is not down, the one who sent it back too (P-C).
-  - **A return by a player who does not own him** (fix-phantom-ganon-rally-0152): his owner's ball is over by the time
-    that return arrives, so it cannot be sent back there. The returned ball hits his copy in that player's game; that
+  - **A return by a player who does not own him** (fix-phantom-ganon-rally-0152): his owner's ball waits at that
+    player's figure for the return or the word that it ended there (fix-rally-ball-waits-for-player-0152; objects.md,
+    "Boss rally balls"), then flies back to him and his own AI parries or falls. Without the wait it was over by the time
+    that return arrived; for a word that still comes too late the rest of this point holds. The returned ball hits his copy in that player's game; that
     hit counts as theirs (`CoopBossRally::OurReturns`; the game names the ball or its maker as the attacker) and goes to
     his owner as a stun with its hit record. The owner's game plays that hit; if he does not fall in 0.6 s, his own
     knock-down move is asked of him (`CoopBossNative::Table::KnockDown`, verb 139), only when that player's return came in

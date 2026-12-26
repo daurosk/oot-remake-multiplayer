@@ -293,6 +293,11 @@ public:
     // fix-shield-nut-r3-0152: the copy whose guard shot `ball` is (0: a boss's, an enemy of ours, a
     // Scrub Brother's, not known).
     std::uint64_t GuardCopyOf(CoopPuppet::Guest& guest, std::uint64_t ball) const;
+    // fix-rally-ball-waits-for-player-0152, the owner: another game says the ball of `r` ended there with no return
+    // (rally_over) -> our ball of that shoot. 0: it is another shoot's, or it was sent back already.
+    std::uint64_t OverBall(CoopPuppet::Guest& guest, std::uint64_t actor, const coop::protocol::RallyReturn& r) const;
+    // A ball of record `index` of `key` of `actor` is in flight now (shot or sent back).
+    static bool Flies(CoopPuppet::Guest& guest, std::uint64_t actor, std::uint32_t key, std::int32_t index);
     // fix-rally-ball-dies-on-copy-0152: the shot actor in record `index` of `key` of our boss `actor` (0: none).
     static std::uint64_t BallOf(CoopPuppet::Guest& guest, std::uint64_t actor, std::uint32_t key, std::int32_t index);
     // Our Link sent back `ball` (the walk: its Shootable state went to Reflected, or our Link's hit is in its lists).
@@ -305,6 +310,8 @@ public:
     struct Return {
         std::uint64_t actor = 0;
         coop::protocol::RallyReturn rally;
+        bool over = false;       // fix-rally-ball-waits-for-player-0152: not sent back: the ball ended here (SayOver)
+        std::uint64_t ball = 0;  // (over) the shot actor: the caller says it for a rally ball only
     };
     std::vector<Return> TakeReturns();
     // The owner: held returns the game never let us end (kHeldKeepMs): the ball flies on, so the shoot may be returned
@@ -397,6 +404,7 @@ private:
         // fix-rally-ball-origin-0152: a copy: where a ball that flies here was last seen at our boss (KeepPlaces).
         std::map<RecordKey, std::array<float, 3>> last_place;
         std::map<RecordKey, Returned> returned;        // the owner: returns made; a copy: returns said
+        std::map<RecordKey, std::uint32_t> over_said;  // a copy: the shoot whose end here was looked at (SayOver)
         bool leftover = false;  // boss-3p G2: the session ended: only its put-backs are left to make (EndSession)
     };
     // fix-phantom-only-flies-r4-0152: the record's state when no ball of it flies (asleep 0 or prepared 1, read from
@@ -430,6 +438,9 @@ private:
     // (late against the owner's) still has a place on its line: his root is 2 m under it, and a leg shot from there
     // goes into the floor before the player.
     void KeepPlaces(CoopPuppet::Guest& guest, Entry& e);
+    // fix-rally-ball-waits-for-player-0152 (mutex_ held): once a frame, a copy: a shot of the owner's that flies here no
+    // more and that nobody sent back is over (it hit our Link, or missed): listed once for the owner (TakeReturns).
+    void SayOver(CoopPuppet::Guest& guest, Entry& e);
     bool AskAgain(Entry& e, Todo t, std::uint64_t now_ms, bool front_in_flight);
     // Row 2297 (mutex_ held): once a frame, a copy: the shot that keeps a refused prepare's key full is put to sleep.
     void EndOldShot(CoopPuppet::Guest& guest, Entry& e, std::uint64_t now_ms);

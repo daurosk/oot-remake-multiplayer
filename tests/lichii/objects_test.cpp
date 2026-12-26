@@ -14536,6 +14536,35 @@ TEST_CASE("objects: fix-phantom-ganon-rally-0152: another player's returned ball
     }
 }
 
+TEST_CASE("objects: fix-rally-ball-waits-for-player-0152: rally_over reaches the walk as a word, never a stun") {
+    for (const bool over : {false, true}) {
+        CAPTURE(over);
+        Sync owner;
+        owner.SetHurt(true);
+        const Seen him = Enemy(0x100, 0x11, 2, 0.0f, "Enemy_DungeonBoss_PhantomGanon");
+        Tick(owner, 0, {him}, 1);
+        const proto::ObjectId id = *owner.IdOf(0x100);
+        Own(owner, id, 1, 4);
+        Tick(owner, 50 * kMs, {him});
+        proto::Damage d;
+        d.id = id;
+        d.epoch = 4;
+        d.amount = 0;
+        d.player_number = 2;
+        d.cause = static_cast<std::uint8_t>(over ? proto::DamageCause::rally_over : proto::DamageCause::rally_return);
+        d.rally = proto::RallyReturn{0x1234u, 0, 7, 0.0f};
+        owner.Receive(d);
+        Tick(owner, 60 * kMs, {him});
+        const auto in = owner.TakeRallyIn();
+        REQUIRE(in.size() == 1);
+        CHECK(in[0].over == over);
+        CHECK(in[0].from == 2);
+        CHECK(in[0].rally.seq == 7);
+        CHECK(StunWrites(Tick(owner, 1'500 * kMs, {him})).empty());
+        CHECK(owner.TakeKnockDowns().empty());
+    }
+}
+
 // fix-rally-ball-dies-on-copy-0152: another player's applied return whose ball ended here before it reached him.
 TEST_CASE("objects: fix-rally-ball-dies-on-copy-0152: a lost returned ball asks his knock-down, once, only when he is up") {
     enum class Case { up, down, not_ours, no_rally };

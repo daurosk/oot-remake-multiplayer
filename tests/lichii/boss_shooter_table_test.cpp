@@ -1852,6 +1852,61 @@ constexpr std::uint64_t kNone = ~std::uint64_t{0};  // prepare's -1
 // attack in 5.5 min): the game's reflect request writes its asked state into any record (main+0x3036470), also one
 // whose ball has gone to sleep, and his attack is picked only while his one ball is at rest. A return that comes
 // after its ball ended asks nothing of the record; it is still listed, so a copy whose ball flies sends it back.
+TEST_CASE("fix-rally-ball-waits-for-player-0152: a copy says once that the owner's ball ended here unreturned") {
+    for (const bool returned : {false, true}) {
+        CAPTURE(returned);
+        Table t;
+        t.SetOn(true);
+        FakeGuest g;
+        CopyShot(t, g);  // the owner's record 2 is our 7, its shoot seq 6
+        MapRecord(g, kLightBall, 7, kBall);
+        RecordIs(g, 7, 2, -1);
+        CHECK_FALSE(t.Step(g, false, 0, kMain, 1200));
+        CHECK(t.TakeReturns().empty());  // in flight
+        if (returned) {
+            RecordIs(g, 7, 4, -1);
+            CHECK(t.OurReturn(g, kBall, 1.0f, 1210));
+            const auto back = t.TakeReturns();
+            REQUIRE(back.size() == 1);
+            CHECK_FALSE(back[0].over);
+        }
+        RecordIs(g, 7, 0, -1);  // the ball is over
+        t.Step(g, false, 0, kMain, 1300);
+        const auto out = t.TakeReturns();
+        REQUIRE(out.size() == (returned ? 0 : 1));
+        if (!returned) {
+            CHECK(out[0].over);
+            CHECK(out[0].actor == kBoss);
+            CHECK(out[0].ball == kBall);
+            CHECK(out[0].rally.key == kLightBall);
+            CHECK(out[0].rally.index == 2);
+            CHECK(out[0].rally.seq == 6);
+        }
+        t.Step(g, false, 0, kMain, 1400);
+        CHECK(t.TakeReturns().empty());  // once
+    }
+}
+
+TEST_CASE("fix-rally-ball-waits-for-player-0152: the owner takes 'over' for the ball in flight alone") {
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    OwnerShot(t, g);  // record 2, its shoot seq 2
+    MapRecord(g, kLightBall, 2, kBall);
+    RecordIs(g, 2, 2, -1);
+    CHECK(Table::Flies(g, kBoss, kLightBall, 2));
+    CHECK(t.OverBall(g, kBoss, {kLightBall, 2, 1, 0.0f}) == 0);  // an older shoot
+    CHECK(t.OverBall(g, kBoss, {kLightBall, 2, 2, 0.0f}) == kBall);
+    CHECK(t.ApplyReturn(kBoss, {kLightBall, 2, 2, 1.0f}, 3, 3, 2000) == Table::Verdict::applied);
+    CHECK(t.OverBall(g, kBoss, {kLightBall, 2, 2, 0.0f}) == 0);  // sent back: that word is of no use any more
+    RecordIs(g, 2, 4, -1);
+    CHECK(Table::Flies(g, kBoss, kLightBall, 2));
+    for (const std::uint8_t rest : {0, 1}) {
+        RecordIs(g, 2, rest, -1);
+        CHECK_FALSE(Table::Flies(g, kBoss, kLightBall, 2));
+    }
+}
+
 TEST_CASE("fix-phantom-only-flies-r4-0152: a return whose ball is not in flight asks no reflect of its record") {
     struct Case {
         std::uint8_t state = 0;

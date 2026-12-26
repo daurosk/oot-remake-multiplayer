@@ -469,6 +469,46 @@ void Table::KeepPlaces(CoopPuppet::Guest& guest, Entry& e) {
     }
 }
 
+void Table::SayOver(CoopPuppet::Guest& guest, Entry& e) {
+    if (e.member.guard) {
+        return;  // (a guard shot's hit counts in the returner's game: nothing waits for it)
+    }
+    std::uint64_t components = 0, shooter = 0;
+    for (const auto& [record, seq] : e.shoot_seq) {
+        if (const auto said = e.over_said.find(record); said != e.over_said.end() && said->second == seq) {
+            continue;
+        }
+        const auto local = e.records.Local(record.first, record.second);
+        const auto index = local ? e.records.Owner(record.first, *local) : std::nullopt;
+        if (!index) {
+            continue;
+        }
+        if (shooter == 0 &&
+            (!guest.Read(e.member.actor + addr::kActorComponents, &components, sizeof components) || components == 0 ||
+             !guest.Read(components + addr::kComponentShooter, &shooter, sizeof shooter) || shooter == 0)) {
+            return;
+        }
+        if (!NotFlying(guest, shooter, record.first, *local)) {
+            continue;  // (in flight, or not read)
+        }
+        e.over_said[record] = seq;
+        const RecordKey owners{record.first, *index};
+        const auto back = e.returned.find(owners);
+        if ((back != e.returned.end() && back->second.seq == seq) || e.reflected.contains(owners) ||
+            e.ended.contains(owners) || returns_.size() >= kMaxQueued) {
+            continue;  // sent back, by our Link or for the owner
+        }
+        Return out;
+        out.actor = e.member.actor;
+        out.rally.key = record.first;
+        out.rally.index = *index;
+        out.rally.seq = seq;
+        out.over = true;
+        out.ball = CoopShotReflect::RecordShot(guest, shooter, record.first, *local);
+        returns_.push_back(out);
+    }
+}
+
 void Table::NewBall(Entry& e, RecordKey record, std::int32_t local) {
     std::erase_if(e.reflected, [&](const auto& kv) {
         return kv.first == record ||
@@ -1237,6 +1277,32 @@ std::uint64_t Table::BallOf(CoopPuppet::Guest& guest, std::uint64_t actor, std::
                : 0;
 }
 
+std::uint64_t Table::OverBall(CoopPuppet::Guest& guest, std::uint64_t actor,
+                              const coop::protocol::RallyReturn& r) const {
+    std::lock_guard lock(mutex_);
+    const auto it = entries_.find(actor);
+    if (!on_ || it == entries_.end() || it->second.member.role != Role::owner || it->second.leftover) {
+        return 0;
+    }
+    const RecordKey record{r.key, r.index};
+    const auto seq = SeqOf(it->second.shoot_seq, record);
+    const auto back = it->second.returned.find(record);
+    if (!seq || *seq != r.seq || (back != it->second.returned.end() && back->second.seq == r.seq)) {
+        return 0;
+    }
+    return BallOf(guest, actor, r.key, r.index);
+}
+
+bool Table::Flies(CoopPuppet::Guest& guest, std::uint64_t actor, std::uint32_t key, std::int32_t index) {
+    std::uint64_t components = 0, shooter = 0;
+    if (actor == 0 || !guest.Read(actor + addr::kActorComponents, &components, sizeof components) || components == 0 ||
+        !guest.Read(components + addr::kComponentShooter, &shooter, sizeof shooter)) {
+        return false;
+    }
+    const auto state = CoopShotReflect::RecordState(guest, shooter, key, index);
+    return state && *state >= CoopShotReflect::addr::kRecordStateShot;
+}
+
 bool Table::SentBackByOwner(CoopPuppet::Guest& guest, std::uint64_t ball) const {
     std::lock_guard lock(mutex_);
     for (const auto& [actor, e] : entries_) {
@@ -1507,6 +1573,7 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
         if (e.member.role == Role::copy && !e.leftover) {
             TakeOrphans(e, now_ms);
             KeepPlaces(guest, e);
+            SayOver(guest, e);
         }
         if ((e.member.role == Role::copy || (e.member.role == Role::owner && e.member.guard)) && !e.leftover) {
             // design-boss-rally-0151 P-A (PA-5): a ball the owner sent back that reaches our boss ends here (the

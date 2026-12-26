@@ -1342,6 +1342,11 @@ TEST_CASE("boss rally P-A: DAMAGE rally_return carries its ball, a reflect call 
   Message back;
   REQUIRE(decode(with, back) == Error::none);
   CHECK(std::get<Damage>(back) == d);
+  // fix-rally-ball-waits-for-player-0152: rally_over names its ball the same way.
+  Damage over = d;
+  over.cause = static_cast<std::uint8_t>(DamageCause::rally_over);
+  REQUIRE(decode(must_encode(over), back) == Error::none);
+  CHECK(std::get<Damage>(back) == over);
   d.hit_at = Vec3{18.5f, 61.0f, 67.8f};  // the hit place and the ball together (tail 28)
   REQUIRE(decode(must_encode(d), back) == Error::none);
   CHECK(std::get<Damage>(back) == d);

@@ -2606,10 +2606,10 @@ std::vector<std::pair<std::uint64_t, proto::BossPartOrders>> Sync::BossPartOrder
     return out;
 }
 
-void Sync::SendRallyReturn(std::uint64_t address, const proto::RallyReturn& rally) {
+void Sync::SendRallyReturn(std::uint64_t address, const proto::RallyReturn& rally, bool over) {
     const auto it = objects_.find(address);
     if (it != objects_.end() && it->second.rally_out.size() < 4) {
-        it->second.rally_out.push_back(rally);
+        it->second.rally_out.emplace_back(rally, over);
     }
 }
 
@@ -5516,13 +5516,14 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             }
         }
         // P-A: our Link's rally returns on our copy of a boss (SendRallyReturn) go to its owner.
-        for (const proto::RallyReturn& rally : std::exchange(o.rally_out, {})) {
+        for (const auto& [rally, over] : std::exchange(o.rally_out, {})) {
             if (known && owner->second.player != self) {
                 proto::Damage d;
                 d.id = o.id;
                 d.epoch = owner->second.epoch;
                 d.amount = 0;
-                d.cause = static_cast<std::uint8_t>(proto::DamageCause::rally_return);
+                d.cause = static_cast<std::uint8_t>(over ? proto::DamageCause::rally_over
+                                                         : proto::DamageCause::rally_return);
                 d.position = o.position;
                 d.rally = rally;
                 send.emplace_back(d);
@@ -7488,14 +7489,15 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             if (o == nullptr || damage->amount < 0) {
                 continue;
             }
-            if (damage->cause == static_cast<std::uint8_t>(proto::DamageCause::rally_return)) {
+            if (proto::names_rally_ball(damage->cause)) {
                 // P-A: another game's Link sent a rally ball back: a notice for the boss shooter table (ApplyReturn
-                // decides), never a hit or a stun.
-                if (damage->rally && damage->player_number != self) {
+                // decides), never a hit or a stun. rally_over: it ended there with no return, as little a hit.
+                const bool over = damage->cause == static_cast<std::uint8_t>(proto::DamageCause::rally_over);
+                if (damage->rally && damage->player_number != self && !over) {
                     o->ball_back_at[damage->player_number] = now_us;  // (its hit on their copy follows: a stun, below)
                 }
                 if (damage->rally && damage->player_number != self && rally_in_.size() < 16) {
-                    rally_in_.push_back({o->address, *damage->rally, damage->player_number});
+                    rally_in_.push_back({o->address, *damage->rally, damage->player_number, over});
                 }
                 continue;
             }

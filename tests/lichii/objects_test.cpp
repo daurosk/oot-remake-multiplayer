@@ -14060,6 +14060,34 @@ TEST_CASE("objects: a boss copy's animation, verbs, orders and look start where 
     }
 }
 
+TEST_CASE("objects: a boss copy never goes back to an older sample when its owner's delay grows (boss copies P2)") {
+    ShownBoss b("Enemy_DungeonBoss_Gohma");
+    b.Send(ShownBoss::kAttackMs - 66);
+    b.Send(ShownBoss::kAttackMs);
+    const std::uint64_t reached = ShownBoss::kAttackMs + Sync::ShownDelayUs(1) / kMs + 2;
+    REQUIRE(b.Plays(reached).at(0).name == "Attack");
+    REQUIRE(b.copy.BossOrdersIn(reached * kMs).at(0).second.seq == 2);
+    // The shown time 20 ms back (as a raise of the copy delay, or the server clock set right, makes it).
+    const std::uint64_t back = reached - 20;
+    const auto plays = b.Plays(back);
+    REQUIRE(plays.size() == 2);
+    CHECK(plays[0].name == "Attack");
+    CHECK(plays[1].name == "Eye_Open");
+    CHECK(plays[0].frame == 0.0f);
+    CHECK(b.copy.BossVerbsIn(back * kMs).at(0).second.seq == 2);
+    CHECK(b.copy.BossOrdersIn(back * kMs).at(0).second.seq == 2);
+    CHECK(b.copy.BossPartOrdersIn(back * kMs).at(0).second.parts.at(0).orders.seq == 2);
+    CHECK(b.copy.BossLookIn(0x200, back * kMs) == ShownBoss::Look(2.0f));
+    // A new owner's samples are shown at its own time: nothing of the old one's is held.
+    REQUIRE(b.Plays(ShownBoss::kAttackMs + 400).size() == 2);
+    Own(b.copy, b.id, 3, 5);
+    b.s.player_number = 3;
+    b.s.epoch = 5;
+    b.Send(ShownBoss::kAttackMs + 66);
+    b.Send(ShownBoss::kAttackMs + 132);
+    CHECK(b.Plays(ShownBoss::kAttackMs + 153).at(0).sample == (ShownBoss::kAttackMs + 66) * kMs);
+}
+
 TEST_CASE("objects: a joiner's boss copy and one of a new owner play the first sample at once (boss copies P2)") {
     ShownBoss b("Enemy_DungeonBoss_Gohma");
     b.Send(ShownBoss::kAttackMs);

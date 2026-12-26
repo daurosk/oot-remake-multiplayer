@@ -428,6 +428,12 @@ struct LifeWrite {
     // way it flew. Its guard's look back is not stretched by kStunReplayUs: it was not kept waiting.
     bool judged = false;
     std::optional<coop::protocol::Vec3> way{};
+    // fix-boss-life-late-parts-0152: `life` is what the copy's owner's game says it has: past our game's own life stops
+    // (CoopActorEvents::PassStops), a death or not.
+    bool owner_life = false;
+    // The replay this give stands in for can no longer land (a later hit took its place in the game's one waiting
+    // record): given untied, or the later replay would drop it.
+    bool replay_over = false;
 };
 
 // Shared: enemies, animals (a cucco is Animal_Cucco), townspeople (Npc_, but
@@ -1399,6 +1405,9 @@ public:
     static constexpr float kBossFallBelowStartM = 40.0f;
     mutable std::uint64_t boss_copies_kept_ = 0;  // (BossCopiesKept: counted where Poses skips one)
     static constexpr std::uint64_t kHurtWaitUs = 400'000;     // then write life directly
+    // fix-boss-life-late-parts-0152: a boss copy's life under its owner's for this long, past the answer's hold for a
+    // hit of ours: the owner's game did not take that hit, so the copy takes the owner's life back.
+    static constexpr std::uint64_t kLowLifeUs = 1'000'000;
     // Protocol 14: how long the owner's samples carry its newest hit (a few samples: one may be lost).
     static constexpr std::uint64_t kHitShowUs = 500'000;
     static constexpr std::uint64_t kHandedUs = 2'000'000;     // a DAMAGE of ours that crossed a hand-over is back by then
@@ -2695,6 +2704,17 @@ private:
         std::int32_t hurt_left = 0;
         std::int32_t hurt_target = 0;
         std::uint64_t hurt_until = 0;
+        // fix-boss-life-late-parts-0152 (a boss or its part): each hurt asked in this wait, the life after it and when
+        // its own wait ends. hurt_until starts anew with every hit, so in a combo no life came until its last hit.
+        struct HurtStep {
+            std::int32_t life = 0;
+            std::uint64_t due = 0;
+        };
+        std::vector<HurtStep> hurt_steps;
+        // A boss copy with less life than its owner's: since when (0: not so), see kLowLifeUs.
+        std::uint64_t low_since = 0;
+        // The owner's life that raise asked for (0: none, or the copy reached it): asked once, also while not taken.
+        std::int32_t low_raised_to = 0;
         // A hurt written as life after the wait: a late fall of up to this
         // much is the game taking that same hit.
         std::int32_t late_left = 0;
@@ -2899,6 +2919,12 @@ private:
     // A boss copy takes `owner_life` (its old owner's last life): raised (heal) or lowered (direct) through its
     // own Life step, never a write. False when it is no boss, has no life read, or the lives agree.
     bool TakeOwnerLife(Object& o, std::int32_t owner_life, std::vector<LifeWrite>& writes, std::string_view why);
+    // fix-boss-life-late-parts-0152: `life` (its owner's) to a boss copy's own Life step. replay_over: the replay it
+    // stands in for can no longer land (LifeWrite::replay_over), and its hurt still waits.
+    void GiveOwnerLife(Object& o, std::int32_t life, std::uint64_t now_us, std::vector<LifeWrite>& writes,
+                       bool replay_over);
+    // A boss's hurts of this wait whose own time is over, while later ones still wait.
+    void GiveOldHurts(Object& o, std::uint8_t self, std::uint64_t now_us, std::vector<LifeWrite>& writes);
 
     // enemy-sync-3 (issue 133): an enemy we own whose life was written to 0
     // (another game's hit our game did not take, or hurt off) may stand on

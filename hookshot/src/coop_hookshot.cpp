@@ -4417,6 +4417,8 @@ thread_local std::uint64_t t_shooter = 0;
 constexpr std::uint64_t kShootCreateReturn = 0xc17300;  // (after the bl at main+0xc172fc)
 // (LIFE_STEP's verdict for its component until that step's LIFE_STOPS: past its own life stops)
 thread_local std::uint64_t t_life_pass = 0;
+// (that pass is a death's: only then LIFE_STOPS keeps the revive away)
+thread_local bool t_life_pass_dies = false;
 // (LIFE_STOPS passed for this component: that step's death keeps no revive, LIFE_REVIVE)
 thread_local std::uint64_t t_life_dead = 0;
 
@@ -5028,6 +5030,7 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
         t_life_pass = 0;
         t_life_dead = 0;
         bool judged = false;
+        bool owners = false;  // (its owner's life for this copy: fix-boss-life-late-parts-0152)
         // enemy-late-kill: a fall given in place of our replayed hit is dropped once the component's step took the
         // replay (this frame or before: the Replayer's TakenId, after ReplayStepRan above); read only while
         // something waits. (Before, +0x1b18 was read as a hit id: it is the attacker's link id, B #214.)
@@ -5037,7 +5040,8 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
             last_id = CoopObjects::ReplayTakenId(a);
         }
         std::uint32_t withdraw = CoopActorEvents::kNoHitId;
-        *sum = CoopActorEvents::Step(CoopActorEvents::TheRing(), table, a, own, &judged, last_id, &withdraw);
+        *sum = CoopActorEvents::Step(CoopActorEvents::TheRing(), table, a, own, &judged, last_id, &withdraw,
+                                     &owners);
         if (withdraw != CoopActorEvents::kNoHitId) {
             // The fall was taken in the replay's place: a replay still waiting is withdrawn (its present word
             // cleared), so its damage step cannot deal the same fall again later. Said (LICHII_COOP_HIT_PROBE).
@@ -5197,9 +5201,11 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
             }
         }
         // The owner's death goes past the copy's own life stops (CoopActorEvents::PassStops; LIFE_STOPS below).
-        if (*sum > 0 && (judged || finishing)) {
-            if (const auto life = life_now(); life && CoopActorEvents::PassStops(*sum, *life, judged, finishing)) {
+        if (*sum > 0 && (judged || finishing || owners)) {
+            if (const auto life = life_now();
+                life && CoopActorEvents::PassStops(*sum, *life, judged, finishing, owners)) {
                 t_life_pass = a;
+                t_life_pass_dies = CoopActorEvents::PassStops(*sum, *life, judged, finishing);
             }
         }
         return 1;
@@ -5212,8 +5218,18 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
         }
         if (pass != nullptr && a != 0 && std::exchange(t_life_pass, 0) == a) {
             *pass = 1;
-            t_life_dead = a;  // (its death, if the step reaches 0, keeps no revive either)
-            CoopActorEvents::StopsPassed().fetch_add(1, std::memory_order_relaxed);
+            if (t_life_pass_dies) {
+                t_life_dead = a;  // (its death, if the step reaches 0, keeps no revive either)
+                CoopActorEvents::StopsPassed().fetch_add(1, std::memory_order_relaxed);
+            } else {
+                static std::atomic<std::uint32_t> said{0};
+                std::uint32_t stops = 0;
+                if (CoopRuntime::Read(a + 0x70, &stops, sizeof stops) && stops != 0 &&
+                    said.fetch_add(1, std::memory_order_relaxed) < 40) {
+                    LOG_INFO(Core, "coop: actors: a copy's Life step takes its owner's life past its own {} life "
+                                   "stop(s) (component {:#x})", stops, a);
+                }
+            }
         }
         return 1;
     }

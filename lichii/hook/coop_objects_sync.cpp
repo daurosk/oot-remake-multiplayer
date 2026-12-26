@@ -5347,6 +5347,9 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         // rest goes to the game's own Life step (WriteLife; an enemy's life is
         // never written: if its damage step never saw the replay, or there is
         // no Life step, the hit is lost and its life stays its game's).
+        if (o.hurt_until != 0 && now_us < o.hurt_until) {
+            GiveOldHurts(o, self, now_us, writes);
+        }
         if (o.hurt_until != 0 && now_us >= o.hurt_until) {
             const auto boss_owner = owners_.find(o.id);
             const bool boss_ours = boss_owner != owners_.end() && boss_owner->second.player == self;
@@ -5412,23 +5415,21 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                                     std::to_string(*o.life) +
                                     " given to its own Life step (the hitter's game killed it; rows 257/258): " +
                                     o.name);
-            } else if (o.life && o.owner_life && *o.owner_life == o.hurt_target && *o.life > o.hurt_target &&
-                       o.hurt_target > 0 && IsBossOrPart(o.name) && boss_owner != owners_.end() &&
+            } else if (o.life && o.owner_life && *o.owner_life > 0 && *o.life > *o.owner_life &&
+                       IsBossOrPart(o.name) && !o.death_given && boss_owner != owners_.end() &&
                        boss_owner->second.player != 0 && !boss_ours) {
                 // Issue 403: a player who joins (or rejoins) mid fight has a copy at full life, and the owner's
                 // samples show a lower one with no new hit record. Its stand-in hit is refused (Gohma takes no
                 // sword hit outside her eye) and is never asked again for that life (boss_stand_in_life): the copy
                 // stood at full life for the whole fight. The owner's game judged those hits: the rest goes into
                 // the copy's own Life step as its owner's life (never a write of ours; booked there as given, not
-                // our hit; the step keeps it from dying: CoopBossNative::HeldLifeStep). Only while the owner's
-                // newest life is still that life (a refill in the wait gives nothing).
+                // our hit; the step keeps it from dying: CoopBossNative::HeldLifeStep). Its owner's newest life, not
+                // the hit's (fix-boss-life-late-parts-0152: a hit of ours in the wait had moved the life to reach, and
+                // nothing was given); after a refill in the wait, only when ours is still above it.
                 ++hurt_missed_;
-                ++boss_hits_stepped_;
-                writes.push_back({o.address, o.hurt_target, 0, std::nullopt});
-                o.late_left = std::max(0, *o.life - o.hurt_target);  // (its fall is the owner's: no hit sent)
-                o.late_until = now_us + kHurtLateUs;
+                GiveOwnerLife(o, *o.owner_life, now_us, writes, false);
                 notes_.emplace_back("a hit the boss copy's game did not take: its owner's life " +
-                                    std::to_string(o.hurt_target) + " given to its own Life step: " + o.name);
+                                    std::to_string(*o.owner_life) + " given to its own Life step: " + o.name);
             } else if (o.life && *o.life != o.hurt_target && IsBossOrPart(o.name)) {
                 // A boss copy is never written (boss-intro, the native rule): its game refused the owner's hit
                 // (Gohma holds her life at 1 outside her weak point), so its life stays what its own game says.
@@ -7379,7 +7380,11 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                 o->hit_sum > 0 || now_us - o->hit_at < AnswerHoldUs(kHitHoldUs, sample->player_number);
             NoteMost(*o, sample->state.life->max, holding, now_us);  // design-copy-most-life-0142 P0 + P1
             const std::int32_t have = o->hurt_until != 0 ? o->hurt_target : *o->life;
+            if (life <= have || holding || o->hurt_until != 0) {
+                o->low_since = 0;
+            }
             if (life <= have) {
+                o->low_raised_to = 0;
                 o->owner_life_rose = false;  // (nothing to raise: its own game refilled it too, or never fell)
                 o->refill_behind = false;
             }
@@ -7396,6 +7401,15 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                 // again: a copy of Gohma took about 690 refused hits in one fight, reacting to each, its life staying
                 // 21 (four players, 2026-11-20). One replay per drop of the owner's life, as the copy shows the hit.
                 o->fight_until = now_us + kFightUs;
+                // fix-boss-life-late-parts-0152: the life given after that replay can be lost too (dropped when the
+                // replay lands and takes nothing), and was then never given again. As a life, no hit: once per
+                // kHurtLateUs while ours is above the owner's.
+                if (o->hurt_until == 0 && now_us >= o->late_until && life > 0 && !holding && !o->death_given &&
+                    o->dead_at == 0) {
+                    GiveOwnerLife(*o, life, now_us, writes, false);
+                    notes_.emplace_back("a boss copy still above its owner's life (" + std::to_string(have) + " > " +
+                                        std::to_string(life) + "): given again to its own Life step: " + o->name);
+                }
             } else if (life < have) {
                 if (!record && IsBossOrPart(o->name)) o->boss_stand_in_life = life;
                 // Who hit it is not sent: its owner is the best guess. The hit is the owner's game's own (record);
@@ -7437,6 +7451,17 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                 // (not while a replayed hit of the owner's is still on its way here: `have` is then that hit's
                 // target, not the copy's life, and its game may refuse it and keep the refilled life already; the
                 // mark stays, and the first sample after the hit is settled asks the raise, or drops the mark)
+                // fix-boss-life-late-parts-0152: under it with no refill: the owner's game did not take a hit our
+                // copy took (King Dodongo 13 against 15 for 15 s). Its next hits are replayed only below our life, so
+                // they did not show here until then. Raised the same way once that lasts.
+                if (!o->owner_life_rose && o->hurt_until == 0 && IsBossOrPart(o->name) && life != o->low_raised_to) {
+                    if (o->low_since == 0) {
+                        o->low_since = std::max<std::uint64_t>(now_us, 1);
+                    } else if (now_us - o->low_since >= kLowLifeUs) {
+                        o->owner_life_rose = true;
+                        o->low_since = 0;
+                    }
+                }
                 if (o->owner_life_rose && o->hurt_until == 0 && have > 0 && !o->death_given) {
                     // Known issue (#150 tail): after a boss's refill the copy kept the life it had before it. A hit
                     // is replayed only below the copy's own life (Lower), so none of the owner's hits showed here
@@ -7446,12 +7471,13 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                     // again by the walk once its game took the raise (not set here: a raise not taken yet would
                     // read as a fall of ours).
                     o->owner_life_rose = false;
+                    o->low_raised_to = life;
                     LifeWrite raise;
                     raise.address = o->address;
                     raise.life = life;
                     raise.heal = true;
                     writes.push_back(raise);
-                    notes_.emplace_back("a boss copy with less life than its owner's after the owner's rose (" +
+                    notes_.emplace_back("a boss copy with less life than its owner's (the owner's rose, or did not take our hit) (" +
                                         std::to_string(have) + " < " + std::to_string(life) +
                                         "): raised through its own Life step: " + o->name);
                 }
@@ -8291,6 +8317,7 @@ bool Sync::TakeOwnerLife(Object& o, std::int32_t owner_life, std::vector<LifeWri
         // and only the player who kept her could wear her down (boss-hits, tracker 104).
         LifeWrite lower{o.address, owner_life, *o.life - owner_life, std::nullopt};
         lower.direct = true;
+        lower.owner_life = true;  // (past our game's own life stops: the old owner's game judged those hits)
         writes.push_back(lower);
         notes_.emplace_back(std::string(why) + " with more life than its old owner's (" + std::to_string(*o.life) +
                             " > " + std::to_string(owner_life) + "): lowered through its own Life step: " + o.name);
@@ -8298,6 +8325,51 @@ bool Sync::TakeOwnerLife(Object& o, std::int32_t owner_life, std::vector<LifeWri
     o.hurt_left = 0;
     o.hurt_until = 0;
     return true;
+}
+
+// fix-boss-life-late-parts-0152: a boss copy's owner's life, as a life for its own Life step: no hit of ours when it
+// falls (late_left), and past the copy's own life stops (LifeWrite::owner_life).
+void Sync::GiveOwnerLife(Object& o, std::int32_t life, std::uint64_t now_us, std::vector<LifeWrite>& writes,
+                         bool replay_over) {
+    ++boss_hits_stepped_;
+    LifeWrite w{o.address, life, 0, std::nullopt};
+    w.owner_life = true;
+    w.replay_over = replay_over;
+    writes.push_back(w);
+    if (!replay_over) {  // (in the wait hurt_left holds that fall already)
+        o.late_left = std::max(0, *o.life - life);
+        o.late_until = now_us + kHurtLateUs;
+    }
+}
+
+// fix-boss-life-late-parts-0152: a boss hit again and again inside kHurtWaitUs (a combo on its weak point): each hurt
+// whose own wait is over and that its game did not take goes to its Life step now, not after the last hit of all.
+// The replay it stands in for is over: the game keeps one waiting record, and a later hit's is in it.
+void Sync::GiveOldHurts(Object& o, std::uint8_t self, std::uint64_t now_us, std::vector<LifeWrite>& writes) {
+    std::optional<std::int32_t> to;
+    while (!o.hurt_steps.empty() && o.hurt_steps.front().due <= now_us) {
+        to = o.hurt_steps.front().life;
+        o.hurt_steps.erase(o.hurt_steps.begin());
+    }
+    const auto own = owners_.find(o.id);
+    if (to && o.owner_life && own != owners_.end() && own->second.player != self) {
+        to = std::max(*to, *o.owner_life);  // (a refill of its owner's in the wait)
+    }
+    if (!to || *to <= 0 || !o.life || *o.life <= *to || o.death_given || o.dead_at != 0 || own == owners_.end() ||
+        own->second.player == 0 || CopyBossDying(o)) {
+        return;  // (a death waits for the end of the wait: its own rules, below)
+    }
+    ++hurt_missed_;
+    if (own->second.player == self) {  // (another player's hits on our boss: as at the end of the wait)
+        ++boss_hits_stepped_;
+        LifeWrite w{o.address, *to, *o.life - *to, std::nullopt};
+        w.direct = true;
+        writes.push_back(w);
+    } else {
+        GiveOwnerLife(o, *to, now_us, writes, true);
+    }
+    notes_.emplace_back("a hit the boss's game did not take, more came since: life " + std::to_string(*to) +
+                        " given to its own Life step: " + o.name);
 }
 
 void Sync::KeepBossLives(std::uint8_t self, std::vector<LifeWrite>& writes) {
@@ -8505,6 +8577,12 @@ void Sync::Lower(Object& o, std::int32_t life, std::uint64_t now_us,
     const std::int32_t from = o.hurt_until != 0 ? o.hurt_target : *o.life;
     if (life >= from) {
         return;
+    }
+    if (o.hurt_until == 0) {
+        o.hurt_steps.clear();
+    }
+    if (IsBossOrPart(o.name)) {
+        o.hurt_steps.push_back({life, now_us + kHurtWaitUs});
     }
     // The game takes it off itself; the walk sees the drop and does not
     // count it as our hit. o.life stays as read until then.

@@ -419,6 +419,18 @@ game could never finish: a black screen, no fade back, no warp.
   whole life (`max(sum, life)`): the next step ends it. A refused hit on a dying boss goes to its Life step after the
   wait, as for any enemy. The list empties on scenes off, a new fight and Reset. Log: `its death has begun: the copy's
   own Life step lets it die now`; totals `N ended in their death`.
+- **A copy's life in step (fix-boss-life-late-parts-0152; unit tests, not seen in a game yet).** Players' v0.15.1 logs
+  had copies off their owner's life for 2 to 88 s (`boss watch` lines, both ways). Four causes, for every boss:
+  - *Its own life stop.* A boss's stop keeps its life at a phase's edge until its game has played that phase's move.
+    Volvagia's is 20 of 60 (`MinLifeBeforeFallRock`): three logs show the copy at 20 with the owner at 14, 11 and 1. The
+    owner's life for a copy (`LifeWrite::owner_life`) now passes the stops, as its death did. Below a stop the game's step
+    records the crossing on its next frame and cuts that frame's sum to 0 (main+0x49ece4, never a raise).
+  - *A combo.* Each hit started the wait for the replay anew, so nothing was given until 0.4 s after the last one. Now
+    each hit has its own wait (`Object::hurt_steps`), also for other players' hits on our own boss.
+  - *A give lost, or our own hit in the wait.* Nothing was given again for that life. Now the owner's newest life is
+    given when the wait ends, and again every `kHurtLateUs` while ours is above it. The hit itself is never replayed again.
+  - *Too low.* The copy took a hit of ours that the owner's game did not. After the answer's hold and `kLowLifeUs` it takes
+    its owner's life back, as after a refill (else the owner's next hits did not show here).
 - **The life stops (the Life-1 clamp, review-boss-0114 risk 2).** In hs-gohma-death 20261115-191432 the copy was
   released (`its death has begun`) and its own Life step was given her whole life (`21 given ... (its death has
   begun)`), but her game took her `21 -> 1` and held her at 1 against every `1 given` after it, while the owner's

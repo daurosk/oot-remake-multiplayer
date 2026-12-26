@@ -216,6 +216,7 @@ add_executable(coop_tests
   lichii/copy_delay_test.cpp
   lichii/copy_awake_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_copy_awake.cpp
   lichii/copy_look_test.cpp
+  lichii/xlink_feed_test.cpp
   lichii/enemy_forms_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_enemy_forms.cpp
   lichii/enemy_forms_unlock_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_enemy_forms_unlock.cpp
   lichii/form_unlock_notice_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_form_unlock_notice.cpp

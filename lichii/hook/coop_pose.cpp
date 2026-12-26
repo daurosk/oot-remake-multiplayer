@@ -852,6 +852,33 @@ std::uint32_t LayoutOf(CoopPuppet::Guest& guest, const Skeleton& s) {
         !ReadValue(guest, fskl + kFsklCount, count) || count != s.count) {
         return 0;
     }
+    // The hash is asked for several times a frame for each character's body: kept per model file. The parent and rest
+    // place of a few bones are compared too, so another model loaded at a freed one's address is hashed anew.
+    struct Known {
+        std::uint64_t resource = 0, bones = 0;
+        std::array<std::array<std::uint8_t, kBoneStride>, 4> sample{};
+        std::uint32_t count = 0, hash = 0;
+    };
+    static std::mutex mutex;
+    static std::array<Known, 32> known;  // 16 players: a puppet and a real Player are of one model file
+    static std::size_t next = 0;
+    Known now{s.resource, bones, {}, count, 0};
+    for (std::size_t k = 0; k < now.sample.size(); ++k) {
+        const std::size_t bone = (count - 1u) * (k + 1) / now.sample.size();
+        std::array<std::uint8_t, kBoneStride> entry{};
+        if (!guest.Read(bones + kBoneStride * bone, entry.data(), entry.size())) return 0;
+        std::copy_n(entry.begin() + kBoneParent, 2, now.sample[k].begin());
+        std::copy_n(entry.begin() + kBoneRest, 12, now.sample[k].begin() + 2);
+    }
+    {
+        std::lock_guard lock(mutex);
+        for (const Known& k : known) {
+            if (k.hash != 0 && k.resource == now.resource && k.bones == now.bones && k.count == now.count &&
+                k.sample == now.sample) {
+                return k.hash;
+            }
+        }
+    }
     std::vector<std::uint8_t> table(kBoneStride * count);
     if (!guest.Read(bones, table.data(), table.size())) return 0;
     std::uint32_t hash = 2166136261u;
@@ -862,7 +889,11 @@ std::uint32_t LayoutOf(CoopPuppet::Guest& guest, const Skeleton& s) {
         add(i * kBoneStride + kBoneParent, 2);
         add(i * kBoneStride + kBoneRest, 12);
     }
-    return hash != 0 ? hash : 1;
+    now.hash = hash != 0 ? hash : 1;
+    std::lock_guard lock(mutex);
+    known[next] = now;
+    next = (next + 1) % known.size();
+    return now.hash;
 }
 
 // Actor -> its skeleton's local transform array, checking the model is one.

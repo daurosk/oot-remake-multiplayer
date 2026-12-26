@@ -267,8 +267,10 @@ constexpr std::array kQuests{
 // The steps the manager is never moved into (RSDB Challenge: IsBossBattle or
 // IsMiniGame), as {challenge, step}: Murmur3 of the challenge's and step's names.
 // Not SageOfForest Step06, though IsBossBattle is set: no fight runs in it. The sisters' scene (Dm_ForestTemple_0010)
-// sets it, it blocks no save and has no NoEscape box, and Link walks the temple at it. Room 02's logic (graph 7043)
-// burns the hall's four torches while the manager is before it, so a game held out of it keeps them lit.
+// sets it, it is no IsMiniGame step (those refuse saves), the NoEscape box its safety setting names is not checked
+// (SageOfForest_Step06: IsCheckSafetyArea false), and Link walks the temple at it.
+// Room 02's logic (graph 7043) burns the hall's four torches while the manager is before it, so a game held out of it
+// keeps them lit.
 constexpr std::array<std::pair<std::uint32_t, std::uint32_t>, 31> kHeld{{
     {0xe8dafe6cu, kStep04},      // DoorOfTime Step04
     {0xe873ce22u, 0x085d18f0u},  // Get_Epona GambleRacePlaying

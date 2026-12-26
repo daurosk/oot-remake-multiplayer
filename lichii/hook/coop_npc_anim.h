@@ -157,7 +157,9 @@ public:
     };
     // Copy `key` plays `name` and is `gap` frames off its owner (FrameGap; infinity when its
     // frame cannot be read), at game frame time `now_ms`.
-    Verdict Check(std::uint64_t key, std::string_view name, float gap, std::uint64_t now_ms);
+    // `slack`: how far off it may be.
+    Verdict Check(std::uint64_t key, std::string_view name, float gap, std::uint64_t now_ms,
+                  float slack = kFrameSlack);
 
     // design-boss-copies-0152 P3: a frame set seeks the slot's animation and leaves its timer (+0x10c) as it was, so
     // read from the timer alone a set that took looked refused: set again, then given up, and a loop stayed out of

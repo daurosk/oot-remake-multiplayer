@@ -143,13 +143,14 @@ std::vector<std::pair<std::uint64_t, Aliases::Entry>> Aliases::DropAllBut(
 }
 
 // jitter-b: Resync (coop_npc_anim.h).
-Resync::Verdict Resync::Check(std::uint64_t key, std::string_view name, float gap, std::uint64_t now_ms) {
+Resync::Verdict Resync::Check(std::uint64_t key, std::string_view name, float gap, std::uint64_t now_ms,
+                              float slack) {
     Entry& e = entries_[key];
     if (e.name != name) {
         e = Entry{};
         e.name = std::string(name);
     }
-    if (!(gap > kFrameSlack)) {
+    if (!(gap > slack)) {
         // In step: the game's own playback runs. Not yet known right after a set on a slot whose timer has not run since:
         // it is where the set put it, stands there and falls behind again (P3: that set did not help).
         if (e.set_at == 0 || std::fabs(e.last_timer - e.set_timer) >= kRunsOn) {

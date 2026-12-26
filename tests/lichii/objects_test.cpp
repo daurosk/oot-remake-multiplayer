@@ -3996,6 +3996,46 @@ TEST_CASE("objects: a boss copy in step with its owner gets no frame set, a drif
     CHECK(old_sets == 15);
 }
 
+TEST_CASE("objects: a boss copy's wish says when its owner's play started and where its place is shown (boss-copies P0)") {
+    const std::string name = "Enemy_DungeonBoss_Dodongo";
+    Sync owner;
+    Tick(owner, 0, {Enemy(0x100, 0x11, 2, 0.0f, name)});
+    const proto::ObjectId id = *owner.IdOf(0x100);
+    Sync copy;
+    Tick(copy, 0, {Enemy(0x200, 0x11, 2, 0.0f, name)}, 2);
+    Own(copy, id, 1);
+    copy.Receive(EnemySample(id, 1000 * kMs, "Walk", 9.0f));
+    auto plays = EnemyPlays(copy, 1020 * kMs, name);
+    REQUIRE(plays.size() == 1);
+    CHECK(plays[0].started == 0);  // it walked before we saw it: no start to measure
+    auto attack = EnemySample(id, 1066 * kMs, "Attack", 1.5f);
+    attack.state.slots = std::vector<proto::SlotAnimation>{{1, proto::Animation{"Eye", 0.0f, 1.0f}}};
+    copy.Receive(attack);
+    attack.state.time = {1132 * kMs, 1};
+    attack.state.animation->frame = 3.5f;
+    copy.Receive(attack);
+    plays = EnemyPlays(copy, 1152 * kMs, name);
+    REQUIRE(plays.size() == 2);
+    for (const auto& p : plays) {
+        CHECK(p.started == 1066 * kMs);        // the first sample that told of it, not the newest
+        CHECK(p.place_time == 1052 * kMs);     // the place is 100 ms late: the play is ahead of it
+    }
+    CHECK(plays[0].started_age_ms == doctest::Approx(50.0f));
+    // The same name played again (its count moved) is a start of its own.
+    attack.state.time = {1198 * kMs, 1};
+    attack.state.anim_plays = std::vector<std::uint8_t>{7, 1};
+    copy.Receive(attack);
+    plays = EnemyPlays(copy, 1200 * kMs, name);
+    REQUIRE(!plays.empty());
+    CHECK(plays[0].started == 1198 * kMs);
+    // N3: the bytes of its samples, once.
+    const auto bytes = copy.TakeBossBytes();
+    REQUIRE(bytes.contains(0x200));
+    CHECK(bytes.at(0x200).samples == 4);
+    CHECK(bytes.at(0x200).bytes > 4 * 20);
+    CHECK(copy.TakeBossBytes().empty());
+}
+
 TEST_CASE("objects: a copy's loop 40 frames off is in step after one set, though the set leaves its timer (boss-copies P3)") {
     // King Dodongo's 'Rolling_Loop' (rc4 logs: "its frame sets do not take (39.0 frames off)"). The slot's timer runs
     // on by itself and no set moves it; the animation itself is where the set put it.

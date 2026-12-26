@@ -795,6 +795,15 @@ static bool BossPlaysByFrame() {
     return on;
 }
 
+static bool BossStillSamples() {
+    // design-boss-copies-0152 P1: LICHII_COOP_BOSS_STILL_SAMPLES=0 sends a resting boss once a second, as before.
+    static const bool on = [] {
+        const char* v = std::getenv("LICHII_COOP_BOSS_STILL_SAMPLES");
+        return v == nullptr || std::string_view(v) != "0";
+    }();
+    return on;
+}
+
 bool PlaysByFrame(std::string_view name) {
     // Row 386: shared animals too (a Cucco, the pond's fish). By slot +0xe8 a copy's 'Lifted' started 8 to 15
     // frames in (owner rc4 game-out-A: 'plays 'Lifted' at frame 8.4 .. 15.2'), as enemies' did before enemy-anim-b.
@@ -4290,6 +4299,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         }
         o.slots = s.slots;
         o.anim_plays = s.anim_plays;  // design-boss-copy-smooth-0151 S1
+        o.asleep = s.asleep;
         o.bsa = s.bsa;
         o.variants = s.variants;
         o.orders = s.orders;
@@ -4941,6 +4951,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         o.animation = s->animation;
         o.slots = s->slots;
         o.anim_plays = s->anim_plays;  // design-boss-copy-smooth-0151 S1
+        o.asleep = s->asleep;
         o.bsa = s->bsa;
         o.variants = s->variants;
         o.orders = s->orders;
@@ -5377,6 +5388,8 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         }
     }
 
+    // design-boss-copies-0152 P1: another player is in our place, who may see our bosses rest.
+    const bool watched = BossStillSamples() && !OthersHere(now_us).empty();
     for (auto& [address, o] : objects_) {
         // A hurt the game did not take (or took differently) in time: the
         // rest goes to the game's own Life step (WriteLife; an enemy's life is
@@ -5667,7 +5680,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         }
         // The owner's samples.
         if (known && owner->second.player == self &&
-            (!o.sent_once || now_us - o.sent_at >= kSampleEveryUs)) {
+            (!o.sent_once || now_us - o.sent_at >= SampleStepUs(IsBossOrPart(o.name)))) {
             const std::optional<proto::ObjectLife> life =
                 o.life ? std::optional(proto::ObjectLife{*o.life, o.max}) : std::nullopt;
             const std::optional<proto::Quat> rotation =
@@ -5704,8 +5717,13 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                                  (o.shots && o.sent_shots_seq != o.shots->seq) ||  // PR #335: a new bullet awake at once
                                  LookChanged(o.look, o.sent_look) ||  // row 344: a stun's start and end at once
                                  StatusChanged(o.status, o.sent_status) ||  // design-enemy-status-looks P1: the same
-                                 o.no_hit != o.sent_no_hit;  // design-boss-owner-model-0144 P2: a weak point at once
-            if (!o.sent_once || changed || now_us - o.sent_at >= kStillEveryUs) {
+                                 o.no_hit != o.sent_no_hit ||  // design-boss-owner-model-0144 P2: a weak point at once
+                                 o.anim_plays != o.sent_anim_plays;  // design-boss-copies-0152 P1: the same move again
+            // design-boss-copies-0152 P1: a resting boss (or part) another player may see is sampled as a moving one,
+            // so its copies' samples have no hole; one asleep, or off our walk, still once a second.
+            const bool no_hole = watched && !o.asleep && IsBossOrPart(o.name) && now_seen.contains(address);
+            const std::uint64_t still_every = no_hole ? kBossSampleEveryUs : kStillEveryUs;
+            if (!o.sent_once || changed || now_us - o.sent_at >= still_every) {
                 proto::ObjectSample sample;
                 sample.id = o.id;
                 sample.epoch = owner->second.epoch;
@@ -5731,6 +5749,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                 o.sent_look = o.look;
                 o.sent_status = o.status;
                 o.sent_no_hit = o.no_hit;
+                o.sent_anim_plays = o.anim_plays;
                 o.sent_look_ik = o.look_ik;
                 if (o.bsa) {
                     o.sent_bsa_seq = o.bsa->seq;
@@ -8626,6 +8645,31 @@ void Sync::Poses(std::uint64_t now_us, std::vector<PoseWrite>& out, bool draws) 
         const auto speed_of = [](const Received& r) {
             return r.velocity && Finite(*r.velocity) ? bl::Length(*r.velocity) : 0.0f;
         };
+        // design-boss-copies-0152 P1: a rests until one send step before b when nothing came between them (its owner
+        // had nothing to say). Not a hand-over's stand-in: that one's copy moves on from where it stood.
+        const std::uint64_t send_step = SampleStepUs(IsBossOrPart(o.name));
+        // Nor one that still turned as it came to a (on the spot its speed is 0): the gap is then lost samples, and it
+        // turns on through them.
+        const auto held_from = [&o, &speed_of, send_step](std::size_t i) {  // (from i - 1 to i)
+            const Received& a = o.received[i - 1];
+            const float v = speed_of(a);
+            const bool turned = i >= 2 && !o.received[i - 2].seed && Turned(o.received[i - 2].rotation, a.rotation);
+            return bl::HeldFrom(a.time, o.received[i].time, !a.seed && !turned && v * v <= kCopyMovingSq, send_step);
+        };
+        // How fast the samples turn it from the one before i to i (JumpBlend::Turn; a stand-in's turn is a jump).
+        const auto turn_rate = [&o, &held_from](std::size_t i) {
+            if (i == 0 || i >= o.received.size()) {
+                return 0.0f;
+            }
+            const Received& a = o.received[i - 1];
+            const Received& b = o.received[i];
+            if (a.seed || !a.rotation || !b.rotation) {
+                return 0.0f;
+            }
+            return bl::Angle(bl::Mul(*b.rotation, bl::Conj(*a.rotation))) /
+                   (static_cast<float>(b.time - held_from(i)) / 1e6f);
+        };
+        float turning = 0.0f;  // (the pair shown and the one before it: a draw may step over a sample)
         if (t >= last.time) {
             explained = speed_of(last);
             const bool fresh = last.velocity && Finite(*last.velocity);
@@ -8633,6 +8677,7 @@ void Sync::Poses(std::uint64_t now_us, std::vector<PoseWrite>& out, bool draws) 
                        : bl::Point{last.position, {}};
             moving = fresh && t - last.time < kExtrapolateUs;  // past the run-on it rests
             rotation = last.rotation;
+            turning = turn_rate(o.received.size() - 1);
         } else if (t <= o.received.front().time) {
             at.position = o.received.front().position;
             rotation = o.received.front().rotation;
@@ -8643,9 +8688,12 @@ void Sync::Poses(std::uint64_t now_us, std::vector<PoseWrite>& out, bool draws) 
             }
             const Received& a = o.received[i - 1];
             const Received& b = o.received[i];
-            const std::uint64_t span = b.time - a.time;
-            const float f = static_cast<float>(t - a.time) / static_cast<float>(span);
-            at = a.velocity && b.velocity
+            turning = std::max(turn_rate(i), turn_rate(i - 1));
+            const std::uint64_t from = held_from(i);
+            const std::uint64_t span = b.time - from;
+            const float f = t > from ? static_cast<float>(t - from) / static_cast<float>(span) : 0.0f;
+            at = t < from ? bl::Point{a.position, {}}  // (held)
+                 : a.velocity && b.velocity
                      ? bl::Hermite(a.position, b.position, *a.velocity, *b.velocity, f, span)
                      : bl::Line(a.position, b.position, f, static_cast<float>(span) / 1e6f);
             moving = Finite(at.velocity);
@@ -8662,9 +8710,6 @@ void Sync::Poses(std::uint64_t now_us, std::vector<PoseWrite>& out, bool draws) 
             } else {
                 rotation = b.rotation ? b.rotation : a.rotation;
             }
-        }
-        if (rotation) {
-            w.rotation = MatOf(*rotation);
         }
         // Row 385: its owner holds it (the owner's slot 0 plays the lifted command): held still between places.
         w.still = last.animation && CoopSensorClaim::Carried(AnimationBase(last.animation->name));
@@ -8687,6 +8732,11 @@ void Sync::Poses(std::uint64_t now_us, std::vector<PoseWrite>& out, bool draws) 
         const std::uint32_t blends_before = blend.blends;
         w.position = blend.Draw(at.position, moving ? at.velocity : bl::V3{}, explained, now_us,
                                   IsBossOrPart(o.name) ? bl::kBlendMaxBossM : bl::kBlendMaxM, &shown_speed);
+        if (rotation) {  // design-boss-copies-0152 P1: its turn takes up a jump as its place does
+            w.rotation = MatOf(blend.Turn(*rotation, turning, now_us));
+        } else {
+            blend.ResetTurn();
+        }
         if (draws && blend.blends != blends_before) {
             CoopSmoothStats::Instance().Blend(bl::Length(blend.offset));  // design-sync-smoothness-0152 P0
         }

@@ -9068,6 +9068,7 @@ private:
                 }
                 s.parts_join = CoopBrainState::TheTable().PartsJoin(a);  // design-boss-part-targets 6a
                 if (IsBossOrPart(s.name)) {
+                    s.asleep = r.Get<u32>(a + kActorState).value_or(kStateAlive) == kStateAsleep;
                     s.boss_hit_ours = s.hit_ours;  // fix-boss-guest-hit-kd-0151: N4's whose-hit for a boss
                     s.hit_ours.reset();  // issue 133: whose hit is for plain enemies (bosses: NewOwnHitAt, their sync)
                     // issue 150; design-boss-copy-smooth-0151 P1: their playing frames (+0x10c), as slot 0's.

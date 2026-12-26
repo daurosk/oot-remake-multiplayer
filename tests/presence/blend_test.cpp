@@ -105,3 +105,49 @@ TEST_CASE("blend: the shown speed is the target's plus the offset's decay") {
     // offset ~ -1 m: it closes at ln2 / 60 ms x 1 m ~ 11.55 m/s on top of 2 m/s.
     CHECK(v[0] == doctest::Approx(2.0f + 11.55f * -j.offset[0]).epsilon(0.01));
 }
+
+namespace {
+bl::Q4 Yaw(float deg) {
+    const float h = deg / 57.29578f / 2.0f;
+    return {0.0f, std::sin(h), 0.0f, std::cos(h)};
+}
+float YawOf(const bl::Q4& q) { return 2.0f * std::atan2(q[1], q[3]) * 57.29578f; }
+}  // namespace
+
+TEST_CASE("blend: a turn its samples do not explain goes into an offset that halves every 60 ms") {
+    bl::JumpBlend j;
+    const auto draw = [&j](float deg, float rate_deg, std::uint64_t now, float x = 0.0f) {
+        j.Draw({x, 0.0f, 0.0f}, {}, 0.0f, now, bl::kBlendMaxM);
+        return YawOf(j.Turn(Yaw(deg), rate_deg / 57.29578f, now));
+    };
+    CHECK(draw(10.0f, 0.0f, 1'000'000) == doctest::Approx(10.0f));  // first: shown where it is
+    CHECK(draw(50.0f, 0.0f, 1'016'667) == doctest::Approx(10.0f).epsilon(0.01));
+    CHECK(draw(50.0f, 0.0f, 1'076'667) == doctest::Approx(30.0f).epsilon(0.01));
+    CHECK(draw(50.0f, 0.0f, 1'136'667) == doctest::Approx(40.0f).epsilon(0.01));
+    CHECK(draw(50.0f, 0.0f, 1'700'000) == doctest::Approx(50.0f));
+    // Explained (120 degrees a second), or under the slack: no offset.
+    CHECK(draw(52.0f, 120.0f, 1'716'667) == doctest::Approx(52.0f));
+    CHECK(draw(53.5f, 0.0f, 1'733'333) == doctest::Approx(53.5f));
+    // A teleport turns at once with its place; after Reset the next is a first placement.
+    CHECK(draw(140.0f, 0.0f, 1'750'000, 9.0f) == doctest::Approx(140.0f));
+    j.Reset();
+    CHECK(draw(20.0f, 0.0f, 1'766'667, 9.0f) == doctest::Approx(20.0f));
+}
+
+TEST_CASE("blend: a turn's jump is taken up the short way round, whatever the quaternions' signs") {
+    bl::JumpBlend j;
+    j.Draw({}, {}, 0.0f, 0, bl::kBlendMaxM);
+    j.Turn(Yaw(170.0f), 0.0f, 0);
+    bl::Q4 to = Yaw(-170.0f);  // 20 degrees on
+    for (float& c : to) c = -c;
+    j.Draw({}, {}, 0.0f, 60'000, bl::kBlendMaxM);
+    CHECK(bl::Angle(bl::Mul(j.Turn(to, 0.0f, 60'000), bl::Conj(Yaw(170.0f)))) < 0.01f);
+    j.Draw({}, {}, 0.0f, 120'000, bl::kBlendMaxM);
+    CHECK(bl::Angle(bl::Mul(j.Turn(to, 0.0f, 120'000), bl::Conj(Yaw(180.0f)))) < 0.01f);
+}
+
+TEST_CASE("blend: a copy that rested moves from one send step before its next sample, a moving one from its last") {
+    CHECK(bl::HeldFrom(1'000'000, 2'000'000, true, 50'000) == 1'950'000);
+    CHECK(bl::HeldFrom(1'000'000, 2'000'000, false, 50'000) == 1'000'000);
+    CHECK(bl::HeldFrom(1'000'000, 1'150'000, true, 50'000) == 1'000'000);
+}

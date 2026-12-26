@@ -1505,6 +1505,147 @@ TEST_CASE("design-sync-smoothness-0152 P3: a turning copy with a lost sample is 
     CoopCopyDelay::Instance().Reset();
 }
 
+TEST_CASE("design-boss-copies-0152 P1: a copy that rested a second starts its turn and its walk evenly") {
+    // Its owner rests (one sample a second), then turns 120 degrees a second and walks 3 m/s: sent each 66 ms.
+    for (const std::uint64_t late : {10 * kMs, 20 * kMs, 30 * kMs}) {
+        for (std::uint64_t phase = 0; phase < 16'000; phase += 4'000) {
+            CAPTURE(late);
+            CAPTURE(phase);
+            CoopCopyDelay::Instance().Reset();
+            Sync sync;
+            Tick(sync, 0, {Enemy(0x100, 0x11, 2, 0.0f)});
+            const proto::ObjectId id = *sync.IdOf(0x100);
+            Own(sync, id, 2);
+            constexpr std::uint64_t kStart = 1950'000;
+            const auto since = [](std::uint64_t t) {
+                return t > kStart ? static_cast<float>(t - kStart) / 1e6f : 0.0f;
+            };
+            std::vector<std::uint64_t> sent{1000'000};
+            for (std::uint64_t t = kStart + 33'333; t < 2600'000; t += 66'667) sent.push_back(t);
+            std::size_t next = 0;
+            float yaw_before = 0.0f, x_before = 0.0f, most_turn = 0.0f, most_step = 0.0f, least_turn = 1e9f;
+            bool first = true;
+            for (std::uint64_t now = 1100'000 + phase; now < 2500'000; now += 16'667) {
+                while (next < sent.size() && sent[next] + late <= now) {
+                    const float s = since(sent[next]);
+                    proto::ObjectSample m;
+                    m.player_number = 2;
+                    m.id = id;
+                    m.state.time = {sent[next], 0};
+                    m.state.position = proto::Vec3{3.0f * s, 0.0f, 0.0f};
+                    m.state.velocity = proto::Vec3{s > 0.0f ? 3.0f : 0.0f, 0.0f, 0.0f};
+                    const float half = 120.0f * s / 57.29578f / 2.0f;
+                    m.state.rotation = proto::Quat{0.0f, std::sin(half), 0.0f, std::cos(half)};
+                    sync.Receive(m);
+                    ++next;
+                }
+                Tick(sync, now, {Enemy(0x100, 0x11, 2, 0.0f)});
+                std::vector<CoopObjects::PoseWrite> poses;
+                sync.Poses(now, poses);
+                REQUIRE(poses.size() == 1);
+                REQUIRE(poses[0].rotation);
+                const float yaw = std::fabs(CoopObjects::YawDegrees(*poses[0].rotation));
+                const float x = poses[0].position[0];
+                if (!first) {
+                    most_turn = std::max(most_turn, yaw - yaw_before);
+                    most_step = std::max(most_step, x - x_before);
+                    if (now > kStart + 200'000) least_turn = std::min(least_turn, yaw - yaw_before);
+                }
+                first = false;
+                yaw_before = yaw;
+                x_before = x;
+            }
+            CHECK(most_turn <= 2.5f);     // even: 2 degrees a draw
+            CHECK(least_turn >= 1.5f);    // and no standing frame once it turns
+            CHECK(most_step <= 0.075f);   // even: 5 cm a draw
+        }
+    }
+    CoopCopyDelay::Instance().Reset();
+}
+
+TEST_CASE("design-boss-copies-0152 P1: a copy turning on the spot turns on evenly through lost samples") {
+    // 120 degrees a second, no speed, sent each 66 ms: two in a row lost (a 200 ms gap) is no rest.
+    CoopCopyDelay::Instance().Reset();
+    Sync sync;
+    Tick(sync, 0, {Enemy(0x100, 0x11, 2, 0.0f)});
+    const proto::ObjectId id = *sync.IdOf(0x100);
+    Own(sync, id, 2);
+    std::uint64_t next = 1000'000;
+    float before = 0.0f, most = 0.0f;
+    bool first = true;
+    for (std::uint64_t now = 1010'000; now < 2000'000; now += 16'667) {
+        for (; next + 10'000 <= now; next += 66'667) {
+            if (next > 1450'000 && next < 1550'000) continue;  // lost
+            const float half = 120.0f * static_cast<float>(next - 1000'000) / 1e6f / 57.29578f / 2.0f;
+            proto::ObjectSample m;
+            m.player_number = 2;
+            m.id = id;
+            m.state.time = {next, 0};
+            m.state.position = proto::Vec3{0.0f, 0.0f, 0.0f};
+            m.state.velocity = proto::Vec3{0.0f, 0.0f, 0.0f};
+            m.state.rotation = proto::Quat{0.0f, std::sin(half), 0.0f, std::cos(half)};
+            sync.Receive(m);
+        }
+        Tick(sync, now, {Enemy(0x100, 0x11, 2, 0.0f)});
+        std::vector<CoopObjects::PoseWrite> poses;
+        sync.Poses(now, poses);
+        REQUIRE(poses.size() == 1);
+        REQUIRE(poses[0].rotation);
+        const float yaw = std::fabs(CoopObjects::YawDegrees(*poses[0].rotation));
+        if (!first) most = std::max(most, yaw - before);
+        first = false;
+        before = yaw;
+    }
+    CHECK(most <= 5.5f);  // even: 2 degrees a draw (held as a rest: 8)
+    CoopCopyDelay::Instance().Reset();
+}
+
+TEST_CASE("design-boss-copies-0152 P1: a resting boss another player may see is sampled as a moving one") {
+    const auto count = [](Seen s, const std::string& other_scene) {
+        Sync sync;
+        Tick(sync, 0, {s});
+        Own(sync, *sync.IdOf(s.address), 1);
+        std::size_t n = 0;
+        for (std::uint64_t t = 1000 * kMs; t < 3000 * kMs; t += 10 * kMs) {
+            if (!other_scene.empty()) {
+                proto::PlayerSample p;
+                p.player_number = 2;
+                p.time = {t, static_cast<std::uint32_t>(t / kMs)};
+                p.scene = other_scene;
+                p.position = proto::Vec3{0.0f, 0.0f, 0.0f};
+                sync.Receive(p);
+            }
+            const auto sent = All<proto::ObjectSample>(Tick(sync, t, {s}));
+            n += t >= 2000 * kMs ? sent.size() : 0;
+        }
+        return n;  // in one second
+    };
+    const Seen boss = Enemy(0x100, 0x11, 2, 0.0f, "Enemy_DungeonBoss_Gohma");
+    CHECK(count(boss, kScene) == 20);
+    CHECK(count(boss, "") == 1);                // nobody to see it
+    CHECK(count(boss, "Another_Place") == 1);
+    Seen asleep = boss;
+    asleep.asleep = true;
+    CHECK(count(asleep, kScene) == 1);
+    CHECK(count(Enemy(0x100, 0x11, 2, 0.0f), kScene) == 1);  // a plain enemy: its copies hold it (Poses)
+}
+
+TEST_CASE("design-boss-copies-0152 P1: the same move played again is sent at once") {
+    Sync sync;
+    Seen s = Enemy(0x100, 0x11, 2, 0.0f, "Enemy_DungeonBoss_Gohma");
+    s.animation = proto::Animation{"Attack", 3.0f, 1.0f};
+    s.anim_plays = {4};
+    Tick(sync, 0, {s});
+    Own(sync, *sync.IdOf(0x100), 1);
+    REQUIRE(All<proto::ObjectSample>(Tick(sync, 100 * kMs, {s})).size() == 1);
+    CHECK(All<proto::ObjectSample>(Tick(sync, 150 * kMs, {s})).empty());
+    s.anim_plays = {5};
+    const auto sent = All<proto::ObjectSample>(Tick(sync, 200 * kMs, {s}));
+    REQUIRE(sent.size() == 1);
+    CHECK(sent[0].state.anim_plays == std::vector<std::uint8_t>{5});
+    CHECK(All<proto::ObjectSample>(Tick(sync, 250 * kMs, {s})).empty());
+}
+
 TEST_CASE("design-sync-smoothness-0152 P0: the first sample count is of copies only, never of an enemy that was ours") {
     CoopCopyDelay::Instance().Reset();
     const auto sample = [](Sync& sync, const proto::ObjectId& id, std::uint16_t epoch, std::uint64_t t_us) {

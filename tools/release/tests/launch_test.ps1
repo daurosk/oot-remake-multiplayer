@@ -2527,6 +2527,15 @@ try {
                 $lo = Get-LauncherRooms ($lhead + ']}') 0
                 if ("$($lo[1])" -notmatch 'server \(Relay\) is not right' -or (Test-Path -LiteralPath $env:STUB_ROOMS_ARGS)) { $lrooms += "relay '$bad': $($lo -join ' | ')" }
             }
+            # An ask from before a start (Rooms.Stop) that has not come to its program yet starts none; one made after it does.
+            [System.IO.File]::WriteAllText($lopt, "relay = r.example:27531`r`n")
+            $lask = [System.Reflection.Assembly]::Load([System.IO.File]::ReadAllBytes($lexe)).GetType('Squadala.Rooms')
+            $lturn = $lask.GetProperty('Turn').GetValue($null, $null)
+            [void]$lask.GetMethod('Stop').Invoke($null, @())
+            [void]$lask.GetMethod('Ask').Invoke($null, [object[]]@([string]$lt, [int]$lturn))
+            if (Test-Path -LiteralPath $env:STUB_ROOMS_ARGS) { $lrooms += 'an ask from before a start still ran the server program' }
+            [void]$lask.GetMethod('Ask').Invoke($null, [object[]]@([string]$lt, [int]($lask.GetProperty('Turn').GetValue($null, $null))))
+            if (-not (Test-Path -LiteralPath $env:STUB_ROOMS_ARGS)) { $lrooms += 'an ask made after a stop does not run the server program' }
         } finally {
             foreach ($n in 'STUB_ROOMS_FILE', 'STUB_ROOMS_EXIT', 'STUB_ROOMS_ARGS') { [Environment]::SetEnvironmentVariable($n, $null) }
             if (-not $lsrvHad) { Remove-Item -LiteralPath (Split-Path -Parent $lsrv) -Recurse -Force -ErrorAction SilentlyContinue }

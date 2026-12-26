@@ -1283,11 +1283,13 @@ namespace Squadala
 
         private static readonly object gate = new object();
         private static Process now;             // the program while it asks
+        private static int stops;               // how often Stop was called: an ask from before the last one starts no program
+        public static int Turn { get { lock (gate) return stops; } }
 
         [DllImport("kernel32.dll")] private static extern uint SetErrorMode(uint mode);
 
-        // Blocks for up to 12 s (its own thread). Never throws.
-        public static Answer Ask(string top)
+        // Blocks for up to 12 s (its own thread). Never throws. "turn": Turn as the ask was made, on the window's thread.
+        public static Answer Ask(string top, int turn)
         {
             Answer a = new Answer();
             string relay = Settings.Relay(top);
@@ -1305,6 +1307,7 @@ namespace Squadala
                 si.WorkingDirectory = Path.GetDirectoryName(exe);
                 lock (gate)
                 {
+                    if (turn != stops) { a.State = Silent; return a; }      // (a start or the window's end came first)
                     uint had = SetErrorMode(0x8003);    // (a kit with a file missing: an exit code, never Windows' own message box)
                     try { p = Process.Start(si); } finally { SetErrorMode(had); }
                     now = p;
@@ -1340,6 +1343,7 @@ namespace Squadala
         {
             lock (gate)
             {
+                stops++;
                 if (now == null) return;
                 try { now.Kill(); now.WaitForExit(1000); } catch (Exception) { }
             }
@@ -2387,6 +2391,7 @@ namespace Squadala
         private int index, first, hoverRow = -1;
         private bool hoverJoin;
         public event Action<Rooms.Room> Join;
+        public event Action Filled;
 
         public GameList(LauncherForm win) : base(win, true)
         {
@@ -2407,6 +2412,7 @@ namespace Squadala
             hoverRow = -1;
             TabStop = rooms.Count > 0;
             Choose(index);
+            if (Filled != null) Filled();
         }
         public void Say(string why) { Fill(new List<Rooms.Room>(), why); }
 
@@ -2897,12 +2903,15 @@ namespace Squadala
             panels[JoinPage].Add(Box(440, 124, 496, 396));
             Txt games = Say(JoinPage, "Public games", 464, 142, 0, 0, 12F, FontStyle.Bold, Look.Brown);
             games.NoKeys = true;
+            // (the list does not say which games ask their host; a public game does unless its host turned that off)
+            Txt asks = Say(JoinPage, "The host may have to let you in.", 590, 146, 218, 18, 9F, FontStyle.Regular, Look.Soft);
             refreshButton = Put(new Btn(this, 0), JoinPage, 816, 136, 100, 32, 5);
             refreshButton.Text = "&Refresh";
             refreshButton.AccessibleName = "Refresh the public games";
             refreshButton.Click += delegate { AskRooms(true); };
             gameList = Put(new GameList(this), JoinPage, 452, 180, 472, 328, 3);
             gameList.Join += delegate(Rooms.Room r) { PressRoom(r); };
+            gameList.Filled += delegate { Show(asks, gameList.Count > 0); };
             gameList.Say(Rooms.Idle);
 
             // ---- Local co-op: the number of players, then the kit's own setup window ----
@@ -3626,9 +3635,10 @@ namespace Squadala
             askedAt = DateTime.UtcNow;
             refreshButton.Text = "Looking...";
             if (gameList.Count == 0) gameList.Say(Rooms.Asking);
+            int turn = Rooms.Turn;
             System.Threading.Thread t = new System.Threading.Thread(delegate()
             {
-                Rooms.Answer a = Rooms.Ask(top);
+                Rooms.Answer a = Rooms.Ask(top, turn);
                 try { BeginInvoke((MethodInvoker)delegate { ShowRooms(a); }); } catch (InvalidOperationException) { }     // (the window has closed)
             });
             t.IsBackground = true;
@@ -4043,7 +4053,7 @@ namespace Squadala
                 }
                 if (first == "--rooms")     // (what the Join page would list, asked the same way)
                 {
-                    Rooms.Answer a = Rooms.Ask(top);
+                    Rooms.Answer a = Rooms.Ask(top, Rooms.Turn);
                     Out("relay=" + Settings.Relay(top));
                     Out("state=" + a.State);
                     foreach (Rooms.Room r in a.List) Out("room=" + String.Join("|", new string[] { r.Name, r.Title, r.Players, r.Facts, r.Not, r.Password ? "password" : "open", r.Join }));

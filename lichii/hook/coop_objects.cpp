@@ -4541,6 +4541,26 @@ public:
         std::vector<coop::protocol::Message> send;
         std::vector<LifeWrite> writes;
         {
+            // design-copy-giveup-retry-0141 phase 2: the rolled copies (Creates: key | kEnemyKey, below) the director
+            // still makes; not the extra, horde or token keys (their bits 60-62).
+            // fix-dead-copy-made-again-0152: read before Live() below: a copy the game hands over between the two reads
+            // is then in both, never in neither (it was taken for a new actor of our own).
+            std::set<std::uint64_t> being_made;
+            std::set<std::uint64_t> queued;
+            for (const auto& [key, making] : CoopSpawn::TheDirector().CreateStates()) {
+                using M = CoopSpawn::Director::Making;
+                if ((key >> 60) == (kEnemyKey >> 60) && !IsRogueEnemyKey(key) &&
+                    (making == M::asking || making == M::loading || making == M::retrying ||
+                     making == M::queued)) {  // (fix-hv-spirit-415-0141: not asked yet is still being made)
+                    being_made.insert(key & ~kEnemyKey);
+                    if (making == M::queued) {
+                        queued.insert(key & ~kEnemyKey);
+                    }
+                }
+            }
+            sync_.SetBeingMade(std::move(being_made), std::move(queued));
+        }
+        {
             std::map<std::uint64_t, std::uint64_t> live;
             for (const auto& [key, actor] : CoopSpawn::TheDirector().Live()) {
                 if ((key & kEnemyKey) != 0 && !IsRogueEnemyKey(key)) {
@@ -4568,24 +4588,6 @@ public:
             sync_.SetDying(g_dying, g_dying_told);
         }
         sync_.SetAwayHeld(AwayHeld(r));  // sweep-fix-b2: actors off the list our game still holds keep their owner
-        {
-            // design-copy-giveup-retry-0141 phase 2: the rolled copies (Creates: key | kEnemyKey, below) the director
-            // still makes; not the extra, horde or token keys (their bits 60-62).
-            std::set<std::uint64_t> being_made;
-            std::set<std::uint64_t> queued;
-            for (const auto& [key, making] : CoopSpawn::TheDirector().CreateStates()) {
-                using M = CoopSpawn::Director::Making;
-                if ((key >> 60) == (kEnemyKey >> 60) && !IsRogueEnemyKey(key) &&
-                    (making == M::asking || making == M::loading || making == M::retrying ||
-                     making == M::queued)) {  // (fix-hv-spirit-415-0141: not asked yet is still being made)
-                    being_made.insert(key & ~kEnemyKey);
-                    if (making == M::queued) {
-                        queued.insert(key & ~kEnemyKey);
-                    }
-                }
-            }
-            sync_.SetBeingMade(std::move(being_made), std::move(queued));
-        }
         sync_.SetChildSlots(child_slots_);  // design-child-ids-0142 P1 kill switch (LICHII_COOP_CHILD_SLOTS=0)
         {  // design-cool-abilities-owner-request-0152: our area abilities' asks, sent by this Tick
             std::vector<AreaAsk> asks;

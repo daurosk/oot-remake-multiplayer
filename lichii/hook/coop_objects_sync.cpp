@@ -1582,6 +1582,14 @@ bool IsStunAnimation(std::string_view name) {
            base.starts_with("Tail_Chance");
 }
 
+bool ReactionNeverEnds(std::string_view actor) {
+    return actor == "Enemy_DungeonBoss_Ganondorf" || actor == "Enemy_DungeonBoss_Twinrova";
+}
+
+bool SwordHitHangs(std::string_view actor, std::string_view animation) {
+    return ReactionNeverEnds(actor) && !animation.empty() && !IsStunAnimation(animation);
+}
+
 bool IsPlainStunAnimation(std::string_view name) {
     const std::string_view base = AnimationBase(name);
     const std::string_view first = base.substr(0, base.find('_'));
@@ -2327,7 +2335,8 @@ std::vector<EnemyCopy> Sync::Creates() const {
             out.push_back({key, d.name, d.position, true, 0, false, false, true});
             continue;
         }
-        if (d.slot && (d.slot_bound || (!d.by_name && d.address == 0 && last_tick_us_ < d.got_us + kSlotWaitUs))) {
+        if (d.slot && (d.slot_bound || (!d.by_name && !d.maker_gone && d.address == 0 &&
+                                        last_tick_us_ < d.got_us + kSlotWaitUs))) {
             continue;
         }
         if (d.slot && d.dead && d.address == 0) {
@@ -2650,6 +2659,21 @@ std::vector<std::pair<std::uint64_t, std::uint16_t>> Sync::RallyDoneIn() const {
         const auto owner = owners_.find(o.id);
         if (owner != owners_.end() && owner->second.player != 0 && owner->second.player != self_) {
             out.emplace_back(address, *o.rally_done_in);
+        }
+    }
+    return out;
+}
+
+std::vector<std::pair<std::uint64_t, proto::ShotFields>> Sync::ShotFieldsIn() const {
+    std::vector<std::pair<std::uint64_t, proto::ShotFields>> out;
+    for (const auto& [address, o] : objects_) {
+        // Each sample once: coop_boss_fields.h ends a copy's field when the news stops.
+        if (!o.shot_fields_in || !std::exchange(o.shot_fields_fresh, false)) {
+            continue;
+        }
+        const auto owner = owners_.find(o.id);
+        if (owner != owners_.end() && owner->second.player != 0 && owner->second.player != self_) {
+            out.emplace_back(address, *o.shot_fields_in);
         }
     }
     return out;
@@ -3310,6 +3334,7 @@ proto::ObjectState Sync::StateOf(Object& o, std::uint64_t now_us) {
         state.shooter = o.shooter;  // rows 222, 286: its Shooter's calls
         state.shooter_body = o.shooter_body;  // (component 39)
     }
+    state.shot_fields = o.shot_fields;  // fix-twinrova-field (component 51)
     if (o.look_ik) {
         state.look_ik = o.look_ik;  // fix-twinrova-beam: where its look-IK bones turn (component 45)
     }
@@ -4262,6 +4287,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         o.part_orders = s.part_orders;  // S4
         o.shooter = s.shooter;
         o.shooter_body = s.shooter_body;
+        o.shot_fields = s.shot_fields;
         o.look_ik = s.look_ik;
         o.look = s.look;  // row 344
         o.status = s.status;  // design-enemy-status-looks P1
@@ -4912,6 +4938,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         o.part_orders = s->part_orders;  // S4
         o.shooter = s->shooter;
         o.shooter_body = s->shooter_body;
+        o.shot_fields = s->shot_fields;
         o.look_ik = s->look_ik;
         o.look = s->look;  // row 344
         o.status = s->status;  // design-enemy-status-looks P1
@@ -5270,6 +5297,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
     self_ = self;
     HoldEncounters(now_us);
     Apply(self, now_us, send, writes);
+    EndSlotWaits();
     NoteThrones();  // design-boss-softlocks-0144 P3: an owner's dead remove applied just now
     // Copies their owner saw die that are still here after the grace.
     dead_.clear();
@@ -5661,6 +5689,8 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                                  (o.orders && o.sent_orders_seq != o.orders->seq) ||  // row 222: a new order at once
                                  (o.part_orders && o.sent_part_orders_key != PartOrdersKey(*o.part_orders)) ||  // S4
                                  (o.shooter && o.sent_shooter_seq != o.shooter->seq) ||  // rows 222, 286: a new shot at once
+                                 (o.shot_fields && (o.sent_shot_fields_seq != o.shot_fields->seq ||  // a new field at once
+                                                   o.sent_shot_fields_live != o.shot_fields->live)) ||  // or one over
                                  o.look_ik != o.sent_look_ik ||  // fix-twinrova-beam: a beam's aim at once
                                  (o.shots && o.sent_shots_seq != o.shots->seq) ||  // PR #335: a new bullet awake at once
                                  LookChanged(o.look, o.sent_look) ||  // row 344: a stun's start and end at once
@@ -5704,6 +5734,10 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                 }
                 if (o.shooter) {
                     o.sent_shooter_seq = o.shooter->seq;
+                }
+                if (o.shot_fields) {
+                    o.sent_shot_fields_seq = o.shot_fields->seq;
+                    o.sent_shot_fields_live = o.shot_fields->live;
                 }
                 if (o.shots) {
                     o.sent_shots_seq = o.shots->seq;
@@ -6426,6 +6460,26 @@ std::size_t Sync::AnnouncedCopies(std::uint8_t player) const {
     return live;
 }
 
+// fix-gohma-larvae-invisible-0152: an egg is gone the moment its larva is out, so our copy of the egg can never fill
+// that larva's slot: waiting for it left nothing on the screen for kSlotWaitUs. The same for any maker its owner's game
+// removed or that is deleted here now (dead_now). One that plays its own death here (dead_at alone) may still fill it: a
+// Deku Baba makes its stick as it dies, and a second one made by name would stand beside it. A maker that is not here for another reason may still come (Phantom Ganon after his
+// horse): its child waits as before. A larva whose egg was never here (we came in later) has nothing to wait for.
+void Sync::EndSlotWaits() {
+    for (auto& [key, d] : decided_) {
+        if (!d.slot || d.maker_gone || d.by_name || d.slot_bound || d.removed || d.address != 0) {
+            continue;
+        }
+        const proto::ObjectId& maker = d.slot->maker;
+        const auto here = std::find_if(objects_.begin(), objects_.end(),
+                                       [&maker](const auto& e) { return e.second.id == maker; });
+        const bool removed = std::any_of(decided_.begin(), decided_.end(), [&maker](const auto& e) {
+            return e.second.id == maker && e.second.removed;
+        });
+        d.maker_gone = removed || (here != objects_.end() ? here->second.dead_now : IsHatchling(d.name));
+    }
+}
+
 void Sync::HoldEncounters(std::uint64_t now_us) {
     // Report 99: an encounter another game's logic made, which ours did not.
     // Made here once our Link has been within kEncounterNearM of it for
@@ -7087,6 +7141,7 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             o->shooter_in.reset();
             o->shooter_body_in.reset();
             o->look_ik_in.reset();
+            o->shot_fields_in.reset();
             o->rally_done_in.reset();
             o->shots_in.reset();
             o->newest_sample = {};  // (the new owner, and a forgotten object, start anew)
@@ -7184,6 +7239,10 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             }
             // fix-twinrova-beam: where the owner's look-IK bones turn (not in it: its component is off, ours lets go).
             o->look_ik_in = sample->state.look_ik;
+            if (sample->state.shot_fields) {
+                o->shot_fields_in = sample->state.shot_fields;  // fix-twinrova-field: what its shots left
+                o->shot_fields_fresh = true;
+            }
             if (sample->state.shooter_body) {
                 // Component 39: each sample holds only its newest, and several may come between two walks.
                 std::vector<proto::BossShooterBody>& have =

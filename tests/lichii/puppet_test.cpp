@@ -6054,6 +6054,50 @@ TEST_CASE("fix-owner6-nayru-3: a shown real Player gets the game's Nayru start/s
     CHECK(g_native_fails.empty());
 }
 
+TEST_CASE("fix-puppet-voices-0152: a body's own voice is answered, shown or hidden, once their game sends their voice") {
+    struct BodiesReset {
+        BodiesReset() { CoopLinkSound::ResetBodyUsers(); }
+        ~BodiesReset() { CoopLinkSound::ResetBodyUsers(); }
+    } bodies_reset;
+    Game g;
+    Director d;
+    MakeLive(d, g);
+    constexpr std::uint64_t kParts = 0x500000000;
+    constexpr std::uint64_t kXLink = kParts + 0x400;
+    constexpr std::uint64_t kUser = kParts + 0x800;
+    constexpr std::uint64_t kText = kParts + 0xd00, kAsset = kParts + 0xd40, kCell = kParts + 0xd80;
+    g.guest.Map(kParts, 0x1000);
+    g.guest.Set(kActor + addr::kActorParts, kParts);
+    g.guest.Set(kParts + CoopPuppetSound::addr::kPartsXLink, kXLink);
+    g.guest.Set(kXLink + CoopPuppetSound::addr::kXLinkSoundUser, kUser);
+    const std::array<char, 12> name{"Damage_S_01"};
+    for (std::size_t i = 0; i < name.size(); ++i) g.guest.Set(kText + i, name[i]);
+    g.guest.Set(kAsset, kText);
+    g.guest.Set(kCell, kAsset);
+    const auto answered = [&g](std::uint64_t cell, std::uint64_t now) {
+        return CoopLinkSound::AnswerBoomEmit(
+            kUser, cell, [&g](std::uint64_t a, void* out, std::size_t n) { return g.guest.Read(a, out, n); }, now);
+    };
+    d.SetInput(Wants({At(1, 4, 5, 6)}));
+    Frame(d, g, 300);
+    CHECK_FALSE(answered(kCell, 300));  // no sound of player 1's Link came: their body speaks by itself, as before
+    CoopLinkSound::NoteVoiceRelayed(1);
+    Frame(d, g, 333);
+    CHECK(answered(kCell, 333));
+    const std::uint64_t block = d.Slots()[0].block;
+    REQUIRE(block != 0);
+    g.guest.Set(block + CoopLinkSound::block::kSoundAsset, kAsset);
+    CHECK_FALSE(answered(block + CoopLinkSound::block::kSoundAsset, 333));  // our relayed start on it is played
+    // Hidden long enough for a shown body's note to be stale: still answered.
+    Target hidden = At(1, 4, 5, 6);
+    hidden.show = CoopPuppet::Show::hide;
+    d.SetInput(Wants({hidden}));
+    const std::uint64_t later = 400 + 2 * CoopLinkSound::kBodyUserStaleMs;
+    Frame(d, g, later);
+    REQUIRE(d.Slots()[0].phase == Phase::live);
+    CHECK(answered(kCell, later));
+}
+
 TEST_CASE("puppet link sound: a sound call the cave did not make does not silence the puppet") {
     Game g;
     Director d;

@@ -15,6 +15,7 @@ namespace {
 std::atomic<std::uint32_t> g_cannot_move{0};
 std::mutex g_mutex;
 Lines g_lines;  // guarded
+Answers g_answers;  // guarded
 
 std::uint64_t NowUs() {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
@@ -24,13 +25,21 @@ std::uint64_t NowUs() {
 
 } // namespace
 
-bool RefuseAsk(std::string_view event) {
+bool RefuseAsk(std::string_view event, CoopPuppet::Guest& guest, std::uint64_t main_base) {
     if (!IsTurn(event)) {
         return false;  // (every other event: no lock, no copy)
     }
     CoopHook::MapView view;
     if (!CoopHook::CurrentMapView(view)) {
         return false;
+    }
+    if (const auto hallway = HallwayOfEyeAsk(event); hallway && view.scene == kScene) {
+        std::string why;
+        const std::optional<Eye> eye = ReadEye(guest, main_base, *hallway, &why);
+        std::lock_guard lock(g_mutex);
+        if (g_answers.Refuses(*hallway, eye, !view.solo, why)) {
+            return true;  // (our eye follows another player's turn: no line, nobody is in the way)
+        }
     }
     const std::uint32_t cannot = g_cannot_move.load(std::memory_order_acquire);
     std::vector<Other> others;
@@ -50,6 +59,16 @@ bool RefuseAsk(std::string_view event) {
         g_lines.Refused(v, NowUs());
     }
     return v.refuse;
+}
+
+std::vector<std::string> AnswersFrame(bool world_runs) {
+    std::lock_guard lock(g_mutex);
+    return g_answers.Frame(world_runs);
+}
+
+void ResetAnswers() {
+    std::lock_guard lock(g_mutex);
+    g_answers.Forget();
 }
 
 void SetCannotMove(std::uint32_t mask) {

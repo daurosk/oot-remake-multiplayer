@@ -1513,6 +1513,36 @@ TEST_CASE("object samples carry where a boss turns its look-IK bones, component 
   CHECK(decode(bad, back) != Error::none);
 }
 
+TEST_CASE("object samples carry the fields a boss's shots left, component 51 (fix-twinrova-field)") {
+  CHECK(static_cast<int>(ObjectComponent::shot_fields) == 51);
+  ObjectSample s{0, test::kPlacedId, 3, {}};
+  s.state.time = {100, 1};
+  Message back;
+  s.state.shot_fields = ShotFields{};
+  REQUIRE(decode(must_encode(s), back) == Error::none);
+  CHECK(std::get<ObjectSample>(back) == s);
+  ShotField f{2, 77, 1, {}, {2, BossShooterKind::shoot, 2, "", std::vector<std::uint8_t>(0x78, 0x11), {}}};
+  f.tail.fill(0xff);  // (the game's NaNs)
+  s.state.shot_fields = ShotFields{2, {f}, {1, 2}};
+  REQUIRE(decode(must_encode(s), back) == Error::none);
+  CHECK(std::get<ObjectSample>(back) == s);
+  Bytes out;
+  const auto refused = [&](auto&& change) {
+    ObjectSample bad = s;
+    change(*bad.state.shot_fields);
+    return encode(bad, out) == Error::bad_value;
+  };
+  CHECK(refused([](ShotFields& v) { v.seq = 1; }));
+  CHECK(refused([](ShotFields& v) { v.live = {2, 1}; }));
+  CHECK(refused([](ShotFields& v) { v.live = {3}; }));
+  CHECK(refused([](ShotFields& v) { v.live = {0}; }));
+  CHECK(refused([](ShotFields& v) { v.recent[0].seq = 1; }));
+  CHECK(refused([](ShotFields& v) { v.recent[0].shot_key = 0; }));
+  CHECK(refused([](ShotFields& v) { v.recent[0].shot_index = -1; }));
+  CHECK(refused([](ShotFields& v) { v.recent.push_back(v.recent[0]); }));
+  CHECK(refused([](ShotFields& v) { std::fill_n(v.recent[0].shoot.plain.begin() + kShotFieldPlace, 4, 0xff); }));
+}
+
 TEST_CASE("object samples carry the bodies of a boss Shooter's calls, component 39 (design-ganon-copy-shots-0144)") {
   CHECK(static_cast<int>(ObjectComponent::shooter_body) == 39);
   ObjectSample s{0, test::kPlacedId, 3, {}};

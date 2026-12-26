@@ -323,6 +323,8 @@ A boss's intro and death play for everyone in the **boss's area** at the same mo
 
 **A short weak point and a late hit (B-OPEN).** Row 178 holds another player's hit on our boss while its own game takes no hit (`HitGuard::TakesNoHit`): life only, through its Life step, no reaction. A non-owner sees the boss late (their copy is shown `BehindUs` behind the owner) and the `DAMAGE` takes the line back, so a hit on a weak point that is open for a moment (Bongo Bongo's eye, a stunned boss getting up) often reached the owner just after it closed, and only the owner's own hits made the reaction. Now the owner keeps its own boss's guard reads for 1.5 s (`Sync::NoteOwnGuard`, changes only). A held hit whose boss was open at some time in the last `2 x BehindUs(hitter) + 100 ms` (at most 1.5 s; `Sync::OpenLately`) is replayed after all, with bit 6 of the Life's flags (+0x1d18, the game's own "hit through invincibility") set with the write and cleared at the next game frame (`CoopHitReplay::Hit::through_guard`); a bit 6 the game set itself is left alone, and our own bit 6 is not read back as the boss being open (`Replayer::IsOpened`). A boss whose guard was not read since the window began is not let through. Log: `closed now, open N ms ago or less (B-OPEN): replayed through its invincibility`. A stun with no life (a Deku Seed in Gohma's eye, `Sync::ReplayStuns`) gets the same bit when the boss takes no hit now but was open in that window (looking back `kStunReplayUs` more, as the stun is replayed that late), so the game does not skip its record. `LICHII_COOP_BOSS_LATE_OPEN=0` turns it off. A boss whose rigid bodies are all in no-hit mode may still skip the record (its Life step waits for contact): not known without a game run.
 
+**A sword hit that hangs Ganondorf (ganondorf-hang-0153).** Ganondorf's and Twinrova's `InterruptSmallHit` is the shared module `Bokoblin.action.interruptsmallhit`: it ends when the animation `SmallDamage` has played. Their animation tables have no `SmallDamage`, so the verb never ends (seen in a game for Ganondorf: a test hit while he hovered in `BasicAttack_Loop` left him in verb 134 for the rest of the fight; Twinrova read from the files only). His guard reads open in the air, so row 178 does not hold such a hit. Now the hit runs the game's own damage step on the owner's boss (flash, sparks, sound, life), and the reaction's action request (verb 134 or 135) is changed to his own `Provoke` (verb 80), which ends when its animation has played; both bosses have it (`Table::JudgeReaction`, `ProvokeInstead`). So are the repeats his AI asks every frame, also for a reaction the game took in the first frame after a down. The down's animation name can stay, as the reaction plays none: after 3 s of the reaction asked with no other move between, it is changed too. In the first 3 frames of a down's own request the reaction is left out instead (answered as taken), so it cannot end the down. After a knock-down we asked was taken and until its fall is seen, the reaction goes to the game as the fall's own repeat (`KnockFallRepeat`, verb 139), so the fall runs on until it is seen; it is left out only if it cannot be given that way. A reaction still asked with its interrupt flag after that is let in as before: by reading it cuts the fall, and he stands up to 3 s before the Provoke. The copies are sent the Provoke. All these asks count for the stall check. Log, once per hit: `past its down: its reaction (verb 134) that never ends, its Provoke instead`. Not proven in a game: that he laughs once and goes on, that the node that asked the reaction stops when the Provoke has ended, and what the hit shows on both screens. The play-test hit is refused there (`CoopStrike::OutOfReachWhy`). Phantom Ganon, Gohma and Volvagia have the animation; Ganon, Bongo Bongo, Morpha, King Dodongo, Barinade, Kotake and Koume have small hit modules of their own. King Dodongo's, Morpha's and Bongo Bongo's `InterruptMediumHit` is that shared module too, but no cell of their `ExternalDamageReaction` tables (nor of Ganondorf's and Twinrova's) asks it. Twinrova's table asks no small hit either: only the light beam's `InterruptWeakPointHit`; she is covered in case another path asks it. His life stopping at 14 of 70 is the game's: only the end of a down at 14 or less opens the last phase.
+
 **Not proven (read this before trusting the hit place).** That Gohma's weak point is judged from the record's hit place is a reading of her `DamageParameters`, not of the game's code: the headshot calculator was not looked up (no lifted C of the game is kept on this PC). And the place only helps if the owner's Gohma has her eye where the copy's had it: the headshot check radius is 1.0, so a copy whose pose lags the owner's by more than about 1 unit sends a place that misses the owner's eye, and the hit is still refused. The big run decides it: the owner's log `copy ... replays a hit of N (id ..., where it landed in the hitter's game)` followed by her life falling. If the line comes and her life does not fall, look up the headshot calculator (the caller of `CalcWeakPointActorDamage` in the next build's lifted C) and send the place relative to her eye bone (`Eyelid_Down`) instead of a world place.
 
 A copy that dies in its own game (its hit judged lethal there, refused by the owner) starts no shared death: the area rules take a death seen with no name only from the boss's owner (`Local::boss_ours`, from the object walk: `CoopObjects::LastBossOurs`); a copy waits for the owner's. A hit place read a walk before its life drop is kept 200 ms for it (`kHitPlaceKeepUs`).
@@ -900,6 +902,39 @@ Not proven in a game yet: the probe run (two games, hs-twinrova-native) must sho
 (`coop: bosses: battle manager orders shared (wrapped)`), `battle orders: ours sent N` in the owner's log and
 `N owner's put in, M own skipped` in the copy's, and both games' sisters in the same attack through a forced
 hand-over.
+
+## The fields Twinrova's shots leave (fix-twinrova-field)
+
+**Seen** (two games, phase 1): the owner's 21 ice beams left 18 fields of ice on the floor, the other game's 20 left one.
+Fire: 15 fields there from 22 beams, but 1.5 to 5 m from the owner's.
+
+**Cause (read from main, build e0f3ccfa, and from the logs).** The beams and the balls are split shots: every game makes its
+own. The field is an actor of the shot's own Shooter (key `ChemicalArea`, node OneShotShooterShootShockwave,
+main+0x2941170), left by the shot's own AI under what it hit, or where it met the floor. A copy's shot does not hit the
+owner's Link: it flies on, so a field came only from the floor behind that Link, and the owner's was never sent. Not
+known: why the ice beam's floor hit leaves nothing in the copy (the fix does not need it).
+
+**Fix (module, OBJECT_SAMPLE component 51, no version change).** The owner sends each field its shot left, with the
+shot's record. A copy's shot leaves none of its own (prepare and shoot are answered as taken, so its AI goes on); the
+copy's caller makes the owner's with the same two verbs of the copy's own shot's Shooter (prepare main+0x2eb1ed0, shoot
+main+0x2eb2a40), at the owner's place. If that shot does not fly here within 1.5 s the field is left out and logged. An
+owner that does not send them, and co-op idle: every shot leaves its own, as before.
+
+**The end of a field (seen: two games, A399).** A field ends early in the game whose own Link it catches, so the
+owner's was gone while the copy's, which had caught nobody, ran its full time. The owner now also sends the seqs of
+its fields still up, and the copy puts its own to sleep (`OneShotShootableRequestSleep`, main+0x2eb26b0) when its
+seq leaves that list, when no news came for 3 s, or when the boss changes hands. Not covered: a copy's field that
+catches the copy's own Link still ends there first. The sleep is asked only while the boss part and the shot are still live actors. Assumed, not seen in a game: a field that is over has its
+record out of states 2 to 4. Code `coop_boss_fields.{h,cpp}`;
+log `coop: boss fields: ...`. Tests: boss_fields_test, codec_test (component 51), objects_test.
+
+| Case | Covered |
+|---|---|
+| Koume's fire beam, Kotake's ice beam | yes |
+| A beam a Mirror Shield sends back | no: it is the reflecting player's own shot, made in that game only, and so is what it leaves |
+| Twinrova's fire and ice balls | yes, the same key; not checked in a game |
+| `GuardBreakBullet` of the beams and balls | no: it acts on the Link that guards, in that player's own game (assumed) |
+| Ganon's and Phantom Ganon's thunder (`Child`, `Shockwave`) | no: made where the shot itself strikes, not under a player |
 
 ## Where a boss's bones look: the sisters' broom and their beams (fix-twinrova-beam)
 

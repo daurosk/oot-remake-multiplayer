@@ -231,8 +231,9 @@ def aura_table():
     return out
 
 
-def sets():
-    return sorted({lf["RuntimeAssetName"] for keys in table().values() for lv in keys.values() for lf in lv} |
+def sets(weapons=True):
+    return sorted({lf["RuntimeAssetName"] for keys in (table() if weapons else {}).values()
+                   for lv in keys.values() for lf in lv} |
                   {lf[0] for lv in AURAS.values() for lf in lv})
 
 
@@ -244,16 +245,16 @@ def kind_of(element, block):
     return {"scale": "Edge", "make": "Powder"}.get(block)
 
 
-def apply(e, static_sets=None, log=print):
+def apply(e, static_sets=None, log=print, weapons=True):
     """Adds every key of table() to the ELink e (an elink.ELink). static_sets: the always-loaded files' set names; a
     set not in it is a hard error (it would play nothing, or another file's set). A user the game lacks is skipped
-    with a line. Returns [(user, key)] added."""
+    with a line. weapons False: Link's auras only (a dump without the element files). Returns [(user, key)] added."""
     if static_sets is not None:
-        missing = [s for s in sets() if s not in static_sets]
+        missing = [s for s in sets(weapons) if s not in static_sets]
         if missing:
             raise elink.ELinkError("weapon looks: not in the static effect file: " + ", ".join(missing))
     added = []
-    for user, keys in list(table().items()) + list(aura_table().items()):
+    for user, keys in (list(table().items()) if weapons else []) + list(aura_table().items()):
         try:
             e.user(user)
         except KeyError:

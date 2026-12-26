@@ -89,6 +89,7 @@
 #include "coop_actor_events.h"
 #include "coop_boss_native.h"
 #include "coop_boss_guard.h"
+#include "coop_boss_fields.h"
 #include "coop_boss_look.h"
 #include "coop_boss_orders.h"
 #include "coop_boss_shield.h"
@@ -5772,7 +5773,8 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
             }
             // The Forest Temple's twisting hallway never turns under another player standing in it
             // (coop_hallway.h): the eye's turn is not run, and the lines say who is in the way.
-            if (named && CoopHallway::RefuseAsk(name)) {
+            BridgeGuest hallway_guest;
+            if (named && CoopHallway::RefuseAsk(name, hallway_guest, CoopRuntime::MainBase())) {
                 x[0] = 0;
                 return 1;
             }
@@ -6533,6 +6535,8 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
         // owner's game took; `seen` pairs the same way. A skipped call gets no phase 1: its entries end here.
         thread_local std::vector<std::pair<std::uint32_t, CoopShooterProbe::Call>> calls;
         thread_local std::vector<std::pair<std::uint32_t, CoopBossShooter::Seen>> seen;
+        // fix-twinrova-field (coop_boss_fields.h): the same for a boss shot's own Shooter.
+        thread_local std::vector<std::pair<std::uint32_t, CoopBossFields::Seen>> fields;
         CoopShooterProbe::Probe& probe = CoopShooterProbe::TheProbe();
         CoopBossShooter::Table& table = CoopBossShooter::TheTable();
         const CoopShooterProbe::Reader read = [](std::uint64_t a, void* out, std::size_t n) {
@@ -6551,6 +6555,7 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
             if (table.On()) {
                 if (seen.size() >= 8) {  // (a call that never ended)
                     seen.clear();
+                    fields.clear();
                 }
                 const CoopBossShooter::Kind kind = id == HOS_COOP_WRAP_SHOOTER_PREPARE ? CoopBossShooter::Kind::prepare
                                                    : id == HOS_COOP_WRAP_SHOOTER_SHOOT ? CoopBossShooter::Kind::shoot
@@ -6559,8 +6564,13 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
                 const CoopBossShooter::Writer write = [](std::uint64_t at, const void* in, std::size_t n) {
                     return CoopRuntime::Write(at, in, n);
                 };
-                const CoopBossShooter::Answer a = table.OnCall(read, kind, x[0], x[1], x[2], t_own_call, &s, write,
-                                                              CoopRuntime::MainBase());
+                CoopBossShooter::Answer a = table.OnCall(read, kind, x[0], x[1], x[2], t_own_call, &s, write,
+                                                        CoopRuntime::MainBase());
+                CoopBossFields::Seen f{};
+                if (!a.skip && !s.valid) {
+                    a = CoopBossFields::TheTable().OnCall(read, kind, x[0], x[1], t_own_call, CoopRuntime::MainBase(),
+                                                          &f);
+                }
                 if (a.skip) {
                     if (probe.On() && !calls.empty() && calls.back().first == id) {
                         const CoopShooterProbe::Call call = std::move(calls.back().second);
@@ -6571,6 +6581,7 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
                     return 1;
                 }
                 seen.emplace_back(id, s);
+                fields.emplace_back(id, std::move(f));
             }
             return 0;
         }
@@ -6583,6 +6594,11 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
             const CoopBossShooter::Seen s = seen.back().second;
             seen.pop_back();
             table.OnDone(s, x[0], SteadyMs());
+        }
+        if (!fields.empty() && fields.back().first == id) {
+            const CoopBossFields::Seen f = std::move(fields.back().second);
+            fields.pop_back();
+            CoopBossFields::TheTable().OnDone(f, x[0], SteadyMs());
         }
         return 0;
     }
@@ -6750,9 +6766,9 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
             if (renamed) {
                 // Row 222: a copy's own ask of the owner's move, run with the owner's variation: its plug and
                 // has-plug set before the game reads the request (0x38..0x40).
-                CoopRuntime::Write(x[1] + CoopBossNative::addr::kReqPlug,
-                                   renamed->data() + CoopBossNative::addr::kReqPlug,
-                                   CoopBossNative::addr::kReqHasPlug + 1 - CoopBossNative::addr::kReqPlug);
+                // ganondorf-hang-0153: or our own boss's endless hit reaction, now its Provoke (verb, places and flags
+                // too): the whole request, the rest of it as read above.
+                CoopRuntime::Write(x[1], renamed->data(), renamed->size());
             }
             return 0;
         }

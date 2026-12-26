@@ -157,6 +157,7 @@ struct Seen {
     std::optional<coop::protocol::BossShooterCalls> shooter;
     // design-ganon-copy-shots-0144: the same calls' bodies (component 39).
     std::optional<coop::protocol::BossShooterBodies> shooter_body{};
+    std::optional<coop::protocol::ShotFields> shot_fields{};  // fix-twinrova-field: what its shots left (component 51)
     // fix-twinrova-beam (coop_boss_look.h): for one of ours, where its look-IK bones turn (component 45).
     std::optional<coop::protocol::BossLookIk> look_ik{};
     // Row 149 (coop_brain_state.h): for one of ours, the move state in its AI blackboard (sent in its samples,
@@ -868,6 +869,15 @@ std::string TurnLine(std::uint8_t owner, const Mat3& m, bool ours);
 // Gerudo Thief), ShortStun (Big Octo), Dark Link's Dark_Chance / DarkChance,
 // Paralysis and Freeze, and Ganon's Tail_Chance.
 bool IsStunAnimation(std::string_view name);
+
+// ganondorf-hang-0153: a sword hit now would hang this boss for good. Ganondorf's and Twinrova's small hit reaction
+// (action verb InterruptSmallHit) is the shared module Bokoblin.action.interruptsmallhit, which ends when the
+// animation 'SmallDamage' has played, and their animation tables have none: the verb never ends and the boss hangs in
+// its last pose. No sword reaches them there in a one-player game; their downs (IsStunAnimation) take it. The other
+// bosses have that animation or a small hit module of their own. An empty (unread) animation: false.
+bool SwordHitHangs(std::string_view actor, std::string_view animation);
+// The same bosses, whatever they play: their InterruptSmallHit / InterruptMediumHit never ends once it runs.
+bool ReactionNeverEnds(std::string_view actor);
 
 // ai-stuns: a plain (not boss) enemy's stun of a hit that takes no life (a Deku Nut, the boomerang, the hookshot):
 // the first word starts with Stun ('Stun_Lp', the Lizalfos' 'StunA_St'), or is ShortStun, Paralysis or Faint.
@@ -2362,6 +2372,8 @@ public:
     // The final rally volley (component 44): for our copies (by address), who has sent a ball back by the owner's newest
     // sample (0: nobody), kept for a hand-over to us.
     std::vector<std::pair<std::uint64_t, std::uint16_t>> RallyDoneIn() const;
+    // fix-twinrova-field: the fields the shots of other games' bosses left (component 51), by our copy's address.
+    std::vector<std::pair<std::uint64_t, coop::protocol::ShotFields>> ShotFieldsIn() const;
     // The bodies that came with a copy's owner's calls, its newest few (nullptr: none).
     const coop::protocol::BossShooterBodies* BossShooterBodiesIn(std::uint64_t address) const;
     // Row 149 (coop_brain_state.h): the last owner's blackboard move state (by address), for our copies and for one
@@ -2535,6 +2547,9 @@ private:
         std::optional<coop::protocol::BossShooterCalls> shooter;     // rows 222, 286: ours, as last read
         std::optional<coop::protocol::BossShooterBodies> shooter_body;     // component 39: ours, as last read
         std::optional<coop::protocol::BossShooterBodies> shooter_body_in;  // component 39: a copy's, newest few
+        std::optional<coop::protocol::ShotFields> shot_fields;     // component 51: ours, as last read
+        std::optional<coop::protocol::ShotFields> shot_fields_in;  // component 51: a copy's, the owner's latest
+        mutable bool shot_fields_fresh = false;                    // component 51: a sample since ShotFieldsIn
         std::optional<coop::protocol::BossLookIk> look_ik;       // component 45: ours, as last read
         std::optional<coop::protocol::BossLookIk> sent_look_ik;  // component 45: as last sent
         std::optional<coop::protocol::BossLookIk> look_ik_in;    // component 45: a copy's, the owner's latest
@@ -2576,6 +2591,8 @@ private:
         std::string sent_slots;  // issue 150: the slot names last sent
         std::optional<std::uint32_t> sent_bsa_seq;  // native boss sync: the boss verbs' seq last sent
         std::optional<std::uint32_t> sent_shots_seq;  // Twinrova hand-over: the shots' seq last sent
+        std::uint32_t sent_shot_fields_seq = 0;  // component 51: as last sent
+        std::vector<std::uint32_t> sent_shot_fields_live;
         std::optional<std::uint32_t> sent_orders_seq;  // row 222: the battle orders' seq last sent
         std::optional<std::uint64_t> sent_part_orders_key;  // S4: PartOrdersKey of the part orders last sent
         std::optional<std::uint32_t> sent_shooter_seq;  // rows 222, 286: the Shooter calls' seq last sent
@@ -2980,6 +2997,9 @@ private:
         bool said_dead = false;  // its owner's remove said dead (HolderSleeps: not put back to sleep)
         // larvae-targets-2: the director's copy of it was on our walk: the wait for our own maker's slot is over.
         bool by_name = false;
+        // fix-gohma-larvae-invisible-0152: its maker is gone here, so nothing of ours fills its slot any more
+        // (EndSlotWaits): made by name at once. Kept once set: a copy asked for is not taken off the list again.
+        bool maker_gone = false;
         // fix-spawn-grief-0144 (review-0144-bj): made from another game's announce of a placement we lacked (a late
         // encounter, a Gold Skulltula): what its owner's announce cap counts.
         bool announced = false;
@@ -3170,6 +3190,9 @@ private:
     std::set<std::uint64_t> gold_taken_;
     std::vector<GoldDeath> gold_deaths_;
     void HoldEncounters(std::uint64_t now_us);
+    // fix-gohma-larvae-invisible-0152: ends the kSlotWaitUs wait of the children whose maker cannot fill their slot
+    // here any more (Decided::maker_gone).
+    void EndSlotWaits();
     // fix-placed-announce-burst-0151: live copies made here from that player's announces (HoldEncounters' cap).
     std::size_t AnnouncedCopies(std::uint8_t player) const;
     std::map<std::uint64_t, std::uint64_t> bound_;  // actor to director key

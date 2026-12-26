@@ -247,6 +247,8 @@ public:
     std::optional<Shots> OwnerShots(std::uint64_t actor, std::uint64_t now_ms) const;
     // Ours: the bodies of its newest shots (nothing: none to send).
     std::optional<Bodies> OwnerBodies(std::uint64_t actor, std::uint64_t now_ms) const;
+    // A copy's record for the owner's record `index` of `key` (nothing: not a copy's, or not known).
+    std::optional<std::int32_t> LocalRecord(std::uint64_t actor, std::uint32_t key, std::int32_t index) const;
     // A copy's: the owner's list from its samples, then the bodies that came (joined by seq, in any order).
     void Receive(std::uint64_t actor, const Shots& shots);
     void ReceiveBodies(std::uint64_t actor, const Bodies& bodies);

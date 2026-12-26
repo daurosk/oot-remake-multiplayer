@@ -1,4 +1,5 @@
-"""elink.py (the ELink2 reader / writer) and weapon_looks.py (design-trial-weapon-looks-0144 P1).
+"""elink.py (the ELink2 reader / writer), weapon_looks.py (design-trial-weapon-looks-0144 P1) and power_looks.py
+(design-trial-powers-0152 P1a).
 
 A fixture file built here covers the layout rules; with COOP_TEST_ROMFS set, the game's own file is read back byte for
 byte and the weapon-look keys are added and read again (every other key of every user unchanged).
@@ -13,7 +14,7 @@ import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from puppet_pack import build, elink, size_guard, weapon_looks, zs  # noqa: E402
+from puppet_pack import build, elink, power_looks, size_guard, weapon_looks, zs  # noqa: E402
 
 GAME = os.environ.get("COOP_TEST_ROMFS", "")
 
@@ -379,12 +380,94 @@ class WeaponLooksTest(unittest.TestCase):
         with self.assertRaises(elink.ELinkError):
             weapon_looks.apply(e, static_sets={"Ply_Frozen_Adult_13"}, log=lambda *_: None)
 
+    def test_without_the_element_files_only_the_auras_are_added(self):
+        e, said = elink.ELink(fixture()), []
+        own = {lf[0] for lv in weapon_looks.AURAS.values() for lf in lv}   # (all a dump without them can show)
+        self.assertEqual(weapon_looks.apply(e, static_sets=own, log=said.append, weapons=False), [])
+        self.assertEqual(len(said), len(weapon_looks.AURA_USERS))   # (the fixture has no Link user)
+        self.assertEqual(set(weapon_looks.sets(weapons=False)), own)
+
     def test_missing_user_is_skipped(self):
         e = elink.ELink(fixture())
         said = []
         added = weapon_looks.apply(e, static_sets=None, log=said.append)   # (the fixture's one user: Item_Hammer)
         self.assertEqual(added, [("Item_Hammer", weapon_looks.KEY % k) for k in weapon_looks.PIECES["Item_Hammer"].kinds])
         self.assertEqual(len(said), len(weapon_looks.PIECES) - 1 + len(weapon_looks.AURA_USERS))   # (+ Player, Player_Adult)
+
+
+# The keys the module asks for by name: each power's, and _Big where it has two sizes (from level 4).
+POWER_KEYS = sorted("Coop_Power_" + k for k in (
+    "Quake", "Quake_Big", "Storm", "Storm_Big", "Frost", "Frost_Big", "FireFeet", "FireFeet_Big", "Spin", "Spin_Big",
+    "Sun", "Block", "Tumble", "GuardHands"))
+
+
+class PowerLooksTest(unittest.TestCase):
+    def test_same_keys_on_both_ages_with_fixed_leaves(self):
+        t = power_looks.table()
+        self.assertEqual(sorted(t), ["Player", "Player_Adult"])
+        # (nothing that ties a leaf to Link's state or holds it back)
+        tied = {"EffectPauseGroup", "EffectGroup", "LimiterGroup", "Delay", "Duration", "Clip"}
+        for user, keys in t.items():
+            self.assertEqual(sorted(keys), POWER_KEYS)
+            for key, leaves in keys.items():
+                self.assertTrue(1 <= len(leaves) <= 3, key)
+                self.assertLessEqual(len(key), 55)   # (LINK_EFFECT's longest name)
+                for leaf in leaves:
+                    self.assertNotIn("Splash", leaf["RuntimeAssetName"])
+                    self.assertTrue(0 < leaf["Scale"] <= 3, (user, key))
+                    self.assertFalse(tied & set(leaf), (user, key))
+                    for k, v in leaf.items():
+                        self.assertIsInstance(v, (str, int, float, elink.Raw), (user, key, k))
+
+    def test_big_is_the_same_look_larger(self):
+        for user, keys in power_looks.table().items():
+            for key in (k for k in keys if k.endswith("_Big")):
+                small, big = keys[key[:-4]], keys[key]
+                self.assertEqual([lf["RuntimeAssetName"] for lf in small], [lf["RuntimeAssetName"] for lf in big])
+                for a, b in zip(small, big):
+                    self.assertGreater(b["Scale"], a["Scale"], (user, key))
+
+    def test_guard_hands_is_not_the_ward(self):
+        for keys in power_looks.table().values():
+            leaves = keys["Coop_Power_GuardHands"]
+            self.assertEqual([lf["Bone"] for lf in leaves], ["Weapon_L", "Weapon_R"])
+            self.assertEqual({lf["RuntimeAssetName"] for lf in leaves}, {"Ply_Magic_NayruLove_Trigger_01"})
+
+    def test_leaves_written_and_read_back(self):
+        e = elink.ELink(fixture())
+        for keys in power_looks.table().values():
+            for leaf in (lf for lv in keys.values() for lf in lv):
+                got = e.decode_asset(e.add_asset_param(leaf))
+                for k, v in leaf.items():
+                    if isinstance(v, float):
+                        self.assertAlmostEqual(got[k], v, places=5)
+                    elif isinstance(v, elink.Raw):
+                        self.assertEqual(got[k], ("type%d" % (v.value >> 24), v.value & 0xffffff))
+                    else:
+                        self.assertEqual(got[k], v, (leaf["RuntimeAssetName"], k))
+
+    def test_keys_added_round_trip_with_no_condition(self):
+        e = elink.ELink(fixture())
+        for key, leaves in power_looks.table()["Player"].items():
+            e.add_blend_key("Weapon_Sword_Test", key, leaves)
+        out = e.write()
+        e2 = elink.ELink(out)
+        e2.check()
+        self.assertEqual(e2.write(), out)
+        ours = [k for k in e2.keys("Weapon_Sword_Test") if k[0].startswith("Coop_Power_")]
+        self.assertEqual(sorted(k[0] for k in ours if k[3] < 0), POWER_KEYS)
+        self.assertTrue(all(k[5] == elink.NO_COND for k in ours))
+
+    def test_unknown_set_is_refused_before_the_file_is_touched(self):
+        e = elink.ELink(fixture())
+        with self.assertRaises(elink.ELinkError):
+            power_looks.apply(e, static_sets={"Ply_ElectricShock_00"}, log=lambda *_: None)
+        self.assertEqual(e.write(), fixture())
+
+    def test_missing_users_are_skipped(self):
+        said = []
+        self.assertEqual(power_looks.apply(elink.ELink(fixture()), None, said.append), [])
+        self.assertEqual(len(said), 2)
 
 
 @unittest.skipUnless(GAME and os.path.isdir(os.path.join(GAME, "ELink2")), "COOP_TEST_ROMFS: the game's romfs (read only)")
@@ -468,6 +551,41 @@ class GameFileTest(unittest.TestCase):
                 want = sorted(weapon_looks.KEY % k for k in weapon_looks.PIECES[changed[ui]].kinds)
                 self.assertEqual(sorted(r[0] for r in rows if r[0] in want), want)
 
+    def test_power_looks_added_and_nothing_else_changed(self):
+        static = build.static_effect_sets(GAME, self.dicts)
+        self.assertEqual([s for s in power_looks.sets() if s not in static], [])
+        e0 = elink.ELink(self.data)
+        e = elink.ELink(self.data)
+        added = power_looks.apply(e, static, log=lambda *_: None)
+        self.assertEqual(sorted(added), sorted((u, k) for u in power_looks.USERS for k in POWER_KEYS))
+        out = e.write()
+        self.assertLess(len(out) - len(self.data), 8 * 1024)   # (7.2 KB measured)
+        e2 = elink.ELink(out)
+        e2.check()
+        self.assertEqual(e2.write(), out)
+        changed = {e0.hashes.index(zlib.crc32(u.encode())): u for u in power_looks.USERS}
+        for ui in range(len(e0.users)):
+            if ui not in changed:
+                self.assertEqual(e2.users[ui].write(), e0.users[ui].write())
+                continue
+            rows, trig = e2.tree(ui)
+            old_rows, old_trig = e0.tree(ui)
+            self.assertEqual(trig, old_trig)
+            self.assertEqual([r for r in rows if not r[0].startswith("Coop_Power_")], old_rows)
+            ours = [r for r in rows if r[0].startswith("Coop_Power_")]
+            self.assertEqual(sorted(r[0] for r in ours if r[1] is None), POWER_KEYS)
+            self.assertTrue(all(r[6] == elink.NO_COND for r in ours))
+
+    def test_power_bones_are_ones_links_own_keys_use(self):
+        # (each named bone is one the game's own leaves on that Link user name, so it is in the body)
+        e = elink.ELink(self.data)
+        for user, keys in power_looks.table().items():
+            own = {e.decode_asset(c[8]).get("Bone") for c in e.user(user).calls if c[1] != elink.CONTAINER}
+            for key, leaves in keys.items():
+                for leaf in leaves:
+                    if "Bone" in leaf:
+                        self.assertIn(leaf["Bone"], own, (user, key))
+
     def test_player_users_take_a_key_grid_cells_follow(self):
         # (design-trial-upgrade-aura-0144 P4 adds its keys to Player / Player_Adult; Player_Adult has the file's one
         # grid container, Condition_Frozen, whose cells name its children by call index)
@@ -491,6 +609,13 @@ class GameFileTest(unittest.TestCase):
         self.assertEqual(set(grids[0][2][3]), set(grids[0][2][1]))   # (every cell one of its children, both used)
 
 
+    def test_build_hook_without_the_element_files_keeps_auras_and_powers(self):
+        said = []
+        got = build.weapon_look_elink(GAME, self.dicts, self.table(), said.append)
+        keys = (len(weapon_looks.AURAS) + len(POWER_KEYS)) * len(power_looks.USERS)
+        self.assertIsNotNone(got, said)
+        self.assertTrue(any(f"{keys} look keys on {len(power_looks.USERS)} users" in s for s in said), said)
+
     def test_build_hook_writes_the_file_and_its_entry(self):
         import tempfile
         from puppet_pack import rstb
@@ -505,7 +630,9 @@ class GameFileTest(unittest.TestCase):
         self.assertEqual(elink.ELink(new).write(), new)
         grew = len(new) - len(self.data)
         self.assertEqual(table.get(key), game_table.get(key) + 2 * grew + build.PACK_SIZE_MARGIN)
-        keys = sum(len(p.kinds) for p in weapon_looks.PIECES.values()) + len(weapon_looks.AURAS) * len(weapon_looks.AURA_USERS)
+        keys = (sum(len(p.kinds) for p in weapon_looks.PIECES.values()) + len(weapon_looks.AURAS) * len(weapon_looks.AURA_USERS)
+                + len(POWER_KEYS) * len(power_looks.USERS))
+        self.assertLess(grew, 40 * 1024)   # (every look of ours together: 26 KB measured 2026-12-26)
         users = len(weapon_looks.PIECES) + len(weapon_looks.AURA_USERS)
         self.assertTrue(any(f"{keys} look keys on {users} users" in s for s in said), said)
         with open(path, "rb") as f:

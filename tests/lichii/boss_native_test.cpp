@@ -1562,6 +1562,224 @@ std::optional<CoopPuppet::Call> HoldMove(Table& t, FakeGuest& g, std::uint64_t s
 
 } // namespace
 
+TEST_CASE("native boss: ganondorf-hang-0153: with no way to change the request the reaction that never ends is left out") {
+    const auto boss = [](std::string name, Role role, std::string animation) {
+        Boss b{kActor, kBsa, role, std::move(name), 2};
+        b.animation = std::move(animation);
+        b.life = 14;
+        return b;
+    };
+    for (const char* name : {"Enemy_DungeonBoss_Ganondorf", "Enemy_DungeonBoss_Twinrova"}) {
+        CAPTURE(name);
+        Table t;
+        t.SetOn(true, true);
+        t.Publish({boss(name, Role::owner, "BasicAttack_Loop")});
+        CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(9, kNode), true, false));  // its own move
+        std::uint64_t answer = 99;
+        CHECK(t.OnActionVerb(kBsa, GameRequest(134, kNode), true, false, std::nullopt, nullptr, &answer));
+        CHECK(answer == addr::kActionTaken);
+        CHECK(t.OnActionVerb(kBsa, GameRequest(135, kNode), true, false));
+        CHECK(t.Totals().endless_reactions == 2);
+        // No copy is told of it: its move is still the last one sent.
+        const auto s = t.OwnerState(kActor);
+        REQUIRE(s);
+        REQUIRE(s->action);
+        CHECK(s->action->verb == 9);
+        CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(10, kNode), true, false));  // it fights on
+        // Down: the reaction runs as before.
+        t.Publish({boss(name, Role::owner, "DownTimeReaction_Loop")});
+        CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(134, kNode), true, false));
+        CHECK(t.Totals().endless_reactions == 2);
+    }
+    // Animation not read, a boss that has the animation, and the switch off: the game's own.
+    Table t;
+    t.SetOn(true, true);
+    t.Publish({boss("Enemy_DungeonBoss_Ganondorf", Role::owner, "")});
+    CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(134, kNode), true, false));
+    Table phantom;
+    phantom.SetOn(true, true);
+    phantom.Publish({boss("Enemy_DungeonBoss_PhantomGanon", Role::owner, "Run")});
+    CHECK_FALSE(phantom.OnActionVerb(kBsa, GameRequest(134, kNode), true, false));
+    Table off;
+    off.Publish({boss("Enemy_DungeonBoss_Ganondorf", Role::owner, "BasicAttack_Loop")});
+    CHECK_FALSE(off.OnActionVerb(kBsa, GameRequest(134, kNode), true, false));
+    // A copy made ours (owner change) while he flies: ruled the same from its first frame as ours.
+    Table taken;
+    taken.SetOn(true, true);
+    taken.Publish({boss("Enemy_DungeonBoss_Ganondorf", Role::copy, "BasicAttack_Loop")});
+    taken.Publish({boss("Enemy_DungeonBoss_Ganondorf", Role::owner, "BasicAttack_Loop")});
+    CHECK(taken.OnActionVerb(kBsa, GameRequest(134, kNode), true, false));
+}
+
+TEST_CASE("native boss: ganondorf-hang-0153: a late hit does not cut the knock-down we asked, and is his Provoke after it") {
+    const auto ganondorf = [](std::string animation) {
+        Boss b{kActor, kBsa, Role::owner, "Enemy_DungeonBoss_Ganondorf", 2};
+        b.animation = std::move(animation);
+        b.life = 14;
+        return b;
+    };
+    FakeGuest g;
+    Table t;
+    t.SetOn(true, true);
+    t.Publish({ganondorf("Fly")});
+    std::optional<Request> renamed;
+    std::uint64_t answer = addr::kActionTaken;
+    const auto hit = [&](bool changed) {
+        renamed.reset();
+        return t.OnActionVerb(kBsa, GameRequest(134, kNode), changed, false, std::nullopt, &renamed, &answer);
+    };
+    CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(7, kNode), true, false));
+    CHECK_FALSE(hit(true));  // hit before it: his Provoke
+    REQUIRE(renamed);
+    // The knock-down waits: the hit's repeat is held as any ask of his AI.
+    REQUIRE(t.KnockDown(kActor));
+    CHECK(hit(false));
+    CHECK(answer == addr::kActionSlotBusy);
+    auto c = t.Step(g, false, 0, kMain);
+    REQUIRE(c);
+    if (c->function == kMain + addr::kMalloc) {
+        c = t.Step(g, true, kBlock, kMain);
+        REQUIRE(c);
+    }
+    CHECK(g.Get<std::int32_t>(kBlock + addr::kReqVerb) == addr::kInterruptWeakPointHit);
+    (void)t.Step(g, true, addr::kActionTaken, kMain);
+    REQUIRE(t.Totals().knock_taken == 1);
+    // Taken, his fall not seen yet: no Provoke, and not dropped: the game gets the fall's own repeat every frame, also
+    // for the game's own reaction, which carries its interrupt flag.
+    for (int i = 0; i < 4; ++i) {
+        CAPTURE(i);
+        Request ask = GameRequest(134, kNode);
+        const std::uint16_t flags = i < 2 ? 0 : addr::kReqInterrupt;
+        std::memcpy(ask.data() + addr::kReqFlags, &flags, sizeof flags);
+        std::optional<Request> replaced;
+        renamed.reset();
+        CHECK_FALSE(t.OnActionVerb(kBsa, ask, i == 0, false, std::nullopt, &renamed, &answer, std::nullopt, &replaced));
+        CHECK_FALSE(renamed);
+        REQUIRE(replaced);
+        std::int32_t given = 0;
+        std::uint16_t given_flags = 1;
+        std::memcpy(&given, replaced->data() + addr::kReqVerb, sizeof given);
+        std::memcpy(&given_flags, replaced->data() + addr::kReqFlags, sizeof given_flags);
+        CHECK(given == addr::kInterruptWeakPointHit);
+        CHECK(given_flags == 0);
+        (void)t.Step(g, false, 0, kMain);
+    }
+    // With no wrap to give it by: left out.
+    CHECK(hit(false));
+    CHECK_FALSE(renamed);
+    // In his fall: never his Provoke.
+    t.Publish({ganondorf("LightBallDamage_Loop")});
+    std::optional<Request> fall;
+    renamed.reset();
+    CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(134, kNode), true, false, std::nullopt, &renamed, &answer,
+                               std::nullopt, &fall));
+    CHECK_FALSE(renamed);
+    CHECK(fall);  // (his fall's repeat, as for every other ask of his AI)
+    // Past it: his Provoke.
+    t.Publish({ganondorf("Fly")});
+    CHECK_FALSE(hit(true));
+    REQUIRE(renamed);
+    std::int32_t verb = 0;
+    std::memcpy(&verb, renamed->data() + addr::kReqVerb, sizeof verb);
+    CHECK(verb == addr::kVerbProvoke);
+}
+
+TEST_CASE("native boss: ganondorf-hang-0153: a hit past the down is his Provoke, a move that ends") {
+    const auto boss = [](std::string name, std::string animation) {
+        Boss b{kActor, kBsa, Role::owner, std::move(name), 2};
+        b.animation = std::move(animation);
+        b.life = 14;
+        return b;
+    };
+    const auto verb_of = [](const std::optional<Request>& r) {
+        std::int32_t v = 0;
+        std::memcpy(&v, r->data() + addr::kReqVerb, sizeof v);
+        return v;
+    };
+    // One ask of his AI: the verb the game is given (nothing: left out).
+    const auto ask = [&](Table& t, std::int32_t verb, bool changed) -> std::optional<std::int32_t> {
+        std::optional<Request> renamed;
+        if (t.OnActionVerb(kBsa, GameRequest(verb, kNode), changed, false, std::nullopt, &renamed)) {
+            return std::nullopt;
+        }
+        return renamed ? verb_of(renamed) : verb;
+    };
+    const auto notes = [](Table& t) {
+        int n = 0;
+        for (const auto& line : t.TakeNotes()) {
+            n += line.find("never ends") != std::string::npos ? 1 : 0;
+        }
+        return n;
+    };
+    for (const char* name : {"Enemy_DungeonBoss_Ganondorf", "Enemy_DungeonBoss_Twinrova"}) {
+        CAPTURE(name);
+        // Hit in the air, asked every frame: Provoke each time, one note, one change sent to the copies.
+        Table t;
+        FakeGuest g;
+        t.SetOn(true, true);
+        t.Publish({boss(name, "BasicAttack_Loop")});
+        CHECK(ask(t, 7, true) == 7);
+        const std::uint32_t seq = t.OwnerState(kActor)->seq;
+        (void)notes(t);
+        CHECK(ask(t, 134, true) == 80);
+        for (int i = 0; i < 60; ++i) {
+            CHECK(ask(t, 134, false) == 80);
+        }
+        CHECK(notes(t) == 1);
+        CHECK(t.Totals().endless_reactions == 61);
+        auto s = t.OwnerState(kActor);
+        REQUIRE(s);
+        REQUIRE(s->action);
+        CHECK(s->action->verb == 80);
+        CHECK(s->action->changed);
+        CHECK(ask(t, 7, true) == 7);  // it fights on
+        // Taken in the first frame after a down (the animation still names it), then he flies: the repeats are
+        // his Provoke, sent as a new move.
+        t.Publish({boss(name, "DownTimeReaction_End")});
+        CHECK(ask(t, 134, true) == 134);
+        t.Publish({boss(name, "Fly")});
+        CHECK(ask(t, 134, false) == 80);
+        CHECK(ask(t, 134, false) == 80);
+        s = t.OwnerState(kActor);
+        CHECK(s->action->verb == 80);
+        CHECK(s->action->changed);
+        CHECK(s->seq > seq);
+        CHECK(ask(t, 7, true) == 7);
+        // The down's name stays (the reaction plays nothing): swapped once it is clearly stuck.
+        t.Publish({boss(name, "DownTimeReaction_End")});
+        CHECK(ask(t, 134, true) == 134);
+        for (std::uint64_t i = 0; i + 1 < 180; ++i) {
+            t.Step(g, false, 0, kMain);
+            CHECK(ask(t, 134, false) == 134);
+        }
+        t.Step(g, false, 0, kMain);
+        CHECK(ask(t, 134, false) == 80);
+        CHECK(ask(t, 7, true) == 7);
+        // His down just asked, its animation not read yet: the reaction must not take its place.
+        t.Publish({boss(name, "BasicAttack_Loop")});
+        CHECK(ask(t, 137, true) == 137);
+        CHECK_FALSE(ask(t, 134, true));
+        CHECK(t.OwnerState(kActor)->action->verb == 137);
+    }
+    // Asked every frame past the stall time: counted as asks, so he chooses again.
+    Table t;
+    FakeGuest g;
+    t.SetOn(true, true);
+    const std::int32_t brain = 14;
+    g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    t.Publish({boss("Enemy_DungeonBoss_Ganondorf", "BasicAttack_Loop")});
+    CHECK_FALSE(t.OnBrainVerb(kBsa, brain, false, false));
+    std::optional<CoopPuppet::Call> c;
+    for (std::uint64_t i = 0; i < 1510 && !c; ++i) {
+        (void)t.OnActionVerb(kBsa, GameRequest(134, kNode), i == 0, false);
+        t.Publish({boss("Enemy_DungeonBoss_Ganondorf", "BasicAttack_Loop")});
+        c = t.Step(g, false, 0, kMain);
+    }
+    REQUIRE(c);
+    CHECK(c->function == kMain + addr::kSetBrainVerb);
+    CHECK(c->x[1] == 14);
+}
+
 TEST_CASE("native boss: row 149: our boss stuck in one move with no hit chooses again, sent to every copy") {
     Table t;
     t.SetOn(true, true);

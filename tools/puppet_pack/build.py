@@ -45,6 +45,7 @@ if __package__ in (None, ""):
 from . import merge_tables  # noqa: E402
 from . import parts  # noqa: E402  (the make's parts and their store, design-pack-parts-0144)
 from . import elink, weapon_looks  # noqa: E402  (design-trial-weapon-looks-0144 P1)
+from . import power_looks  # noqa: E402  (design-trial-powers-0152 P1a)
 from . import ainb, asb_carry, banner_wide, bfres, byml, coop_models, longpath, native_copy, charsel_ui, coop_chat, coop_menu, coop_talk, dumpcheck, dungeon_rooms, enemy_forms, spirit_fairy, form_icons, form_swap_ui, hud, look_cap, look_items, look_live, look_metal, map_captures, map_icons, msbt, nup, pause_menu, pick_icons, rogue_ui, rstb, sarc, skin, talk_marks, title_menu, tunic, tunic_extra, ui_pack, voice_cache, zs  # noqa: E402
 
 TITLE_ID = "0400486024DEC000"
@@ -1658,7 +1659,8 @@ def weapon_look_elink(romfs, dicts, table, log, element_sets=()):
     """(the ELink2 file's path, its new bytes) with the weapon-look keys (weapon_looks.py: Coop_Look_Frost / _Flame /
     _Storm / _Edge / _Powder on each held piece's own ELink user, design-trial-weapon-looks-0144 P1 + P4), its
     size-table entry raised by twice
-    what it grew and the margin. element_sets: the sets element_effect_list adds to the always-loaded ones. None (the game's own file is used, the weapons show no look) when the file, the
+    what it grew and the margin. element_sets: the sets element_effect_list adds to the always-loaded ones (none:
+    the auras and the powers only). None (the game's own file is used, no look at all) when the file, the
     static effect file or its entry is missing, or the file is one this reader does not give back byte for byte."""
     hits = sorted(glob.glob(os.path.join(romfs, *ELINK_GLOB)))
     if len(hits) != 1:
@@ -1673,7 +1675,10 @@ def weapon_look_elink(romfs, dicts, table, log, element_sets=()):
         static = static_effect_sets(romfs, dicts)
         if static is None:
             raise elink.ELinkError("no single " + "/".join(STATIC_EFFECT_GLOB))
-        added = weapon_looks.apply(e, static | set(element_sets), log)
+        if not element_sets:   # (no list: said by element_effect_list; the auras and the powers use the static file only)
+            log("note: the weapons show no element look")
+        added = weapon_looks.apply(e, static | set(element_sets), log, weapons=bool(element_sets))
+        added += power_looks.apply(e, static, log)   # (Link's own users: the Trial powers' Coop_Power_* keys)
         new = e.write()
         elink.ELink(new).check()
     except (ValueError, KeyError, IndexError, struct.error) as e:   # (ELinkError, BymlError, zstd's: ValueErrors)
@@ -1687,7 +1692,7 @@ def weapon_look_elink(romfs, dicts, table, log, element_sets=()):
         log(f"note: the size table has no {key}: the weapons show no element look")
         return None
     table.set(key, size + 2 * max(0, len(new) - len(old)) + PACK_SIZE_MARGIN)
-    log(f"{rel(romfs, path)}: {len(added)} look keys on {len({u for u, _ in added})} users (weapon looks + upgrade aura) "
+    log(f"{rel(romfs, path)}: {len(added)} look keys on {len({u for u, _ in added})} users (weapon looks + upgrade aura + powers) "
         f"(+{len(new) - len(old)} bytes)")
     return path, new
 
@@ -4479,11 +4484,13 @@ def make_puppets(out, log, rec, romfs, dicts, ai_rows, sp, heaps, sound, player_
 
 
 def make_native(out, log, rec, romfs, dicts, ai_rows, sp, characters, cloth, link_projects, pvp_on, sound,
-                player_footsteps, skins=(), gai=None):
+                player_footsteps, skins=(), gai=None, voiced=None):
     """The "native" part (parts.py): the remote players' real Player copies (native_copy.add_native_copies), with their
     rows and size-table entries. pvp_on: the pack says "pvp" (no _Pvp copy left out by the puppets part). skins
     (design-custom-models-0145 phase 3): [[id, hash, {age: project}]] of the model-only skins the puppets part made: each
-    gets its real Player copy CoopNative_<Age>_Skin_<id> (the module shows a wearer as it when the pack lists it)."""
+    gets its real Player copy CoopNative_<Age>_Skin_<id> (the module shows a wearer as it when the pack lists it).
+    voiced (character_voices, with "lists"; None: no voice lists): each copy's row names the sound list its puppet's
+    does (puppet_sound_list_for), so a real Player speaks with its character's voice too (fix-puppet-voices-0152)."""
     out_romfs = os.path.join(out, "romfs")
     mod_dir = out   # (the part's folder: the pack's, or its store's temp folder)
     table, new_ai, new_gai = rec.table, rec.ai, rec.gai
@@ -4503,7 +4510,8 @@ def make_native(out, log, rec, romfs, dicts, ai_rows, sp, characters, cloth, lin
             anims = character_mod_anims(characters, v, members, dicts, lambda *_: None)
             native_characters[v] = [
                 {"file": n, "project": character_project(v, n), "params": character_own_sets(anims, n, has_file),
-                 "cloth_path": character_cloth(v, n, has_file) if cloth else None, "heaps": characters["heaps"][v]}
+                 "cloth_path": character_cloth(v, n, has_file) if cloth else None, "heaps": characters["heaps"][v],
+                 "sound_list": puppet_sound_list_for(voiced, v, characters["numbers"][n]) if voiced else None}
                 for n in files]
     # rc17 (native-pvp-0130): in a pack that says "pvp", each copy's PvP twin (CoopNative_<Age>_Pvp, and
     # CoopNative_<Age>_C<nnn>_Pvp for a character) too, so with PvP on (the default) the other players are still
@@ -4514,6 +4522,7 @@ def make_native(out, log, rec, romfs, dicts, ai_rows, sp, characters, cloth, lin
                                                   client_chains=sp.client_chains, characters=native_characters,
                                                   attention_members=sp.attention_members or None,
                                                   own_steps=sound and not player_footsteps,
+                                                  sound_lists={v: puppet_sound_list(v) for v in VARIANTS} if voiced else None,
                                                   skins={v: [{"skin": sid, "project": projects[v]}
                                                              for sid, _, projects in skins or () if v in projects]
                                                          for v in VARIANTS})
@@ -4522,7 +4531,8 @@ def make_native(out, log, rec, romfs, dicts, ai_rows, sp, characters, cloth, lin
     native_gear = native_copy.add_gear_twins(romfs, out_romfs, dicts, table, ai_rows,
                                              {r["__RowId"]: r for r in gai or ()}, new_ai, new_gai, log) \
         if native_copies else []
-    return {"native_copies": [c["actor"] for c in native_copies], "native_gear": [g["actor"] for g in native_gear]}
+    return {"native_copies": [c["actor"] for c in native_copies], "native_gear": [g["actor"] for g in native_gear],
+            "sound_lists": {c["actor"]: c["sound_list"] for c in native_copies if c.get("sound_list")}}
 
 
 def make_actors_small(out, log, rec, romfs, dicts, ai_rows, sp, stand_in_effects, enemy_forms_on):
@@ -4996,11 +5006,13 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
     stages.start("native")
     made_native = part("native", lambda out, say, rec: make_native(
         out, say, rec, romfs, dicts, ai_rows, sp, characters, cloth, link_projects, pvp_on, sound, player_footsteps,
-        native_skins, gai),
+        native_skins, gai, voiced),
         {"characters": characters, "mod": mod_key, "cloth": cloth, "link_projects": link_projects, "pvp": pvp_on,
-         "sound": sound, "player_footsteps": player_footsteps, "skins": native_skins}, reads=parts.READS["native"])
+         "sound": sound, "player_footsteps": player_footsteps, "skins": native_skins,
+         "voices": sorted(voiced["lists"]) if voiced else None}, reads=parts.READS["native"])
     native_copies = made_native["native_copies"]
     native_gear = made_native.get("native_gear", [])
+    sound_lists = {**sound_lists, **made_native["sound_lists"]}
     stages.start("actors-small")
     if side_wait:   # (the side process fetches the same forms' files into the same romfs folder: none written by both)
         side_wait.pop()()

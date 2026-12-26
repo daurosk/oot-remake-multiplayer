@@ -4858,6 +4858,14 @@ public:
             bosses.SetOurUnfit(CoopDbno::OurState() != CoopDbno::State::up ? "downed"
                                : CoopEnemyFormsGame::OurFormActor() != 0   ? "form"
                                                                            : "");
+            // design-boss-copies-0152 P2: a copy is shown a little behind; before the tables learn it has a new owner, they
+            // get what the old one did last (a verb or order still on its way to the screen is not lost).
+            const std::vector<Sync::HandedState> handed = sync_.TakeHandedStates();
+            for (const Sync::HandedState& h : handed) {
+                if (h.bsa && !StatusFrozen(h.address)) {
+                    bosses.Receive(h.address, *h.bsa, h.variants);
+                }
+            }
             bosses.Publish(list);
             // design-boss-darklink-morpha-0144 B2: our own Dark Link (the mirror entry, owner or copy) for the others'
             // bodies of it (coop_mirror_bodies_game.h): its place, facing and slot 0 as this walk read them.
@@ -4908,11 +4916,11 @@ public:
                 }
             }
             TheMover().WantIdleGate(bosses.CopiesGatedIdle());
-            for (const auto& [address, state] : sync_.BossVerbsIn()) {
+            for (const auto& [address, state] : sync_.BossVerbsIn(server_now_us)) {
                 // design-enemy-status-looks P1 (C4a): a boss copy we froze plays none of its owner's verbs while the
                 // game's own freeze holds it; the latest (kept by the sync) goes on the frame after the thaw.
                 if (StatusFrozen(address)) continue;
-                bosses.Receive(address, state, sync_.BossVariantsIn(address));  // (row 222 part 2: its variations)
+                bosses.Receive(address, state, sync_.BossVariantsIn(address, server_now_us));  // (row 222 part 2: its variations)
             }
             for (const std::string& note : bosses.TakeNotes()) {
                 LOG_INFO(Core, "coop: bosses: {}", note);
@@ -5006,12 +5014,17 @@ public:
                     }
                     members.push_back(std::move(m));
                 }
+                for (const Sync::HandedState& h : handed) {  // design-boss-copies-0152 P2 (as the verbs above)
+                    if (StatusFrozen(h.address)) continue;
+                    if (h.orders) orders.Receive(h.address, *h.orders);
+                    if (h.part_orders) orders.ReceiveRoot(h.address, *h.part_orders);
+                }
                 orders.Publish(members);
-                for (const auto& [address, state] : sync_.BossOrdersIn()) {
+                for (const auto& [address, state] : sync_.BossOrdersIn(server_now_us)) {
                     if (StatusFrozen(address)) continue;  // design-enemy-status-looks P1 (C4a): after the thaw
                     orders.Receive(address, state);
                 }
-                for (const auto& [root, state] : sync_.BossPartOrdersIn()) {
+                for (const auto& [root, state] : sync_.BossPartOrdersIn(server_now_us)) {
                     if (StatusFrozen(root)) continue;  // design-enemy-status-looks P1 (C4a)
                     orders.ReceiveRoot(root, state);  // S4: the root owner's orders to its parts
                 }
@@ -5023,7 +5036,7 @@ public:
                 std::vector<CoopBossLook::Table::Want> wants;
                 wants.reserve(list.size());
                 for (const CoopBossNative::Boss& b : list) {
-                    wants.push_back({b.actor, sync_.BossLookIn(b.actor)});
+                    wants.push_back({b.actor, sync_.BossLookIn(b.actor, server_now_us)});
                 }
                 CoopBossLook::TheTable().Set(wants, SteadyNowMs());
                 for (const std::string& note : CoopBossLook::TheTable().TakeNotes()) {

@@ -6419,7 +6419,7 @@ TEST_CASE("objects: c9a58-0152: a copy whose owner's game has another enemy at i
     copy.Receive(from(100 * kMs, "Enemy_Spike"));
     Step step = Tick(copy, 110 * kMs, {Enemy(0x200, 0x11, 10, 0.0f, skull)}, 2);
     CHECK(step.writes.empty());                 // not its life
-    CHECK(copy.BossVerbsIn().empty());          // not its brain verb (the crash)
+    CHECK(copy.BossVerbsIn(2000 * kMs).empty());          // not its brain verb (the crash)
     CHECK(EnemyPlays(copy, 120 * kMs, skull).empty());
     CHECK_FALSE(copy.IdOf(0x200));
     CHECK_FALSE(copy.Ours(0x200));              // nobody's: no hold, its own AI runs
@@ -6496,7 +6496,7 @@ TEST_CASE("objects: c9a58-0152: the same kind, or an owner that says none, is sh
         if (said) s.state.actor = proto::ActorKind(skull);
         copy.Receive(s);
         Tick(copy, said ? 210 * kMs : 110 * kMs, {Enemy(0x200, 0x11, 10, 0.0f, skull)}, 2);
-        CHECK(copy.BossVerbsIn().size() == 1);
+        CHECK(copy.BossVerbsIn(2000 * kMs).size() == 1);
     }
     // Ours: every sample says it.
     Sync owner;
@@ -8225,13 +8225,13 @@ TEST_CASE("objects: a boss's brain and action verbs go with its samples, a new o
     c.animation = proto::Animation{"Walk", 0.0f, 1.0f};
     Tick(copy, 0, {c}, 2);
     Own(copy, id, 1, 4);
-    CHECK(copy.BossVerbsIn().empty());
+    CHECK(copy.BossVerbsIn(2000 * kMs).empty());
     proto::ObjectSample s = changed[0];
     s.player_number = 1;
     s.state.time = {1000 * kMs, 1};
     copy.Receive(s);
     Tick(copy, 1010 * kMs, {c}, 2);
-    const auto in = copy.BossVerbsIn();
+    const auto in = copy.BossVerbsIn(2000 * kMs);
     REQUIRE(in.size() == 1);
     CHECK(in[0].first == 0x200);
     CHECK(in[0].second.brain_verb == 3);
@@ -8241,14 +8241,14 @@ TEST_CASE("objects: a boss's brain and action verbs go with its samples, a new o
     // even with a lower seq (it lagged the old one).
     Own(copy, id, 3, 5);
     Tick(copy, 1100 * kMs, {c}, 2);
-    CHECK(copy.BossVerbsIn().empty());
+    CHECK(copy.BossVerbsIn(2000 * kMs).empty());
     s.player_number = 3;
     s.epoch = 5;
     s.state.bsa = proto::BossBsa{1, 7, std::nullopt, {}};
     s.state.time = {1200 * kMs, 1};
     copy.Receive(s);
     Tick(copy, 1210 * kMs, {c}, 2);
-    const auto taken = copy.BossVerbsIn();
+    const auto taken = copy.BossVerbsIn(2000 * kMs);
     REQUIRE(taken.size() == 1);
     CHECK(taken[0].second.brain_verb == 7);
     CHECK(taken[0].second.seq == 1);
@@ -13772,6 +13772,185 @@ TEST_CASE("objects: a boss sample with no shots clears the copy's owner shots (T
     CHECK(in[0].second.recent.empty());
 }
 
+// design-boss-copies-0152 P2: a boss copy of player 1's in player 2's game, its owner's samples 66 ms apart, each 20 ms on
+// the way: 'Walk', and from kAttackMs on 'Attack' with its verb, order, part order, look and eye slot.
+namespace {
+struct ShownBoss {
+    static constexpr std::uint64_t kStepMs = 66;
+    static constexpr std::uint64_t kAttackMs = 10'000;
+    Sync copy;
+    Seen seen;
+    proto::ObjectId id;
+    proto::ObjectSample s;
+
+    explicit ShownBoss(const std::string& name) : seen(Enemy(0x200, 0x11, 12, 0.0f, name)) {
+        seen.animation = proto::Animation{"Walk", 0.0f, 1.0f};
+        Tick(copy, 0, {seen}, 2);
+        id = *copy.IdOf(0x200);
+        Own(copy, id, 1, 4);
+        Tick(copy, 10 * kMs, {seen}, 2);
+        s.player_number = 1;
+        s.epoch = 4;
+        s.id = id;
+    }
+    static proto::BossLookIk Look(float x) { return {{{0x1234, 0, 0, {x, 2.0f, 3.0f}, {}, 0, true, 1}}}; }
+    // The owner's state at `ms`, into the copy (a walk later than it was sent).
+    void Send(std::uint64_t ms) {
+        const bool attack = ms >= kAttackMs;
+        const std::uint32_t seq = attack ? 2 : 1;
+        const float since = static_cast<float>(attack ? ms - kAttackMs : ms) * 0.03f;
+        s.state.time = {ms * kMs, 1};
+        s.state.position = proto::Vec3{static_cast<float>(ms) * 0.001f, 0.0f, 0.0f};
+        s.state.animation = proto::Animation{attack ? "Attack" : "Walk", since, 1.0f};
+        s.state.slots = std::vector<proto::SlotAnimation>{{1, {attack ? "Eye_Open" : "Eye_Close", since, 1.0f}}};
+        s.state.anim_plays = std::vector<std::uint8_t>{static_cast<std::uint8_t>(seq), static_cast<std::uint8_t>(seq)};
+        s.state.bsa = proto::BossBsa{seq, attack ? 7 : 3, std::nullopt, {}};
+        s.state.variants = proto::BossVariants{};
+        s.state.orders = proto::BossOrders{seq, {{seq, 7, {}}}};
+        s.state.part_orders = proto::BossPartOrders{{{1, proto::BossOrders{seq, {{seq, 7, {}}}}}}};
+        s.state.look_ik = Look(static_cast<float>(seq));
+        copy.Receive(s);
+        Tick(copy, (ms + 20) * kMs, {seen}, 2);
+    }
+    std::vector<CoopObjects::PlayWish> Plays(std::uint64_t ms) const {
+        std::vector<CoopObjects::PlayWish> out;
+        copy.Plays(ms * kMs, out);
+        return out;
+    }
+};
+} // namespace
+
+TEST_CASE("objects: a boss copy's animation, verbs, orders and look start where its place is shown (boss copies P2)") {
+    // Two bosses and a mini-boss: one rule for all of them.
+    for (const std::string name : {"Enemy_DungeonBoss_Gohma", "Enemy_DungeonBoss_Dodongo", "Enemy_MiddleBoss_Poe_Meg"}) {
+        CAPTURE(name);
+        REQUIRE(CoopObjects::IsBossOrPart(name));
+        ShownBoss b(name);
+        const std::uint64_t behind = Sync::ShownDelayUs(1) / kMs;
+        const std::uint64_t first = ShownBoss::kAttackMs - 20 * ShownBoss::kStepMs;
+        std::uint64_t next = first;
+        // The copy's own AS slot, as the Mover plays and frames it.
+        std::string playing;
+        float frame = 0.0f;
+        std::uint64_t sample = 0, last = 0, started = 0;
+        int sets = 0;
+        for (std::uint64_t now = first + 20; now < ShownBoss::kAttackMs + 2200; now += 4) {
+            for (; next + 20 <= now; next += ShownBoss::kStepMs) {
+                b.Send(next);
+            }
+            const auto plays = b.Plays(now);
+            REQUIRE(plays.size() == 2);
+            const bool reached = now >= ShownBoss::kAttackMs + behind;
+            CAPTURE(now);
+            // Everything turns at the one draw where the owner's place at its attack is reached.
+            REQUIRE(plays[0].name == (reached ? "Attack" : "Walk"));
+            REQUIRE(plays[1].name == (reached ? "Eye_Open" : "Eye_Close"));
+            REQUIRE(plays[0].play_count == (reached ? 2 : 1));
+            REQUIRE(b.copy.BossVerbsIn(now * kMs).at(0).second.seq == (reached ? 2u : 1u));
+            REQUIRE(b.copy.BossVariantsIn(0x200, now * kMs).has_value());
+            REQUIRE(b.copy.BossOrdersIn(now * kMs).at(0).second.seq == (reached ? 2u : 1u));
+            REQUIRE(b.copy.BossPartOrdersIn(now * kMs).at(0).second.parts.at(0).orders.seq == (reached ? 2u : 1u));
+            REQUIRE(b.copy.BossLookIn(0x200, now * kMs) == ShownBoss::Look(reached ? 2.0f : 1.0f));
+            if (playing != plays[0].name) {
+                playing = plays[0].name;
+                frame = plays[0].frame;
+                if (reached) {
+                    started = now;
+                    CHECK(frame <= 1.0f);
+                }
+            } else {
+                frame += static_cast<float>(now - last) * 0.03f;
+                if (plays[0].sample != sample && std::abs(frame - plays[0].frame) > CoopNpcAnim::kFrameSlack) {
+                    ++sets;
+                    frame = plays[0].frame;
+                }
+            }
+            sample = plays[0].sample;
+            last = now;
+        }
+        CHECK(started >= ShownBoss::kAttackMs + behind);
+        CHECK(started < ShownBoss::kAttackMs + behind + 4);
+        CHECK(sets == 0);
+    }
+}
+
+TEST_CASE("objects: a joiner's boss copy and one of a new owner play the first sample at once (boss copies P2)") {
+    ShownBoss b("Enemy_DungeonBoss_Gohma");
+    b.Send(ShownBoss::kAttackMs);
+    auto plays = b.Plays(ShownBoss::kAttackMs + 20);
+    REQUIRE(plays.size() == 2);
+    CHECK(plays[0].name == "Attack");  // (nothing older is known: placed there and played)
+    CHECK(b.copy.BossVerbsIn((ShownBoss::kAttackMs + 20) * kMs).at(0).second.seq == 2);
+    // Player 3's now: where our copy stood is kept for its place, which is no sample of an animation.
+    Own(b.copy, b.id, 3, 5);
+    Tick(b.copy, (ShownBoss::kAttackMs + 40) * kMs, {b.seen}, 2);
+    CHECK(b.Plays(ShownBoss::kAttackMs + 41).empty());
+    b.s.player_number = 3;
+    b.s.epoch = 5;
+    b.Send(ShownBoss::kAttackMs + 66);
+    plays = b.Plays(ShownBoss::kAttackMs + 86);
+    REQUIRE(plays.size() == 2);
+    CHECK(plays[0].name == "Attack");
+    CHECK(b.copy.BossVerbsIn((ShownBoss::kAttackMs + 86) * kMs).size() == 1);
+}
+
+TEST_CASE("objects: a take-over goes on from the old owner's newest verb, shown here or not (boss copies P2)") {
+    for (const std::uint8_t next_owner : {std::uint8_t{2}, std::uint8_t{3}}) {  // us, another player
+        CAPTURE(static_cast<int>(next_owner));
+        ShownBoss b("Enemy_DungeonBoss_Gohma");
+        b.Send(ShownBoss::kAttackMs - 132);
+        b.Send(ShownBoss::kAttackMs - 66);
+        b.Send(ShownBoss::kAttackMs);
+        const std::uint64_t now = (ShownBoss::kAttackMs + 25) * kMs;
+        CHECK(b.copy.BossVerbsIn(now).at(0).second.seq == 1);  // (its attack not shown yet)
+        CHECK(b.copy.TakeHandedStates().empty());
+        Own(b.copy, b.id, next_owner, 5);
+        Tick(b.copy, now, {b.seen}, 2);
+        const auto handed = b.copy.TakeHandedStates();
+        REQUIRE(handed.size() == 1);
+        CHECK(handed[0].address == 0x200);
+        REQUIRE(handed[0].bsa);
+        CHECK(handed[0].bsa->seq == 2);
+        CHECK(handed[0].variants);
+        REQUIRE(handed[0].orders);
+        CHECK(handed[0].orders->seq == 2);
+        REQUIRE(handed[0].part_orders);
+        CHECK(handed[0].part_orders->parts.at(0).orders.seq == 2);
+        CHECK(b.copy.TakeHandedStates().empty());  // once
+        CHECK(b.copy.BossVerbsIn(now).empty());    // nothing of the old owner's as the new one's
+    }
+}
+
+TEST_CASE("objects: the owner's short stun, still shown on our boss copy, is no stun of ours (boss copies P2)") {
+    ShownBoss b("Enemy_DungeonBoss_Gohma");
+    const auto send = [&b](std::uint64_t ms, const char* animation) {
+        b.s.state.time = {ms * kMs, 1};
+        b.s.state.position = proto::Vec3{};
+        b.s.state.animation = proto::Animation{animation, 0.0f, 1.0f};
+        b.copy.Receive(b.s);
+        return Tick(b.copy, (ms + 20) * kMs, {b.seen}, 2);
+    };
+    send(1000, "Walk");
+    send(1066, "Stun");
+    send(1132, "Walk");  // up again there before the copy lies down here
+    const std::uint64_t shown = 1066 + Sync::ShownDelayUs(1) / kMs + 4;
+    REQUIRE(b.Plays(shown).at(0).name == "Stun");
+    b.seen.animation = proto::Animation{"Stun", 0.0f, 1.0f};
+    CHECK(All<proto::Damage>(Tick(b.copy, shown * kMs, {b.seen}, 2)).empty());
+    CHECK(b.copy.TakeOwnStuns().empty());
+}
+
+TEST_CASE("objects: LICHII_COOP_BOSS_SHOWN_TIME=0 and a plain enemy take the newest animation (boss copies P2)") {
+    for (const bool boss : {true, false}) {
+        CAPTURE(boss);
+        ShownBoss b(boss ? "Enemy_DungeonBoss_Gohma" : "Enemy_Stalchild");
+        b.copy.boss_shown_time = !boss;
+        b.Send(ShownBoss::kAttackMs - 66);
+        b.Send(ShownBoss::kAttackMs);
+        CHECK(b.Plays(ShownBoss::kAttackMs + 21).at(0).name == "Attack");
+    }
+}
+
 TEST_CASE("objects: a late boss sample does not bring back older shots or orders (Twinrova hand-over)") {
     const std::string twinrova = "Enemy_DungeonBoss_Twinrova";
     Sync owner;
@@ -13828,8 +14007,8 @@ TEST_CASE("objects: a late boss sample does not bring back older shots or orders
     const proto::BossLookIk look{{{0x1234, 0, 0, {1.0f, 2.0f, 3.0f}, {}, 0, true, 1}}};
     s.state.look_ik = look;  // fix-twinrova-beam (component 45)
     take(1100);
-    CHECK(copy.BossLookIn(0x200) == look);
-    REQUIRE(copy.BossVerbsIn().size() == 1);
+    CHECK(copy.BossLookIn(0x200, 2000 * kMs) == look);
+    REQUIRE(copy.BossVerbsIn(2000 * kMs).size() == 1);
     CHECK(owner_life() == "4");
     REQUIRE(copy.BrainStateIn().size() == 1);
     // The sample before it comes after it: with its shots, and with none.
@@ -13841,18 +14020,18 @@ TEST_CASE("objects: a late boss sample does not bring back older shots or orders
     s.state.orders = proto::BossOrders{1, {{1, 7, {}}}};
     take(1050);
     CHECK(shots() == two);
-    CHECK(copy.BossVerbsIn()[0].second == bsa2);
-    CHECK_FALSE(copy.BossVariantsIn(0x200));
+    CHECK(copy.BossVerbsIn(2000 * kMs)[0].second == bsa2);
+    CHECK_FALSE(copy.BossVariantsIn(0x200, 2000 * kMs));
     CHECK(copy.BrainStateIn()[0].second == board(22));
     CHECK(owner_life() == "4");
-    REQUIRE(copy.BossOrdersIn().size() == 1);
-    CHECK(copy.BossOrdersIn()[0].second.seq == 2);
+    REQUIRE(copy.BossOrdersIn(2000 * kMs).size() == 1);
+    CHECK(copy.BossOrdersIn(2000 * kMs)[0].second.seq == 2);
     s.state.shots.reset();
     s.state.orders.reset();
     s.state.look_ik.reset();
     take(1060);
     CHECK(shots() == two);
-    CHECK(copy.BossLookIn(0x200) == look);  // (late: changes nothing)
+    CHECK(copy.BossLookIn(0x200, 2000 * kMs) == look);  // (late: changes nothing)
     // The same time again (a sample that came twice) and a newer one are taken.
     s.state.shots = two;
     take(1100);
@@ -13860,7 +14039,7 @@ TEST_CASE("objects: a late boss sample does not bring back older shots or orders
     s.state.shots = proto::BossShots{2, {}};
     take(1150);
     CHECK(shots().recent.empty());
-    CHECK_FALSE(copy.BossLookIn(0x200));  // (a newer sample without it: the owner's component is off, ours lets go)
+    CHECK_FALSE(copy.BossLookIn(0x200, 2000 * kMs));  // (a newer sample without it: the owner's component is off, ours lets go)
     // A late list does not fill the empty one.
     s.state.shots = two;
     take(1140);

@@ -156,6 +156,7 @@ target_sources(core PRIVATE
     "${_coop_hook}/coop_objects_sync.cpp"
     "${_coop_hook}/coop_npc_anim.cpp"
     "${_coop_hook}/coop_pose.cpp"
+    "${_coop_hook}/coop_boss_bones.cpp"
     "${_coop_hook}/coop_save.cpp"
     "${_coop_hook}/coop_rogue_kit.cpp"
     "${_coop_hook}/coop_rogue_run.cpp"

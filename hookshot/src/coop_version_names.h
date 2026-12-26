@@ -14,6 +14,7 @@ namespace CoopVersionNames {
 // released. A protocol bump adds the release that had the protocol before it (tests/hookshot/lan_test.cpp checks it).
 inline const char* ReleaseOf(int protocol) {
     switch (protocol) {
+    case 31: return "0.15.2";   // (31: test builds before 0.15.2, which ships 32: design-boss-copies-0152 P5, a boss's bones)
     case 30: return "0.15.2";   // (30: test builds before 0.15.2, which ships 31: design-enhanced-enemies-squadala-side-0153, the enemy files)
     case 29: return "0.15.2";   // (29: test builds before 0.15.2 too; 30: design-hv-open-options-0152 M1)
     case 28: return "0.15.1";   // (29: design-boss-rally-0151 P-D, start_in_ms)

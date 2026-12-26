@@ -56,7 +56,8 @@ enum class MessageType : std::uint16_t {
   player_pose = 26,
   time_of_day = 27,
   grass_cut = 28,
-  object_group = 29,  // 30, 31: kept for enemy ownership
+  object_group = 29,
+  object_pose = 30,  // protocol 32: a boss's bones (31: kept for enemy ownership)
   world_break = 32,
   world_move = 33,
   world_place = 34,
@@ -200,7 +201,7 @@ using Message = std::variant<Hello, Welcome, Refused, PlayerJoined, PlayerLeft,
                              HvReady, HvPreflight, HvSetup, GrabState, EventRing, EnemySound,
                              PeerOffer, PeerLink, PeerEnd, SteamHere, SteamPath, MirrorBody,
                              LobbyBans, LobbyBanEdit, MaliceState, RaiseAsk, SaveOffer, SaveOfferAnswer, KillOwed,
-                             ReportOffer>;
+                             ReportOffer, ObjectPose>;
 
 MessageType type_of(const Message& message);
 // A message type's name as docs/protocol.md writes it (PLAYER_POSE); "type N" for a number this build does not name.
@@ -234,7 +235,7 @@ std::uint8_t channel_of(MessageType type);
 // every player's samples and poses, channel 4 every object's samples: one reorder cost some other stream its sample.
 // True only for a type whose every receiver places a message by its own stamp or drops one older than the newest it
 // took (late_stamp), so a late one is never taken as the newest: presence (server time + sequence), the object copies
-// (epoch + time), the pose tracks, the platform clocks (server time), voice (its jitter buffer by sequence), and the
+// (epoch + time), the pose tracks (a player's and a boss's), the platform clocks (server time), voice (its jitter buffer by sequence), and the
 // server's own state for PLAYER_SAMPLE and OBJECT_SAMPLE. NAVI_SAMPLE, LIFT_PLACE, PLAYER_INPUT, PLAYER_RIDE,
 // MIRROR_BODY, FORM_MOVES, LOCAL_SAMPLE, WORLD_MOVE, PLATFORM_COUNTER stay sequenced (no such receiver check yet).
 // Flip a type here and nowhere else; no protocol change (the flag is per packet, an older receiver takes it).
@@ -243,6 +244,7 @@ constexpr bool order_free(MessageType type) {
     case MessageType::player_sample:
     case MessageType::player_pose:
     case MessageType::object_sample:
+    case MessageType::object_pose:
     case MessageType::platform_clock:
     case MessageType::voice_frame:
       return true;
@@ -258,6 +260,8 @@ inline std::optional<std::uint64_t> stamp_only(const Message& message) {
   std::uint64_t stamp = 0;
   if (const auto* object = std::get_if<ObjectSample>(&message)) {
     stamp = object->state.time.server_time_us;
+  } else if (const auto* bones = std::get_if<ObjectPose>(&message)) {
+    stamp = bones->time.server_time_us;
   } else if (const auto* platform = std::get_if<PlatformClock>(&message)) {
     stamp = platform->server_time_us;
   } else if (const auto* counter = std::get_if<PlatformCounter>(&message)) {

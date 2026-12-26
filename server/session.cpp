@@ -771,6 +771,7 @@ void Session::admit(ConnectionId id, Connection& c, const Hello& hello,
   c.object_budget = 2.0 * config_.object_samples_per_second;
   c.voice_budget = 2.0 * config_.voice_per_second;
   c.cosmetic_budget = 2.0 * config_.cosmetic_per_second;
+  c.object_pose_budget = 2.0 * config_.object_poses_per_second;
   c.byte_budget = 2.0 * config_.bytes_per_second;
   c.budget_time = now_us;
   c.release = coop_release(hello.build_id);
@@ -1088,7 +1089,8 @@ void Session::on_player_message(ConnectionId id, Connection& c, std::uint8_t cha
     defer();
     return;
   }
-  if (!host_save && !seat_envelope && !within_rate(c, channel, bytes, now_us, cosmetic)) {
+  if (!host_save && !seat_envelope &&
+      !within_rate(c, channel, bytes, now_us, cosmetic, std::holds_alternative<ObjectPose>(message))) {
     if (waits) {
       defer();
     } else {
@@ -1640,6 +1642,10 @@ void Session::dispatch_player_message(ConnectionId id, Connection& c, std::uint8
       std::holds_alternative<ObjectRemove>(message) ||
       std::holds_alternative<HandoverState>(message)) {
     on_object_message(id, c, channel, message, now_us);
+    return;
+  }
+  if (auto* pose = std::get_if<ObjectPose>(&message)) {
+    on_object_pose(id, c, channel, *pose, now_us);
     return;
   }
   // Where the player is and whether its game runs, for the ownership rules.
@@ -3490,6 +3496,54 @@ void Session::replay_sample(ConnectionId id, Connection& c, const ObjectId& oid,
   sample.state.aim.reset();
   send(id, kChannelObjectSamples, sample);
   ++stats_.samples_replayed;
+}
+
+// design-boss-copies-0152 P5: a boss's bones, from its owner only, to the games in its scene. Nothing of it is kept: a
+// player who comes later has every bone within the owner's half second.
+void Session::on_object_pose(ConnectionId id, Connection& c, std::uint8_t channel, ObjectPose& pose,
+                             std::uint64_t now_us) {
+  const auto it = objects_.find(pose.id);
+  if (it == objects_.end() || it->second.removed || it->second.owner != id || it->second.epoch != pose.epoch) {
+    ++stats_.object_refused;
+    return;
+  }
+  Object& o = it->second;
+  const std::uint64_t sent = pose.time.server_time_us;
+  if (o.pose_epoch == pose.epoch && late_stamp(sent, o.pose_us)) {
+    ++stats_.late_samples;
+    return;
+  }
+  pose.player_number = c.number;
+  if (race_held(pose)) return;
+  std::vector<std::uint8_t> bytes;
+  if (encode(pose, bytes) != Error::none) return;
+  std::vector<ConnectionId> to;
+  for (const auto& [other, r] : connections_) {
+    if (same_game(other, id) || r.parent || r.state != State::joined) continue;
+    if (!o.scene.empty() && r.scene != o.scene) continue;
+    to.push_back(other);
+  }
+  if (to.empty()) return;
+  if (const double rate = config_.object_pose_relay_bytes_per_second; rate > 0) {
+    // Refilled with time, bursts of up to a quarter second (the owner's first sends carry every bone whole).
+    const double burst = rate / 4;
+    const double since = static_cast<double>(now_us - c.object_pose_relay_us) / 1e6;
+    c.object_pose_relay_budget = c.object_pose_relay_us == 0 ? burst
+                                                             : std::min(burst, c.object_pose_relay_budget + rate * since);
+    c.object_pose_relay_us = now_us;
+    const double cost = static_cast<double>(bytes.size() * to.size());
+    // (with a full bucket one pose always goes: many receivers of a big one cost more than a quarter second)
+    if (c.object_pose_relay_budget < std::min(cost, burst)) {
+      ++stats_.object_poses_capped;
+      return;
+    }
+    c.object_pose_relay_budget -= cost;
+  }
+  o.pose_epoch = pose.epoch;
+  if (sent != 0) o.pose_us = sent;
+  for (const ConnectionId other : to) actions_.push_back(SendAction{other, channel, bytes});
+  ++stats_.relayed;
+  ++stats_.object_poses_relayed;
 }
 
 void Session::on_object_message(ConnectionId id, Connection& c, std::uint8_t channel,
@@ -7105,7 +7159,7 @@ void Session::count_rate_limited(const Connection& c, const Message& message) {
 }
 
 bool Session::within_rate(Connection& c, std::uint8_t channel, std::size_t bytes,
-                          std::uint64_t now_us, bool cosmetic) {
+                          std::uint64_t now_us, bool cosmetic, bool object_pose) {
   double seconds = static_cast<double>(now_us - c.budget_time) / 1e6;
   c.budget_time = now_us;
   auto refill = [seconds](double& budget, std::uint32_t per_second) {
@@ -7116,10 +7170,12 @@ bool Session::within_rate(Connection& c, std::uint8_t channel, std::size_t bytes
   refill(c.object_budget, config_.object_samples_per_second);
   refill(c.voice_budget, config_.voice_per_second);
   refill(c.cosmetic_budget, config_.cosmetic_per_second);
+  refill(c.object_pose_budget, config_.object_poses_per_second);
   refill(c.byte_budget, config_.bytes_per_second);
   double& budget = cosmetic                     ? c.cosmetic_budget
                    : channel <= kChannelOwnership ? c.reliable_budget
                    : channel == kChannelVoice   ? c.voice_budget
+                   : object_pose                ? c.object_pose_budget
                    : channel == kChannelObjectSamples ? c.object_budget
                                                       : c.unreliable_budget;
   const double size = static_cast<double>(bytes);
@@ -7808,6 +7864,7 @@ void Session::local_join(ConnectionId id, Connection& c, const LocalJoin& j, std
     local.unreliable_budget = 2.0 * config_.unreliable_per_second;
     local.object_budget = 2.0 * config_.object_samples_per_second;
     local.cosmetic_budget = 2.0 * config_.cosmetic_per_second;
+    local.object_pose_budget = 2.0 * config_.object_poses_per_second;
     local.byte_budget = 2.0 * config_.bytes_per_second;
     local.budget_time = now_us;
     answer.player_number = local.number;

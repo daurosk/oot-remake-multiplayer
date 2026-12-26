@@ -164,6 +164,7 @@
 #include "coop_ocarina_sound.h"
 #include "coop_pose.h"
 #include "coop_puppet.h"
+#include "coop_boss_bones.h"  // design-boss-copies-0152 P5
 #include "coop_puppet_own.h"
 #include "coop_ride.h"
 #include "coop_ride_start.h"
@@ -1374,6 +1375,11 @@ public:
         CoopPose::OnEvent(event, SteadyMs());
         if (!left) {
             Chat(event, client);
+        }
+        if (const auto* bones = event.kind == coop::net::EventKind::message
+                                    ? std::get_if<coop::protocol::ObjectPose>(&event.message)
+                                    : nullptr) {
+            CoopBossBones::Receive(*bones, client.server_now_us());  // design-boss-copies-0152 P5
         }
         CoopObjects::OnEvent(event);
         CoopSpawn::OnEvent(event);

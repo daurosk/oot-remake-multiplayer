@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "coop/protocol/messages/base.hpp"
+#include "coop/protocol/messages/player.hpp"  // (PoseBone: OBJECT_POSE)
 
 namespace coop::protocol {
 
@@ -686,6 +687,21 @@ struct ObjectSample {
   std::uint16_t epoch = 0;
   ObjectState state;
   bool operator==(const ObjectSample&) const = default;
+};
+
+// OBJECT_POSE (protocol 32, design-boss-copies-0152 P5), on the object samples channel: the bones of a boss or a boss
+// part as its owner's game drew it at one moment, for the copies of it. `time` is the stamp of the OBJECT_SAMPLE of the
+// same frame. Lossy: the newest by stamp wins. A bone not listed, or a part of it not listed, is as last told: the
+// owner lists a changed value at least twice and every bone whole again within half a second.
+struct ObjectPose {
+  std::uint8_t player_number = kPlayerSelf;
+  ObjectId id;
+  std::uint16_t epoch = 0;     // the owner's count, as OBJECT_SAMPLE's
+  SampleTime time;
+  std::uint32_t skeleton = 0;  // as PLAYER_POSE's
+  std::uint16_t total = 0;     // how many bones the owner sends in all (1 to kMaxPoseBones): a copy waits for each once
+  std::vector<PoseBone> bones;  // rising, each below `total`
+  bool operator==(const ObjectPose&) const = default;
 };
 
 enum class RemoveReason : std::uint8_t {

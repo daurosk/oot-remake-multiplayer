@@ -88,6 +88,11 @@ inline std::vector<Message> object_messages() {
   all.push_back(HandoverState{0, kPlacedId, 9, full_object_state()});
   all.push_back(ObjectSpawn{0, kMadeId, "NormalArrow", object_spawn::projectile, full_object_state()});
   all.push_back(ObjectSample{1, kPlacedId, 65535, full_object_state()});
+  {
+    PoseBone whole{0, 0x40, 0x20080200u, {{8192, -8192, 1}}, {{8192, 8192, 8192}}};
+    PoseBone lean{236, 0, 0u, {}, {}};
+    all.push_back(ObjectPose{1, kPlacedId, 65535, {123456789012ull, 7}, 0x1234u << 9 | 237u, 237, {whole, lean}});
+  }
   ObjectSample minimal;
   minimal.id = kMadeId;
   minimal.state.time = {1, 2};

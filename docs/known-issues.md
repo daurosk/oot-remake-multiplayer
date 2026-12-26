@@ -62,7 +62,7 @@ Known issues with enemy forms on: see the **Enemy forms are experimental** entry
 
 ## New in 0.15.2
 
-0.15.2 is protocol 31: it plays with no earlier release. Most of it was checked in the code and the tests only and is **not yet seen in a game**. The full list is in the 0.15.2 release notes.
+0.15.2 is protocol 32: it plays with no earlier release. Most of it was checked in the code and the tests only and is **not yet seen in a game**. The full list is in the 0.15.2 release notes.
 
 - **Longshot 4.3.1** (0.15.1 ran on 4.2.0). The first start after the update prepares the game and its shaders again, once; it can take some minutes. Longshot's own Christmas event shows on 24 and 25 December, only in your own game (off: Longshot's menu, Seasonal events).
 - **Trial of Courage**: new abilities and combos, clearer card picks, joining and leaving a run that is on, **Again** and **Back** on the result card, sword looks, experience by the enemy's strength ([trial-of-courage.md](trial-of-courage.md)).

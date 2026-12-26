@@ -1070,6 +1070,11 @@ struct PosedBone {
     float rows[9]{};
     float t[3]{};
     float s[3]{};
+    Rows Turn() const {
+        Rows r{};
+        std::copy_n(rows, 9, r.data());
+        return r;
+    }
 };
 // One skeleton's prepared write: the object (the wrap's x0), and the local array + bone count it was prepared from.
 struct SnapTarget {
@@ -1079,6 +1084,7 @@ struct SnapTarget {
     bool copy = false;        // a copy of another body (WriteCopies), not a puppet or piece
     std::string model;
     std::vector<PosedBone> bones;
+    float weight = 1.0f;  // under 1: mixed with what the actor's own animation wrote (StageBody)
 };
 // What PublishPoses hands the game threads: immutable once published; built[i] set by the wrap that wrote targets[i].
 struct Snapshot {
@@ -1480,11 +1486,12 @@ std::vector<std::uint64_t> HeldPieces(CoopPuppet::Guest& guest, std::uint64_t ac
 // written by ApplyAtWorldBuild at the skeleton's world build after its AS (PublishPoses); the old kept/overwritten
 // probe is blind to the AS (probe-anim-p4) and is not run then (PublishPoses counts built instead).
 bool WritePose(State& s, CoopPuppet::Guest& guest, std::uint64_t actor, const Pose& pose,
-               std::optional<std::uint32_t> as_id = std::nullopt, std::uint8_t number = 0, bool copy = false) {
+               std::optional<std::uint32_t> as_id = std::nullopt, std::uint8_t number = 0, bool copy = false,
+               float weight = 1.0f) {
     const auto skel = FindSkeleton(guest, actor);
     if (!skel || (as_id ? *as_id : skel->id) != pose.skeleton) return false;
     if (!as_id && g_world_wrap.load(std::memory_order_relaxed)) {
-        SnapTarget t{skel->object, skel->local, actor, skel->count, number, copy, skel->model, {}};
+        SnapTarget t{skel->object, skel->local, actor, skel->count, number, copy, skel->model, {}, weight};
         t.bones.reserve(pose.bones.size());
         for (const BonePose& b : pose.bones) {
             if (b.bone >= skel->count) continue;
@@ -2147,6 +2154,24 @@ bool ApplyAtWorldBuild(CoopPuppet::Guest& guest, std::uint64_t skeleton) {
                 const std::uint64_t at = t.local + std::uint64_t{b.index} * addr::kLocalStride;
                 LocalMtx m;
                 if (!guest.Read(at, &m, sizeof m)) continue;
+                if (t.weight < 1.0f) {
+                    // Fading in or out (design-boss-copies-0152 P5): between its own animation and the pose. A flag says
+                    // a part may be skipped: only where both say so.
+                    const float w = std::max(0.0f, t.weight);
+                    m.flags = (m.flags & ~addr::kFlagMask) | (m.flags & b.flag_bits);
+                    if (b.rotation) {
+                        const Rows r = QuatToRows(Nlerp(RowsToQuat(RowsOf(m)), RowsToQuat(b.Turn()), w));
+                        for (std::size_t row = 0; row < 3; ++row) {
+                            for (std::size_t col = 0; col < 3; ++col) m.rows[row * 4 + col] = r[row * 3 + col];
+                        }
+                    }
+                    for (std::size_t k = 0; k < 3; ++k) {
+                        if (b.translation) m.translation[k] += (b.t[k] - m.translation[k]) * w;
+                        if (b.scale) m.scale[k] += (b.s[k] - m.scale[k]) * w;
+                    }
+                    wrote = guest.Write(at, &m, sizeof m) || wrote;
+                    continue;
+                }
                 m.flags = (m.flags & ~addr::kFlagMask) | b.flag_bits;
                 if (b.rotation) {
                     for (std::size_t row = 0; row < 3; ++row) {
@@ -2163,6 +2188,29 @@ bool ApplyAtWorldBuild(CoopPuppet::Guest& guest, std::uint64_t skeleton) {
     }
     g_snapshots.Leave(pin);
     return wrote;
+}
+
+std::optional<Pose> ReadBody(CoopPuppet::Guest& guest, std::uint64_t actor) {
+    const auto skel = FindSkeleton(guest, actor);
+    if (!skel) return std::nullopt;
+    auto pose = ReadPiece(guest, *skel, static_cast<std::uint32_t>(kMaxSkeletonBones));
+    if (!pose) return std::nullopt;
+    if (pose->bones.size() > kMaxBones) pose->bones.resize(kMaxBones);
+    const auto packs = [](const Vec3& v) {  // (PackUnit's +-4)
+        return std::fabs(v[0]) < 4.0f && std::fabs(v[1]) < 4.0f && std::fabs(v[2]) < 4.0f;
+    };
+    for (BonePose& b : pose->bones) {
+        if (b.translation && !packs(*b.translation)) b.translation.reset();
+        if (b.scale && !packs(*b.scale)) b.scale.reset();
+    }
+    return pose;
+}
+
+bool StageBody(CoopPuppet::Guest& guest, std::uint64_t actor, const Pose& pose, std::uint8_t number, float weight) {
+    if (actor == 0 || !AtWorldBuild()) return false;
+    State& s = S();
+    std::lock_guard lock(s.mutex);
+    return WritePose(s, guest, actor, pose, std::nullopt, number, true, weight);
 }
 
 std::size_t RetiredForTests() {

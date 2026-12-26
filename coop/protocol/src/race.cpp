@@ -29,6 +29,7 @@ constexpr bool kWorld =
     // Enemies, bosses and what players make: owners, copies, hits, hand-overs.
     std::is_same_v<T, ObjectPresent> || std::is_same_v<T, ObjectOwner> || std::is_same_v<T, HandoverAsk> ||
     std::is_same_v<T, HandoverState> || std::is_same_v<T, ObjectSpawn> || std::is_same_v<T, ObjectSample> ||
+    std::is_same_v<T, ObjectPose> ||
     std::is_same_v<T, ObjectRemove> || std::is_same_v<T, ObjectGroup> || std::is_same_v<T, Damage> ||
     std::is_same_v<T, BossRoom> || std::is_same_v<T, BossScene> || std::is_same_v<T, BossHeart> ||
     std::is_same_v<T, BossAlive> || std::is_same_v<T, FishLure> ||

@@ -88,7 +88,10 @@ namespace coop::protocol {
 // 31 (0.15.2, on top of 30; docs/protocol.md "Protocol 31"): HELLO and REFUSED wrong_world carry the enemy files a game
 // plays with (EnemyFiles, design-enhanced-enemies-squadala-side-0153). A 30 reader would take the block for a key share
 // or trailing bytes, so mixed versions are refused at HELLO.
-inline constexpr std::uint16_t kProtocolVersion = 31;
+// 32 (0.15.2, on top of 31; docs/protocol.md "Protocol 32"): OBJECT_POSE 30, a boss's bones from its owner's game
+// (design-boss-copies-0152 P5). A 31 server drops it as unknown and a 31 game would show the boss by its animation only
+// while its owner spends the bandwidth: refused at HELLO instead.
+inline constexpr std::uint16_t kProtocolVersion = 32;
 // A public game (anyone joins without typing a password) lists itself on the relay's room list with this bit
 // on top of kProtocolVersion; the relay repeats the version as given. A listing without it is a private game
 // (or an older kit's): the joiner asks for the host's password and never tries the public one on it.

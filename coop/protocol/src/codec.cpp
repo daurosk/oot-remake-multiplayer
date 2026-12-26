@@ -1863,21 +1863,20 @@ Error encode_body(const Damage& m, Writer& w) {
 // Bones in increasing order; per bone u16 bone, u8 parts, u8 flags, then the
 // parts it has: rotation u32 (smallest three; a 10-bit part of 1023 is refused),
 // translation 3 x s16, scale 3 x s16.
-Error encode_body(const PlayerPose& m, Writer& w) {
-  if (!valid_player_or_self(m.player_number)) return Error::bad_value;
-  if (m.bones.size() > kMaxPoseBones) return Error::bad_value;
-  for (std::size_t i = 0; i < m.bones.size(); ++i) {
-    const PoseBone& b = m.bones[i];
-    if (b.bone >= kMaxPoseBones) return Error::bad_value;
-    if (i > 0 && b.bone <= m.bones[i - 1].bone) return Error::bad_value;
+Error check_pose_bones(const std::vector<PoseBone>& bones, std::size_t below) {
+  if (bones.size() > kMaxPoseBones) return Error::bad_value;
+  for (std::size_t i = 0; i < bones.size(); ++i) {
+    const PoseBone& b = bones[i];
+    if (b.bone >= below) return Error::bad_value;
+    if (i > 0 && b.bone <= bones[i - 1].bone) return Error::bad_value;
     if (b.rotation && !valid_pose_rotation(*b.rotation)) return Error::bad_value;
   }
-  w.u8(m.player_number);
-  w.u64(m.time.server_time_us);
-  w.u32(m.time.sequence);
-  w.u32(m.skeleton);
-  w.u16(static_cast<std::uint16_t>(m.bones.size()));
-  for (const PoseBone& b : m.bones) {
+  return Error::none;
+}
+
+void write_pose_bones(const std::vector<PoseBone>& bones, Writer& w) {
+  w.u16(static_cast<std::uint16_t>(bones.size()));
+  for (const PoseBone& b : bones) {
     const std::uint8_t parts =
         (b.rotation ? pose_part::rotation : 0) | (b.translation ? pose_part::translation : 0) |
         (b.scale ? pose_part::scale : 0);
@@ -1888,6 +1887,32 @@ Error encode_body(const PlayerPose& m, Writer& w) {
     if (b.translation) for (std::int16_t v : *b.translation) w.u16(static_cast<std::uint16_t>(v));
     if (b.scale) for (std::int16_t v : *b.scale) w.u16(static_cast<std::uint16_t>(v));
   }
+}
+
+Error encode_body(const PlayerPose& m, Writer& w) {
+  if (!valid_player_or_self(m.player_number)) return Error::bad_value;
+  COOP_TRY(check_pose_bones(m.bones, kMaxPoseBones));
+  w.u8(m.player_number);
+  w.u64(m.time.server_time_us);
+  w.u32(m.time.sequence);
+  w.u32(m.skeleton);
+  write_pose_bones(m.bones, w);
+  return Error::none;
+}
+
+Error encode_body(const ObjectPose& m, Writer& w) {
+  if (!valid_player_or_self(m.player_number)) return Error::bad_value;
+  COOP_TRY(check_object_id(m.id));
+  if (m.total == 0 || m.total > kMaxPoseBones) return Error::bad_value;
+  COOP_TRY(check_pose_bones(m.bones, m.total));
+  w.u8(m.player_number);
+  write_object_id(m.id, w);
+  w.u16(m.epoch);
+  w.u64(m.time.server_time_us);
+  w.u32(m.time.sequence);
+  w.u32(m.skeleton);
+  w.u16(m.total);
+  write_pose_bones(m.bones, w);
   return Error::none;
 }
 // ---------------------------------------------------------------- bodies: decode
@@ -5950,24 +5975,19 @@ Error decode_body(Reader& r, BossRoom& m) {
   return Error::none;
 }
 
-Error decode_body(Reader& r, PlayerPose& m) {  m = PlayerPose{};
-  COOP_READ(r.u8(m.player_number));
-  if (!valid_player_or_self(m.player_number)) return Error::bad_value;
-  COOP_READ(r.u64(m.time.server_time_us));
-  COOP_READ(r.u32(m.time.sequence));
-  COOP_READ(r.u32(m.skeleton));
+Error read_pose_bones(Reader& r, std::vector<PoseBone>& bones, std::size_t below) {
   std::uint16_t count = 0;
   COOP_READ(r.u16(count));
   if (count > kMaxPoseBones) return Error::bad_value;
   if (r.left() < std::size_t{count} * 4) return Error::truncated;
-  m.bones.resize(count);
-  for (std::size_t i = 0; i < m.bones.size(); ++i) {
-    PoseBone& b = m.bones[i];
+  bones.resize(count);
+  for (std::size_t i = 0; i < bones.size(); ++i) {
+    PoseBone& b = bones[i];
     std::uint8_t parts = 0;
     COOP_READ(r.u16(b.bone));
     COOP_READ(r.u8(parts));
     COOP_READ(r.u8(b.flags));
-    if (b.bone >= kMaxPoseBones || (i > 0 && b.bone <= m.bones[i - 1].bone)) {
+    if (b.bone >= below || (i > 0 && b.bone <= bones[i - 1].bone)) {
       return Error::bad_value;
     }
     if ((parts & ~(pose_part::rotation | pose_part::translation | pose_part::scale)) != 0) {
@@ -5981,6 +6001,30 @@ Error decode_body(Reader& r, PlayerPose& m) {  m = PlayerPose{};
     if (parts & pose_part::scale) COOP_TRY(read_s16s(r, b.scale.emplace()));
   }
   return Error::none;
+}
+
+Error decode_body(Reader& r, PlayerPose& m) {
+  m = PlayerPose{};
+  COOP_READ(r.u8(m.player_number));
+  if (!valid_player_or_self(m.player_number)) return Error::bad_value;
+  COOP_READ(r.u64(m.time.server_time_us));
+  COOP_READ(r.u32(m.time.sequence));
+  COOP_READ(r.u32(m.skeleton));
+  return read_pose_bones(r, m.bones, kMaxPoseBones);
+}
+
+Error decode_body(Reader& r, ObjectPose& m) {
+  m = ObjectPose{};
+  COOP_READ(r.u8(m.player_number));
+  if (!valid_player_or_self(m.player_number)) return Error::bad_value;
+  COOP_TRY(read_object_id(r, m.id));
+  COOP_READ(r.u16(m.epoch));
+  COOP_READ(r.u64(m.time.server_time_us));
+  COOP_READ(r.u32(m.time.sequence));
+  COOP_READ(r.u32(m.skeleton));
+  COOP_READ(r.u16(m.total));
+  if (m.total == 0 || m.total > kMaxPoseBones) return Error::bad_value;
+  return read_pose_bones(r, m.bones, m.total);
 }
 
 template <typename T>
@@ -6102,7 +6146,7 @@ MessageType type_of(const Message& message) {
       MessageType::lobby_bans, MessageType::lobby_ban_edit,
       MessageType::malice_state, MessageType::raise_ask,
       MessageType::save_offer, MessageType::save_offer_answer, MessageType::kill_owed,
-      MessageType::report_offer,
+      MessageType::report_offer, MessageType::object_pose,
   };
   static_assert(std::size(kTypes) == std::variant_size_v<Message>);
   return kTypes[message.index()];
@@ -6135,6 +6179,7 @@ std::string type_name(std::uint16_t type) {
     case MessageType::handover_state: return "HANDOVER_STATE";
     case MessageType::object_spawn: return "OBJECT_SPAWN";
     case MessageType::object_sample: return "OBJECT_SAMPLE";
+    case MessageType::object_pose: return "OBJECT_POSE";
     case MessageType::object_remove: return "OBJECT_REMOVE";
     case MessageType::damage: return "DAMAGE";
     case MessageType::player_pose: return "PLAYER_POSE";
@@ -6310,6 +6355,7 @@ std::uint8_t channel_of(MessageType type) {
     case MessageType::flag_digest_ask:
       return kChannelProgress;
     case MessageType::object_sample:
+    case MessageType::object_pose:
     case MessageType::world_move:
     case MessageType::platform_clock:
     case MessageType::platform_counter:
@@ -6466,6 +6512,7 @@ bool allowed_on_channel(MessageType type, std::uint8_t channel) {
     case MessageType::lift_place:
       return channel == kChannelPlayerSamples;
     case MessageType::object_sample:
+    case MessageType::object_pose:
     case MessageType::world_move:
     case MessageType::platform_clock:
     case MessageType::platform_counter:
@@ -6590,6 +6637,7 @@ bool may_send(Sender from, MessageType type) {
     case MessageType::handover_state:
     case MessageType::object_spawn:
     case MessageType::object_sample:
+    case MessageType::object_pose:
     case MessageType::object_remove:
     case MessageType::damage:
     case MessageType::time_of_day:
@@ -6677,7 +6725,7 @@ auto* player_field(M& message) {
                       std::is_same_v<T, PlayerEquip> || std::is_same_v<T, ObjectPresent> ||
                       std::is_same_v<T, HandoverState> || std::is_same_v<T, ObjectSpawn> ||
                       std::is_same_v<T, ObjectSample> || std::is_same_v<T, ObjectRemove> ||
-                      std::is_same_v<T, Damage> || std::is_same_v<T, PlayerPose> ||
+                      std::is_same_v<T, ObjectPose> || std::is_same_v<T, Damage> || std::is_same_v<T, PlayerPose> ||
                       std::is_same_v<T, TimeOfDay> || std::is_same_v<T, GrassCut> ||
                       std::is_same_v<T, ObjectGroup> || std::is_same_v<T, FishLure> ||
                       std::is_same_v<T, WorldBreak> || std::is_same_v<T, WorldMove> ||
@@ -6866,6 +6914,7 @@ Error decode(std::span<const std::uint8_t> bytes, Message& out) {
     case MessageType::handover_state: return decode_as<HandoverState>(body, out);
     case MessageType::object_spawn: return decode_as<ObjectSpawn>(body, out);
     case MessageType::object_sample: return decode_as<ObjectSample>(body, out);
+    case MessageType::object_pose: return decode_as<ObjectPose>(body, out);
     case MessageType::object_remove: return decode_as<ObjectRemove>(body, out);
     case MessageType::damage: return decode_as<Damage>(body, out);
     case MessageType::player_pose: return decode_as<PlayerPose>(body, out);

@@ -20,6 +20,7 @@ Lane lane_of(MessageType type) {
     case MessageType::test_payload:
       return Lane::player;
     case MessageType::player_pose:
+    case MessageType::object_pose:
       return Lane::pose;
     case MessageType::player_input:
       return Lane::input;

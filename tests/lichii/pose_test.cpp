@@ -20,6 +20,7 @@
 
 #include "coop/presence/presence.hpp"
 #include "coop/protocol/codec.hpp"
+#include "coop_boss_bones.h"
 #include "coop_form_copies_game.h"
 #include "coop_pose.h"
 #include "coop_puppet.h"
@@ -1964,6 +1965,115 @@ TEST_CASE("anim-sync P4: a snapshot older than kSnapshotMaxMs is not written (th
     std::this_thread::sleep_for(std::chrono::milliseconds(CoopPose::kSnapshotMaxMs + 60));
     CHECK_FALSE(CoopPose::ApplyAtWorldBuild(g, skel));
     CHECK(Near(BoneY(g, local, 100), 0.0f));
+}
+
+// design-boss-copies-0152 P5 (coop_boss_bones.cpp): our boss read, sent, received, and written at the copy's world build.
+TEST_CASE("boss bones: two copies of one model each take their own owner's bones, blended in, and give them back") {
+    namespace bb = CoopBossBones;
+    using coop::protocol::ObjectId;
+    bb::Reset();
+    bb::SetOn(true);
+    CoopPose::SetLog({}, false);
+    CoopPose::SetWorldWrap(true);
+    // The owner's game: two of one model, at different heights.
+    FakeGuest owner;
+    const std::uint64_t a = 0x740000000, b = 0x750000000;
+    const std::uint64_t a_local = MakeActor(owner, a, kHorseModel, kHorseBones);
+    const std::uint64_t b_local = MakeActor(owner, b, kHorseModel, kHorseBones);
+    const auto y = [](std::uint64_t local) { return local + 100 * paddr::kLocalStride + 0x54; };
+    owner.Put(y(a_local), 0.25f);
+    owner.Put(y(b_local), 0.75f);
+    bb::SetSources({{a, ObjectId{coop::protocol::ObjectKind::placed, 0, 1}, false}, {b, ObjectId{coop::protocol::ObjectKind::placed, 0, 2}, false}});
+    coop::protocol::ObjectSample sa, sb;
+    sa.id = ObjectId{coop::protocol::ObjectKind::placed, 0, 1};
+    sb.id = ObjectId{coop::protocol::ObjectKind::placed, 0, 2};
+    sa.epoch = sb.epoch = 1;
+    const std::uint64_t t0 = 80'000'000;
+    std::uint64_t t = t0;
+    std::vector<coop::protocol::ObjectPose> all;
+    for (int i = 0; i < 12; ++i, t += 33'000) {
+        bb::OnCalcFrame(owner, t);
+        sa.state.time = sb.state.time = {t, static_cast<std::uint32_t>(i + 1)};
+        for (auto& p : bb::Outgoing({sa, sb}, 1, t, t)) all.push_back(p);
+    }
+    CHECK(all.size() >= 16);
+    // A dying one's body is its game's own: no pose.
+    sa.state.life.emplace();
+    sa.state.life->life = 0;
+    sa.state.life->max = 40;
+    bb::OnCalcFrame(owner, t);
+    for (const auto& p : bb::Outgoing({sa, sb}, 1, t, t)) CHECK(p.id == ObjectId{coop::protocol::ObjectKind::placed, 0, 2});
+
+    // The other game.
+    bb::Reset();
+    FakeGuest g;
+    const std::uint64_t ca = 0x760000000, cb = 0x770000000;
+    const std::uint64_t ca_local = MakeActor(g, ca, kHorseModel, kHorseBones);
+    const std::uint64_t cb_local = MakeActor(g, cb, kHorseModel, kHorseBones);
+    for (auto p : all) {
+        p.player_number = 2;
+        bb::Receive(p, p.time.server_time_us);
+    }
+    const std::uint64_t shown = t - 50'000;
+    std::uint64_t now = t;
+    const auto frame = [&](bool named) {
+        if (named) {
+            bb::Show({{ca, ObjectId{coop::protocol::ObjectKind::placed, 0, 1}, 2, shown}, {cb, ObjectId{coop::protocol::ObjectKind::placed, 0, 2}, 2, shown}}, now);
+        } else {
+            bb::Show({}, now);
+        }
+        bb::OnCalcFrame(g, now);
+        CoopPose::PublishPoses();
+        g.Put(y(ca_local), 0.05f);  // its own animation writes, then the world build
+        g.Put(y(cb_local), 0.05f);
+        CoopPose::ApplyAtWorldBuild(g, ca + 0x5000);
+        CoopPose::ApplyAtWorldBuild(g, cb + 0x5000);
+        now += 25'000;
+    };
+    frame(true);
+    CHECK(Near(BoneY(g, ca_local, 100), 0.05f));
+    frame(true);
+    const float part = BoneY(g, ca_local, 100);
+    CHECK(part > 0.06f);
+    CHECK(part < 0.24f);
+    CHECK_FALSE(bb::Drives(ca));
+    for (int i = 0; i < 4; ++i) frame(true);
+    CHECK(Near(BoneY(g, ca_local, 100), 0.25f, 1e-3f));
+    CHECK(Near(BoneY(g, cb_local, 100), 0.75f, 1e-3f));
+    CHECK(bb::Drives(ca));
+    // Its own reaction shows: the bones give way on that one only.
+    for (int i = 0; i < 6; ++i) {
+        bb::GiveWay(ca, now);
+        frame(true);
+    }
+    CHECK(Near(BoneY(g, ca_local, 100), 0.05f));
+    CHECK(Near(BoneY(g, cb_local, 100), 0.75f, 1e-3f));
+    // Not named any more (ours now, dying, in our event): back to its animation.
+    for (int i = 0; i < 6; ++i) frame(false);
+    CHECK(Near(BoneY(g, cb_local, 100), 0.05f));
+    CHECK_FALSE(bb::Drives(cb));
+    // Switched off: nothing is read or written.
+    bb::SetOn(false);
+    for (int i = 0; i < 6; ++i) frame(true);
+    CHECK(Near(BoneY(g, cb_local, 100), 0.05f));
+    bb::Reset();
+}
+
+TEST_CASE("boss bones: a game without the world wrap, and another skeleton, take none") {
+    FakeGuest g;
+    const std::uint64_t copy = 0x780000000;
+    const std::uint64_t local = MakeActor(g, copy, kHorseModel, kHorseBones);
+    CoopPose::SetLog({}, false);
+    auto pose = CoopPose::ReadBody(g, copy);
+    REQUIRE(pose);
+    CHECK(pose->bones.size() == kHorseBones);
+    pose->bones[100].translation = CoopPose::Vec3{0.0f, 0.5f, 0.0f};
+    CHECK_FALSE(CoopPose::StageBody(g, copy, *pose, 2, 1.0f));
+    CHECK(Near(BoneY(g, local, 100), 0.0f));
+    CoopPose::SetWorldWrap(true);
+    CHECK(CoopPose::StageBody(g, copy, *pose, 2, 1.0f));
+    pose->skeleton ^= 1u << 20;
+    CHECK_FALSE(CoopPose::StageBody(g, copy, *pose, 2, 1.0f));
 }
 
 TEST_CASE("anim-sync P4: without the wrap (an older game) the copy is written at once, as before (T10)") {

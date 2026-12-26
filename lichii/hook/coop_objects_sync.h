@@ -300,6 +300,9 @@ struct PlayWish {
     std::uint64_t started = 0;
     float started_age_ms = 0.0f;
     std::uint64_t place_time = 0;
+    // P5: the copy is drawn by its owner's bones now (CoopBossBones::Drives): its animation runs on under them for its
+    // effects and sounds, so a set of its frame may wait longer (FrameSlack).
+    bool by_bones = false;
 };
 
 // The frame of an animation `age_us` after it showed `frame` at `rate`
@@ -377,7 +380,10 @@ struct PoseWrite {
     // design-boss-copy-smooth-0151 S5: drawn past its newest sample (extrapolated), and so while it moves (starved).
     bool past_newest = false;
     bool starved = false;
-    std::uint64_t behind_us = 0;  // design-boss-copies-0152 P0: how late it is shown (a number only)
+    std::uint64_t behind_us = 0;  // design-boss-copies-0152 P0: how late it is shown (P5: its owner's bones as late)
+    // P5: a boss or part whose owner's bones may be drawn on it: not one that is dying here or there (a ragdoll and a
+    // death scene are its game's own).
+    bool bones = false;
     coop::protocol::Vec3 position{};
     // jitter-b (coop_follow.h): how fast `position` moves, metres a second (unset: still).
     std::optional<coop::protocol::Vec3> velocity;
@@ -1317,6 +1323,8 @@ public:
     static constexpr std::uint64_t kSampleEveryUs = 50'000;     // 20 a second
     // design-boss-copies-0152: a boss's (or part's) samples, at rest too while another player may see it (P1).
     static constexpr std::uint64_t kBossSampleEveryUs = kSampleEveryUs;
+    // (P5: while its bones go too, at their own rate: CoopBossBones::StepUs. The shortest of those:)
+    static constexpr std::uint64_t kBossFastestSampleUs = 25'000;
     static constexpr std::uint64_t SampleStepUs(bool boss) { return boss ? kBossSampleEveryUs : kSampleEveryUs; }
     static constexpr std::uint64_t kStillEveryUs = 1'000'000;
     // design-boss-zero-life-lasting-0142: a boss (or boss part) copy takes its owner's life 0 as the owner's death only
@@ -1381,7 +1389,10 @@ public:
     // orders, look, guard); P6 measures it here. Never for what decides the game: life, the answer to a hit of ours,
     // grabs, hand-overs, death and scene starts are taken as they come.
     static std::uint64_t ShownDelayUs(std::uint8_t owner) {
-        return std::max(kBehindUs, CoopShowDelay::Us(owner)) + CoopCopyDelay::Table::ExtraUs(owner);
+        // P6: measured on what comes from that owner (coop_copy_delay.h Measure); until it is known, as before.
+        const std::uint64_t measured = CoopCopyDelay::Table::MeasuredUs(owner);
+        return (measured != 0 ? measured : std::max(kBehindUs, CoopShowDelay::Us(owner))) +
+               CoopCopyDelay::Table::ExtraUs(owner);
     }
     static std::uint64_t BehindUs(std::uint8_t owner) { return ShownDelayUs(owner); }
     // Row 342 P3: KILL_CREDIT sent for another player's kill (CreditKill). Only while enemy forms are in the build
@@ -1432,7 +1443,7 @@ public:
     // its death animation when none was seen (reports/forest-0118-6.md: 'Pct_Die'), and how long before the delete.
     static constexpr std::string_view kPictureDie = "Pct_Die";
     static constexpr std::uint64_t kPictureDeathGraceUs = 10'000'000;
-    static constexpr std::size_t kKeepSamples = 24;  // row 392: > the longest show delay (static_assert in .cpp)
+    static constexpr std::size_t kKeepSamples = 40;  // row 392: > the longest show delay (static_assert in .cpp)
     static constexpr std::uint64_t kLateSampleUs = 2'000'000;  // an OBJECT_SAMPLE this far behind at most is late
     static constexpr std::uint64_t kSceneStaleUs = 5'000'000;  // a player's scene, from its samples
     static constexpr float kClaimDistance = 4.0f;  // a fresh roll this near a copy being made is it

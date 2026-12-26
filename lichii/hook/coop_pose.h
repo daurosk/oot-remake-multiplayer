@@ -577,6 +577,13 @@ inline constexpr std::uint64_t kSnapshotMaxMs = 250;
 // P4: another player's enemy form copy (SourceKind::form) takes their form's pose. LICHII_COOP_FORM_POSE=0 turns that
 // part off (on by default; LICHII_COOP_COPY_POSE=0 turns every copy off).
 bool FormPoseOn();
+// design-boss-copies-0152 P5 (coop_boss_bones.h), calc thread. Any body's bones under kMaxBones, each whole (a move or
+// size past the wire's range left out); nullopt: no skeleton.
+std::optional<Pose> ReadBody(CoopPuppet::Guest& guest, std::uint64_t actor);
+// `pose` prepared for `actor`'s next world builds (PublishPoses hands it over), mixed by `weight` (0 to 1) with what its
+// own animation wrote there. False: another skeleton, none, or a game without the world build's wrap (a write at the
+// first SVC would be drawn over).
+bool StageBody(CoopPuppet::Guest& guest, std::uint64_t actor, const Pose& pose, std::uint8_t number, float weight);
 // Tests only: snapshots retired and not yet freed (a reader was inside), and the published count.
 std::size_t RetiredForTests();
 

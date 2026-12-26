@@ -99,3 +99,54 @@ TEST_CASE("copy delay: off (LICHII_COOP_COPY_DELAY=0, and by default) counts but
     CHECK(s[0].starved > 0);
     t.Reset();
 }
+
+// design-boss-copies-0152 P6
+namespace {
+// A stream every `step` for `seconds`, each `way` late plus up to `jitter`.
+std::uint64_t Stream(Measure& m, std::uint64_t t, std::uint64_t step, double seconds, std::uint64_t way,
+                     std::uint64_t jitter, Measure::Stream s = Measure::boss) {
+    const std::uint64_t until = t + static_cast<std::uint64_t>(seconds * 1e6);
+    for (std::uint64_t i = 0; t < until; t += step, ++i) m.Note(s, t, t + way + (i % 4 == 3 ? jitter : 0), t - step, 100'000);
+    return t;
+}
+} // namespace
+
+TEST_CASE("copy delay: measured, a good line goes down to 60 ms slowly, a jittery one up at once, both ends kept") {
+    Measure m;
+    CHECK(m.DelayUs() == 0);  // not known: as without it
+    std::uint64_t t = Stream(m, 10'000'000, 33'000, 1.0, 0, 0);
+    CHECK(m.DelayUs() > 95'000);  // from the 100 ms shown so far, 5 ms a second
+    CHECK(m.DelayUs() <= 100'000);
+    t = Stream(m, t, 33'000, 12.0, 0, 0);
+    CHECK(m.DelayUs() == 60'000);  // 33 + 0 + 20, never under 60
+    t = Stream(m, t, 33'000, 0.4, 0, 50'000);
+    CHECK(m.DelayUs() == 103'000);  // at once: 33 + 50 + 20
+    t = Stream(m, t, 33'000, 1.0, 0, 400'000);
+    CHECK(m.DelayUs() == 150'000);  // (a longer hole is the starved copies' own extra)
+}
+
+TEST_CASE("copy delay: measured, a far owner's way counts, and the widest stream's step") {
+    Measure m;
+    std::uint64_t t = Stream(m, 10'000'000, 33'000, 20.0, 80'000, 10'000);
+    CHECK(m.DelayUs() == 80'000 + 33'000 + 10'000 + 20'000);
+    // Its bones at 15 a second beside samples at 30.
+    for (int i = 0; i < 100; ++i, t += 66'000) {
+        m.Note(Measure::boss, t, t + 80'000, t - 33'000, 0);
+        m.Note(Measure::bones, t, t + 80'000, t - 66'000, 0);
+    }
+    REQUIRE(m.Want());
+    CHECK(*m.Want() == 80'000 + 66'000 + 20'000);
+}
+
+TEST_CASE("copy delay: the measured delay is on only when the game turns it on") {
+    auto& t = Instance();
+    t.Reset();
+    for (std::uint64_t i = 1; i < 60; ++i) t.Sample(4, i * 33'000 + 1'000'000, i * 33'000 + 1'000'000, (i - 1) * 33'000 + 1'000'000, true);
+    CHECK(Table::MeasuredUs(4) == 0);
+    Table::SetMeasuredOn(true);
+    CHECK(Table::MeasuredUs(4) != 0);
+    CHECK(Table::MeasuredUs(5) == 0);
+    t.Reset();
+    CHECK(Table::MeasuredUs(4) == 0);
+    Table::SetMeasuredOn(false);
+}

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "coop_boss_aim.h"  // design-boss-target-steer-0142 P1
+#include "coop_boss_bones.h"  // design-boss-copies-0152 P5
 #include "coop_boss_rally.h"  // fix-phantom-ganon-rally-0152: HasRally
 #include "coop_boss_ask.h"  // design-boss-event-flag-0142 P1
 #include "coop_every.h"     // (the boss asks' own clock)
@@ -838,8 +839,8 @@ float WishFrame(const PlayWish& p, std::int64_t since_us) {
                         : FrameAfter(p.frame, p.rate, since_us);
 }
 
-float FrameSlack(const PlayWish&) {
-    return CoopNpcAnim::kFrameSlack;
+float FrameSlack(const PlayWish& p) {
+    return p.by_bones ? CoopBossBones::kFrameSlack : CoopNpcAnim::kFrameSlack;
 }
 
 CopyFrameCheck CheckCopyFrame(const PlayWish& p, std::uint64_t key, float frame, std::optional<float> copy_frame,
@@ -877,9 +878,9 @@ CopyFrameCheck CheckCopyFrame(const PlayWish& p, std::uint64_t key, float frame,
 // Row 392 (review): a copy is shown up to ShowDelay::kMaxUs (+ its owner's copy extra, coop_copy_delay.h) late; the samples kept (sent at most every
 // kSampleEveryUs) must reach back past that, with room for a few sent early and a late one, or the copy sits on
 // its oldest sample and steps at the sample rate on a slow link.
-static_assert((Sync::kKeepSamples - 1) * Sync::kSampleEveryUs >=
+static_assert((Sync::kKeepSamples - 1) * Sync::kBossFastestSampleUs >=
                   coop::presence::ShowDelay::kMaxUs + CoopCopyDelay::kMaxExtraUs + Sync::kExtrapolateUs +
-                      Sync::kSampleEveryUs,
+                      Sync::kBossFastestSampleUs,
               "kKeepSamples must cover the longest show delay");
 
 bool FollowedEachFrame(std::string_view name) {
@@ -5451,7 +5452,11 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
     }
 
     // design-boss-copies-0152 P1: another player is in our place, who may see our bosses rest.
-    const bool watched = BossStillSamples() && !OthersHere(now_us).empty();
+    const std::size_t others_here_n = OthersHere(now_us).size();
+    const bool watched = BossStillSamples() && others_here_n != 0;
+    // P5: each sample of a boss takes its bones along: as often as those go.
+    const std::uint64_t boss_step =
+        CoopBossBones::On() && others_here_n != 0 ? CoopBossBones::StepUs(others_here_n) : kBossSampleEveryUs;
     for (auto& [address, o] : objects_) {
         // A hurt the game did not take (or took differently) in time: the
         // rest goes to the game's own Life step (WriteLife; an enemy's life is
@@ -5742,7 +5747,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         }
         // The owner's samples.
         if (known && owner->second.player == self &&
-            (!o.sent_once || now_us - o.sent_at >= SampleStepUs(IsBossOrPart(o.name)))) {
+            (!o.sent_once || now_us - o.sent_at >= (IsBossOrPart(o.name) ? boss_step : kSampleEveryUs))) {
             const std::optional<proto::ObjectLife> life =
                 o.life ? std::optional(proto::ObjectLife{*o.life, o.max}) : std::nullopt;
             const std::optional<proto::Quat> rotation =
@@ -5782,7 +5787,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             // design-boss-copies-0152 P1: a resting boss (or part) another player may see is sampled as a moving one,
             // so its copies' samples have no hole; one asleep, or off our walk, still once a second.
             const bool no_hole = watched && !o.asleep && IsBossOrPart(o.name) && now_seen.contains(address);
-            const std::uint64_t still_every = no_hole ? kBossSampleEveryUs : kStillEveryUs;
+            const std::uint64_t still_every = no_hole ? boss_step : kStillEveryUs;
             if (!o.sent_once || changed || now_us - o.sent_at >= still_every) {
                 proto::ObjectSample sample;
                 sample.id = o.id;
@@ -7358,7 +7363,7 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                     // Not a copy's first one: the server may give a kept one, up to a second old (P6, C6).
                     if (!o->received.empty()) {
                         CoopCopyDelay::Instance().Sample(own != owners_.end() ? own->second.player : 0, t, now_us,
-                                                         o->received.back().time);
+                                                         o->received.back().time, IsBossOrPart(o->name));
                     }
                     // Report 109: since when the owner shows this animation.
                     const auto& was = o->received.empty() ? std::nullopt : o->received.back().animation;
@@ -8704,6 +8709,8 @@ void Sync::Poses(std::uint64_t now_us, std::vector<PoseWrite>& out, bool draws) 
         }
         w.past_newest = t > last.time;
         w.behind_us = behind;
+        w.bones = IsBossOrPart(o.name) && !o.death_given && o.dead_at == 0 && !o.dead_now &&
+                  !(o.life && o.max > 0 && *o.life <= 0) && !(o.owner_life && o.max > 0 && *o.owner_life <= 0);
         // design-sync-smoothness-0152 P3 (coop/presence/blend.hpp): the target is the curve through the owner's
         // samples with their velocities (was a straight line: a kink at every 20/s sample), past the newest one an
         // eased run-on that rests at kExtrapolateUs (was full speed, then a dead stop, then a snap back).

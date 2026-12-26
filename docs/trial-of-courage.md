@@ -11,7 +11,7 @@ in a game from start to end. A report with your log helps (Report a problem).
 - **Alone:** the title's first page has a **Trial of Courage** row (no Host or Join needed). In a game: the - menu,
   Game rules > Game modes > Trial of Courage.
 - **With others:** the host opens the same page. Everyone in the game who has not left the run goes with them. Every
-  player needs the same version: 0.15.2 (protocol 31) plays only with 0.15.2.
+  player needs the same version: 0.15.2 (protocol 32) plays only with 0.15.2.
 - **Arena:** a sealed room the game itself uses for fights, or a circle in Hyrule Field at dusk (only a story file
   that has reached the field). The host (or you, alone) picks it before Start; during a run it is fixed.
 - **Kit:** what you start with. The Starter kit is your first sword and shield and three hearts. Each other kit adds its

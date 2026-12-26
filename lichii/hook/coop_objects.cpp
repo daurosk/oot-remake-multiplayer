@@ -50,6 +50,7 @@
 
 #include "coop_objects.h"
 #include "coop_smooth_stats.h"  // design-sync-smoothness-0152 P0
+#include "coop_boss_bones.h"  // design-boss-copies-0152 P5
 #include "coop_actor_live.h"  // fix-crash-gohma-fight-update-0152
 #include "coop_made_diff.h"  // fix-title-stuck-quiet-0144: the always-on made count (Collect)
 #include "coop_child_probe.h"
@@ -1890,6 +1891,7 @@ public:
             const bool played_by_us = played != played_at_.end() &&
                                       AnimationBase(played->second.first) == AnimationBase(slot_name);
             if (!played_by_us && CoversOwnReaction(p, slot_name)) {
+                CoopBossBones::GiveWay(p.address, CoopEvery::NowUs());  // P5: seen, not covered by the owner's bones
                 if (IsDeathAnimation(slot_name) && own_deaths_.size() < 256 &&
                     std::none_of(own_deaths_.begin(), own_deaths_.end(),
                                  [&p](const auto& d) { return d.first == p.address; })) {
@@ -4097,6 +4099,7 @@ public:
                 }
                 sync_.Reset();
                 CoopCopyDelay::Instance().Reset();  // build-sync-enemies-0144 P3: the next session learns its own
+                CoopBossBones::Reset();
                 digest_.Reset();
                 world_.Reset();
                 ForgetGold();  // issue 89: the next save's keys are read afresh
@@ -4590,6 +4593,7 @@ public:
             sync_.SetShotEnds(judge ? std::move(ends) : std::vector<CoopWeakPoint::ShotEnd>{});
         }
         sync_.Tick(*scene, self, server_now_us, seen, send, writes);
+        BossBones(seen, server_now_us, send);
         if (const auto standing = sync_.TakeOursStanding(); release_ && !standing.empty()) {
             TheMover().ClearLeftovers(standing);  // scrub-owner-change-0152: before bosses.Publish below
         }
@@ -12196,6 +12200,21 @@ private:
                          pct(pose.by_bones));
             }
             boss_pose_.clear();
+            if (const auto c = CoopBossBones::TakeCounts(); c.sent + c.received + c.written + c.refused != 0) {
+                // design-boss-copies-0152 P5 + P6
+                std::string delays;
+                for (u8 n = 1; n <= coop::protocol::kMaxPlayers; ++n) {
+                    if (const u64 d = CoopCopyDelay::Table::MeasuredUs(n); d != 0) {
+                        delays += fmt::format(" P{} {}", n, d / 1000);
+                    }
+                }
+                LOG_INFO(Core,
+                         "coop: objects: boss bones: sent {} ({:.1f} KB/s, {} left out over the budget), received {} ({} "
+                         "late), written {}, refused {} (another skeleton, or no world build), {} us a frame (most {}); measured delay ms:{}",
+                         c.sent, static_cast<double>(c.sent_bytes) / 1000.0 / line_s, c.left_out, c.received, c.late,
+                         c.written, c.refused, c.frames != 0 ? c.cost_us / c.frames : 0, c.cost_most_us,
+                         delays.empty() ? std::string(" none") : delays);
+            }
         }
         if (now_us - npc_calls_at_ >= 5'000'000) {
             npc_calls_at_ = now_us;
@@ -12261,12 +12280,52 @@ private:
     // Every frame: each copy we do not own goes where the owner's enemy was.
     // How far the game moved it since our last write is logged every 5 s: if
     // its AI or physics fight the write, that shows here.
+    // design-boss-copies-0152 P5: our bosses' and parts' bones are read while another player is in our place, and go with
+    // the samples of this walk.
+    void BossBones(const std::vector<Seen>& seen, u64 now_us, std::vector<coop::protocol::Message>& send) {
+        if (!CoopBossBones::On()) {
+            return;
+        }
+        std::vector<CoopBossBones::Source> sources;
+        const std::size_t others = sync_.OtherPlacesHere(now_us).size();
+        if (others != 0) {
+            for (const Seen& s : seen) {
+                if (!IsBossOrPart(s.name) || s.asleep) {
+                    continue;
+                }
+                if (const auto id = sync_.IdOf(s.address); id && sync_.Self() != 0 && sync_.OwnerOf(*id) == sync_.Self()) {
+                    sources.push_back({s.address, *id, IsBossPart(s.name)});
+                }
+            }
+        }
+        const bool any = !sources.empty();
+        CoopBossBones::SetSources(std::move(sources));
+        if (!any) {
+            return;
+        }
+        std::vector<coop::protocol::ObjectSample> samples;
+        for (const auto& m : send) {
+            if (const auto* sample = std::get_if<coop::protocol::ObjectSample>(&m)) {
+                samples.push_back(*sample);
+            }
+        }
+        for (auto& pose : CoopBossBones::Outgoing(samples, others, now_us, CoopEvery::NowUs())) {
+            send.emplace_back(std::move(pose));
+        }
+    }
+
     void Place(Core::System& system, u64 now_us) {
         std::vector<PoseWrite> poses;
         sync_.Poses(now_us, poses);
         // A placed world object goes where coop_world says, or stays where
         // this game has it: the enemy sharing does not place those.
         std::erase_if(poses, [this](const PoseWrite& w) { return world_.Places(w.address); });
+        std::unordered_map<u64, u64> bones_at;  // P5: the boss copies that may take bones, and the owner's time shown
+        for (const PoseWrite& w : poses) {
+            if (w.bones) {
+                bones_at[w.address] = now_us > w.behind_us ? now_us - w.behind_us : 0;
+            }
+        }
         for (const PoseWrite& w : poses) {  // design-boss-copy-smooth-0151 S5
             const auto name = names_.find(w.address);
             if (name == names_.end() || !IsBossOrPart(name->second.first) ||
@@ -12605,6 +12664,28 @@ private:
                 return leaves;
             });
             std::erase_if(plays, [&](const PlayWish& p) { return runs_own(p.address); });
+            if (CoopBossBones::On()) {
+                // design-boss-copies-0152 P5: each boss copy placed this frame that does nothing of its own takes its
+                // owner's bones, of the time its place is of.
+                std::vector<CoopBossBones::Shown> shown;
+                for (const Mover::Pose& p : wish) {
+                    const auto from = bones_at.find(p.actor);
+                    const auto id = from != bones_at.end() && !p.asleep && !runs_own(p.actor) ? sync_.IdOf(p.actor)
+                                                                                              : std::nullopt;
+                    if (!id) {
+                        continue;
+                    }
+                    shown.push_back({p.actor, *id, sync_.OwnerOf(*id), from->second});
+                    if (const auto bp = boss_pose_.find(p.actor);
+                        bp != boss_pose_.end() && CoopBossBones::Drives(p.actor)) {
+                        ++bp->second.by_bones;
+                    }
+                }
+                CoopBossBones::Show(std::move(shown), CoopEvery::NowUs());
+                for (PlayWish& p : plays) {
+                    p.by_bones = p.boss && CoopBossBones::Drives(p.address);
+                }
+            }
             // design-enemy-status-looks P1 (U2): a copy we froze holds its pose by the game's own freeze; its owner's
             // command is not played on it again meanwhile (the next play after the end is the owner's latest). Its
             // boss verbs and orders wait the same way (C4a, StatusFrozen above).
@@ -13401,6 +13482,8 @@ Objects& Instance() {
         objects.wake_ = EnvOnUnlessZero("LICHII_COOP_OBJECTS_WAKE");
         objects.release_ = EnvOnUnlessZero("LICHII_COOP_OBJECTS_RELEASE");
         CoopCopyDelay::Table::SetOn(EnvOnUnlessZero("LICHII_COOP_COPY_DELAY"));  // build-sync-enemies-0144 P3
+        CoopCopyDelay::Table::SetMeasuredOn(EnvOnUnlessZero("LICHII_COOP_BOSS_DELAY"));  // design-boss-copies-0152 P6
+        CoopBossBones::SetOn(EnvOnUnlessZero("LICHII_COOP_BOSS_BONES"));                 // P5
         objects.pvp_replay_ = EnvOnUnlessZero("LICHII_COOP_PVP_REPLAY");
         objects.wake_far_ = EnvOnUnlessZero("LICHII_COOP_OBJECTS_ASLEEP");
         return true;

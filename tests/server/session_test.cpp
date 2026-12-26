@@ -3339,6 +3339,88 @@ TEST_CASE("object samples go only from the owner of the current epoch, to its sc
   CHECK(h.session.stats().object_relayed == 1);
 }
 
+// design-boss-copies-0152 P5 (OBJECT_POSE).
+namespace {
+ObjectPose bones_of(ObjectId id, std::uint16_t epoch, std::uint64_t t, std::uint32_t sequence, std::size_t bones = 3) {
+  ObjectPose p;
+  p.id = id;
+  p.epoch = epoch;
+  p.time = {t, sequence};
+  p.skeleton = 0x1234u << 9 | 237u;
+  p.total = 237;
+  for (std::size_t i = 0; i < bones; ++i) {
+    PoseBone b;
+    b.bone = static_cast<std::uint16_t>(i);
+    b.rotation = std::uint32_t{0xDFF7FDFFu};
+    b.translation = std::array<std::int16_t, 3>{1, 2, 3};
+    b.scale = std::array<std::int16_t, 3>{8192, 8192, 8192};
+    p.bones.push_back(b);
+  }
+  return p;
+}
+}  // namespace
+
+TEST_CASE("object poses go only from the owner of the current epoch, to its scene, the late ones dropped") {
+  ObjectHarness h;
+  h.receive(1, present_in("Graveyard", {placed(7)}), kChannelOwnership);
+  h.receive(2, present_in("Graveyard", {placed(7)}), kChannelOwnership);
+  h.receive(3, present_in("Market", {}), kChannelOwnership);
+  h.clear();
+  h.receive(1, bones_of(placed(7), 0, 5'000'000, 5), kChannelObjectSamples);
+  REQUIRE(h.sent.size() == 1);  // not to 3, in the Market, nor back
+  CHECK(h.sent[0].to == 2);
+  CHECK(h.sent[0].channel == kChannelObjectSamples);
+  auto expected = bones_of(placed(7), 0, 5'000'000, 5);
+  expected.player_number = 1;
+  CHECK(std::get<ObjectPose>(h.sent[0].message) == expected);
+  h.clear();
+  h.receive(1, bones_of(placed(7), 0, 4'967'000, 4), kChannelObjectSamples);  // late
+  h.receive(2, bones_of(placed(7), 0, 5'100'000, 6), kChannelObjectSamples);  // not owner
+  h.receive(1, bones_of(placed(7), 3, 5'100'000, 6), kChannelObjectSamples);  // another epoch
+  h.receive(1, bones_of(placed(8), 0, 5'100'000, 6), kChannelObjectSamples);  // unknown
+  CHECK(h.sent.empty());
+  CHECK(h.session.stats().object_poses_relayed == 1);
+}
+
+TEST_CASE("object poses have a relay budget of their own, whole poses only, and leave the object samples' alone") {
+  for (const std::size_t others : {std::size_t{1}, std::size_t{3}, std::size_t{15}}) {
+    CAPTURE(others);
+    SessionConfig config;
+    config.owner_hold_us = 0;
+    Harness h(config, true);
+    for (ConnectionId id = 1; id <= others + 1; ++id) {
+      h.join(id, "p" + std::to_string(id));
+      h.receive(id, present_in("Graveyard", {placed(7)}), kChannelOwnership);
+    }
+    const auto owner = h.session.object_owner(placed(7));
+    REQUIRE(owner.has_value());
+    REQUIRE(owner->first == 1);
+    h.clear();
+    std::size_t bytes = 0, poses = 0, samples = 0;
+    constexpr int kSends = 90;  // three seconds, 30 a second, all 237 bones whole: far over what our games send
+    for (int i = 0; i < kSends; ++i) {
+      h.now += 33'333;
+      h.receive(1, ObjectSample{0, placed(7), owner->second, state_at(static_cast<std::uint32_t>(i + 1), 12)},
+                kChannelObjectSamples);
+      h.receive(1, bones_of(placed(7), owner->second, h.now, static_cast<std::uint32_t>(i + 1), 237), kChannelObjectSamples);
+    }
+    for (const auto& s : h.sent) {
+      if (const auto* p = std::get_if<ObjectPose>(&s.message)) {
+        CHECK(p->bones.size() == 237);
+        ++poses;
+        bytes += encode(*p)->size();
+      }
+      samples += std::holds_alternative<ObjectSample>(s.message) ? 1 : 0;
+    }
+    CHECK(samples == kSends * others);  // every one, whatever the poses took
+    CHECK(poses > 0);
+    CHECK(poses % others == 0);  // to all of them or to none
+    // Three seconds of the rate, a quarter second's burst and one pose of debt.
+    CHECK(static_cast<double>(bytes) <= 180'000.0 * 3.3 + 5'000.0 * static_cast<double>(others));
+    CHECK((h.session.stats().object_poses_capped > 0) == (others >= 3));
+  }
+}
+
 TEST_CASE("damage goes to the owner alone, whatever epoch the hitter knew") {
   ObjectHarness h;
   h.receive(1, present_in("Graveyard", {placed(7)}), kChannelOwnership);

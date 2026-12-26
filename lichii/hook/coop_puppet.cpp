@@ -27,6 +27,8 @@
 #include "coop_boss_shield.h"  // fix-twinrova-0140: each player's Mirror Shield state
 #include "coop_aim_leave.h"  // fix-phantom-ganon-rally-0152
 #include "coop_boss_aim.h"  // fix-morpha-stuck-0153: InWaterBits
+#include "coop_boss_bones.h"  // design-boss-copies-0152 P5
+#include "coop_every.h"
 #include "coop_boss_native.h"  // row 312 r5: the BSA action verbs (our Link's lift)
 #include "coop_pvp_native.h"
 #include "coop_puppet_own.h"
@@ -790,6 +792,8 @@ void Director::PoseFrame(Guest& guest, std::uint64_t now_ms) {
         }
         CoopPose::WriteCopies(guest, targets, now_ms);
     }
+    // design-boss-copies-0152 P5: our bosses' bones read, and each boss copy's owner's bones on it.
+    CoopBossBones::OnCalcFrame(guest, CoopEvery::NowUs());
     CoopPose::PublishPoses();  // anim-sync P4: the frame's writes to the world build's wrap (nothing without it)
     // carry-fable-5 (owner rc0130 0931c9bff: "Carry animation still sliding"): the proof the holder's poses take. A
     // line when a real Player starts taking its player's poses, then one a second: frames written, and whether the

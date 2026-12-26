@@ -32,7 +32,7 @@ enum class Lane : std::uint8_t {
   hits,         // damage, PvP, horse hits, kill credits
   world,        // world breaks/places/hits, grass, signs, doors, dungeon events, switches, bosses' rooms and scenes
   player,       // PLAYER_SAMPLE, PLAYER_RIDE, LOCAL_SAMPLE, LIFT_PLACE, FORM_MOVES, TEST_PAYLOAD
-  pose,         // PLAYER_POSE
+  pose,         // PLAYER_POSE, OBJECT_POSE
   input,        // PLAYER_INPUT
   objects,      // OBJECT_SAMPLE, WORLD_MOVE, PLATFORM_CLOCK, PLATFORM_COUNTER
   sounds,       // LINK_SOUND, LINK_EFFECT, EMOTE, the ocarina

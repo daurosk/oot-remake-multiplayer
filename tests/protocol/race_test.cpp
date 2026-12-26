@@ -69,7 +69,7 @@ constexpr bool kIn<T, List<U...>> = (std::is_same_v<T, U> || ...);
 // Every message type is in exactly one list. A new type fails here until it is put in one, and a
 // world type also goes in race_private (coop/protocol/src/race.cpp).
 using Private = List<FlagSet, FlagState, FlagSnapshot, FlagReset, FlagOrigin, SaveAsk, SavePart, ObjectPresent,
-                     ObjectOwner, HandoverAsk, HandoverState, ObjectSpawn, ObjectSample, ObjectRemove, ObjectGroup,
+                     ObjectOwner, HandoverAsk, HandoverState, ObjectSpawn, ObjectSample, ObjectPose, ObjectRemove, ObjectGroup,
                      Damage, BossRoom, BossScene, BossHeart, BossAlive, FishLure, WorldBreak, WorldMove, WorldPlace,
                      WorldHit, SignCut, GrassCut, DropSpawn, DropTake, DropAsk, DungeonEvent, StoryEnd, StoryRuns, DoorPlay, SwitchState, PickupShare,
                      PlatformClock, PlatformCounter, TimeOfDay, BombTake, BombAnswer, BombShare, LiftAsk,

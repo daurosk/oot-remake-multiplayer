@@ -5772,7 +5772,8 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
             }
             // The Forest Temple's twisting hallway never turns under another player standing in it
             // (coop_hallway.h): the eye's turn is not run, and the lines say who is in the way.
-            if (named && CoopHallway::RefuseAsk(name)) {
+            BridgeGuest hallway_guest;
+            if (named && CoopHallway::RefuseAsk(name, hallway_guest, CoopRuntime::MainBase())) {
                 x[0] = 0;
                 return 1;
             }

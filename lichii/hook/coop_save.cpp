@@ -1097,6 +1097,11 @@ bool SessionLive() {
     return g_live;
 }
 
+bool HostsSession() {
+    std::lock_guard lock(g_mutex);
+    return g_live && g_decided_host;
+}
+
 void SoloFrame() {
     std::lock_guard lock(g_mutex);
     ForgetHeard();   // (no session: what no frame took of the last one is nobody's)

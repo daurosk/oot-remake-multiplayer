@@ -2078,7 +2078,7 @@ void WatchHostSave(bool title) {
         g_wait.OwnSaves();
         LOG_INFO(Core, "coop: title: host's save: {}", g_wait.Line());
     }
-    if (g_wait.watching()) {
+    if (g_wait.watching() || g_wait.told()) {
         // What the title says while the host's save comes. Nothing is pressed: the player loads a save
         // themselves when the chat says Success (CoopSave, save::GuestNotices).
         const std::string before = g_wait.Line();
@@ -2088,6 +2088,7 @@ void WatchHostSave(bool title) {
         in.title_up = title;
         in.in_game = InGame();
         in.session_live = CoopSave::SessionLive();
+        in.hosting = CoopSave::HostsSession();
         if (g_wait.Step(NowMs(), in).rearm) {
             CoopSave::ResumePendingSwitch();   // (they backed out of their own pick: the host's save again)
             g_choice.Clear();   // (and their earlier A no longer makes a mod's choice theirs)

@@ -442,8 +442,10 @@ std::vector<std::string> VpnLines(const std::vector<LanAddress>& vpn, std::uint1
 //   save" until Link is in the game (done).
 // - own saves: race mode is on, so no host's save comes (row 378b): the line says whose save Continue plays, until
 //   Link is in the game or the session ends. Nothing waits.
-// - host none: the host has no save yet. host gone: the session ended while it
-//   waited. done: Link is in the game.
+// - host none: the host has no save yet (until the session ends or Link is in the game). host gone: the session ended
+//   while it waited (until Link is in the game). done: Link is in the game.
+// Ready ends with the session too (CoopSave's HomeFrame puts the game back on its own saves then), and every line ends
+// once this game hosts itself (the host left, the others stayed): no line outlives what it says.
 class SaveWait {
 public:
     static constexpr std::uint64_t kWaitSaveMs = 60000;    // title time with nothing coming, before "late"
@@ -457,6 +459,7 @@ public:
         bool title_up = false;          // the title's menu is up (TitleUp)
         bool in_game = false;           // Link is in the game
         bool session_live = true;       // the co-op session is on (CoopSave::SessionLive)
+        bool hosting = false;           // this game is the session's host now (CoopSave::HostsSession)
     };
 
     // `rows_wait`: the title's co-op rows wait too (a Join from them). Not for a guest back on the title (A303): Leave
@@ -477,6 +480,8 @@ public:
     bool watching() const {
         return waiting() || phase_ == Phase::kChose || phase_ == Phase::kReady || phase_ == Phase::kOwnSaves;
     }
+    // An end that is said until it is no longer so: host none or host gone. Step is called for it too.
+    bool told() const { return phase_ == Phase::kHostNone || phase_ == Phase::kHostGone; }
     // For the host's save: wait or late.
     bool waiting() const { return phase_ == Phase::kWait || phase_ == Phase::kLate; }
     // The player picked a file on the title while it waited: no line (their choice), until Link is in the game or

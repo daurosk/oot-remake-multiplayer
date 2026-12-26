@@ -3,6 +3,7 @@
 #include "coop_boss_rally.h"  // fix-phantom-ganon-rally-0152: HasRally
 #include "coop_boss_ask.h"  // design-boss-event-flag-0142 P1
 #include "coop_every.h"     // (the boss asks' own clock)
+#include "coop_hit_replay.h"  // IsHookshot, kHitTemplate
 #include "coop_objects_sync.h"
 #include "coop_smooth_stats.h"  // design-sync-smoothness-0152 P0
 
@@ -2605,6 +2606,65 @@ void Sync::SendRallyReturn(std::uint64_t address, const proto::RallyReturn& rall
     const auto it = objects_.find(address);
     if (it != objects_.end() && it->second.rally_out.size() < 4) {
         it->second.rally_out.push_back(rally);
+    }
+}
+
+bool Sync::HookActive(std::uint64_t address, std::uint64_t now_us) const {
+    const auto it = objects_.find(address);
+    return it != objects_.end() && it->second.hook.Active(now_us);
+}
+
+bool Sync::NoteHook(std::uint64_t address, bool shooting, std::optional<std::uint32_t> liftable, const proto::Vec3& ours,
+                    const proto::Vec3& owners, std::uint64_t now_us) {
+    const auto it = objects_.find(address);
+    if (it == objects_.end()) {
+        return false;
+    }
+    Object& o = it->second;
+    const auto owner = owners_.find(o.id);
+    if (owner == owners_.end() || owner->second.player == 0 || owner->second.player == self_ || o.dead_at != 0) {
+        o.hook.Reset();
+        o.hook_out.clear();
+        o.hook_record.reset();
+        return false;
+    }
+    const bool before = o.hook.Drawn(now_us);
+    const CoopHookPull::Copy::Out out = o.hook.Step(now_us, shooting, liftable, ours, owners);
+    if (out.say != CoopHookPull::Copy::Say::nothing) {
+        const bool drop = out.say == CoopHookPull::Copy::Say::drop;
+        if (!drop && !before) {
+            o.hook_record.reset();  // (a new pull)
+            notes_.emplace_back("hook pull: our hookshot draws the copy of " + o.name + ": its place is ours, said to P" +
+                                std::to_string(owner->second.player));
+        } else if (drop) {
+            notes_.emplace_back("hook pull: our hookshot let the copy of " + o.name + " go");
+        }
+        if (o.hook_out.size() < 8) {
+            o.hook_out.emplace_back(drop, ours);
+        } else {
+            o.hook_out.back() = {drop || o.hook_out.back().first, ours};
+        }
+    }
+    return out.keep;
+}
+
+void Sync::TakePullPlaces(std::uint64_t now_us, std::vector<PoseWrite>& out) {
+    for (auto& [address, o] : objects_) {
+        if (!o.pulled.Active(now_us)) {
+            continue;
+        }
+        const auto owner = owners_.find(o.id);
+        if (owner == owners_.end() || owner->second.player == 0 || owner->second.player != self_ || o.dead_at != 0) {
+            o.pulled.Reset();  // handed on or dead: its new owner's, or its death's
+            continue;
+        }
+        if (const auto place = o.pulled.Place(now_us, o.position)) {
+            PoseWrite w;
+            w.address = address;
+            w.position = *place;
+            w.still = true;
+            out.push_back(w);
+        }
     }
 }
 
@@ -5536,6 +5596,34 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                 send.emplace_back(d);
             }
         }
+        // fix-boss-core-hookshot-0152: a copy our hook draws: its place to its owner's game, and at the end the hook's hit,
+        // which goes with that word alone (not as a stun of its own: one hit, taken where it was let go).
+        const bool let_go = std::any_of(o.hook_out.begin(), o.hook_out.end(), [](const auto& h) { return h.first; });
+        if ((o.hook.Drawn(now_us) || let_go) && (o.zero_hit_at != 0 || o.stun_due)) {
+            if (!o.hook_record) {
+                o.hook_record = o.stun_due ? o.stun_record : o.zero_hit_record;
+            }
+            o.zero_hit_at = 0;
+            o.zero_hit_record.reset();
+            o.zero_hit_place.reset();
+            o.stun_due = false;
+            o.stun_record.reset();
+            o.stun_place.reset();
+        }
+        for (const auto& [drop, place] : std::exchange(o.hook_out, {})) {
+            if (known && owner->second.player != self) {
+                proto::Damage d;
+                d.id = o.id;
+                d.epoch = owner->second.epoch;
+                d.amount = 0;
+                d.cause = static_cast<std::uint8_t>(drop ? proto::DamageCause::hook_drop : proto::DamageCause::hook_pull);
+                d.position = place;
+                if (drop) {
+                    d.hit_record = std::exchange(o.hook_record, std::nullopt);
+                }
+                send.emplace_back(d);
+            }
+        }
         // design-enemy-sync phase 4 (step 1, N4): a hit of ours with no fall, kZeroHitWaitUs on: a stun. Said to the
         // owner as a DAMAGE of 0 with its hit record (before: only once the copy's own stun animation showed, which
         // the gate now refuses). The server hands the enemy to us (session.cpp ai-stuns), or the owner replays it.
@@ -7498,6 +7586,37 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                 }
                 continue;
             }
+            if (proto::is_hook_cause(damage->cause)) {
+                // fix-boss-core-hookshot-0152: another player's hook draws its copy of ours: ours goes with it, and at the
+                // end takes the hook's hit there at once (ReplayStuns), so our game's AI makes its move from there.
+                const std::uint8_t from = damage->player_number;
+                const bool drop = damage->cause == static_cast<std::uint8_t>(proto::DamageCause::hook_drop);
+                if (from == self || !IsBossOrPart(o->name) || o->dead_at != 0) {
+                    continue;
+                }
+                const bool before = o->pulled.Active(now_us);
+                if (!o->pulled.Take(now_us, from, damage->position, o->position, drop)) {
+                    notes_.emplace_back("hook pull: P" + std::to_string(from) + "'s hookshot on its copy of our " + o->name +
+                                        ": refused (too far, or another player's pull is on)");
+                    continue;
+                }
+                if (!before) {
+                    notes_.emplace_back("hook pull: P" + std::to_string(from) + "'s hookshot draws our " + o->name);
+                }
+                if (drop) {
+                    o->stun_in_at = now_us > kStunReplayUs ? now_us - kStunReplayUs : 1;
+                    o->stun_in_record = damage->hit_record ? *damage->hit_record : CoopHitReplay::kHitTemplate;
+                    o->stun_in_from = from;
+                    o->stun_in_place = damage->position;
+                    o->stun_in_ball = false;
+                    o->stun_in_hook = true;
+                } else if (o->stun_in_at != 0 && o->stun_in_from == from) {
+                    o->stun_in_at = 0;  // that hit said as a stun before the hook held it: taken at the end instead
+                    o->stun_in_record.reset();
+                    o->stun_in_place.reset();
+                }
+                continue;
+            }
             if (damage->player_number != self && IsBossOrPart(o->name)) {
                 // design-boss-weak-points-0153: one hit, not two. Their shot was judged by our boss already (JudgeShots):
                 // the stun of that same hit is dropped; a DAMAGE that takes life is never dropped (a judged shot takes none).
@@ -7538,6 +7657,7 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                     o->stun_in_at = std::max<std::uint64_t>(now_us, 1);
                     o->stun_in_record = damage->hit_record;
                     o->stun_in_from = damage->player_number;
+                    o->stun_in_hook = false;
                     o->stun_in_place = damage->hit_at;  // fix-owner-boss-guest-stun-0152 (ReplayStuns lands it there)
                     const auto ball = o->ball_back_at.find(damage->player_number);
                     o->stun_in_ball = ball != o->ball_back_at.end() && now_us - ball->second <= kBallFlightUs;
@@ -7961,6 +8081,7 @@ void Sync::ReplayStuns(std::uint8_t self, std::uint64_t now_us, std::vector<Life
         const std::optional<proto::HitRecord> record = std::exchange(o.stun_in_record, std::nullopt);
         const std::optional<proto::Vec3> place = std::exchange(o.stun_in_place, std::nullopt);
         const bool ball = std::exchange(o.stun_in_ball, false) && CoopBossRally::HasRally(o.name);
+        const bool hook = std::exchange(o.stun_in_hook, false);
         o.stun_in_at = 0;
         o.stun_in_from = 0;
         const auto owner = owners_.find(o.id);
@@ -8006,6 +8127,8 @@ void Sync::ReplayStuns(std::uint8_t self, std::uint64_t now_us, std::vector<Life
         // (King Dodongo's mouth, Gohma's eye, Barinade's body, Big Octo's back) misses: no stun here, so only the
         // stunner's copy showed one and only the stunner could hit (owner 12-21, bubba000).
         w.hit_at = place;
+        w.drawn = hook;
+        w.hookshot = hook || (IsBossOrPart(o.name) && CoopHitReplay::IsHookshot(*record));
         CoopBossAim::TheBoard().HitBy(o.address, from, CoopEvery::NowUs());  // design-boss-target-steer-0142 P2: last hitter
         {
             std::lock_guard lock(inbox_mutex_);
@@ -8027,7 +8150,8 @@ void Sync::ReplayStuns(std::uint8_t self, std::uint64_t now_us, std::vector<Life
         o.fight_until = now_us + kFightUs;
         ++stuns_replayed_;
         notes_.emplace_back(who + "'s stun on its copy of our " + o.name +
-                            " was not handed over in 300 ms (cooldown, far, busy): its hit replayed here" +
+                            (hook ? " was a hook's, let go now: its hit replayed here"
+                                  : " was not handed over in 300 ms (cooldown, far, busy): its hit replayed here") +
                             (place ? std::string(" where it landed") : std::string(" at its origin (no hit place)")) +
                             ", our game makes the stun");
     }

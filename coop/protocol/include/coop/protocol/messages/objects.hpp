@@ -747,7 +747,16 @@ enum class DamageCause : std::uint8_t {
   // design-trial-pots-and-drops-0153 phase 2: the sender's own Link broke its copy of the owner's Trial prop (a pot) by a
   // hit or a throw of his. Any other cause on a prop: it only left near him. The owner gives a pot's power for this alone.
   prop_hit = 19,
+  // fix-boss-core-hookshot-0152: the sender's hookshot holds its copy of the owner's boss or part and draws it (its place:
+  // Damage::position), and hook_drop: it let go there (hit_record: the hook's hit, when read). Amount 0. The server relays
+  // both to the owner and nothing else; the owner's game puts its real one there and takes the hit there.
+  hook_pull = 20,
+  hook_drop = 21,
 };
+constexpr bool is_hook_cause(std::uint8_t cause) {
+  return cause == static_cast<std::uint8_t>(DamageCause::hook_pull) ||
+         cause == static_cast<std::uint8_t>(DamageCause::hook_drop);
+}
 // The game's BadCondition type an area cause asks for (Burning 0, Frozen 1, stun 6); -1: no area cause.
 constexpr int area_cond_type(std::uint8_t cause) {
   switch (static_cast<DamageCause>(cause)) {

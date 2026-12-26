@@ -3760,10 +3760,11 @@ void Session::on_damage(ConnectionId id, Connection& c, Damage& d, std::uint64_t
     return;
   }
   if (d.cause == static_cast<std::uint8_t>(protocol::DamageCause::rally_return) ||
-      protocol::area_cond_type(d.cause) >= 0) {
+      protocol::area_cond_type(d.cause) >= 0 || protocol::is_hook_cause(d.cause)) {
     // design-boss-rally-0151 P-A: a rally ball sent back on a copy. Only a notice to the fight owner, whose game decides
     // it: no hit, no stun, no hand-over, no fight mark. An area ability's condition on a copy the same
     // (design-cool-abilities-owner-request-0152): its amount 0 is no stun of the sender's.
+    // A copy drawn by the sender's hookshot too (fix-boss-core-hookshot-0152): the owner's game takes that hit itself.
     send(*o.owner, kChannelOwnership, d);
     ++stats_.relayed;
     ++stats_.damage_relayed;

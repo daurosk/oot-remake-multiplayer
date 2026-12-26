@@ -619,3 +619,43 @@ TEST_CASE("hit replay (B-OPEN): a hit through the guard sets the Life's bit 6 fo
     CHECK(g.Get<std::uint32_t>(kLife + CoopHitReplay::kLifeFlags) == 0x45);  // (its memory is not ours to clear)
     CHECK(r.Opened() == 0);
 }
+
+// fix-boss-core-hookshot-0152: another player's hookshot on our boss reaches its AI as a hookshot's, listed one step.
+TEST_CASE("hit replay: a hookshot's replay keeps its type and is a listed hit for the step that takes it") {
+    using namespace CoopHitReplay;
+    Record theirs = kHitTemplate;
+    CHECK_FALSE(IsHookshot(theirs));
+    theirs[kRecTypes] = 1u << kTypeHookshot;
+    CHECK(IsHookshot(theirs));
+    for (const bool hookshot : {true, false}) {
+        CAPTURE(hookshot);
+        FakeGuest g = WithCopy();
+        const auto read = [&g](std::uint64_t a, void* out, std::size_t n) { return g.Read(a, out, n); };
+        const auto put = [&g](std::uint64_t a, const void* in, std::size_t n) { return g.Write(a, in, n); };
+        Replayer r;
+        Hit h;
+        h.actor = kActor;
+        h.record = theirs;
+        h.hookshot = hookshot;
+        r.Add(h, 100);
+        REQUIRE(r.Run(g, 101, [](std::uint64_t) { return true; }).size() == 1);
+        CHECK((g.Get<std::uint32_t>(kLife + kHitRecord + 4 * kRecTypes) == 1u << kTypeHookshot) == hookshot);
+        CHECK(((g.Get<std::uint32_t>(kLife + kHitRecord + 4 * kRecStrength) & 0xffu) == kTypeHookshot) == hookshot);
+        CHECK_FALSE(r.StepList(kLife, kNoId, read, put));  // not taken yet
+        const TakenCopy copy = *ReadWaitingCopy(kLife, read);
+        const std::uint32_t taken = r.StepRan(kLife, copy);
+        REQUIRE(taken != kNoId);
+        CHECK(r.StepList(kLife, taken, read, put) == hookshot);
+        CHECK(g.Get<std::int32_t>(kLife + kLifeListCount) == (hookshot ? 1 : 0));
+        CHECK_FALSE(r.StepList(kLife, kNoId, read, put));  // the next step: as it was
+        CHECK(g.Get<std::int32_t>(kLife + kLifeListCount) == 0);
+        // A hit of the game's own listed there is left alone.
+        g.Put<std::int32_t>(kLife + kLifeListCount, 2);
+        r.Add(h, 200);
+        REQUIRE(r.Run(g, 201, [](std::uint64_t) { return true; }).size() == 1);
+        const std::uint32_t again = r.StepRan(kLife, *ReadWaitingCopy(kLife, read));
+        REQUIRE(again != kNoId);
+        CHECK_FALSE(r.StepList(kLife, again, read, put));
+        CHECK(g.Get<std::int32_t>(kLife + kLifeListCount) == 2);
+    }
+}

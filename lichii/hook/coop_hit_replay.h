@@ -17,6 +17,7 @@
 #include <mutex>
 #include <optional>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "coop_hit_taken.h"  // kNoId, TakenCopy, Fingerprint, StepLook, MovesSince
@@ -108,6 +109,23 @@ inline std::uint32_t ReplayStrength(std::uint32_t theirs) {
     }
     return out;
 }
+
+// fix-boss-core-hookshot-0152: the record's damage types, a mask of 1 << DamageType; the strength word's low byte names
+// one. A reaction table's Hookshot row is chosen by it; ReplayStrength keeps no type past kStrengthByteEnd, and the types
+// word stayed kHitTemplate's, so a replayed hookshot was a blade to the owner's AI.
+inline constexpr std::size_t kRecTypes = 0x2c0 / 4 - kHitRecord / 4;
+inline constexpr std::uint32_t kTypeHookshot = 16;
+inline bool IsHookshot(const Record& rec) {
+    return rec[kRecTypes] == 1u << kTypeHookshot || (rec[kRecStrength] & 0xffu) == kTypeHookshot;
+}
+inline void MakeHookshot(Record& rec) {
+    rec[kRecTypes] = 1u << kTypeHookshot;
+    rec[kRecStrength] = (rec[kRecStrength] & ~0xffu) | kTypeHookshot;
+}
+// The hits the Life's damage calculator holds listed. The end of the Life step (main+0x49dd58) hands the hit to the words
+// the AI asks (Life+0x1298..) and to its listener only with one listed; a replay writes the record alone.
+inline constexpr std::uint64_t kLifeListRoot = 0x2d8;   // u64
+inline constexpr std::uint64_t kLifeListCount = 0x2f0;  // s32
 
 static_assert(kRecKind + kTakenWords == std::tuple_size_v<Record>, "the step copies the record from +0x250 to its end");
 static_assert(kLifeTakenCopy + 4 * (kRecIdAgain - kRecKind) == kLifeLastRecordId);
@@ -279,6 +297,9 @@ struct Hit {
     bool through_guard = false;
     // design-boss-weak-points-0153: the way the shot flew (a unit vector, kRecWay); nullopt: the template's word.
     std::optional<std::array<float, 3>> way = std::nullopt;
+    // fix-boss-core-hookshot-0152: another player's hookshot on our boss or part: written as a hookshot's hit, and counted
+    // as a listed one in the step that takes it (StepList), so its AI hears of it.
+    bool hookshot = false;
 };
 
 // Row 177 (every boss, every enemy): the actor a replayed hit names as its attacker (the record's +0x240). The
@@ -405,6 +426,32 @@ public:
         return it->second.taken;
     }
 
+    // fix-boss-core-hookshot-0152. Game thread, the LIFE_STEP hook, right after StepRan (`taken`: its answer): the step has
+    // copied the record and not yet looked at its list. A hookshot's replay just taken with nothing listed: the count is 1
+    // for the rest of this step, and 0 again at the next (unless the game changed the list). True: raised now.
+    template <typename Read, typename Write>
+    bool StepList(std::uint64_t life, std::uint32_t taken, Read&& read, Write&& write) {
+        std::lock_guard lock(ids_mutex_);
+        const auto it = lives_.find(life);
+        if (it == lives_.end() || (!it->second.raised && (taken == kNoId || !it->second.hookshot))) {
+            return false;
+        }
+        std::int32_t count = 0;
+        std::uint64_t root = 0;
+        if (!read(life + kLifeListCount, &count, sizeof count) || !read(life + kLifeListRoot, &root, sizeof root)) {
+            return false;
+        }
+        if (std::exchange(it->second.raised, false) && count == 1 && root == 0) {
+            count = 0;
+            write(life + kLifeListCount, &count, sizeof count);
+        }
+        if (taken != kNoId && it->second.hookshot && count == 0) {
+            const std::int32_t one = 1;
+            it->second.raised = write(life + kLifeListCount, &one, sizeof one);
+        }
+        return it->second.raised;
+    }
+
     // Any thread: how many hits we have written into this Life component (row 371: GivePvp tells a replay's fall
     // from harm by this count).
     std::uint32_t Writes(std::uint64_t life) {
@@ -456,6 +503,9 @@ private:
         if (h.strength != 0) {
             rec[kRecStrength] = ReplayStrength(h.strength);  // a PvP strike's; else the record's own (WithHitKind)
         }
+        if (h.hookshot) {
+            MakeHookshot(rec);
+        }
         // The attacker word is the game's handle (+0x240) with its id (+0x248), never an actor. The record's own
         // attack id (+0x2c4, kRecIdAgain; the step keeps it at Life+0x1b94 and +0x1324) stays the record's, and the
         // header names that same id (review-b213-1: no id of ours in any game word).
@@ -487,6 +537,7 @@ private:
             l.copy = CopyOf(rec);
             l.print = Fingerprint(l.copy);
             ++l.writes;
+            l.hookshot = h.hookshot;
         }
         guest.Write(life + kHitHeader, header.data(), sizeof(header));
         guest.Write(life + kHitAmount, amount.data(), sizeof(amount));
@@ -533,6 +584,8 @@ private:
         TakenCopy copy{};               // the step's copy once it took that write (StepRan)
         std::uint64_t print = kNoPrint;  // its Fingerprint (Print)
         std::uint32_t writes = 0;       // writes so far (Writes)
+        bool hookshot = false;          // the last write's Hit::hookshot
+        bool raised = false;            // its list count is ours until its next step (StepList)
     };
     std::mutex ids_mutex_;
     std::uint32_t seq_ = 0x0fffu;  // (the first id 0x1000)

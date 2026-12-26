@@ -17950,3 +17950,159 @@ TEST_CASE("fix-copy-end-boss-made-0153: every event-appear boss is made only whi
         CHECK_FALSE(CoopObjects::BossMade(walk, bodies, last).has_value());
     }
 }
+
+// fix-boss-core-hookshot-0152 (coop_hook_pull.h): a boss or part the hookshot draws, hooked by a player who does not own it.
+TEST_CASE("objects: fix-boss-core-hookshot-0152: our hook draws a boss copy, and its owner's goes with it and takes the hit there") {
+    const proto::HitRecord rec = StunRecord();
+    for (const char* name : {"Enemy_DungeonBoss_Morpha", "Enemy_MiddleBoss_FlareDancer"}) {
+        CAPTURE(name);
+        Sync copy;
+        copy.SetHurt(true);
+        const Seen c = Enemy(0x200, 0x11, 20, 0.0f, name);
+        Tick(copy, 0, {c}, 1);
+        const proto::ObjectId id = *copy.IdOf(0x200);
+        Own(copy, id, 2, 4);
+        Tick(copy, 50 * kMs, {c}, 1);
+        const proto::Vec3 home = c.position;
+        const proto::Vec3 mid{home[0] + 3.0f, home[1] + 1.0f, home[2]};
+        const proto::Vec3 end{home[0] + 8.0f, home[1] + 1.0f, home[2]};
+        // No hook of ours: placed as ever, whatever its Liftable says; and one it cannot bind.
+        CHECK_FALSE(copy.NoteHook(0x200, false, 3u, mid, home, 60 * kMs));
+        CHECK_FALSE(copy.NoteHook(0x200, true, 0u, mid, home, 60 * kMs));
+        CHECK_FALSE(copy.NoteHook(0x200, true, std::nullopt, mid, home, 60 * kMs));
+        CHECK_FALSE(copy.HookActive(0x200, 60 * kMs));
+        // The hook's hit, then its hold: no stun of its own goes out.
+        Seen hit = c;
+        hit.own_hit = true;
+        hit.boss_hit_ours = true;
+        hit.hit_record = rec;
+        CHECK(All<proto::Damage>(Tick(copy, 100 * kMs, {hit})).empty());
+        CHECK(copy.NoteHook(0x200, true, 3u, mid, home, 110 * kMs));
+        std::vector<proto::Damage> said = All<proto::Damage>(Tick(copy, 120 * kMs, {c}));
+        REQUIRE(said.size() == 1);
+        CHECK(said[0].cause == static_cast<std::uint8_t>(proto::DamageCause::hook_pull));
+        CHECK(said[0].position == mid);
+        CHECK(said[0].amount == 0);
+        CHECK_FALSE(said[0].hit_record);
+        const proto::Damage pull = said[0];
+        CHECK(copy.NoteHook(0x200, true, 3u, mid, home, 130 * kMs));  // (said 20 times a second)
+        CHECK(All<proto::Damage>(Tick(copy, 215 * kMs, {c})).empty());
+        CHECK(copy.NoteHook(0x200, false, 7u, end, home, 230 * kMs));  // let go, falling
+        said = All<proto::Damage>(Tick(copy, 235 * kMs, {c}));
+        REQUIRE(said.size() == 1);
+        CHECK(copy.NoteHook(0x200, false, 0u, end, home, 250 * kMs));
+        said = All<proto::Damage>(Tick(copy, 260 * kMs, {c}));
+        REQUIRE(said.size() == 1);
+        CHECK(said[0].cause == static_cast<std::uint8_t>(proto::DamageCause::hook_drop));
+        CHECK(said[0].position == end);
+        CHECK(said[0].hit_record == std::optional(rec));
+        const proto::Damage drop = said[0];
+        // It stays there until its owner's is near, then follows it again.
+        CHECK(copy.NoteHook(0x200, false, 0u, end, home, 300 * kMs));
+        CHECK_FALSE(copy.NoteHook(0x200, false, 0u, end, end, 350 * kMs));
+        CHECK_FALSE(copy.HookActive(0x200, 350 * kMs));
+
+        // The owner (player 1 here; the hooker is player 2).
+        for (const bool stun_first : {false, true}) {
+            CAPTURE(stun_first);
+            Sync owner;
+            owner.SetHurt(true);
+            const Seen e = Enemy(0x100, 0x11, 20, 0.0f, name);
+            Tick(owner, 0, {e}, 1);
+            const proto::ObjectId oid = *owner.IdOf(0x100);
+            Own(owner, oid, 1, 4);
+            const auto send = [&](proto::Damage d) {
+                d.id = oid;
+                d.player_number = 2;
+                owner.Receive(d);
+            };
+            std::vector<CoopObjects::PoseWrite> places;
+            owner.TakePullPlaces(500 * kMs, places);
+            CHECK(places.empty());
+            if (stun_first) {
+                proto::Damage stun;
+                stun.hit_record = rec;
+                send(stun);
+                Tick(owner, 500 * kMs, {e});
+            }
+            send(pull);
+            CHECK(StunWrites(Tick(owner, 510 * kMs, {e})).empty());
+            owner.TakePullPlaces(515 * kMs, places);
+            REQUIRE(places.size() == 1);
+            CHECK(places[0].address == 0x100);
+            CHECK(places[0].still);
+            CHECK(places[0].position[0] > home[0]);
+            CHECK(places[0].position[0] < mid[0]);
+            CHECK(StunWrites(Tick(owner, 850 * kMs, {e})).empty());  // (the stun said first is this same hit)
+            send(drop);
+            const auto writes = StunWrites(Tick(owner, 860 * kMs, {e}));
+            REQUIRE(writes.size() == 1);
+            CHECK(writes[0].hookshot);
+            CHECK(writes[0].drawn);
+            CHECK(writes[0].hurt == 0);
+            CHECK(writes[0].hit_at == std::optional(end));
+            places.clear();
+            owner.TakePullPlaces(870 * kMs, places);
+            REQUIRE(places.size() == 1);
+            CHECK(places[0].position == end);
+            places.clear();
+            owner.TakePullPlaces(1000 * kMs, places);  // its own game's again
+            CHECK(places.empty());
+            CHECK(StunWrites(Tick(owner, 1300 * kMs, {e})).empty());  // (one hit)
+        }
+    }
+}
+
+TEST_CASE("objects: fix-boss-core-hookshot-0152: a pull ends when the hooker goes, the owner changes or the place is wrong") {
+    const Seen e = Enemy(0x100, 0x11, 20, 0.0f, "Enemy_DungeonBoss_Morpha");
+    Sync owner;
+    owner.SetHurt(true);
+    Tick(owner, 0, {e}, 1);
+    const proto::ObjectId id = *owner.IdOf(0x100);
+    Own(owner, id, 1, 4);
+    const auto send = [&](std::uint8_t from, float x, proto::DamageCause cause) {
+        proto::Damage d;
+        d.id = id;
+        d.epoch = 4;
+        d.player_number = from;
+        d.cause = static_cast<std::uint8_t>(cause);
+        d.position = {e.position[0] + x, e.position[1], e.position[2]};
+        owner.Receive(d);
+    };
+    const auto placed = [&](std::uint64_t at) {
+        std::vector<CoopObjects::PoseWrite> places;
+        owner.TakePullPlaces(at, places);
+        return places.size();
+    };
+    send(2, 500.0f, proto::DamageCause::hook_pull);  // too far
+    Tick(owner, 100 * kMs, {e});
+    CHECK(placed(110 * kMs) == 0);
+    send(2, 4.0f, proto::DamageCause::hook_pull);
+    Tick(owner, 200 * kMs, {e});
+    CHECK(placed(210 * kMs) == 1);
+    send(3, 9.0f, proto::DamageCause::hook_drop);  // another player's meanwhile
+    CHECK(StunWrites(Tick(owner, 220 * kMs, {e})).empty());
+    CHECK(placed(230 * kMs) == 1);
+    CHECK(placed(900 * kMs) == 0);  // no word any more: the hooker left
+    send(3, 4.0f, proto::DamageCause::hook_pull);
+    Tick(owner, 1000 * kMs, {e});
+    CHECK(placed(1010 * kMs) == 1);
+    Own(owner, id, 2, 5);
+    Tick(owner, 1020 * kMs, {e});
+    CHECK(placed(1030 * kMs) == 0);
+    // Now a copy here: a hold that never ends is let go, once.
+    int kept = 0;
+    std::size_t drops = 0;
+    for (std::uint64_t t = 2000; t < 9000; t += 20) {
+        kept += owner.NoteHook(0x100, true, 3u, {30.0f, 0.0f, 0.0f}, e.position, t * kMs) ? 1 : 0;
+        for (const auto& d : All<proto::Damage>(Tick(owner, t * kMs, {e}))) {
+            drops += d.cause == static_cast<std::uint8_t>(proto::DamageCause::hook_drop) ? 1u : 0u;
+        }
+    }
+    CHECK(drops == 1);
+    CHECK(kept < 300);
+    // Ours again: nothing of the hook's is kept.
+    Own(owner, id, 1, 6);
+    Tick(owner, 9100 * kMs, {e});
+    CHECK_FALSE(owner.NoteHook(0x100, true, 3u, {30.0f, 0.0f, 0.0f}, e.position, 9110 * kMs));
+}

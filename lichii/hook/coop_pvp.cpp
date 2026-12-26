@@ -101,6 +101,8 @@ std::int32_t AmountOf(proto::DamageCause cause) {
     case proto::DamageCause::area_freeze:
     case proto::DamageCause::area_stun:
     case proto::DamageCause::prop_hit:      // whose own hit broke a Trial prop, never a PvP hit
+    case proto::DamageCause::hook_pull:     // a boss copy drawn by a hookshot, a notice to its owner, never a PvP hit
+    case proto::DamageCause::hook_drop:
     case proto::DamageCause::unknown: return 0;
     }
     return 0;

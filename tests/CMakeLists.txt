@@ -140,6 +140,7 @@ add_executable(coop_tests
   lichii/native_keep_test.cpp
   lichii/show_delay_test.cpp
   lichii/smooth_stats_test.cpp
+  lichii/boss_smooth_test.cpp
   lichii/npc_anim_test.cpp
   lichii/spawn_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_spawn.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_shot_reflect.cpp
   lichii/ride_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_ride.cpp

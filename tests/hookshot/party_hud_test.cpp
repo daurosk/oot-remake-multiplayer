@@ -1523,7 +1523,7 @@ TEST_CASE("party hud: row 434 watch, ours or the game's: a heart drawn at the ca
     CHECK(log.back().find("pause closed: 1 of our HUD parts") != std::string::npos);
 }
 
-TEST_CASE("party hud: the dark band covers the list and the foe's line, follows them, and an older pack has none") {
+TEST_CASE("party hud: the dark band is behind the foe's line alone, never the list, and an older pack has none") {
     const party::Backing b = party::BackingFor(100.0f, 700.0f, -300.0f, -100.0f);
     CHECK(b.at[0] == doctest::Approx(400.0f));
     CHECK(b.at[1] == doctest::Approx(-200.0f));
@@ -1546,18 +1546,19 @@ TEST_CASE("party hud: the dark band covers the list and the foe's line, follows 
         return s;
     };
     REQUIRE(hud.Step(game, blocks, 0.15, nullptr, 0, {}, &foe));
-    CHECK(game.Shown("Pa_CoopBack_0"));
+    CHECK(game.Shown("Pa_CoopName_0"));
+    CHECK(game.panes.count("Pa_CoopBack_0") == 0);   // (the pack has it; not even looked for, so it stays at alpha 0)
     CHECK(game.Shown("Pa_CoopFoeBack_0"));
-    CHECK(game.shown[game.panes.at("Pa_CoopBack_0/T_Message_00")] == 0);   // (the band's own text hidden)
-    CHECK(game.alphas[game.panes.at("Pa_CoopBack_0/P_MessageBase_00")] == 1.0f);   // (stored at 0.5: too light on snow)
-    CHECK(game.size_told[game.panes.at("Pa_CoopBack_0/P_MessageBase_00")] == 1);   // (the game told of the size)
-    CHECK(game.size_told[game.panes.at("Pa_CoopFoeBack_0/P_MessageBase_00")] == 1);
-    const float one = size("Pa_CoopBack_0")[1];
+    CHECK(game.shown[game.panes.at("Pa_CoopFoeBack_0/T_Message_00")] == 0);   // (the band's own text hidden)
+    CHECK(game.alphas[game.panes.at("Pa_CoopFoeBack_0/P_MessageBase_00")] == 1.0f);   // (stored at 0.5: too light on snow)
+    CHECK(game.size_told[game.panes.at("Pa_CoopFoeBack_0/P_MessageBase_00")] == 1);   // (the game told of the size)
+    const float one = size("Pa_CoopFoeBack_0")[0];
     blocks.push_back({"Ruto", Quarters(12, 12)});
-    REQUIRE(hud.Step(game, blocks, 0.15, nullptr, 100, {}, &foe));
-    CHECK(size("Pa_CoopBack_0")[1] > one);   // (taller with a second player)
+    const party::Foe wider{Quarters(8, 8), 200, 77};
+    REQUIRE(hud.Step(game, blocks, 0.15, nullptr, 100, {}, &wider));
+    CHECK(size("Pa_CoopFoeBack_0")[0] > one);   // (wider with a longer line)
+    CHECK(game.panes.count("Pa_CoopBack_0") == 0);
     REQUIRE(hud.Step(game, {}, 0.15, nullptr, 200));
-    CHECK_FALSE(game.Shown("Pa_CoopBack_0"));
     CHECK_FALSE(game.Shown("Pa_CoopFoeBack_0"));
 
     FakeGame old;

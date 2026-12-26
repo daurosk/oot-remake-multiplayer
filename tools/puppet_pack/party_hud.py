@@ -80,7 +80,7 @@ def label(slot):
 
 MORE = "Pa_CoopMore_0"
 SELF = "Pa_CoopSelf_0"                           # our own line: "You" and our voice state
-PARTY_BACK = "Pa_CoopBack_0"                     # the band behind the other players' set
+PARTY_BACK = "Pa_CoopBack_0"                     # the band behind the other players' set (the module never shows it)
 FOE_BACK = "Pa_CoopFoeBack_0"                    # the band behind the enemy hearts' line
 FOE_NAME = "Pa_CoopFoeName_0"                    # the enemy hearts' line ("xN")
 FOE_GAUGE = "Pa_CoopFoeGauge_0"                  # the enemy hearts' part heart

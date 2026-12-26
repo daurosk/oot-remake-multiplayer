@@ -2652,3 +2652,152 @@ TEST_CASE("pose: a late PLAYER_POSE (order-free) is not taken as the newest (des
     CoopPose::Receive(pose(40'000'000, 4), t0 + 300);  // 10 s back: the sender's clock set back, taken
     CHECK(CoopPose::BonesHeard(9, skel, t0 + 250) == std::vector<std::uint16_t>{4});
 }
+
+// fix-playable-npc-carry-0152 (owner, 0.15.2 rc4: "playable NPCs ... dont play at all like a link puppet. When you hold
+// a player they are completely horizontal in your right hand"): a Character Select character's body takes its player's
+// poses at the world build. Zelda (child) has 570 bones: over kMaxBones nothing was read, so nothing was ever sent.
+namespace {
+
+constexpr std::uint32_t kZelda = 570;
+
+// `actor` wears a character's model: Link's model name, `count` bones, each at a rest place of its own (`seed`).
+std::uint64_t MakeCharacter(FakeGuest& g, std::uint64_t actor, std::uint32_t count, float seed) {
+    const std::uint64_t local = MakeActor(g, actor, "Player_Child", count);
+    const std::uint64_t res = actor + 0x7000, fskl = actor + 0x100000, bones = actor + 0x110000;
+    g.Map(fskl, 0x100);
+    g.Map(bones, std::size_t{count} * 0x58);
+    g.Put(res + 0x18, fskl);
+    g.Put(fskl, std::array<char, 4>{'F', 'S', 'K', 'L'});
+    g.Put(fskl + 0x10, bones);
+    g.Put(fskl + 0x38, static_cast<std::uint16_t>(count));
+    for (std::uint32_t i = 0; i < count; ++i) {
+        g.Put(bones + 0x58 * i + 0x22, static_cast<std::uint16_t>(i == 0 ? 0xffff : i - 1));
+        g.Put(bones + 0x58 * i + 0x4c, CoopPose::Vec3{seed, 0.0f, 0.01f * static_cast<float>(i)});
+    }
+    return local;
+}
+
+}  // namespace
+
+TEST_CASE("character pose: a body of over 512 bones sends its pose, and the same character's body takes it") {
+    FakeGuest g;
+    const std::uint64_t player = 0x600000000, body = 0x700000000, other = 0x710000000;
+    const std::uint64_t mine = MakeCharacter(g, player, kZelda, 0.1f);
+    const std::uint64_t theirs = MakeCharacter(g, body, kZelda, 0.1f);
+    const std::uint64_t others = MakeCharacter(g, other, kZelda, 0.2f);  // another character, as many bones
+    MakePlayerChain(g, player);
+    std::vector<std::string> lines;
+    CoopPose::SetLog([&](const std::string& l) { lines.push_back(l); }, false);
+    CoopPose::SetWorldWrap(true);
+    const std::uint64_t t0 = 300'000;
+    CoopPose::OnCalcFrame(g, kMain, {}, t0);  // the first read
+    const float s = std::sqrt(0.5f);
+    const CoopPose::Rows arm = CoopPose::QuatToRows({0, 0, s, s});
+    for (const std::uint32_t bone : {400u, 540u}) {  // the raised arm, and a bone past the wire's
+        for (int row = 0; row < 3; ++row) {
+            g.Put(mine + bone * paddr::kLocalStride + 0x20 + row * 16,
+                  CoopPose::Vec3{arm[row * 3], arm[row * 3 + 1], arm[row * 3 + 2]});
+        }
+    }
+    g.Put(mine + 401 * paddr::kLocalStride + 0x50, CoopPose::Vec3{0.0f, 11.0f, 0.0f});  // past the wire's +-4
+    CoopPose::OnCalcFrame(g, kMain, {}, t0 + 20);
+    auto out = CoopPose::TakeOutgoing(5, t0 + 20);
+    REQUIRE(out.size() == 1);
+    CHECK(CoopPose::BoneCountOf(out[0].skeleton) > CoopPose::kMaxPieceBones);  // never taken for a held piece
+    CHECK(out[0].skeleton != CoopPose::SkeletonId(kZelda, "Player_Child"));
+    bool arm_sent = false;
+    for (const auto& b : out[0].bones) {
+        CHECK(b.bone < coop::protocol::kMaxPoseBones);
+        if (b.bone == 400) arm_sent = b.rotation.has_value();
+        if (b.bone == 401) CHECK_FALSE(b.translation.has_value());  // left out, not clamped
+    }
+    CHECK(arm_sent);
+    out[0].player_number = 2;
+    CoopPose::Receive(out[0], t0 + 20);
+    const std::vector<std::pair<std::uint8_t, std::uint64_t>> bodies{{2, body}};
+    CHECK_FALSE(CoopPose::Fits(2, t0 + 30));
+    CoopPose::OnCalcFrame(g, kMain, bodies, t0 + 40);
+    CoopPose::NoteBodies(g, bodies, t0 + 40);
+    CHECK(CoopPose::Fits(2, t0 + 40));
+    CHECK(CoopPose::Writes(2, t0 + 40));
+    CoopPose::PublishPoses();
+    CHECK(CoopPose::ApplyAtWorldBuild(g, body + 0x5000));
+    CHECK(Near(g.Get<float>(theirs + 400 * paddr::kLocalStride + 0x24), -1.0f));  // the arm is up on the copy
+    CHECK(Near(g.Get<float>(theirs + 540 * paddr::kLocalStride + 0x24), 0.0f));
+    CHECK(std::count_if(lines.begin(), lines.end(), [](const std::string& l) {
+              return l.find("takes its player's poses") != std::string::npos;
+          }) == 1);
+
+    // Another character with as many bones, and Link's model name too: refused, its own animation shows it.
+    CoopPose::OnCalcFrame(g, kMain, {{2, other}}, t0 + 60);
+    CoopPose::PublishPoses();
+    CHECK_FALSE(CoopPose::ApplyAtWorldBuild(g, other + 0x5000));
+    CHECK(Near(g.Get<float>(others + 400 * paddr::kLocalStride + 0x24), 0.0f));
+    CoopPose::NoteBodies(g, {{2, other}}, t0 + 60 + CoopPose::kFreshMs / 2);
+    CHECK_FALSE(CoopPose::Fits(2, t0 + 40 + CoopPose::kFreshMs));
+    CHECK(lines.back().find("does not take its player's poses") != std::string::npos);
+}
+
+TEST_CASE("character pose: without the world build's wrap no character fits (its animation commands, as before)") {
+    FakeGuest g;
+    const std::uint64_t body = 0x700000000;
+    MakeCharacter(g, body, 497, 0.1f);
+    CoopPose::SetLog({}, false);
+    CHECK_FALSE(CoopPose::CharacterPoseOn());
+    CoopPose::NoteBodies(g, {{2, body}}, 1000);
+    CHECK_FALSE(CoopPose::Fits(2, 1000));
+}
+
+TEST_CASE("character pose: Link's own skeleton ids are as they were") {
+    FakeGuest g;
+    for (const auto& [model, count] : {std::pair{"Player_Child", 309u}, std::pair{"Player_Adult", 327u}}) {
+        const std::uint32_t id = CoopPose::SkeletonId(count, model);
+        CHECK(CoopPose::BoneCountOf(id) == count);
+        CHECK(CoopPose::LayoutSkeletonId(count, model, 0) == id);
+    }
+    CHECK(CoopPose::SkeletonId(570, "Player_Child") != CoopPose::SkeletonId(571, "Player_Child"));
+    CHECK(CoopPose::BoneCountOf(CoopPose::SkeletonId(512, "Player_Child")) == 511);
+}
+
+TEST_CASE("character pose: a character whose poses fit is shown as Link is: its real Player in plain move, else its donor") {
+    FakeGuest g;
+    const std::uint64_t player = 0x600000000, body = 0x700000000;
+    MakeCharacter(g, player, kZelda, 0.1f);
+    MakeCharacter(g, body, kZelda, 0.1f);
+    MakePlayerChain(g, player);
+    CoopPose::SetLog({}, false);
+    CoopPose::SetWorldWrap(true);
+    CoopPuppet::PlannerSettings s;
+    s.native_player = true;
+    s.character_files = {{7, 5}};
+    s.character_actors = {"CoopPuppet_Child_C005"};
+    s.native_characters = {"CoopNative_Child_C005"};
+    CoopPuppet::Planner p(s);
+    std::vector<CoopPuppet::Remote> remotes(1);
+    remotes[0].number = 2;
+    remotes[0].young = true;
+    remotes[0].scene = "Kokiri";
+    remotes[0].character = 7;
+    remotes[0].position = {10.0f, 0.0f, 10.0f};
+    remotes[0].anim = CoopPuppet::Anim{"Wait"};
+    remotes[0].drawn = std::uint8_t{1};  // the sword out: no plain move
+    CoopPuppet::SetNativeAllowed(1u << 2);
+    const auto parked = [&](std::uint64_t now, bool fits) {
+        CoopPose::OnCalcFrame(g, kMain, {}, now);
+        for (auto& m : CoopPose::TakeOutgoing(5, now)) {
+            m.player_number = 2;
+            CoopPose::Receive(m, now);
+        }
+        if (fits) CoopPose::NoteBodies(g, {{2, body}}, now);
+        auto in = p.Plan(0x80000000, std::string("Kokiri"), CoopPuppet::Vec3{60.0f, 0, 10}, false, remotes, now);
+        REQUIRE(in.targets.size() == 1);
+        CHECK(in.targets[0].actor == "CoopNative_Child_C005");
+        CHECK(in.targets[0].donor == "CoopPuppet_Child_C005");
+        return in.targets[0].native_parked;
+    };
+    CHECK_FALSE(parked(400'000, false));  // their poses are of another body: as before
+    CHECK(parked(400'100, true));         // of this one: the donor shows the action's pose
+    remotes[0].anim = CoopPuppet::Anim{"LiftReady"};
+    CHECK_FALSE(parked(400'200, true));   // holding: the real Player, whose Lifter holds
+    CoopPuppet::SetNativeAllowed(0);
+}

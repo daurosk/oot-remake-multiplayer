@@ -581,6 +581,8 @@ inline bool CarrierReady(bool native, bool parked, std::uint32_t live_frames) {
 // carry variables written, 'CommonUpper' asked) before the bind, which waits (no try spent) until the arms show and
 // the variables read back, or object_hold::kArmsFirstFrames passed. Every screen calls this one path: the held
 // player's (our Link, kSelf) and a third game's (a donor). A Link carrier is unchanged (its player's poses come).
+// fix-playable-npc-carry-0152: a character whose player's poses fit its body (CoopPose::Fits) takes them now and does
+// not wait here either; this stays the way for one whose poses do not fit.
 inline bool CarrierArmsFirst(bool character) { return character; }
 // Whether this frame's bind waits for the arms: wanted, not held yet, the carrier ready (else 'busy' waits anyway),
 // arms first for it, and not yet ready ('arms_ready': object_hold::ArmsReady's answer), and no link cell bound.
@@ -968,7 +970,7 @@ inline std::uint64_t KeepCandidate(std::uint64_t current, bool current_still_hel
 // F3a: a holder with a held bomb copy in its hands (`in_hands`: the game's bomb or its stand-in, with bomb_holders'
 // gates: review-0140-o R3) is their real Player for the whole hold, also standing still, when its donor takes no
 // bones: a Character Select character, or a player whose poses do not come. A Link player whose poses come keeps its
-// donor (Way A: its bones show the hold).
+// donor (Way A: its bones show the hold); so does a character whose poses fit (CoopPose::Fits: `character` false).
 inline bool BombHolderReal(bool in_hands, bool character, bool poses_come) {
     return in_hands && (character || !poses_come);
 }

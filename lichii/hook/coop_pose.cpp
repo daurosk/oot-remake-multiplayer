@@ -173,7 +173,16 @@ std::uint32_t SkeletonId(std::uint32_t bone_count, std::string_view model_name) 
     for (const char c : model_name) {
         hash = (hash ^ static_cast<std::uint8_t>(c)) * 16777619u;
     }
+    if (bone_count > 0x1ffu) {  // (the count does not fit its 9 bits: "bigger than a piece" stays true, the hash has it)
+        hash = (hash ^ bone_count) * 16777619u;
+        bone_count = 0x1ffu;
+    }
     return (bone_count & 0x1ffu) | (hash << 9);
+}
+
+std::uint32_t LayoutSkeletonId(std::uint32_t bone_count, std::string_view model_name, std::uint32_t layout) {
+    const std::uint32_t id = SkeletonId(bone_count, model_name);
+    return layout == 0 ? id : (id & 0x1ffu) | ((((id >> 9) ^ layout) * 16777619u) << 9);
 }
 
 std::uint32_t BoneCountOf(std::uint32_t skeleton) {
@@ -825,7 +834,36 @@ struct Skeleton {
     std::uint32_t count = 0;
     std::string model;  // "Player_Child", "Player_Adult"
     std::uint64_t resource = 0;  // its FMDL
+    std::uint32_t id = 0;        // LayoutSkeletonId
 };
+
+// fix-playable-npc-carry-0152: a hash of every bone's parent and rest place, read from the model file's bone table
+// (the same bytes in both games). 0: not a character's body, or the table is not all there.
+std::uint32_t LayoutOf(CoopPuppet::Guest& guest, const Skeleton& s) {
+    constexpr std::uint64_t kFmdlSkeleton = 0x18, kFsklBones = 0x10, kFsklCount = 0x38;
+    constexpr std::size_t kBoneStride = 0x58, kBoneParent = 0x22, kBoneRest = 0x4c;
+    const bool child = s.model == "Player_Child", adult = s.model == "Player_Adult";
+    if ((!child && !adult) || s.count == (child ? kLinkChildBones : kLinkAdultBones)) return 0;
+    std::uint64_t fskl = 0, bones = 0;
+    std::uint16_t count = 0;
+    char magic[4]{};
+    if (!ReadValue(guest, s.resource + kFmdlSkeleton, fskl) || !guest.Read(fskl, magic, sizeof(magic)) ||
+        std::memcmp(magic, "FSKL", 4) != 0 || !ReadValue(guest, fskl + kFsklBones, bones) ||
+        !ReadValue(guest, fskl + kFsklCount, count) || count != s.count) {
+        return 0;
+    }
+    std::vector<std::uint8_t> table(kBoneStride * count);
+    if (!guest.Read(bones, table.data(), table.size())) return 0;
+    std::uint32_t hash = 2166136261u;
+    const auto add = [&](std::size_t at, std::size_t n) {
+        for (std::size_t k = 0; k < n; ++k) hash = (hash ^ table[at + k]) * 16777619u;
+    };
+    for (std::size_t i = 0; i < count; ++i) {
+        add(i * kBoneStride + kBoneParent, 2);
+        add(i * kBoneStride + kBoneRest, 12);
+    }
+    return hash != 0 ? hash : 1;
+}
 
 // Actor -> its skeleton's local transform array, checking the model is one.
 std::optional<Skeleton> FindSkeleton(CoopPuppet::Guest& guest, std::uint64_t actor) {
@@ -849,7 +887,7 @@ std::optional<Skeleton> FindSkeleton(CoopPuppet::Guest& guest, std::uint64_t act
     std::uint16_t count = 0;
     if (!ReadValue(guest, at + addr::kBoneCount, count) ||
         !ReadValue(guest, at + addr::kLocalArray, s.local) || s.local == 0 || count == 0 ||
-        count > kMaxBones) {
+        count > kMaxSkeletonBones) {
         return std::nullopt;
     }
     s.count = count;
@@ -860,6 +898,7 @@ std::optional<Skeleton> FindSkeleton(CoopPuppet::Guest& guest, std::uint64_t act
         length > 0 && length < sizeof(text) && guest.Read(name + 2, text, length)) {
         s.model.assign(text, length);
     }
+    s.id = LayoutSkeletonId(s.count, s.model, LayoutOf(guest, s));
     return s;
 }
 
@@ -892,7 +931,7 @@ std::optional<BoneTable> BoneTableOf(CoopPuppet::Guest& guest, std::uint64_t act
         return std::nullopt;
     }
     BoneTable t;
-    t.skeleton = SkeletonId(s->count, s->model);
+    t.skeleton = s->id;
     t.names.reserve(count);
     t.parents.reserve(count);
     for (std::uint16_t k = 0; k < count; ++k) {
@@ -1064,6 +1103,7 @@ struct StateData {
     std::string local_model;  // our skeleton's model, for the debug line
     // The local skeleton: the first read and which parts have moved since.
     std::vector<LocalMtx> first;
+    std::uint32_t first_id = 0;  // the skeleton `first` was read from
     std::vector<std::uint8_t> moving;  // pose_part bits, sticky
     // Local pose, from the calc thread, for the network thread.
     std::optional<Pose> outbox;
@@ -1161,6 +1201,10 @@ struct StateData {
     // puppet-anim: when each player's body pose was last written on its
     // puppet (Writes).
     std::array<std::uint64_t, std::size_t{proto::kMaxPlayers} + 1> body_written_ms{};
+    // fix-playable-npc-carry-0152 (NoteBodies): when each player's fresh poses last were of their character body's
+    // skeleton, and what was last said of it (0 nothing, 1 fits, 2 not).
+    std::array<std::uint64_t, std::size_t{proto::kMaxPlayers} + 1> fits_ms{};
+    std::array<std::uint8_t, std::size_t{proto::kMaxPlayers} + 1> fits_said{};
     // Counters for the debug line.
     std::uint64_t log_ms = 0;
     // jitter-3: server ms minus our steady ms (from the client, at each Send):
@@ -1217,28 +1261,35 @@ std::optional<Pose> ReadLocal(State& s, CoopPuppet::Guest& guest, std::uint64_t 
     for (const LocalMtx& b : bones) {
         if (!std::isfinite(b.rows[0]) || !std::isfinite(b.translation[0])) return std::nullopt;
     }
-    if (s.first.size() != bones.size() || s.local_model != skel->model) {  // a new skeleton (age)
+    if (s.first.size() != bones.size() || s.first_id != skel->id) {  // a new skeleton (age, character)
         s.first = bones;
+        s.first_id = skel->id;
         s.moving.assign(bones.size(), 0);
     }
     Pose pose;
-    pose.skeleton = SkeletonId(skel->count, skel->model);
+    pose.skeleton = skel->id;
     s.local_model = skel->model;
+    // fix-playable-npc-carry-0152: a bone past the wire's kMaxPoseBones does not go, nor a part past PackUnit's +-4
+    // (a few characters have one): either stays as the other game's own animation has it, never clamped.
+    const std::size_t sent = std::min(bones.size(), kMaxBones);
+    const auto packs = [](const float* v) {
+        return std::fabs(v[0]) < 4.0f && std::fabs(v[1]) < 4.0f && std::fabs(v[2]) < 4.0f;
+    };
     Pose whole;
     whole.skeleton = pose.skeleton;
-    whole.bones.reserve(bones.size());
-    for (std::size_t i = 0; i < bones.size(); ++i) {
+    whole.bones.reserve(sent);
+    for (std::size_t i = 0; i < sent; ++i) {
         const LocalMtx& b = bones[i];
         BonePose out;
         out.bone = static_cast<std::uint16_t>(i);
         out.flags = static_cast<std::uint8_t>((b.flags & addr::kFlagMask) >> addr::kFlagShift);
         out.rotation = RowsToQuat(RowsOf(b));
-        out.translation = Vec3{b.translation[0], b.translation[1], b.translation[2]};
-        out.scale = Vec3{b.scale[0], b.scale[1], b.scale[2]};
+        if (packs(b.translation)) out.translation = Vec3{b.translation[0], b.translation[1], b.translation[2]};
+        if (packs(b.scale)) out.scale = Vec3{b.scale[0], b.scale[1], b.scale[2]};
         whole.bones.push_back(out);
     }
     s.still_outbox = std::move(whole);
-    for (std::size_t i = 0; i < bones.size(); ++i) {
+    for (std::size_t i = 0; i < sent; ++i) {
         const LocalMtx& b = bones[i];
         const LocalMtx& f = s.first[i];
         std::uint8_t& m = s.moving[i];
@@ -1252,10 +1303,10 @@ std::optional<Pose> ReadLocal(State& s, CoopPuppet::Guest& guest, std::uint64_t 
         out.bone = static_cast<std::uint16_t>(i);
         out.flags = static_cast<std::uint8_t>((b.flags & addr::kFlagMask) >> addr::kFlagShift);
         if (m & proto::pose_part::rotation) out.rotation = RowsToQuat(RowsOf(b));
-        if (m & proto::pose_part::translation) {
+        if ((m & proto::pose_part::translation) && packs(b.translation)) {
             out.translation = Vec3{b.translation[0], b.translation[1], b.translation[2]};
         }
-        if (m & proto::pose_part::scale) out.scale = Vec3{b.scale[0], b.scale[1], b.scale[2]};
+        if ((m & proto::pose_part::scale) && packs(b.scale)) out.scale = Vec3{b.scale[0], b.scale[1], b.scale[2]};
         pose.bones.push_back(out);
     }
     return pose;
@@ -1365,7 +1416,7 @@ const char* SourceName(std::size_t kind) {
 // Calc thread, under the lock, sender (N5): each source's model + skeleton id, once per source (and again when its id
 // changes), so the other game's copy line can be held against it.
 void LogSource(State& s, std::size_t kind, std::uint64_t actor, const Skeleton& skel) {
-    const std::uint32_t id = SkeletonId(skel.count, skel.model);
+    const std::uint32_t id = skel.id;
     const auto it = s.sources_logged.find(actor);
     if (it != s.sources_logged.end() && it->second == id) return;
     s.sources_logged[actor] = id;
@@ -1385,7 +1436,7 @@ std::optional<Pose> ReadPiece(CoopPuppet::Guest& guest, const Skeleton& skel,
         return std::nullopt;
     }
     Pose pose;
-    pose.skeleton = SkeletonId(skel.count, skel.model);
+    pose.skeleton = skel.id;
     for (std::size_t i = 0; i < bones.size(); ++i) {
         const LocalMtx& b = bones[i];
         if (!std::isfinite(b.rows[0]) || !std::isfinite(b.translation[0])) return std::nullopt;
@@ -1431,7 +1482,7 @@ std::vector<std::uint64_t> HeldPieces(CoopPuppet::Guest& guest, std::uint64_t ac
 bool WritePose(State& s, CoopPuppet::Guest& guest, std::uint64_t actor, const Pose& pose,
                std::optional<std::uint32_t> as_id = std::nullopt, std::uint8_t number = 0, bool copy = false) {
     const auto skel = FindSkeleton(guest, actor);
-    if (!skel || (as_id ? *as_id : SkeletonId(skel->count, skel->model)) != pose.skeleton) return false;
+    if (!skel || (as_id ? *as_id : skel->id) != pose.skeleton) return false;
     if (!as_id && g_world_wrap.load(std::memory_order_relaxed)) {
         SnapTarget t{skel->object, skel->local, actor, skel->count, number, copy, skel->model, {}};
         t.bones.reserve(pose.bones.size());
@@ -1601,7 +1652,7 @@ Wrote WriteFor(State& s, CoopPuppet::Guest& guest, std::uint8_t number, std::uin
                std::uint64_t now_ms, bool body) {
     const auto skel = FindSkeleton(guest, actor);
     if (!skel) return Wrote::none;
-    const std::uint32_t id = SkeletonId(skel->count, skel->model);
+    const std::uint32_t id = skel->id;
     std::optional<Pose> pose;
     if (number == 0) {
         if (!s.debug) return Wrote::none;
@@ -1877,7 +1928,7 @@ void WriteCopies(CoopPuppet::Guest& guest, const std::vector<CopyTarget>& target
             if (t.actor == 0 || t.number == 0 || t.number >= s.tracks.size()) continue;
             const auto skel = FindSkeleton(guest, t.actor);
             if (!skel) continue;
-            const std::uint32_t id = SkeletonId(skel->count, skel->model);
+            const std::uint32_t id = skel->id;
             Chosen& c = chosen[CopyKey(t.number, id)];
             if (c.target == nullptr || t.order > c.target->order) c = Chosen{&t, id, skel->model};
         }
@@ -1950,6 +2001,56 @@ bool DrivesCopyActor(std::uint64_t actor, std::uint64_t now_ms) {
 void SetWorldWrap(bool in) { g_world_wrap.store(in); }
 
 bool AtWorldBuild() { return g_world_wrap.load(std::memory_order_relaxed); }
+
+bool CharacterPoseOn() {
+    static const bool on = [] {
+        const char* v = std::getenv("LICHII_COOP_CHARACTER_POSE");
+        return v == nullptr || std::strcmp(v, "0") != 0;
+    }();
+    return on && AtWorldBuild();
+}
+
+void NoteBodies(CoopPuppet::Guest& guest, const std::vector<std::pair<std::uint8_t, std::uint64_t>>& bodies,
+                std::uint64_t now_ms) {
+    if (!CharacterPoseOn()) return;
+    State& s = S();
+    std::lock_guard lock(s.mutex);
+    for (const auto& [number, actor] : bodies) {
+        if (number == 0 || number >= s.tracks.size() || actor == 0) continue;
+        std::uint32_t theirs = 0;  // their newest fresh body pose (bigger than a held piece)
+        std::uint64_t last = 0;
+        const auto skel = FindSkeleton(guest, actor);
+        if (!skel) continue;
+        bool fits = false;
+        for (const auto& [id, track] : s.tracks[number]) {
+            if (BoneCountOf(id) <= kMaxPieceBones || now_ms - std::min(now_ms, track.last_ms()) >= kFreshMs) continue;
+            fits = fits || id == skel->id;
+            if (track.last_ms() >= last) {
+                last = track.last_ms();
+                theirs = id;
+            }
+        }
+        if (fits) s.fits_ms[number] = now_ms;
+        if (theirs == 0) continue;  // no pose comes: nothing to say
+        const std::uint8_t say = fits ? 1 : 2;
+        if (s.fits_said[number] == say) continue;
+        s.fits_said[number] = say;
+        Say(s, "P" + std::to_string(number) + "'s character body (" + std::to_string(skel->count) + " bones, id " +
+                   Hex(skel->id) + ") " +
+                   (fits ? "takes its player's poses"
+                         : "does not take its player's poses (theirs: id " + Hex(theirs) +
+                               "): its animation commands show it"));
+    }
+}
+
+bool Fits(std::uint8_t number, std::uint64_t now_ms) {
+    if (!CharacterPoseOn()) return false;
+    State& s = S();
+    std::lock_guard lock(s.mutex);
+    if (number == 0 || number >= s.fits_ms.size()) return false;
+    const std::uint64_t at = s.fits_ms[number];
+    return at != 0 && at <= now_ms + 50 && now_ms - std::min(now_ms, at) < kFreshMs;
+}
 
 bool FormPoseOn() {
     static const bool on = [] {

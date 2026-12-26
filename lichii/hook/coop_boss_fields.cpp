@@ -237,7 +237,8 @@ std::optional<Fields> Table::OwnerFields(std::uint64_t part, std::uint64_t now_m
     std::sort(out.live.begin(), out.live.end());
     // The newest that fit in one sample (check_shot_fields): over the limit the boss's whole sample would not go.
     std::size_t bytes = 0;
-    for (std::size_t i = e.mine.recent.size(); i-- > 0 && now_ms - e.mine_at[i] < kKeepMs;) {
+    // (Added, never subtracted: `now_ms` is read before the lock, so a field can be a moment newer than it.)
+    for (std::size_t i = e.mine.recent.size(); i-- > 0 && now_ms < e.mine_at[i] + kKeepMs;) {
         bytes += coop::protocol::ShooterBodyBytes(e.mine.recent[i].shoot);
         if (bytes > coop::protocol::kMaxShooterBodyBytes) {
             break;
@@ -349,7 +350,7 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
     }
     for (auto& [part, e] : entries_) {
         std::uint64_t shooter = 0;
-        while (!e.queue.empty() && now_ms - e.queue.front().since_ms > kWaitMs) {
+        while (!e.queue.empty() && now_ms > e.queue.front().since_ms + kWaitMs) {  // (as in OwnerFields)
             ++counts_.missed;
             Note(e.member.name + ": the owner's field " + std::to_string(e.queue.front().field.seq) +
                  " is not made: its shot does not fly here");

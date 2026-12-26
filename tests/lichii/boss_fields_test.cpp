@@ -224,6 +224,20 @@ TEST_CASE("an owner's field is not made late, not replayed to a newcomer, and so
     CHECK_FALSE(gone.t.OwnerFields(kPart, 1000));
 }
 
+TEST_CASE("a clock read a moment before the field came loses no field") {
+    Game owner(Role::owner, 0);
+    owner.OwnField(12.5f);  // at 1000
+    CHECK(owner.t.OwnerFields(kPart, 999)->recent.size() == 1);
+    Game copy(Role::copy, 1);
+    copy.local = 1;
+    copy.t.Receive(kPart, Fields{}, 1000);
+    copy.t.Receive(kPart, OwnersField(12.5f), 1101);
+    const auto c = copy.Step(false, 0, 1100);
+    REQUIRE(c);
+    CHECK(c->function == kMain + sh::kMalloc);
+    CHECK(copy.t.GetCounts().missed == 0);
+}
+
 TEST_CASE("a field whose shot does not fly here does not hold back the next one of the same boss") {
     Game copy(Role::copy, 1);  // our record 1 flies, 0 is asleep
     copy.t.Receive(kPart, Fields{}, 1000);

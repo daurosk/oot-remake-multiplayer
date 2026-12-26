@@ -928,7 +928,8 @@ log `coop: boss fields: ...`. Tests: boss_fields_test, codec_test (component 51)
 
 | Case | Covered |
 |---|---|
-| Koume's fire beam, Kotake's ice beam, and both sent back by a shield | yes, the same key |
+| Koume's fire beam, Kotake's ice beam | yes |
+| A beam a Mirror Shield sends back | no: it is the reflecting player's own shot, made in that game only, and so is what it leaves |
 | Twinrova's fire and ice balls | yes, the same key; not checked in a game |
 | `GuardBreakBullet` of the beams and balls | no: it acts on the Link that guards, in that player's own game (assumed) |
 | Ganon's and Phantom Ganon's thunder (`Child`, `Shockwave`) | no: made where the shot itself strikes, not under a player |

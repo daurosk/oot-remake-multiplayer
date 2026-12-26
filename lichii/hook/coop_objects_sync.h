@@ -237,6 +237,8 @@ struct Seen {
     std::int32_t kept_taken = 0;
     // fix-enemy-double-on-return-0152: with no placement hash, which actor it is (CoopActorLive::BodyOf). nullopt: not read.
     std::optional<CoopActorLive::Body> body{};
+    // design-boss-copies-0152 P1: a boss or part the game keeps asleep (its steps do not run): no player sees it move.
+    bool asleep = false;
 };
 
 // An animation a copy should play (the owner's AS slot 0 command). The
@@ -2635,6 +2637,8 @@ private:
         // sample time, closed), the newest kGuardKeep.
         std::optional<std::uint8_t> no_hit;       // (component 38's bits, Seen::guard)
         std::optional<std::uint8_t> sent_no_hit;
+        std::vector<std::uint8_t> sent_anim_plays{};  // design-boss-copies-0152 P1: the play counts last sent
+        bool asleep = false;                          // design-boss-copies-0152 P1: ours, as last read (Seen::asleep)
         std::deque<std::pair<std::uint64_t, bool>> no_hit_in;
         // B-OPEN: our own game's takes_no_hit bit as our walk read it (time, closed), changes only, for kOpenKeepUs
         // (OpenLately). Kept for every boss; asked only for ours.

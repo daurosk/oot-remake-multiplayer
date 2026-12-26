@@ -42,7 +42,7 @@ others are still made; the module then finds none of it and says so):
       screenshot capture behind (C_CaptureBG_00 / P_CaptureBG_00) and the blur layers stored hidden. Row: SortKey from
       the game's UIGameOverScreen row. LayoutMsg/CoopRogueResult_00.msbt = GameOver_00.msbt as it is.
   P5 (the party level bar): CoopRogueHud_00 also gets HUD_BAR, a part of the game's magic gauge PaMpGauge_00, at
-      HUD_BAR_Y (under the banner's and the pick heading's place, over the pick cards), its gauge body (HUD_BAR_BODY, drawn right of the part's origin) centred on the frame, of the HUD's own
+      the second line's place (bar_place: between the first line and the icon row), its gauge body (HUD_BAR_BODY, drawn right of the part's origin) centred on the frame, of the HUD's own
       magic gauge's size; its pane record is PlayerStatus_00's
       Pa_MpGauge_00 (a part with no override or property lists) under our name, STORED HIDDEN: the module shows it only
       once it found the gauge's fill animation FunctionalAnimGaugeRatio in it (coop_rogue_hud.h Bar), so without that
@@ -101,11 +101,7 @@ HUD_BAR = "Pa_RogueBar_00"             # P5: the level bar (coop_rogue_hud.h kBa
 HUD_BAR_LAYOUT = "PaMpGauge_00"        # the game's magic gauge part
 HUD_BAR_HOST = "PlayerStatus_00"       # the HUD layout whose Pa_MpGauge_00 is the bar's pane record
 HUD_BAR_TEMPLATE = "Pa_MpGauge_00"
-# The middle of the bar as seen: halfway between the pick screen's heading ("Reroll", down to y 436) and its cards (the
-# cursor's frame up to about 225), the one strip under the timer that is free both in play and during a pick. Right
-# under the lines or the icon row the bar stood in the game's banner (SimpleInfo_00's W_Bg_00, y 500 .. 636), which
-# comes on every wave, or in "Reroll" (fix-trial-images-0152).
-HUD_BAR_Y = 333.0
+HUD_LINE_FONT = 44.0                   # T_Good_00's own font size: the height of a line's letters
 HUD_BAR_BODY = "W_GaugeSh_00"          # PaMpGauge_00's frame: the gauge's widest body piece (centred on the HUD)
 HUD_BAR_SEEN = "P_GaugeBase_00"        # ... its bar as seen (768 wide in 1.1.1, the same middle): the icon row's width
 HUD_ICON = "Pa_RogueIcon_%02d"          # Phase 1 icons (coop_rogue_hud.h IconPath)
@@ -298,10 +294,24 @@ def bar_seen(gauge):
     return x1 - x0, (y0 + y1) / 2
 
 
-def bar_place(timer, body_x=0.0, seen_mid=0.0):
+def bar_place(timer, body_x=0.0, seen_mid=0.0, below=None):
     """(x, y) of the level bar part: the gauge's body (body_x right of the part's origin, bar_body_x) centred on the
-    frame, the bar as seen (its middle seen_mid over the part's origin, bar_seen) on HUD_BAR_Y."""
-    return hud_places(timer)[-1][0] - body_x, HUD_BAR_Y - seen_mid
+    frame, the bar as seen (its middle seen_mid over the part's origin, bar_seen) halfway between the first line's
+    letters and what is under it: below, the icon row's tiles (row_top), or None: the picks line's letters.
+    That is the second line's place, free while the bar shows: the module writes the level on the first line then
+    (coop_rogue_hud.cpp TextsFor). Before (fix-trial-level-bar-0152) the bar stood at y 333, a third of the picture
+    down, to be clear of the pick screen's heading and the game's banner; here it is over both."""
+    places = hud_places(timer)
+    top = places[0][1] - HUD_LINE_FONT / 2
+    if below is None:
+        below = places[-1][1] + HUD_LINE_FONT / 2
+    return places[-1][0] - body_x, (top + below) / 2 - seen_mid
+
+
+def row_top(panes):
+    """The upper edge of the icon row's tiles as seen (icon_panes' panes)."""
+    v = panes[0].view
+    return v.pos[1] + HUD_ICON_TILE * v.scale[1] / 2
 
 
 def icon_row(timer, size, scale, width=None):
@@ -364,9 +374,9 @@ def icon_panes(status, timer, width=None):
         raise RogueUiError("%s: %s: %s" % (HUD_BAR_HOST, type(e).__name__, e)) from e
 
 
-def bar_pane(status, timer, gauge):
+def bar_pane(status, timer, gauge, below=None):
     """P5: the level bar's pane (a snail_uiedit.NewPane): PlayerStatus_00's Pa_MpGauge_00 part under our name, showing
-    PaMpGauge_00 (gauge: its bytes), at bar_place with its body centred, its own size, scale 1, stored hidden (the
+    PaMpGauge_00 (gauge: its bytes), at bar_place (below: its) with its body centred, its own size, scale 1, stored hidden (the
     module shows it; see the notes)."""
     _need(status, (HUD_BAR_TEMPLATE,), HUD_BAR_HOST)
     body_x = bar_body_x(gauge)
@@ -387,7 +397,7 @@ def bar_pane(status, timer, gauge):
                                (HUD_BAR_HOST, HUD_BAR_TEMPLATE))
         new = host.new_part(HUD_BAR_TEMPLATE, HUD_BAR, HUD_BAR_LAYOUT, size=size)
         nv = new.view
-        nv.pos, nv.scale, nv.visible = bar_place(timer, body_x, bar_seen(gauge)[1]), (1.0, 1.0), False
+        nv.pos, nv.scale, nv.visible = bar_place(timer, body_x, bar_seen(gauge)[1], below), (1.0, 1.0), False
         return new
     except _EDITOR_ERRORS as e:
         raise RogueUiError("%s: %s: %s" % (HUD_BAR_HOST, type(e).__name__, e)) from e
@@ -401,7 +411,8 @@ def make_hud_layout(timer, status=None, gauge=None, icons=False):
     places = hud_places(timer)
     width = bar_seen(gauge)[0] if gauge is not None else None
     row = icon_panes(status, timer, width) if icons and status is not None else None
-    bar = bar_pane(status, timer, gauge) if status is not None and gauge is not None else None
+    below = row_top(row[0]) if row else None
+    bar = bar_pane(status, timer, gauge, below) if status is not None and gauge is not None else None
     ed = _editor(timer, HUD_SOURCE)
     try:
         names = [HUD_LINE % i for i in range(HUD_LINES)]
@@ -416,10 +427,10 @@ def make_hud_layout(timer, status=None, gauge=None, icons=False):
             v.pos, v.size = (x, y), (w, HUD_LINE_SIZE[1])
         for n in HUD_HIDE:
             ed.pane(n).visible = False
+        if bar is not None:   # (before the row: the gauge's soft shadow lies under the buttons)
+            ed.insert("RootPane", [bar])
         if row:
             ed.insert("RootPane", row[0])
-        if bar is not None:
-            ed.insert("RootPane", [bar])
     except _EDITOR_ERRORS as e:
         raise RogueUiError("%s: %s: %s" % (HUD_SOURCE, type(e).__name__, e)) from e
     return _built(ed, HUD, HUD_SOURCE)

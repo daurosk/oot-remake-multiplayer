@@ -808,3 +808,17 @@ TEST_CASE("build-trial-spots-0144: a pair boss is one boss: one 'up' line, its x
     CHECK(first->wave == wave);
     CHECK(Has(d.TakeLines(), ": one of its pair down (its xp at the second)"));
 }
+
+TEST_CASE("fix-trial-spawns-powers-0152: a pause that holds the world is no barren wave, its 10 s count from the end") {
+    Director d;
+    d.Start(1, kSeed, 1);
+    REQUIRE_FALSE(d.Tick(1000, 1, 1, {}, CapsFor(false)).empty());
+    WaveFacts f;
+    f.caps = CapsFor(false);
+    f.held = true;
+    CHECK_FALSE(d.Barren(1000 + Director::kBarrenMs, f).has_value());
+    CHECK_FALSE(d.Barren(20'000, f).has_value());
+    f.held = false;
+    CHECK_FALSE(d.Barren(20'000 + Director::kBarrenMs - 1, f).has_value());
+    CHECK(d.Barren(20'000 + Director::kBarrenMs, f).has_value());
+}

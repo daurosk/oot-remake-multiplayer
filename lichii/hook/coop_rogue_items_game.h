@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "coop_rogue_arsenal.h"
+#include "coop_rogue_items.h"
 
 namespace CoopPuppet {
 class Guest;
@@ -112,6 +113,8 @@ void Clear();
 std::size_t AreaCond(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t link,
                      std::span<const std::uint64_t> actors, int type, std::string_view row, std::size_t players,
                      std::uint64_t now_ms);
+// design-element-fx-0152 phase 3 (any thread): what our sword held as 'weapon' throws (CoopRogueItems::WaveOf).
+std::optional<CoopRogueItems::SwordWave> WaveOf(std::uint32_t weapon);
 // design-cool-abilities-owner-request-0152 3 (any thread): our owned effect rows' scale for weapon row 'of' in percent
 // (CoopRogueItems::OfPct; 100: none), for the power of an area that makes nothing.
 std::uint32_t OfPct(std::string_view of);

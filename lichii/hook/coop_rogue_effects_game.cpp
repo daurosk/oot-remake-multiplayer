@@ -524,6 +524,21 @@ void Finish(Calc& c, std::uint64_t now_ms) {
     }
 }
 
+// (Calc's lock held) fix-trial-spawns-powers-0152 (CoopRogueMake::BlastShield): a bomb or bombchu of ours, asked for
+// until its actor is gone, in blast reach of our Link: a bombchu where it is now, else where it is made.
+bool OwnBlastNear(const Calc& c, CoopPuppet::Guest& guest, const Vec3& link_at, std::uint64_t now_ms) {
+    return std::any_of(c.bombs.begin(), c.bombs.end(), [&](const Bomb& b) {
+        if (!CoopSpawn::Explodes(b.thing) || b.gone_said || now_ms < b.asked_ms) {
+            return false;
+        }
+        Vec3 at = b.at;
+        if (b.actor != 0 && !guest.Read(b.actor + CoopPuppet::addr::kActorPosition, at.data(), sizeof at)) {
+            at = b.at;
+        }
+        return CoopRogueMake::InBlastReach(link_at, at);
+    });
+}
+
 // (Calc's lock held) What the Life step left to say.
 void SayHits(Calc& c, CoopPuppet::Guest& guest) {
     Hits& h = TheHits();
@@ -770,6 +785,8 @@ void Tumble(Calc& c, CoopPuppet::Guest& guest, std::uint64_t main, const Vec3& l
         return;
     }
     c.tumbled_ms = now_ms;
+    CoopRogueEffectsLinkGame::Look(CoopRogueEffectsLink::kTumbleKey);
+    CoopRogueEffectsLinkGame::Sound(CoopRogueEffectsLink::kTumbleSound);
     const std::vector<std::uint64_t> actors{foes.actor[static_cast<std::size_t>(hit.front())]};
     const std::size_t started = CoopRogueItemsGame::AreaCond(guest, main, c.link, actors, row->area_cond, row->id,
                                                              g_players.load(std::memory_order_acquire), now_ms);
@@ -808,7 +825,7 @@ void MomentumStep(Calc& c, CoopPuppet::Guest& guest, std::uint64_t main, const r
         f.now_ms = now_ms;
         f.hits = CoopRogueEffectsLinkGame::TakeHits();
         f.off = hold.in_form || (hold.downed && !hold.loading);
-        f.frozen = hold.event || hold.menu || hold.loading || CoopRogue::PartyHeld() || CoopRogueChest::Opening();
+        f.frozen = hold.event || hold.menu || hold.loading || hold.party || CoopRogueChest::Opening();
         std::optional<std::string> command;
         if (!f.off && !f.frozen) {
             command = CoopPuppet::Director::PlayingCommand(guest, c.link);
@@ -923,6 +940,7 @@ std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest, bool after_call, 
     re::Hold hold;
     hold.event = g_event.load(std::memory_order_acquire);
     hold.menu = g_menu.load(std::memory_order_acquire);
+    hold.party = CoopRogue::PartyHeld();
     hold.in_form = CoopEnemyFormsGame::OurFormOn();
     const bool up = CoopDbno::OurLinkState() == CoopDbno::State::up;  // (split-screen seats with no session too)
     hold.downed = re::LinkDowned(up, std::nullopt);
@@ -1136,8 +1154,12 @@ std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest, bool after_call, 
             if (!fire->row->look.empty() && !hold.in_form &&  // (phase C: no look on our hidden Link)
                 re::LookDue(fire->row->look_gap_ms,
                             looked != c.looked.end() ? std::optional<std::uint64_t>(looked->second) : std::nullopt, now_ms)) {
-                c.looked[fire->row->id] = now_ms;  // (P2 look_gap_ms: fire_trail's cast once a 4 s)
-                CoopRogueEffectsLinkGame::Look(fire->row->look);  // P1b: the row's look on our Link (LINK_EFFECT to others)
+                c.looked[fire->row->id] = now_ms;  // (P2 look_gap_ms: fire_trail's fire once a 1 s)
+                // P1b: the row's look and sound on our Link (LINK_EFFECT and LINK_SOUND to others)
+                CoopRogueEffectsLinkGame::Look(CoopRogueArsenal::LookOf(*fire->row, fire->level));
+                if (!fire->row->sound.empty()) {
+                    CoopRogueEffectsLinkGame::Sound(fire->row->sound);
+                }
             }
             // design-trial-cool-abilities-0152 P1: the AREA carrier's conditions on the enemies round the fire's centre
             // (our Link, or our form), nearest first, at most its count (CoopRogueCombos::Areas); none in reach: nothing.
@@ -1164,6 +1186,8 @@ std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest, bool after_call, 
             }
         }
     }
+    // (after the makes above, not before them: the key is asked for in the same frame as its bomb)
+    CoopRogueMake::TheBlastShield().SetOwn(!hold.loading && OwnBlastNear(c, guest, link_at, now_ms));
     if (hold.loading) {
         others.clear();  // (no Link of ours in the world: nobody is shown)
     }
@@ -1457,7 +1481,7 @@ bool Active() {
 
 void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, bool event, bool menu, std::size_t players,
            std::uint64_t shared_us, std::optional<std::int32_t> magic_most) {
-    CoopRogueFxGame::Frame(main_base, scene, event, menu);
+    CoopRogueFxGame::Frame(main_base, scene, event, menu, players);
     const bool circling = OthersFrame(main_base, shared_us);
     // design-trial-momentum-0153: a base rule, so the calc step runs through a run's waves, a pick owned or not.
     std::uint64_t run = 0;

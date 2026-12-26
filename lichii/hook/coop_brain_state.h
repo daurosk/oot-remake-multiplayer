@@ -85,6 +85,8 @@ inline constexpr std::uint64_t kBoolNameCount = 0x188;
 inline constexpr std::uint64_t kBoolNames = 0x190;
 inline constexpr std::uint64_t kBoolValueCount = 0x198;
 inline constexpr std::uint64_t kBoolValues = 0x1a0;
+inline constexpr std::uint64_t kBoolChangeCount = 0x1e8;  // its change counters: count (s32), counters (u8 array), one
+inline constexpr std::uint64_t kBoolChanges = 0x1f0;      // more at every set (the setter main+0xd6cbe8)
 // The game's setters: x0 the blackboard, x1 a pointer to the key's name pointer, x2 a pointer to the value (s32,
 // or one byte). They find the key by name, leave a locked key alone, store and count the change.
 inline constexpr std::uint64_t kSetS32 = 0x264f170;  // main+
@@ -228,6 +230,12 @@ inline constexpr std::array kKeys{
     MakeKey("Enemy_DungeonBoss_Dodongo", "DungeonBossDodongo_CurrentTargetCornerNum", Kind::s32),
     MakeKey("Enemy_DungeonBoss_Dodongo", "DungeonBossDodongo_IsReverse", Kind::boolean),
     MakeKey("Enemy_DungeonBoss_Dodongo", "DungeonBossDodongo_IsAfterRollingSpawn", Kind::boolean),
+    // fix-king-dodongo-roll-hits-0152: his guard (his utility root holds ExecuteInvincible while it is true). His inhale
+    // opens it (basicattack [41]/[42]), and in a bomb's stun one animation event of 'BombEat' does (interruptweakpointhit
+    // [6] -> [3], ASTriggerEvent 22, at the blast). A copy starts that interrupt only from its owner's hit, after the
+    // blast: the event is past, so it lay 'Down' closed and refused every hit of its player (owner rc-0152-4: "only the
+    // player who owns him could hit him"; 4 of 4 stuns in the log). A copy shows its owner's; made ours: HandedOver.
+    MakeKey("Enemy_DungeonBoss_Dodongo", "DungeonBossDodongo_IsInvincible", Kind::boolean),
     // Row 361: the place his roll goes to (RollTargetSlot), so a game made his owner mid-roll rolls on to it.
     MakeKey("Enemy_DungeonBoss_Dodongo", "Coop_RollTargetPosX", Kind::target_x),
     MakeKey("Enemy_DungeonBoss_Dodongo", "Coop_RollTargetPosY", Kind::target_y),
@@ -308,14 +316,20 @@ inline constexpr std::array kKeys{
     // (design-boss-sync-adult2 P1): LeftHandState / RightHandState are written only by his LandBattle actionseq
     // ([53]-[58], [67], [70], [78], [81], all ExecuteBlackboardSetS32 ExecuteOnce=True), each right after his own
     // OneShotBongoBongoMessageSend of that order to the hand, and no Leave resets them: a game made his owner goes on
-    // with the hands' old orders (a hand down stays down). Not carried (P0's fight line logs them): IsWeakpointEnable,
-    // IsForceModelVisible (every writer ExecuteOnce=False, the copy's own roots).
+    // with the hands' old orders (a hand down stays down). His weak point and his look while down: kGuards. Not carried:
+    // IsForceModelVisible (one writer, his own InterruptDie, sets it true; nothing sets it back, so a copy that dies has it).
     MakeKey("Enemy_DungeonBoss_BongoBongo", "Enemy_DungeonBoss_BongoBongo_ForceAttackCommand", Kind::s32),
     MakeKey("Enemy_DungeonBoss_BongoBongo", "Enemy_DungeonBoss_BongoBongo_IsForceRightHand", Kind::boolean),
     MakeKey("Enemy_DungeonBoss_BongoBongo", "Enemy_DungeonBoss_BongoBongo_IsForceLeftHand", Kind::boolean),
     MakeKey("Enemy_DungeonBoss_BongoBongo", "Enemy_DungeonBoss_BongoBongo_IsForceWait", Kind::boolean),
     MakeKey("Enemy_DungeonBoss_BongoBongo", "Enemy_DungeonBoss_BongoBongo_LeftHandState", Kind::s32),
     MakeKey("Enemy_DungeonBoss_BongoBongo", "Enemy_DungeonBoss_BongoBongo_RightHandState", Kind::s32),
+    MakeKey("Enemy_DungeonBoss_BongoBongo", "Enemy_DungeonBoss_BongoBongo_IsWeakpointEnable", Kind::boolean),
+    MakeKey("Enemy_DungeonBoss_BongoBongo", "Enemy_DungeonBoss_BongoBongo_IsDownGlassTruth", Kind::boolean),
+    MakeKey("Enemy_DungeonBoss_BongoBongo_LeftHand", "Enemy_DungeonBoss_BongoBongo_IsInvincibleEnable", Kind::boolean),
+    MakeKey("Enemy_DungeonBoss_BongoBongo_LeftHand", "Enemy_DungeonBoss_BongoBongo_IsHideModel", Kind::boolean),
+    MakeKey("Enemy_DungeonBoss_BongoBongo_RightHand", "Enemy_DungeonBoss_BongoBongo_IsInvincibleEnable", Kind::boolean),
+    MakeKey("Enemy_DungeonBoss_BongoBongo_RightHand", "Enemy_DungeonBoss_BongoBongo_IsHideModel", Kind::boolean),
     // Twinrova: her element streak, how many shots in a row were of one element and which element the last was
     // (design-boss-sync-adult2 P2). Written only by her rangedattack module, per shot: PrevElement [13]/[14],
     // SameElementBulletContinuityNum [15]/[18]/[22]/[23] (all ExecuteBlackboardSetS32 ExecuteOnce=True, chosen by the
@@ -346,9 +360,10 @@ inline constexpr std::array kKeys{
     MakeKey("Enemy_DungeonBoss_Barinade", "IsKnockBackAfterChanceTime", Kind::boolean),
     // bsc-miniboss-rows (design-boss-sync-complete phase 4; writers read in docs/boss-multiplayer.md "Mini-bosses",
     // dump coord reports/bsc-miniboss-read-tools/an.txt): a mini-boss's state its new owner cannot rebuild from place or
-    // animation. Not rows: Big Octo's RotateFrontCount (constant Sets, no reader: NOT proven) and IsLogicRotate /
+    // animation. Big Octo's one key is his weak point (kGuards). Not rows: his RotateFrontCount (constant Sets, no reader: NOT proven) and IsLogicRotate /
     // IsLogicReverseRotate (set again on every Run), Dark Link's IsEnabledArmor (his brain sets it every frame), the
     // Gerudo thief's IsRequestArrestEvent (a loss event of one Link: per player), Player* keys (each game's own Link).
+    MakeKey("Enemy_MiddleBoss_BigOcto", "Enemy_MiddleBoss_IsWeakPointOpen", Kind::boolean),
     // Dark Link: his berserk start played once (GetAngry Update [76], utility Root [7], both once).
     MakeKey("Enemy_MiddleBoss_DarkLink", "Enemy_MiddleBoss_DarkLink_IsPlayedBerserkStartAnim", Kind::boolean),
     // Flare Dancer: the life his ride-off phase began at (utility Root [25] once := QueryActorLife, as Gohma's
@@ -397,14 +412,11 @@ static_assert(KeysFit());
 // show whether a copy's own value drifts from its owner's (tools/boss_keys_diff.py). Writers named in
 // coord reports/design-boss-sync-adult2.md 'r3 answers' C1.
 inline constexpr std::array kWatchKeys{
-    MakeKey("Enemy_DungeonBoss_BongoBongo", "Enemy_DungeonBoss_BongoBongo_IsWeakpointEnable", Kind::boolean),
     MakeKey("Enemy_DungeonBoss_BongoBongo", "Enemy_DungeonBoss_BongoBongo_IsForceModelVisible", Kind::boolean),
     MakeKey("Enemy_DungeonBoss_BongoBongo_LeftHand", "Enemy_DungeonBoss_BongoBongo_RightHand_ActionState", Kind::s32),
-    MakeKey("Enemy_DungeonBoss_BongoBongo_LeftHand", "Enemy_DungeonBoss_BongoBongo_IsHideModel", Kind::boolean),
-    MakeKey("Enemy_DungeonBoss_BongoBongo_LeftHand", "Enemy_DungeonBoss_BongoBongo_IsInvincibleEnable", Kind::boolean),
+    MakeKey("Enemy_DungeonBoss_BongoBongo_LeftHand", "Enemy_DungeonBoss_BongoBongo_IsInvincibleXlink", Kind::boolean),
     MakeKey("Enemy_DungeonBoss_BongoBongo_RightHand", "Enemy_DungeonBoss_BongoBongo_RightHand_ActionState", Kind::s32),
-    MakeKey("Enemy_DungeonBoss_BongoBongo_RightHand", "Enemy_DungeonBoss_BongoBongo_IsHideModel", Kind::boolean),
-    MakeKey("Enemy_DungeonBoss_BongoBongo_RightHand", "Enemy_DungeonBoss_BongoBongo_IsInvincibleEnable", Kind::boolean),
+    MakeKey("Enemy_DungeonBoss_BongoBongo_RightHand", "Enemy_DungeonBoss_BongoBongo_IsInvincibleXlink", Kind::boolean),
     MakeKey("Enemy_DungeonBoss_Twinrova", "Twinrova_SameElementBulletContinuityMaxNum", Kind::s32),
     MakeKey("Enemy_DungeonBoss_Twinrova", "Twinrova_MoveDir", Kind::s32),
     MakeKey("Enemy_DungeonBoss_Twinrova", "Twinrova_CurrentTargetPosIndex", Kind::s32),
@@ -636,6 +648,7 @@ struct Counts {
     std::uint64_t aims = 0;           // SH2: a copy's aim slot set to its owner's place (whole places, not axes)
     std::uint64_t aims_unplaced = 0;  // SH2: owner places left alone: no place in the copy's slot (it aims as its own)
     std::uint64_t copy_back = 0;     // boss-copy-sync: a copy's own value put back to its owner's (not in `put`)
+    std::uint64_t guard_puts = 0;    // fix-boss-guards-follow-owner-0152: a copy's guard set to its owner's (kGuards)
     std::uint64_t copy_refused = 0;  // boss-copy-sync: ... that the game's setter left alone (a locked key)
     std::uint64_t made_ours = 0;        // fix-528 phase 1: a boss made ours (role copy -> owner)
     std::uint64_t made_ours_state = 0;  // fix-528 phase 1: ... with its old owner's move state come
@@ -643,6 +656,63 @@ struct Counts {
     // Reset (tests read it; the log's summary is each entry's own, Table::SayCounts).
     std::map<std::uint32_t, KeyCounts> per_key;
 };
+
+// fix-king-dodongo-roll-hits-0152, for every boss since fix-boss-guards-follow-owner-0152: a guard (or weak point): a key
+// a copy shows its owner's value of, but never put in at a hand-over: only the action that opened it closes it (its
+// Leave), and a game made the boss's owner in his 'Down' never ran that action, so he would walk and roll open. That
+// game puts it at `rest` itself instead (Table::PutAfter, CoopBossNative::Table::TakeBoardPuts).
+// `each_frame`: the copy's own AI may write it on every frame (ExecuteOnce=False): put back only after kCopyBackFrames,
+// the two would take turns and flicker. Set to the owner's at every frame's start instead, before the AI reads it, by a
+// plain store (Table::FollowGuards). NOT by the blackboard's lock byte ([board + 0x1e0], bit 0): the AI's write node
+// (main+0x2643870) looks its key up once, keeps the value's address and never asks the lock again; looked up while
+// locked it keeps -1 (main+0x26445c0) and never writes again, so the weak point would stay shut for good once made ours.
+// A row only where a copy can miss who opens it:
+// - King Dodongo: see kKeys.
+// - Bongo Bongo's weak point: opened by his LandBattle actionseq [20] (both hands down), frozen [27] and smallDamage [2];
+//   his utility root [3] reads it (invincible, no hit, no lock-on while false). A copy's actionseq picks its own branch,
+//   and its Wait writes false ([22]/[38]). His look while down (IsDownGlassTruth: smallDamage [60] true, [62]/[63] false;
+//   read by the game, main+0x265045c).
+// - His hands: IsInvincibleEnable (clench, crush, punch and returnWaitHome, once each; the hand's actionseq [62] and
+//   utility root [42] read it: invincible, and the glow around the hand), IsHideModel (Wait:Hide, parentInterrupt).
+// - Big Octo's weak point: opened by interruptboomerang [3], read by the game with the hit's angle (main+0x2f85440).
+// Not rows: Ganon's (hands: worked out each frame from the broken flags carried above; head: a held animation event),
+// Gohma's IsEnabledGuard (a held animation event), Dark Link's (his brain sets it each frame), the Iron Knuckle's
+// HasArmor (gone for good once off: handed over). The other bosses have no such key.
+struct Guard {
+    std::string_view actor;
+    std::uint32_t key = 0;
+    std::int32_t rest = 0;  // its value while no action of the boss opens (or hides, or shields) him
+    bool each_frame = false;
+};
+inline constexpr std::array kGuards{
+    Guard{"Enemy_DungeonBoss_Dodongo", KeyId("DungeonBossDodongo_IsInvincible"), 1, false},
+    Guard{"Enemy_DungeonBoss_BongoBongo", KeyId("Enemy_DungeonBoss_BongoBongo_IsWeakpointEnable"), 0, true},
+    Guard{"Enemy_DungeonBoss_BongoBongo", KeyId("Enemy_DungeonBoss_BongoBongo_IsDownGlassTruth"), 0, true},
+    Guard{"Enemy_DungeonBoss_BongoBongo_LeftHand", KeyId("Enemy_DungeonBoss_BongoBongo_IsInvincibleEnable"), 0, true},
+    Guard{"Enemy_DungeonBoss_BongoBongo_LeftHand", KeyId("Enemy_DungeonBoss_BongoBongo_IsHideModel"), 0, true},
+    Guard{"Enemy_DungeonBoss_BongoBongo_RightHand", KeyId("Enemy_DungeonBoss_BongoBongo_IsInvincibleEnable"), 0, true},
+    Guard{"Enemy_DungeonBoss_BongoBongo_RightHand", KeyId("Enemy_DungeonBoss_BongoBongo_IsHideModel"), 0, true},
+    Guard{"Enemy_MiddleBoss_BigOcto", KeyId("Enemy_MiddleBoss_IsWeakPointOpen"), 0, true},
+};
+inline constexpr std::uint32_t kKingCorner = KeyId("DungeonBossDodongo_CurrentTargetCornerNum");
+constexpr bool HandedOver(std::uint32_t key) {
+    for (const Guard& g : kGuards) {
+        if (g.key == key) return false;
+    }
+    return true;
+}
+// Every guard is a carried bool of its actor.
+constexpr bool GuardsCarried() {
+    for (const Guard& g : kGuards) {
+        bool found = false;
+        for (const Key& k : kKeys) {
+            found = found || (k.boss == g.actor && k.id == g.key && k.kind == Kind::boolean);
+        }
+        if (!found) return false;
+    }
+    return true;
+}
+static_assert(GuardsCarried());
 
 // boss-copy-sync (rows 222, 286, 287): what a COPY puts back. Its own AI runs the owner's moves (the boss table puts
 // them in) but reads and writes its own blackboard: a value of a carried s32 or bool key that differs from the
@@ -768,6 +838,11 @@ public:
     // table's caller sets her brain verb (kBrainState < kBossTable). Already false, or no such key: no call, one note.
     // False: not listed, or an actor with no lock key.
     bool ClearLock(std::uint64_t actor);
+    // fix-king-dodongo-roll-hits-0152: values put in at the next Step for a boss just made ours, besides a
+    // hand-over's plan: `close`: its guards at rest (kGuards); `corner`: King Dodongo's old owner's next corner and
+    // its target place once more, after our own roll module ended (its leg's Leave chooses a corner too). A session's end keeps the entry
+    // for it, as for a lock clear. False: not listed, or nothing to put.
+    bool PutAfter(std::uint64_t actor, bool close, bool corner);
     // Test only: OUR listed boss `name` has its key held at `value` for `frames` Step frames (1 to kTestVarMaxFrames),
     // written through the game's own setter whenever it differs, at most once a frame. Its notes start "test bossvar".
     // Returns why not ("": taken). A second one for the same boss replaces the first.
@@ -822,6 +897,7 @@ private:
         // fix-boss-takeover-edges-0145 (1): no longer listed (the session ended: Publish({})) with clear_lock still to
         // make: kept for that write only (Step does nothing else for it), then forgotten. Listed again: a new entry.
         bool lock_only = false;
+        std::vector<BrainValue> after = {};  // fix-king-dodongo-roll-hits-0152: PutAfter's, front first (lock_only too)
         std::optional<bool> lock_last;   // ... the flag as last read
         std::vector<Slot> states;        // build-twinrova-idle-2-0144 B2: her state keys (SisterStateKeysOf), found as `slots`
         std::vector<std::optional<bool>> state_last;  // ... as last read (LockOf), one per key
@@ -902,6 +978,8 @@ private:
     std::unordered_map<std::uint64_t, CctRefused> cct_refused_;
     // Row 361: where the actor's Target slot `slot` holds its place (0: no component, or no place in it).
     static std::uint64_t TargetPosAt(CoopPuppet::Guest& guest, std::uint64_t actor, std::uint32_t slot);
+    // fix-boss-guards-follow-owner-0152: a copy's each_frame guards (kGuards) set to its owner's (mutex_ held).
+    void FollowGuards(CoopPuppet::Guest& guest, Entry& e);
     // SH2: a copy's aim slots (kAimSlots) set to its owner's place (mutex_ held).
     void Aim(CoopPuppet::Guest& guest, std::uint64_t actor, Entry& e);
 
@@ -922,7 +1000,7 @@ private:
     std::uint64_t block_ = 0;
     bool allocating_ = false;
     bool malloc_failed_ = false;
-    enum class Pending : std::uint8_t { none, malloc, set, ask, merge, lock, var } pending_ = Pending::none;  // ask: ForceAsk's
+    enum class Pending : std::uint8_t { none, malloc, set, ask, merge, lock, var, after } pending_ = Pending::none;  // ask: ForceAsk's
     std::uint64_t pending_actor_ = 0;
     std::uint64_t frame_ = 0;  // Step's frames (a call of Step with after_call false), for CopyPlan
     // boss-copy-sync: the game's setter call for one s32 or bool value (the block written first). Nothing: no slot of

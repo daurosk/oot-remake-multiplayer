@@ -98,11 +98,20 @@ except the split shots below.
   fight after its start (joined or reconnected mid-fight). A mini-boss's line has no intro/outro/beaten fields (no
   events of its own). The host's log has `boss end: <dungeon> (boss N): players N intro N outro N beaten N`, with
   ` away N` for players out of the room at the death (walked out, died out of it, passed through): they are never
-  "missing". A `missing ... from player N` line names a player who was in the fight and did not get that scene.
+  "missing". A `missing ... from player N` line names a player who was in the fight and whose game did not say that
+  scene. The line waits while such a player is still in a cutscene (one player skips the death scene, another watches
+  all of it, about 47 s for Queen Gohma), at most 5 minutes after the death. A missing outro says what that game did
+  show: `(no cutscene there since the death)` = that player probably got no ending; `(in a cutscene or a talk for N s
+  after the death, no end said)` = any event that holds Link counts (a talk, an item get, the warp), so a short N proves
+  no death scene, while a long one (about 47 s) is most likely the scene with only its message missing; `(still in a
+  cutscene, N s)` = it hangs or is very long. `, dead` and `, loading` are added when that player was so at that
+  moment. `, who left now` = that player left while the fight was kept open for its scene.
 - **0.15.0 removes three false alarms** of the 0.14.1/0.14.2 reports (892, 896, 898, 959, 973, 999): a game that heard
   another game's defeat first never said its own fight was over ("missing beaten"); a player who had left the room was
   judged ("missing intro, outro, beaten"); a boss let go as its death began was logged "end left". No intro or death
   event name was proven missing, so the scene table (coop_boss_scenes.cpp) is unchanged.
+- **Up to 0.15.1 a `missing outro` line (also with `beaten`) is no proof of a lost ending**: the fight was closed 30 s
+  after the first player's end, before the end of a player who watched the whole scene could come.
 
 ## Tools we have or can build
 
@@ -153,8 +162,10 @@ except the split shots below.
   two Links): every copy's Shooter makes the owner's shot (one native ball per screen from the same call); a
   return goes to the owner, whose Ganon answers it (volley, knockdown), and comes back to every game as a reflect.
   Every ball goes to a random player in the room who is not down, the one who sent it back too (P-C).
-  - **A return by a player who does not own him** (fix-phantom-ganon-rally-0152): his owner's ball is over by the time
-    that return arrives, so it cannot be sent back there. The returned ball hits his copy in that player's game; that
+  - **A return by a player who does not own him** (fix-phantom-ganon-rally-0152): his owner's ball waits at that
+    player's figure for the return or the word that it ended there (fix-rally-ball-waits-for-player-0152; objects.md,
+    "Boss rally balls"), then flies back to him and his own AI parries or falls. Without the wait it was over by the time
+    that return arrived; for a word that still comes too late the rest of this point holds. The returned ball hits his copy in that player's game; that
     hit counts as theirs (`CoopBossRally::OurReturns`; the game names the ball or its maker as the attacker) and goes to
     his owner as a stun with its hit record. The owner's game plays that hit; if he does not fall in 0.6 s, his own
     knock-down move is asked of him (`CoopBossNative::Table::KnockDown`, verb 139), only when that player's return came in

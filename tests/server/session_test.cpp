@@ -9340,6 +9340,27 @@ TEST_CASE("fix-scene-relay-order-0143: a flood of Link sounds and effects never 
   CHECK(h.session.stats().rate_limited == 181);
 }
 
+TEST_CASE("ROGUE_WAVE: to the others in the sender's place with the sender's number, never kept") {
+  Harness h;
+  h.join(1, "Zelda");
+  h.join(2, "Link");
+  h.join(3, "Saria");
+  h.receive(1, sample_in("Lost_Woods"), kChannelPlayerSamples);
+  h.receive(2, sample_in("Lost_Woods"), kChannelPlayerSamples);
+  h.receive(3, sample_in("Market"), kChannelPlayerSamples);
+  h.clear();
+  const RogueWave wave{0, kWaveFrost, 9, {1.0f, 2.0f, 3.0f}, {4.0f, 5.0f, 6.0f}};
+  h.receive(1, wave, channel_of(Message{wave}));
+  RogueWave got = wave;
+  got.player_number = 1;
+  CHECK(messages_to<RogueWave>(h, 2) == std::vector<RogueWave>{got});
+  CHECK(messages_to<RogueWave>(h, 1).empty());
+  CHECK(messages_to<RogueWave>(h, 3).empty());
+  h.clear();
+  h.join(4, "Impa");
+  CHECK(messages_to<RogueWave>(h, 4).empty());
+}
+
 namespace {
 
 PlayerSample sample_at(const std::string& scene, Vec3 position) {
@@ -11446,7 +11467,7 @@ TEST_CASE("bsc-scenes-ledger: one boss end line per fight, a missing line per pl
   h.run(2 * 1'000'000);
   REQUIRE(ends().size() == 2);
   CHECK(ends()[0] == "boss end: InsideTheDekuTree (boss 0): players 3 intro 3 outro 2 beaten 3");
-  CHECK(ends()[1] == "boss end: InsideTheDekuTree (boss 0): missing outro from player 3");
+  CHECK(ends()[1] == "boss end: InsideTheDekuTree (boss 0): missing outro from player 3 (no cutscene there since the death)");
   // The fight is closed: a late end or a new room message of that boss adds nothing.
   h.receive(3, BossScene{0, "InsideTheDekuTree", 0, BossSceneKind::outro_end, {}}, kChannelSession);
   h.receive(3, BossRoom{0, "InsideTheDekuTree", 0, BossState::in_room}, kChannelSession);
@@ -11551,8 +11572,103 @@ TEST_CASE("bsc-scenes-fix-close-0144: back in the room before the death counts, 
   REQUIRE(ends.size() == 4);
   CHECK(ends[0] == "boss end: InsideTheDekuTree (boss 0): players 3 intro 0 outro 2 beaten 1");
   CHECK(ends[1] == "boss end: InsideTheDekuTree (boss 0): missing intro from player 1");
-  CHECK(ends[2] == "boss end: InsideTheDekuTree (boss 0): missing intro, outro, beaten from player 2");
+  CHECK(ends[2] == "boss end: InsideTheDekuTree (boss 0): missing intro, outro, beaten from player 2 (no cutscene there since the death)");
   CHECK(ends[3] == "boss end: InsideTheDekuTree (boss 0): missing intro, beaten from player 3");
+}
+
+TEST_CASE("fix-deku-tree-missing-outro-0152: a player who still watches the death scene is waited for") {
+  std::vector<std::string> lines;
+  SessionConfig config = quiet_config();  // players stay while the clock runs
+  config.log = [&lines](const std::string& line) { lines.push_back(line); };
+  Harness h(config);
+  h.join(1, "Link");
+  h.join(2, "Zelda");
+  h.join(3, "Saria");
+  const auto ends = [&lines] {
+    std::vector<std::string> out;
+    for (const auto& l : lines) {
+      if (l.rfind("boss end: ", 0) == 0) out.push_back(l);
+    }
+    return out;
+  };
+  // A run's Phantom Ganon (room 3): the owner (2) skips its death scene after 8 s, the host (1) watches it for 47 s.
+  for (std::uint8_t p = 1; p <= 2; ++p) {
+    h.receive(p, BossRoom{0, "ForestTemple", 3, BossState::intro_end}, kChannelSession);
+  }
+  h.receive(2, BossScene{0, "ForestTemple", 3, BossSceneKind::outro_start, {}}, kChannelSession);
+  h.receive(2, BossRoom{0, "ForestTemple", 3, BossState::defeated}, kChannelSession);
+  h.receive(1, PlayerStatus{0, status::in_cutscene}, kChannelSession);
+  h.run(8 * 1'000'000);
+  h.receive(2, BossScene{0, "ForestTemple", 3, BossSceneKind::outro_end, {}}, kChannelSession);
+
+  SUBCASE("its end comes after the 30 s: nothing is missing") {
+    h.run(39 * 1'000'000);
+    CHECK(ends().empty());
+    h.receive(1, PlayerStatus{0, 0}, kChannelSession);  // the status first, its messages a moment later
+    h.run(1 * 1'000'000);
+    CHECK(ends().empty());
+    h.receive(1, BossScene{0, "ForestTemple", 3, BossSceneKind::outro_end, {}}, kChannelSession);
+    h.receive(1, BossRoom{0, "ForestTemple", 3, BossState::defeated}, kChannelSession);
+    h.run(6 * 1'000'000);
+    REQUIRE(ends().size() == 1);
+    CHECK(ends()[0] == "boss end: ForestTemple (boss 3): players 2 intro 2 outro 2 beaten 2");
+  }
+  SUBCASE("its scene ended and no end was said: the line says so") {
+    h.run(39 * 1'000'000);
+    h.receive(1, PlayerStatus{0, 0}, kChannelSession);
+    h.run(6 * 1'000'000);
+    REQUIRE(ends().size() == 2);
+    CHECK(ends()[1] == "boss end: ForestTemple (boss 3): missing outro, beaten from player 1 "
+                       "(in a cutscene or a talk for 47 s after the death, no end said)");
+  }
+  SUBCASE("a scene that never ends is not waited for without end") {
+    h.run(280 * 1'000'000);
+    CHECK(ends().empty());
+    h.run(20 * 1'000'000);
+    REQUIRE(ends().size() == 2);
+    CHECK(ends()[1] == "boss end: ForestTemple (boss 3): missing outro, beaten from player 1 (still in a cutscene, 300 s)");
+  }
+  SUBCASE("a talk or an item get is not called the death scene: the line says how long it was") {
+    h.receive(1, PlayerStatus{0, 0}, kChannelSession);
+    h.run(31 * 1'000'000);
+    REQUIRE(ends().size() == 2);
+    CHECK(ends()[1] == "boss end: ForestTemple (boss 3): missing outro, beaten from player 1 "
+                       "(in a cutscene or a talk for 8 s after the death, no end said)");
+  }
+  SUBCASE("it leaves a scene that hangs, after the time the fight would have closed: its line is not lost") {
+    h.run(100 * 1'000'000);
+    CHECK(ends().empty());
+    h.session.disconnected(1, h.now);
+    REQUIRE(ends().size() == 1);
+    CHECK(ends()[0] == "boss end: ForestTemple (boss 3): missing outro, beaten from player 1 "
+                       "(still in a cutscene, 108 s), who left now");
+    h.run(300 * 1'000'000);
+    CHECK(ends().size() == 1);
+  }
+  SUBCASE("a player back after the death whose own fight is still on is judged") {
+    h.receive(3, BossRoom{0, "ForestTemple", 3, BossState::intro_end}, kChannelSession);
+    h.receive(1, BossScene{0, "ForestTemple", 3, BossSceneKind::outro_end, {}}, kChannelSession);
+    h.receive(1, BossRoom{0, "ForestTemple", 3, BossState::defeated}, kChannelSession);
+    h.run(31 * 1'000'000);
+    REQUIRE(ends().size() == 2);
+    CHECK(ends()[1] == "boss end: ForestTemple (boss 3): missing outro, beaten from player 3 "
+                       "(no cutscene there since the death)");
+  }
+  SUBCASE("it leaves while its scene runs: no one is waited for") {
+    h.session.disconnected(1, h.now);
+    h.run(31 * 1'000'000);
+    CHECK(ends().empty());  // one player left in it: no line, as before
+    h.run(300 * 1'000'000);
+    CHECK(ends().empty());
+  }
+  SUBCASE("a player first heard of in the room after the death was not in the fight") {
+    h.receive(3, BossRoom{0, "ForestTemple", 3, BossState::in_room}, kChannelSession);
+    h.receive(1, BossScene{0, "ForestTemple", 3, BossSceneKind::outro_end, {}}, kChannelSession);
+    h.receive(1, BossRoom{0, "ForestTemple", 3, BossState::defeated}, kChannelSession);
+    h.run(31 * 1'000'000);
+    REQUIRE(ends().size() == 1);
+    CHECK(ends()[0] == "boss end: ForestTemple (boss 3): players 2 intro 2 outro 2 beaten 2 away 1");
+  }
 }
 
 TEST_CASE("a boss never goes to a game whose boss has not begun its fight (unready), by hit or by being near") {
@@ -17755,16 +17871,18 @@ TEST_CASE("fix-trial-props-host-reload-0152: a host who leaves hands the props o
 TEST_CASE("fix-spawn-grief-0144: a flood of made enemies is capped by rate and by live count") {
   GuardHarness h;
   std::uint64_t n = 0;
-  // A burst of 16 at once, then one each 500 ms.
-  for (int i = 0; i < 20; ++i) {
-    h.receive(3, ObjectSpawn{0, ObjectId{ObjectKind::made, 3, ++n}, "Enemy_IronKnuckle_White", 0, state_at(1, 1)},
-              kChannelOwnership);
+  // Made and removed at once, again and again: a burst of 32, then one each 125 ms.
+  for (int i = 0; i < 36; ++i) {
+    const ObjectId id{ObjectKind::made, 3, ++n};
+    h.receive(3, ObjectSpawn{0, id, "Enemy_IronKnuckle_White", 0, state_at(1, 1)}, kChannelOwnership);
+    h.receive(3, ObjectRemove{0, id, 0, RemoveReason::gone, {}}, kChannelOwnership);
   }
-  CHECK(h.session.object_count() == 16);
+  CHECK(h.session.object_count() == 0);
   CHECK(h.session.stats().spawn_refused_fast == 4);
   CHECK(h.said("in Graveyard: Enemy_IronKnuckle_White: too fast") == 1);
   // Spread out over time: at most 24 alive.
-  for (int i = 0; i < 20; ++i) {
+  const std::uint64_t first_alive = n + 1;
+  for (int i = 0; i < 36; ++i) {
     h.now += 1'000'000;
     h.receive(3, ObjectSpawn{0, ObjectId{ObjectKind::made, 3, ++n}, "Enemy_IronKnuckle_White", 0, state_at(1, 1)},
               kChannelOwnership);
@@ -17772,7 +17890,7 @@ TEST_CASE("fix-spawn-grief-0144: a flood of made enemies is capped by rate and b
   CHECK(h.session.object_count() == 24);
   CHECK(h.session.stats().spawn_refused_many == 12);
   // One removed: one more may come.
-  h.receive(3, ObjectRemove{0, ObjectId{ObjectKind::made, 3, 1}, 0, RemoveReason::dead, {}}, kChannelOwnership);
+  h.receive(3, ObjectRemove{0, ObjectId{ObjectKind::made, 3, first_alive}, 0, RemoveReason::dead, {}}, kChannelOwnership);
   h.now += 1'000'000;
   h.receive(3, ObjectSpawn{0, ObjectId{ObjectKind::made, 3, ++n}, "Enemy_IronKnuckle_White", 0, state_at(1, 1)},
             kChannelOwnership);
@@ -17787,19 +17905,40 @@ TEST_CASE("fix-spawn-grief-0144: the host's Trial run raises the enemy caps, a g
   GuardHarness h;
   h.receive(3, ModData{0, "coop", "trial_run", {1, 2, 3}}, kChannelSession);  // a guest's: not the host's
   std::uint64_t n = 0;
-  for (int i = 0; i < 20; ++i) {
+  for (int i = 0; i < 28; ++i) {
     h.receive(3, ObjectSpawn{0, ObjectId{ObjectKind::made, 3, ++n}, "Enemy_Moblin", 0, state_at(1, 1)},
               kChannelOwnership);
   }
-  CHECK(h.session.stats().spawn_refused_fast == 4);
+  CHECK(h.session.object_count() == 24);
+  CHECK(h.session.stats().spawn_refused_many == 4);
   h.receive(1, ModData{0, "coop", "trial_run", {1, 2, 3}}, kChannelSession);  // the host's run is on
   h.now += 10'000'000;
   for (int i = 0; i < 32; ++i) {
     h.receive(3, ObjectSpawn{0, ObjectId{ObjectKind::made, 3, ++n}, "Enemy_Moblin", 0, state_at(1, 1)},
               kChannelOwnership);
   }
-  CHECK(h.session.stats().spawn_refused_fast == 4);
-  CHECK(h.session.object_count() == 48);
+  CHECK(h.session.stats().spawn_refused_fast == 0);
+  CHECK(h.session.stats().spawn_refused_many == 4);
+  CHECK(h.session.object_count() == 56);
+}
+
+TEST_CASE("fix-stalchild-spawn-rate-0152: a running Link's night Stalchildren all reach the others") {
+  // Player logs: HyruleField_Adult at night, 'Enemy_Stalchild: too fast (live 0)', 59 refused in one session. The field's
+  // spawner makes them around the running Link and takes them away about a second later: 9 a second for 10 s.
+  GuardHarness h;
+  h.receive(1, present_in("HyruleField_Adult", {}), kChannelOwnership);
+  h.receive(2, present_in("HyruleField_Adult", {}), kChannelOwnership);
+  h.clear();
+  const auto made = [](std::uint64_t v) { return ObjectId{ObjectKind::made, 1, v}; };
+  for (std::uint64_t n = 1; n <= 90; ++n) {
+    h.receive(1, ObjectSpawn{0, made(n), "Enemy_Stalchild", 0, state_at(1, 1)}, kChannelOwnership);
+    if (n > 10) h.receive(1, ObjectRemove{0, made(n - 10), 0, RemoveReason::gone, {}}, kChannelOwnership);
+    h.now += 111'000;
+  }
+  CHECK(messages_to<ObjectSpawn>(h, 2).size() == 90);
+  CHECK(messages_to<ObjectRemove>(h, 2).size() == 80);
+  CHECK(h.session.stats().spawn_refused_fast == 0);
+  CHECK(h.session.object_count() == 10);
 }
 
 TEST_CASE("fix-rando-owed-token-item-0152: a Gold Skulltula's seed item is named through the server, by placed source only") {
@@ -18965,24 +19104,27 @@ TEST_CASE("fix-owner-deku-blocks-resync-0152: a switch before the first sample a
 
 // design-boss-rally-0151 P-A: a copy's Link sent Phantom Ganon's rally ball back. The DAMAGE rally_return is a notice for
 // the fight owner's game only: relayed once, no stun, no hand-over, no hit counted.
+// fix-rally-ball-waits-for-player-0152: and rally_over (that ball ended there) the same way.
 TEST_CASE("boss rally P-A: a rally_return DAMAGE goes to the fight owner once, never a stun or a hand-over") {
-  std::vector<std::string> lines;
-  TableHarness h("Enemy_DungeonBoss_PhantomGanon", quiet_config(), &lines);
-  REQUIRE(h.session.object_owner(placed(7)) == owned(1, 0));
-  h.run(5 * kSecond);
-  h.clear();
-  Damage d{0, placed(7), 0, 0, static_cast<std::uint8_t>(DamageCause::rally_return), {}, {}};
-  d.rally = RallyReturn{0x1234u, 2, 7, 1.0f};
-  h.receive(2, d, kChannelOwnership);
-  const auto got = messages_to<Damage>(h, 1);
-  REQUIRE(got.size() == 1);
-  CHECK(got[0].rally == d.rally);
-  CHECK(messages_to<Damage>(h, 2).empty());
-  CHECK(h.session.stats().boss_stun_kept == 0);
-  CHECK(h.session.stats().boss_to_hitter == 0);
-  h.run(3 * kSecond);
-  CHECK(h.root_asks(1).empty());
-  CHECK(h.session.object_owner(placed(7)) == owned(1, 0));
+  for (const DamageCause cause : {DamageCause::rally_return, DamageCause::rally_over}) {
+    std::vector<std::string> lines;
+    TableHarness h("Enemy_DungeonBoss_PhantomGanon", quiet_config(), &lines);
+    REQUIRE(h.session.object_owner(placed(7)) == owned(1, 0));
+    h.run(5 * kSecond);
+    h.clear();
+    Damage d{0, placed(7), 0, 0, static_cast<std::uint8_t>(cause), {}, {}};
+    d.rally = RallyReturn{0x1234u, 2, 7, 1.0f};
+    h.receive(2, d, kChannelOwnership);
+    const auto got = messages_to<Damage>(h, 1);
+    REQUIRE(got.size() == 1);
+    CHECK(got[0].rally == d.rally);
+    CHECK(messages_to<Damage>(h, 2).empty());
+    CHECK(h.session.stats().boss_stun_kept == 0);
+    CHECK(h.session.stats().boss_to_hitter == 0);
+    h.run(3 * kSecond);
+    CHECK(h.root_asks(1).empty());
+    CHECK(h.session.object_owner(placed(7)) == owned(1, 0));
+  }
 }
 
 namespace {
@@ -19115,7 +19257,9 @@ TEST_CASE("a dedicated server tells nobody in the game and logs a version refusa
 // design-cool-abilities-owner-request-0152: an area ability on a copy asks the owner's game for a condition: relayed to
 // the owner only, no stun hand-over (a plain DAMAGE of 0 there is one: "ai-stuns").
 TEST_CASE("area conditions: a DAMAGE area cause goes to the owner only, never a stun or a hand-over") {
-  for (const DamageCause cause : {DamageCause::area_burn, DamageCause::area_freeze, DamageCause::area_stun}) {
+  // (and a copy drawn by the sender's hookshot: fix-boss-core-hookshot-0152)
+  for (const DamageCause cause : {DamageCause::area_burn, DamageCause::area_freeze, DamageCause::area_stun,
+                                  DamageCause::hook_pull, DamageCause::hook_drop}) {
     CAPTURE(static_cast<int>(cause));
     OwnerHarness h;
     h.join(3, "Saria");

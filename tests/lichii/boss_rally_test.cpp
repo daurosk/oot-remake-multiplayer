@@ -564,3 +564,131 @@ TEST_CASE("boss rally: a returned ball that never reaches him still counts, one 
         CHECK(w.See(none, place, 3000).empty());
     }
 }
+
+// fix-rally-ball-waits-for-player-0152: rc4 hand test, owner's log 12044-12056: P1's ball flew on through their figure
+// (8 m a second here) and was over 20 ms before their return came.
+TEST_CASE("fix-rally-ball-waits-for-player-0152: the ball for another player waits at their figure for their word") {
+    using CoopBossRally::BallWait;
+    constexpr std::uint64_t kBall = 0x2000;
+    std::array<float, 3> stands{0.0f, 0.0f, 0.0f};  // P1's figure
+    bool fit = true;
+    const BallWait::Figure figure = [&](std::uint8_t n) {
+        return fit && n == 1 ? std::optional(stands) : std::nullopt;
+    };
+    BallWait w;
+    std::uint64_t now = 1000;
+    float x = 12.0f;  // the game's own place of the ball: 8 m a second at P1, whatever it was before
+    std::optional<std::uint8_t> player = 1;
+    bool shot = true;
+    std::uint64_t shown = 0;  // how late their game shows our boss
+    const auto frame = [&] {
+        const std::vector<BallWait::Ball> balls{{kBall, {x, 1.0f, 0.0f}, shot, player, shown}};
+        const auto holds = w.See(balls, figure, now);
+        now += 20;
+        if (!holds.empty()) {
+            REQUIRE(holds.size() == 1);
+            CHECK(holds[0].actor == kBall);
+            x = holds[0].at[0];  // (the setter puts it there; its speed goes on in the game's step)
+        }
+        x -= 0.16f;
+        return !holds.empty();
+    };
+    const auto fly = [&] {  // -> how long until it waits
+        const std::uint64_t from = now;
+        while (!frame()) {
+            REQUIRE(x > -3.0f);  // through the figure: the floor ends it there
+        }
+        return now - from;
+    };
+    SUBCASE("it waits before the figure, does not jump, and stands still until it is sent back") {
+        const std::uint64_t flew = fly();
+        CHECK(flew > 1100);
+        CHECK(x > 0.9f);
+        CHECK(x < 2.5f);
+        const float at = x;
+        for (int i = 0; i < 50; ++i) {  // a second late: still less than its flight
+            REQUIRE(frame());
+            CHECK(x == at);
+        }
+        player = 3;  // the return was taken: the next pick is set before the ball turns, and P3 stands nowhere here
+        CHECK(frame());
+        shot = false;  // sent back: nothing holds it
+        CHECK_FALSE(frame());
+        CHECK(w.TakeNotes().size() == 1);
+        // His parry: a new leg, at P1 again.
+        shot = true;
+        player = 1;
+        x = 12.0f;
+        CHECK(fly() > 1100);
+    }
+    SUBCASE("over in their game (hit or missed): it flies on at once, for good on this leg") {
+        fly();
+        CHECK(frame());
+        w.Over(kBall);
+        CHECK_FALSE(frame());
+        CHECK_FALSE(frame());
+    }
+    SUBCASE("over there before it is here: no wait") {
+        CHECK_FALSE(frame());
+        w.Over(kBall);
+        for (int i = 0; i < 100; ++i) {
+            CHECK_FALSE(frame());
+        }
+    }
+    SUBCASE("no word at all: it waits as long as it flew, no longer") {
+        const std::uint64_t flew = fly();
+        const std::uint64_t from = now;
+        while (frame()) {
+            REQUIRE(now - from <= flew + 40);
+        }
+        CHECK(now - from + 60 >= flew);
+        CHECK_FALSE(frame());
+    }
+    SUBCASE("their game shoots it as late as it shows our boss: that long is waited on top (boss copies P4)") {
+        shown = 300;
+        const std::uint64_t flew = fly();
+        const std::uint64_t from = now;
+        while (frame()) {
+            REQUIRE(now - from <= flew + shown + 40);
+        }
+        CHECK(now - from + 60 >= flew + shown);
+    }
+    SUBCASE("they go down, leave, or are gone while it waits") {
+        fly();
+        fit = false;
+        CHECK_FALSE(frame());
+        fit = true;
+        CHECK_FALSE(frame());  // not caught again behind them
+    }
+    SUBCASE("they moved on: it waits where they stood as it was shot, before the floor there") {
+        CHECK_FALSE(frame());
+        stands = {0.0f, 0.0f, 9.0f};
+        fly();
+        CHECK(x > 0.9f);
+    }
+    SUBCASE("at our own Link, or a player this game does not wait for: the game's alone") {
+        player.reset();
+        for (int i = 0; i < 100; ++i) {
+            CHECK_FALSE(frame());
+        }
+        CHECK(w.TakeNotes().empty());
+    }
+    SUBCASE("a fast ball at a slow frame rate is not missed") {
+        CHECK_FALSE(frame());
+        now += 480;
+        x = 2.6f;  // 19 m/s, seen 10 times a second: the next look would be past the body
+        CHECK(frame());
+        CHECK(x > 0.7f);
+    }
+}
+
+TEST_CASE("fix-rally-ball-waits-for-player-0152: only a player who is up and here is waited for") {
+    CoopBossRally::Rally rally;
+    constexpr std::string_view kHim = "Enemy_DungeonBoss_PhantomGanon";
+    CHECK_FALSE(rally.StillFit(kHim, 2));
+    rally.See(kHim, 1000);
+    rally.Fit(kHim, {0, 2});
+    CHECK(rally.StillFit(kHim, 2));
+    CHECK_FALSE(rally.StillFit(kHim, 3));
+    CHECK_FALSE(rally.StillFit(kHim, 0));  // our own Link: his ball is the game's alone
+}

@@ -117,6 +117,11 @@ TEST_CASE("strike: a real hit is refused while no player's sword or arrow could 
     CHECK(OutOfReachWhy("Enemy_DungeonBoss_Volvagia", "ChanceTimeDamageLoop", false).empty());
     // A move name of one boss says nothing about another (Gohma's 'Run' is a walk on the floor).
     CHECK(OutOfReachWhy("Enemy_DungeonBoss_Gohma", "Run", false).empty());
+    // ganondorf-hang-0153: a hit while Ganondorf hovers started a reaction that never ended (guard open); his down
+    // takes it.
+    CHECK(OutOfReachWhy("Enemy_DungeonBoss_Ganondorf", "BasicAttack_Loop", false).find("light arrow") !=
+          std::string::npos);
+    CHECK(OutOfReachWhy("Enemy_DungeonBoss_Ganondorf", "DownTimeReaction_Loop", false).empty());
     // Every boss: the game's own "takes no hit now" refuses, and the text names the move to wait out.
     const std::string why = OutOfReachWhy("Enemy_DungeonBoss_Morpha", "Test_Move", true);
     CHECK(why.find("Test_Move") != std::string::npos);

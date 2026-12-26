@@ -37,6 +37,7 @@ Lane lane_of(MessageType type) {
     case MessageType::link_sound:
     case MessageType::link_effect:
     case MessageType::enemy_sound:
+    case MessageType::rogue_wave:  // (no ring: a lost one is a band not seen)
     case MessageType::emote:
     case MessageType::ocarina_note:
     case MessageType::ocarina_sound:

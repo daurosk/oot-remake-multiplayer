@@ -12,6 +12,7 @@ constexpr std::uint64_t kRateMinUs = 20'000;   // nearer samples: too noisy
 constexpr std::uint64_t kRateMaxUs = 500'000;  // further apart: too old
 constexpr float kRateMax = 4.0f;
 constexpr float kGameFps = 30.0f;
+constexpr float kRunsOn = 0.5f;  // a slot's timer that moved less than this since a set stands
 
 } // namespace
 
@@ -142,14 +143,19 @@ std::vector<std::pair<std::uint64_t, Aliases::Entry>> Aliases::DropAllBut(
 }
 
 // jitter-b: Resync (coop_npc_anim.h).
-Resync::Verdict Resync::Check(std::uint64_t key, std::string_view name, float gap, std::uint64_t now_ms) {
+Resync::Verdict Resync::Check(std::uint64_t key, std::string_view name, float gap, std::uint64_t now_ms,
+                              float slack) {
     Entry& e = entries_[key];
     if (e.name != name) {
         e = Entry{};
         e.name = std::string(name);
     }
-    if (!(gap > kFrameSlack)) {
-        e.misses = 0;  // in step: the game's own playback runs
+    if (!(gap > slack)) {
+        // In step: the game's own playback runs. Not yet known right after a set on a slot whose timer has not run since:
+        // it is where the set put it, stands there and falls behind again (P3: that set did not help).
+        if (e.set_at == 0 || std::fabs(e.last_timer - e.set_timer) >= kRunsOn) {
+            e.misses = 0;
+        }
         return Verdict::in_step;
     }
     if (e.given_up) {
@@ -168,6 +174,50 @@ Resync::Verdict Resync::Check(std::uint64_t key, std::string_view name, float ga
     e.set_ms = now_ms == 0 ? 1 : now_ms;
     e.gap_at_set = gap;
     return Verdict::set;
+}
+
+// design-boss-copies-0152 P3 (coop_npc_anim.h).
+float Resync::Place(std::uint64_t key, std::string_view name, float timer, std::uint64_t now_ms, float run) {
+    Entry& e = entries_[key];
+    if (e.name != name) {
+        e = Entry{};
+        e.name = std::string(name);
+    } else if (timer < e.last_timer - kLoopDrop) {
+        e.bias = 0.0f;  // played again (or the set wrote the timer back): the timer tells the place
+        e.set_at = 0;
+    } else if (e.set_unread) {
+        const float ran = static_cast<float>(now_ms > e.set_at ? now_ms - e.set_at : 0) * kGameFps / 1000.0f *
+                          (std::isfinite(run) && run >= 0.0f ? run : e.set_run);
+        if (std::fabs(timer - (e.set_frame + ran)) < std::fabs(timer - (e.set_timer + ran))) {
+            e.bias = 0.0f;  // the set wrote the timer too
+            e.set_timer = e.set_frame;
+        }
+    }
+    e.set_unread = false;
+    e.last_timer = timer;
+    return timer + e.bias;
+}
+
+void Resync::NoteSet(std::uint64_t key, float frame, float timer, std::uint64_t now_ms, float run) {
+    const auto it = entries_.find(key);
+    if (it == entries_.end() || !std::isfinite(frame) || !std::isfinite(timer)) {
+        return;
+    }
+    Entry& e = it->second;
+    e.bias = frame - timer;
+    e.last_timer = timer;
+    e.set_unread = true;
+    e.set_frame = frame;
+    e.set_timer = timer;
+    e.set_at = std::max<std::uint64_t>(now_ms, 1);  // (0: none)
+    e.set_run = run;
+}
+
+void Resync::Played(std::uint64_t key, std::string_view name, float frame, std::uint64_t now_ms, float run) {
+    Entry& e = entries_[key];
+    e = Entry{};
+    e.name = std::string(name);
+    NoteSet(key, frame, 0.0f, now_ms, run);  // (a play starts the timer at 0)
 }
 
 void Resync::Keep(const std::unordered_set<std::uint64_t>& keys) {

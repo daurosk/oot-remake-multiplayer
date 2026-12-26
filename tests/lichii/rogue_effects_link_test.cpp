@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <optional>
+#include <string_view>
+#include <vector>
 
 #include "coop_rogue_arsenal.h"
 #include "coop_rogue_effects.h"
@@ -28,6 +30,10 @@ rl::Vitals V(std::int32_t life, std::int32_t max, std::optional<std::int32_t> mp
 
 bool Has(const rl::Orders& o, std::string_view key) {
     return std::find(o.keys.begin(), o.keys.end(), key) != o.keys.end();
+}
+
+bool Heard(const rl::Orders& o, std::string_view key) {
+    return std::find(o.sounds.begin(), o.sounds.end(), key) != o.sounds.end();
 }
 
 }  // namespace
@@ -172,7 +178,9 @@ TEST_CASE("rogue link: Great Fairy's Gift at a wave: magic back, its looks, a sh
     REQUIRE(o.mp);
     CHECK(*o.mp == 70);
     CHECK(Has(o, rl::kMagicFullKey));
-    CHECK(Has(o, rl::kGiftKey));
+    CHECK(o.keys.size() == 1);  // (its other key is drawn only in the fairy fountains' cutscenes)
+    CHECK(Heard(o, rl::kMagicFullSound));
+    CHECK(o.sounds.size() == 1);  // (its short ward is silent)
     REQUIRE(o.ward_up_ms);
     CHECK(*o.ward_up_ms == 1000);
     l.Wave();
@@ -181,7 +189,7 @@ TEST_CASE("rogue link: Great Fairy's Gift at a wave: magic back, its looks, a sh
     l.Wave();
     o = l.Step(40, {}, V(12, 12));  // no magic known: the looks only
     CHECK_FALSE(o.mp);
-    CHECK(Has(o, rl::kGiftKey));
+    CHECK(Has(o, rl::kMagicFullKey));
 }
 
 // design-rogue-core-p2-rows-0145 phase C: in an enemy form vitals keep mending Link's life (the form's Mirror shows
@@ -566,4 +574,130 @@ TEST_CASE("rogue link: the Magic kit's bonus gives magic back as Magic Font does
     l.Arm("magic_font", 5);
     CHECK(l.mods().font_pct == 9);
     CHECK(l.mods().font_every_ms == 2000);
+}
+
+TEST_CASE("fix-trial-spawns-powers-0152: Nayru's Ward waits for the end of the party's pause, one that is up keeps its time") {
+    re::Hold pick;
+    pick.party = true;
+    CHECK(pick.Any());
+    CHECK_FALSE(pick.OnlyDowned());
+    rl::Loadout l;
+    REQUIRE(l.Arm("nayrus_ward", 1) == rl::Loadout::Armed::ok);
+    CHECK_FALSE(l.Step(1000, pick, V(12, 12)).ward_up_ms);  // (before: up here, and down before the pause's end)
+    CHECK_FALSE(l.Step(15000, pick, V(12, 12)).ward_up_ms);
+    REQUIRE(l.Step(15100, {}, V(12, 12)).ward_up_ms);
+    CHECK(l.WardUntil() == 17100);
+    // A teammate picks while it is up: the 1.5 s it had left are there after the pause.
+    CHECK_FALSE(l.Step(15600, {}, V(12, 12)).ward_moved);
+    auto o = l.Step(20600, pick, V(12, 12));
+    CHECK(o.ward_moved);
+    CHECK_FALSE(o.ward_end);
+    CHECK(l.WardUntil() == 22100);
+    CHECK_FALSE(l.Step(22099, {}, V(12, 12)).ward_end);
+    CHECK(l.Step(22100, {}, V(12, 12)).ward_end);
+    // A scene swap in the pause still ends it.
+    rl::Loadout r;
+    REQUIRE(r.Arm("nayrus_ward", 1) == rl::Loadout::Armed::ok);
+    REQUIRE(r.Step(1000, {}, V(12, 12)).ward_up_ms);
+    r.Rearm(1100);
+    CHECK(r.Step(1200, pick, V(12, 12)).ward_end);
+}
+
+TEST_CASE("trial powers P1b: Nayru's Ward has its cast look and sound once at its start and a sound at its end") {
+    rl::Loadout l;
+    REQUIRE(l.Arm("nayrus_ward", 1) == rl::Loadout::Armed::ok);
+    // Picked in the party's pause: nothing before it ends, then the whole time.
+    re::Hold pause;
+    pause.party = true;
+    for (std::uint64_t t = 1000; t <= 16000; t += 1000) {
+        const auto held = l.Step(t, pause, V(12, 12));
+        CHECK_FALSE(held.ward_up_ms);
+        CHECK(held.sounds.empty());
+    }
+    auto o = l.Step(16100, {}, V(12, 12));
+    REQUIRE(o.ward_up_ms);
+    const std::uint32_t up = *o.ward_up_ms;
+    CHECK(up == ra::At(*ra::Find("nayrus_ward"), ra::Find("nayrus_ward")->amount, 1));
+    CHECK(std::count(o.keys.begin(), o.keys.end(), rl::kWardStartKey) == 1);
+    CHECK(std::count(o.sounds.begin(), o.sounds.end(), rl::kWardStartSound) == 1);
+    o = l.Step(16200, {}, V(12, 12));
+    CHECK(o.keys.empty());
+    CHECK(o.sounds.empty());
+    o = l.Step(16100 + up, {}, V(12, 12));
+    CHECK(o.ward_end);
+    CHECK(Heard(o, rl::kWardEndSound));
+    CHECK(l.Step(16200 + up, {}, V(12, 12)).sounds.empty());
+    // A scene swap ends one with no sound.
+    o = l.Step(60000, {}, V(12, 12));
+    REQUIRE(o.ward_up_ms);
+    l.Rearm(60100);
+    o = l.Step(60100, {}, V(12, 12));
+    CHECK(o.ward_end);
+    CHECK(o.sounds.empty());
+}
+
+TEST_CASE("trial powers P1b: a combo's own ward sounds as Nayru's, a heal's and a dodge's have their own sound") {
+    {
+        rl::Loadout l;
+        REQUIRE(l.Arm("goddess_wrath", 1) == rl::Loadout::Armed::ok);
+        const auto o = l.Step(0, {}, V(12, 12));
+        CHECK(Has(o, rl::kWardStartKey));
+        CHECK(Has(o, "FaroreTrigger"));
+        CHECK(Heard(o, rl::kWardStartSound));
+        CHECK(Heard(l.Step(3000, {}, V(12, 12)), rl::kWardEndSound));
+    }
+    {
+        rl::Loadout l;
+        REQUIRE(l.Arm("farores_step", 1) == rl::Loadout::Armed::ok);
+        (void)l.Step(0, {}, V(12, 12));
+        l.Stepped();
+        const auto o = l.Step(10, {}, V(12, 12));
+        CHECK(Has(o, rl::kStepKey));
+        CHECK_FALSE(Has(o, rl::kWardStartKey));
+        CHECK(o.sounds == std::vector<std::string_view>{rl::kStepSound});
+        CHECK(l.Step(1010, {}, V(12, 12)).sounds.empty());  // (that ward's end is silent)
+    }
+    {
+        rl::Loadout l;
+        REQUIRE(l.Arm("fairys_favor", 1) == rl::Loadout::Armed::ok);
+        CHECK(l.Step(0, {}, V(4, 12)).sounds == std::vector<std::string_view>{rl::kHealSound});
+    }
+    {
+        rl::Loadout l;
+        REQUIRE(l.Arm("heart_vessel", 1) == rl::Loadout::Armed::ok);
+        CHECK(l.Step(0, {}, V(12, 12)).sounds == std::vector<std::string_view>{rl::kHealFullSound});
+    }
+}
+
+TEST_CASE("trial powers P1b: every started look is ended after 3 s, a sound after 1 s, a tune after 3 s") {
+    CHECK(rl::LookLife("Coop_Power_Storm_Big") == 3000);
+    CHECK(rl::LookLife("Coop_Power_FireFeet") == 1000);
+    CHECK(rl::LookLife("Coop_Power_FireFeet_Big") == 1000);
+    for (const char* key : {"Condition_ElectricShock", "Condition_Frozen", "RotationCut_ChargeFull", "JumpAttack",
+                            "Guard_Player"}) {
+        CHECK_MESSAGE(rl::SoundLife(key) == 1000, key);
+    }
+    for (const std::string_view key : {rl::kHealSound, rl::kHealFullSound, rl::kMagicFullSound, rl::kWardStartSound,
+                                       rl::kWardEndSound, rl::kStepSound, std::string_view("DinFire_Shoot")}) {
+        CHECK_MESSAGE(rl::SoundLife(key) == 3000, key);
+    }
+    rl::Handles<3> h;
+    CHECK_FALSE(h.Any());
+    CHECK_FALSE(h.Due(1'000'000));
+    h.Started(h.Pick(), 100, 3000);
+    h.Started(h.Pick(), 200, 1000);
+    h.Started(h.Pick(), 300, 3000);
+    CHECK_FALSE(h.Due(1199));
+    CHECK(h.Due(1200) == 1u);
+    CHECK(h.Pick() == 1);    // (all in use: the one nearest its end, still alive)
+    CHECK(h.Alive(1));
+    h.Killed(1);
+    CHECK_FALSE(h.Alive(1));
+    CHECK(h.Pick() == 1);
+    CHECK_FALSE(h.Due(3099));
+    CHECK(h.Due(3100) == 0u);
+    h.Killed(0);
+    CHECK(h.Due(3300) == 2u);
+    h.Killed(2);
+    CHECK_FALSE(h.Any());
 }

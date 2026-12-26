@@ -126,6 +126,62 @@ private:
 // them out again.
 bool PassHolds();
 
+// fix-rally-ball-waits-for-player-0152: whether that player hits a ball is known in their own game alone, and their word
+// (sent back: rally_return; over: rally_over) comes a round trip after our ball is at their figure here. Ours flew
+// through the figure into the floor 20 to 50 ms before the return came (rc4 hand test, owner's log 12050 -> 12054,
+// 12450 -> 12452), so nothing was left to send back: no ball on this screen, and his fall was asked whatever the count.
+// Now such a ball waits just before the figure, placed there each frame with the game's own setter (which keeps its
+// speed: let go, it flies on), until the word comes. Presentation thread only.
+class BallWait {
+public:
+    // It waits this far from the player's body (a line from the feet to kBodyM over them), or from where that body stood
+    // as the ball was shot: he shoots at that place, and there the floor ends the ball when the player has moved on. A
+    // Link's sword met it about 2 m before its end (rc4 hand test, the other player's log 12086, 12117).
+    static constexpr float kReachM = 1.5f;
+    static constexpr float kBodyM = 1.5f;
+    // From our reading of its place to the game's step with our place in it: three frames at 30 a second. It is put where
+    // it will be by then, so it does not jump back.
+    static constexpr float kLeadS = 0.1f;
+    struct Ball {
+        std::uint64_t actor = 0;
+        std::array<float, 3> at{};
+        bool shot = false;                    // its Shootable state is Shoot: it flies at a player
+        std::optional<std::uint8_t> player{};  // whom it goes at now, when it is to wait for them (none: our own Link,
+                                               // or a player whose return this game need not wait for)
+        std::uint64_t shown_ms = 0;  // how late that player's game shows our boss, so shoots the ball there
+    };
+    // Where a player's figure stands here (none: down, gone or not shown: nothing waits for them).
+    using Figure = std::function<std::optional<std::array<float, 3>>(std::uint8_t)>;
+    struct Hold {
+        std::uint64_t actor = 0;
+        std::array<float, 3> at{};
+    };
+    // Each frame, every rally ball -> the ones to keep in place now. There is no fixed time for a lost or late word: a
+    // ball waits at most as long as it flew. Their game flies the same leg, begun one trip after ours, and its word takes
+    // one trip more, so a word later than that needs a round trip longer than the whole flight. A copy shoots when its
+    // throw is shown, so that player's shown delay (Ball::shown_ms) is waited on top (design-boss-copies-0152 P4).
+    std::vector<Hold> See(std::span<const Ball> balls, const Figure& figure, std::uint64_t now_ms);
+    // That player's game says the ball is over there: it waits no more on this leg.
+    void Over(std::uint64_t ball);
+    void Forget() { legs_.clear(); }
+    std::vector<std::string> TakeNotes() { return std::exchange(notes_, {}); }
+
+private:
+    struct Leg {
+        std::uint64_t shot_ms = 0;
+        std::array<float, 3> from{};
+        std::optional<std::uint8_t> player{};  // this leg's: a return's next pick is set before the ball turns
+        std::optional<std::array<float, 3>> aim{};
+        std::uint64_t held_ms = 0;  // 0: not yet
+        std::uint64_t shown_ms = 0;  // (Ball)
+        std::array<float, 3> place{};
+        bool over = false;  // their word came
+        bool done = false;  // let go: not held again on this leg
+    };
+    std::map<std::uint64_t, Leg> legs_;
+    std::vector<std::string> notes_;
+};
+
 // fix-rally-ball-dies-on-copy-0152: what our boss's ball did after another player's applied return. It flies on to him
 // (the game's own parry or fall), or it is gone (it ended before the return came: the floor, a wall, lag): then that
 // return must still count, so his own knock-down move is asked when the ball would have reached him. Only an applied
@@ -232,6 +288,8 @@ public:
     void Down(std::string_view boss);
     // Steer, each frame: the fit players now. Who went down, left or is gone is not in it, so is not waited for.
     void Fit(std::string_view boss, std::vector<std::uint8_t> fit);
+    // `player` (not 0) is fit now: up, in his area, their copy here (Fit).
+    bool StillFit(std::string_view boss, std::uint8_t player) const;
     // A return by `from` must not reach the boss (it is counted and its ball ended): the final volley, and another fit
     // player has not returned one yet (waited for kWaitForOthersMs at most). `boss`: its name or a maker, as Returned. Ask
     // before Returned.

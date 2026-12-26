@@ -242,8 +242,9 @@ public:
     // a step that takes it to a death goes past the component's own life stops (PassStops).
     // `tied_to`: the hit id of our replay this give stands in for (kNoHitId: none).
     // `why` (when given): GiveRefused::none when given, else why not.
+    // `owners`: the life its owner's game says this copy has now: past the life stops, a death or not (PassStops).
     bool Give(std::uint64_t component, std::int32_t amount, bool judged = false,
-              std::uint32_t tied_to = kNoHitId, GiveRefused* why = nullptr) noexcept {
+              std::uint32_t tied_to = kNoHitId, GiveRefused* why = nullptr, bool owners = false) noexcept {
         const auto refuse = [why](GiveRefused r) {
             if (why != nullptr) {
                 *why = r;
@@ -292,11 +293,17 @@ public:
             if (judged) {
                 s.tied_judged.store(true, std::memory_order_release);
             }
+            if (owners) {
+                s.tied_owners.store(true, std::memory_order_release);
+            }
             s.tied_to.store(tied_to, std::memory_order_release);  // (the newest replay: ids only grow)
             s.tied.fetch_add(amount, std::memory_order_acq_rel);
         } else {
             if (judged) {
                 s.judged.store(true, std::memory_order_release);
+            }
+            if (owners) {
+                s.owners.store(true, std::memory_order_release);
             }
             s.add.fetch_add(amount, std::memory_order_acq_rel);
         }
@@ -325,6 +332,8 @@ public:
                 s.tied_to.store(kNoHitId, std::memory_order_relaxed);
                 s.tied_judged.store(false, std::memory_order_relaxed);
                 s.judged.store(false, std::memory_order_relaxed);
+                s.tied_owners.store(false, std::memory_order_relaxed);
+                s.owners.store(false, std::memory_order_relaxed);
             }
         }
         Unmark();
@@ -344,8 +353,12 @@ public:
     // `last_id`: our replay id the component has taken (TakenId; kNoHitId: none): a tied give whose replay it reached
     // is dropped.
     // `withdraw` (when given): the replay's hit id when a tied give was taken (its replay to withdraw), else kNoHitId.
+    // `owners` (when given): whether any of it was the owner's life (Give's owners).
     std::int32_t Take(std::uint64_t component, bool* judged = nullptr, std::uint32_t last_id = kNoHitId,
-                      std::uint32_t* withdraw = nullptr) noexcept {
+                      std::uint32_t* withdraw = nullptr, bool* owners = nullptr) noexcept {
+        if (owners != nullptr) {
+            *owners = false;
+        }
         if (judged != nullptr) {
             *judged = false;  // (nothing given: nothing judged)
         }
@@ -359,15 +372,18 @@ public:
         }
         std::int32_t add = s->add.exchange(0, std::memory_order_acq_rel);
         bool was = s->judged.exchange(false, std::memory_order_acq_rel);
+        bool was_owners = s->owners.exchange(false, std::memory_order_acq_rel);
         if (s->tied.load(std::memory_order_acquire) != 0) {
             // The id first, then the amount: a Give between the two (it stores its id, then adds) leaves its id
             // with what it added, never an amount with no id.
             const std::uint32_t id = s->tied_to.exchange(kNoHitId, std::memory_order_acq_rel);
             const bool tied_was = s->tied_judged.exchange(false, std::memory_order_acq_rel);
+            const bool tied_owners = s->tied_owners.exchange(false, std::memory_order_acq_rel);
             const std::int32_t tied = s->tied.exchange(0, std::memory_order_acq_rel);
             if (!HitIdReached(last_id, id)) {
                 add += tied;
                 was = was || tied_was;
+                was_owners = was_owners || tied_owners;
                 if (withdraw != nullptr) {
                     *withdraw = id;
                 }
@@ -375,6 +391,9 @@ public:
         }
         if (judged != nullptr) {
             *judged = was && add != 0;
+        }
+        if (owners != nullptr) {
+            *owners = was_owners && add > 0;
         }
         return add;
     }
@@ -390,6 +409,8 @@ public:
             s.tied_to.store(kNoHitId, std::memory_order_relaxed);
             s.tied_judged.store(false, std::memory_order_relaxed);
             s.judged.store(false, std::memory_order_relaxed);
+            s.tied_owners.store(false, std::memory_order_relaxed);
+            s.owners.store(false, std::memory_order_relaxed);
             s.key.store(0, std::memory_order_release);
         }
         seen_.fill(0);
@@ -404,6 +425,8 @@ private:
         std::atomic<std::uint32_t> tied_to{kNoHitId};  // that replay's hit id
         std::atomic<bool> tied_judged{false};          // (judged, for the tied part alone)
         std::atomic<bool> judged{false};
+        std::atomic<bool> tied_owners{false};  // (Give's owners, for the tied part alone)
+        std::atomic<bool> owners{false};
     };
     static std::size_t Hash(std::uint64_t c) noexcept {
         return static_cast<std::size_t>(((c >> 4) * 0x9e3779b97f4a7c15ull) >> 56);
@@ -578,7 +601,7 @@ inline bool SkipRevive(KeptDeaths& kept, std::uint64_t component, bool passed) n
 // the hit id of our replay to withdraw (a tied give was taken in its place), else kNoHitId (LifeTable::Take).
 inline std::int32_t Step(Ring& ring, LifeTable& table, std::uint64_t component, std::int32_t sum,
                          bool* judged = nullptr, std::uint32_t last_id = kNoHitId,
-                         std::uint32_t* withdraw = nullptr) noexcept {
+                         std::uint32_t* withdraw = nullptr, bool* owners = nullptr) noexcept {
     if (sum != 0) {
         Event e;
         e.kind = Kind::Damage;
@@ -586,7 +609,7 @@ inline std::int32_t Step(Ring& ring, LifeTable& table, std::uint64_t component, 
         e.b = static_cast<std::uint32_t>(sum);
         ring.Push(e);
     }
-    return sum + table.Take(component, judged, last_id, withdraw);
+    return sum + table.Take(component, judged, last_id, withdraw, owners);
 }
 
 // fix-boss-held-hit-0144: the part of our game's own damage of this frame (`own`) that a copy boss's held Life step
@@ -626,8 +649,14 @@ constexpr bool WithdrawReplay(std::uint32_t withdraw, std::uint32_t replayed, st
 // for a copy), or a copy boss whose death has begun or whose owner's died
 // (CoopBossNative::Table::Finishes). A hit our game judges (our own enemy,
 // another player's hit on it) keeps every stop.
-constexpr bool PassStops(std::int32_t sum, std::int32_t life, bool judged, bool finishing) noexcept {
-    return life > 0 && sum >= life && (judged || finishing);
+// fix-boss-life-late-parts-0152: the owner's life for a copy (`owners`) passes them short of a death too. A boss's
+// own stop holds its life at a phase's edge until its game has played that phase's move (Volvagia: at 20 of 60 until
+// her falling rocks, MinLifeBeforeFallRock); a copy's stood there while its owner's fell on (20 against 1 for 88 s).
+// Below a stop the game's step only cuts its own hits to 0 (main+0x49ece4: never a raise) and records the crossing
+// on its next frame, so the copy's AI still learns of it.
+constexpr bool PassStops(std::int32_t sum, std::int32_t life, bool judged, bool finishing,
+                         bool owners = false) noexcept {
+    return life > 0 && sum > 0 && (owners || (sum >= life && (judged || finishing)));
 }
 
 // review-b212-2 (pvp-feel): a raise never goes through the game's Life step as a negative sum. Right after our

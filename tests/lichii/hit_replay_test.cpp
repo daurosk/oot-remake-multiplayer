@@ -513,6 +513,29 @@ TEST_CASE("hit replay: a hit reusing its attack id (contact damage) is a new tak
     CHECK_FALSE(m.replay);
 }
 
+TEST_CASE("hit replay (fix-king-dodongo-roll-hits-0152): a taken hit's record is what the step took, not the reset waiting one") {
+    // Phantom Ganon, owner rc-0152-4, game A lines 10228 and 10230: the arrow our game took, then the waiting record the
+    // game had reset a moment later. Read from there, his owner's game replayed a plain slash.
+    using namespace CoopHitReplay;
+    Record arrow = kHitTemplate;
+    arrow[kRecKind] = 0;
+    arrow[kRecKind + 1] = 0;
+    arrow[kRecStrength] = 0x03010106u;
+    const TakenCopy taken = CopyOf(arrow);
+    Record reset = arrow;
+    reset[kRecStrength] = 0x03010000u;
+    reset[kRecHandleId] = kNoHandleId;
+    CHECK(WithHitKind(reset)[kRecStrength] == 0x03010102u);  // (a plain slash: what went wrong)
+
+    const Record read = TakenRecord(reset, taken);
+    CHECK(read[kRecStrength] == 0x03010106u);
+    CHECK(WithHitKind(read)[kRecStrength] == 0x03010106u);
+    CHECK(CopyOf(read) == taken);
+    CHECK(read[kRecHandleId] == kNoHandleId);  // (its attacker words are not in the step's copy: left as they are)
+    CHECK(TakenRecord(arrow, taken) == arrow);
+    CHECK(TakenRecord(reset, std::nullopt) == reset);  // (not readable: as before)
+}
+
 TEST_CASE("hit replay (pvp-knockdown): a replay carries the attack's strength, a finisher or a spin is not a plain slash") {
     using CoopHitReplay::ReplayStrength;
     const std::uint32_t plain = CoopHitReplay::kHitTemplate[CoopHitReplay::kRecStrength];
@@ -618,4 +641,44 @@ TEST_CASE("hit replay (B-OPEN): a hit through the guard sets the Life's bit 6 fo
     r.Run(g, 1130, [](std::uint64_t) { return false; });
     CHECK(g.Get<std::uint32_t>(kLife + CoopHitReplay::kLifeFlags) == 0x45);  // (its memory is not ours to clear)
     CHECK(r.Opened() == 0);
+}
+
+// fix-boss-core-hookshot-0152: another player's hookshot on our boss reaches its AI as a hookshot's, listed one step.
+TEST_CASE("hit replay: a hookshot's replay keeps its type and is a listed hit for the step that takes it") {
+    using namespace CoopHitReplay;
+    Record theirs = kHitTemplate;
+    CHECK_FALSE(IsHookshot(theirs));
+    theirs[kRecTypes] = 1u << kTypeHookshot;
+    CHECK(IsHookshot(theirs));
+    for (const bool hookshot : {true, false}) {
+        CAPTURE(hookshot);
+        FakeGuest g = WithCopy();
+        const auto read = [&g](std::uint64_t a, void* out, std::size_t n) { return g.Read(a, out, n); };
+        const auto put = [&g](std::uint64_t a, const void* in, std::size_t n) { return g.Write(a, in, n); };
+        Replayer r;
+        Hit h;
+        h.actor = kActor;
+        h.record = theirs;
+        h.hookshot = hookshot;
+        r.Add(h, 100);
+        REQUIRE(r.Run(g, 101, [](std::uint64_t) { return true; }).size() == 1);
+        CHECK((g.Get<std::uint32_t>(kLife + kHitRecord + 4 * kRecTypes) == 1u << kTypeHookshot) == hookshot);
+        CHECK(((g.Get<std::uint32_t>(kLife + kHitRecord + 4 * kRecStrength) & 0xffu) == kTypeHookshot) == hookshot);
+        CHECK_FALSE(r.StepList(kLife, kNoId, read, put));  // not taken yet
+        const TakenCopy copy = *ReadWaitingCopy(kLife, read);
+        const std::uint32_t taken = r.StepRan(kLife, copy);
+        REQUIRE(taken != kNoId);
+        CHECK(r.StepList(kLife, taken, read, put) == hookshot);
+        CHECK(g.Get<std::int32_t>(kLife + kLifeListCount) == (hookshot ? 1 : 0));
+        CHECK_FALSE(r.StepList(kLife, kNoId, read, put));  // the next step: as it was
+        CHECK(g.Get<std::int32_t>(kLife + kLifeListCount) == 0);
+        // A hit of the game's own listed there is left alone.
+        g.Put<std::int32_t>(kLife + kLifeListCount, 2);
+        r.Add(h, 200);
+        REQUIRE(r.Run(g, 201, [](std::uint64_t) { return true; }).size() == 1);
+        const std::uint32_t again = r.StepRan(kLife, *ReadWaitingCopy(kLife, read));
+        REQUIRE(again != kNoId);
+        CHECK_FALSE(r.StepList(kLife, again, read, put));
+        CHECK(g.Get<std::int32_t>(kLife + kLifeListCount) == 2);
+    }
 }

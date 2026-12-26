@@ -359,6 +359,7 @@ add_executable(coop_tests
   lichii/switch_share_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_switch_share.cpp
   lichii/torch_flame_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_torch_flame.cpp
   lichii/switch_look_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_switch_look.cpp
+  lichii/arm_cut_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_arm_cut.cpp
   lichii/obstacle_end_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_obstacle_end.cpp
   lichii/time_block_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_time_block.cpp
   lichii/caller_orders_test.cpp
@@ -634,7 +635,7 @@ add_dependencies(coop_tests coop_label_mod)
 set(coop_tests_per_build_files
   hookshot/src/coop_draw.cpp hookshot/src/coop_forms_switch.cpp
   lichii/hook/coop_enemy_forms.cpp lichii/hook/coop_form_copies.cpp lichii/hook/coop_form_anchor.cpp
-  lichii/hook/coop_form_swap_effect.cpp lichii/hook/coop_hv_spirit.cpp lichii/hook/coop_fairy.cpp
+  lichii/hook/coop_arm_cut.cpp lichii/hook/coop_form_swap_effect.cpp lichii/hook/coop_hv_spirit.cpp lichii/hook/coop_fairy.cpp
   lichii/hook/coop_objects_sync.cpp lichii/hook/coop_ride.cpp lichii/hook/coop_spawn.cpp lichii/hook/coop_world.cpp
   lichii/hook/coop_drops.cpp lichii/hook/coop_chests.cpp lichii/hook/coop_dungeon.cpp lichii/hook/coop_story.cpp
   lichii/hook/coop_quests.cpp lichii/hook/coop_puppet_config.cpp lichii/hook/coop_ocarina_sound.cpp

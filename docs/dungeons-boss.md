@@ -1386,6 +1386,59 @@ Phase4_St with no crash, and the host's log shows `boss part kills to its Life s
   Dodongo's babies, Twinrova's sisters, the mid-bosses' parts). Test: objects_test ("a boss is named from the step its
   part's death is decided here").
 
+## Barinade's arm that another game cut (NEXT2-215, NEXT303, `lichii/hook/coop_arm_cut.h`)
+
+**Seen.** A player who left Barinade's room and came back saw the arm that was cut still hanging from her mouth to the
+floor. The player who stayed did not. The returner's log: the arm played the owner's `Break`, and then stood 6.6 m off
+its put on every walk (1.7 m on the first visit).
+
+**Which arm (NEXT2-342).** The arms were numbered by their place when first seen. On a return all three stand at one
+point at first, so the number of the cut arm named another one and the cut one hung again. They are now named by their
+item in her holder (`CoopArmCut::Namer`, [objects.md](objects.md)), which is the same arm in every game: the items below
+go with a fixed bone each. In a game (2026-12-26) the cut arm was item 0 on both visits, so the name holds, but the arm
+**still hung there after the return**: the naming was not the whole cause.
+
+**Read from main** (build e0f3ccfa, base 0x80020000). Her cut is `OneshotBarinadeCutArm` (main+0x295d8a0, her verb 134).
+For one arm (item 0, 1, 2 of her ActorHolder `Arm`) it calls:
+- main+0x295e4e0 (Barinade, node, part 4/5/6, item, &`Up_Arm_7_C`/`_L`/`_R`): switches that part in her physics
+  component, finds the Arm actor in the holder (main+0x942c00, the entry's slot 0xa8), plays its `Break`, unbinds it from
+  her bone (its ModelBind, main+0x960340), sets its place and throws it;
+- main+0x295e7b0 (node, &`TgtUpperArmN`, &`TgtArmN`, item): those two targets and the arm's hit off;
+- main+0x2022a0, the play request, twice on Barinade herself: `Down_Tentacle_St` on the partial `Tentacle_Back`/`_Left`/
+  `_Right` (her slots 2, 4, 5), and `Break_Tentacle_Back`/`_Left`/`_Right` on the slots of those names (9, 10, 11 of her
+  13, from main+0xacd6d0). That command runs the bone visibility animation `Uparm_A`/`_B`/`_C` of her own model: her
+  upper arm goes and the stump shows. Nothing else plays on those slots, so it stays.
+
+**Why a copy does not have it** (the slots and the cut's test are read from main and her animation data):
+- The cut takes the arm from bits 4 to 6 of her damage component's +0x132c, and cuts nothing with none of them set. The
+  hit was in the owner's game, so a copy has none when the owner's verb runs on it. That last part is inferred: what
+  writes the word was not found, and the log line below gives it. So the arm hung there for a player who had been in the
+  room all along too (NEXT303). One who comes back never gets the verb.
+- A sample carries slots 1 to 8 (`kMaxObjectSlots`), so `Break_Tentacle_*` on 9 to 11 never arrives. She is the only actor
+  of the game with more than nine slots.
+- What hangs there is mostly **her own upper arm**, a piece of her model, not the Arm actor (NEXT2-223: the first fix made
+  only the first two calls). The second fix played `Break_Tentacle_*` on slot 0, where her body's animation took its
+  place in the next frame (NEXT303).
+
+**Now.** An arm copy whose owner shows `Break` and whose ModelBind still holds here gets the two calls and her
+`Break_Tentacle_*` play on its own slot, once, on the game's own thread. Both are needed: the calls for the Arm actor
+(unbound, its targets and hit off), the play for her model. It works for a player who is there. **It is not fixed for one
+who comes back:** the calls are made for that player too, but the arm hangs there again. In that run they came before her
+intro in the returner's game, and on the first visit after it; whether that is the cause is not known. The owner's verb goes first (3 of the owner's `Break` frames, not time), for the case that our own hit named the
+arm; an arm off by then is left alone. Open risk, to be seen in a game: a verb that comes after ours, with our own
+hit's arm bits set, may cut the same arm again (a second fall). The guard of patches-v4 0096 stops only an arm with no
+ModelBind at all, and the unbind was not seen to take the ModelBind away, only what it holds. Log: `coop: bosses:
+Barinade's arm <item> ..., is cut by her own cut`, the arms our own last hit named, then `... her upper arm is hidden
+by her own Break_Tentacle`. `LICHII_COOP_ARM_CUT=0` turns it off. Solo has no copies, so nothing is asked.
+
+**Other bosses.** Barinade's is the only boss cut or break verb in the game's own verb names. Her jellyfish end by their
+own death (rows 257/258 above). No other boss's part is known to be unbound from her or him and left lying.
+
+**Tests.** `arm_cut_test`, `objects_test` ("a player who comes back to Barinade ..."). In a game with two players
+(2026-12-25 and 26): without the fix the cut arm hangs on the other screen; with it the arm is off on both at the cut and
+5 seconds later (the back arm, one cut); after the other player leaves and comes back it hangs there again. Not seen: the
+other two arms, leaving before the cut, her fight in solo.
+
 ## Shooter probe: what wakes a kept bullet (row 286, log only, not a fix)
 
 A copy of Twinrova plays the attack and no bullet comes. A boss's bullets are made once with the room and kept asleep; its **Shooter** component wakes, shoots and puts them back (read from the game's code, build e0f3ccfaf50065ae):

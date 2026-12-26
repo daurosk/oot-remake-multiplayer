@@ -132,6 +132,29 @@ TEST_CASE("npc anim resync: a set that took is followed by another only after a 
     CHECK(r.Size() == 1);
 }
 
+TEST_CASE("npc anim resync: what a set moved the animation by is kept until the slot's next play (boss-copies P3)") {
+    CoopNpcAnim::Resync r;
+    // The set seeks the animation and leaves the timer: 100 -> frame 40, the timer runs on from 100.
+    CHECK(r.Place(1, "Roll", 100.0f, 1000, 1.0f) == doctest::Approx(100.0f));
+    r.NoteSet(1, 40.0f, 100.0f, 1000, 1.0f);
+    CHECK(r.Place(1, "Roll", 102.0f, 1066, 1.0f) == doctest::Approx(42.0f));
+    CHECK(r.Place(1, "Roll", 130.0f, 2000, 1.0f) == doctest::Approx(70.0f));
+    // Played again by its own game: the timer started over, and tells the place.
+    CHECK(r.Place(1, "Roll", 1.0f, 2033, 1.0f) == doctest::Approx(1.0f));
+    // A set that does write the timer: nothing kept, up or down.
+    r.NoteSet(1, 30.0f, 1.0f, 2033, 1.0f);
+    CHECK(r.Place(1, "Roll", 32.0f, 2100, 1.0f) == doctest::Approx(32.0f));
+    r.NoteSet(1, 5.0f, 32.0f, 2100, 1.0f);
+    CHECK(r.Place(1, "Roll", 7.0f, 2166, 1.0f) == doctest::Approx(7.0f));
+    // Our own play, put at frame 15 right after it: its timer starts at 0. Another name starts afresh.
+    r.Played(1, "Bite", 15.0f, 3000, 1.0f);
+    CHECK(r.Place(1, "Bite", 2.0f, 3066, 1.0f) == doctest::Approx(17.0f));
+    CHECK(r.Place(1, "Walk", 2.0f, 3100, 1.0f) == doctest::Approx(2.0f));
+    // Slots are apart.
+    r.NoteSet(1, 12.0f, 2.0f, 3100, 1.0f);
+    CHECK(r.Place(2, "Walk", 2.0f, 3133, 1.0f) == doctest::Approx(2.0f));
+}
+
 TEST_CASE("npc-anim: a copy is never set to its owner's slot timer past the start with no loop known (row 413)") {
     // rc9 game-out-A: the owner's 'Walk' at timer 1247.3 and 'Run' at 2221.5 (+0x10c never wraps for a loop).
     // Before: those frames were set on the copy (past its animation's end: one frozen pose, set again each second).

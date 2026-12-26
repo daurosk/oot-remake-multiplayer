@@ -297,6 +297,11 @@ struct PlayWish {
     // counted by (a new owner's count starts its own: never a replay by itself).
     std::int32_t play_count = -1;
     std::uint8_t owner = 0;
+    // design-boss-copies-0152 P0 (bosses and parts; numbers only): when the owner's first sample of this play was made
+    // (0: its start was not seen), how old the play was in it, and the owner's time the copy's place is shown at.
+    std::uint64_t started = 0;
+    float started_age_ms = 0.0f;
+    std::uint64_t place_time = 0;
 };
 
 // The frame of an animation `age_us` after it showed `frame` at `rate`
@@ -319,6 +324,8 @@ float WishFrame(const PlayWish& p, std::int64_t since_us);
 // none: unreadable). A play_frame wish (townspeople, enemies, and since design-boss-copy-smooth-0151 P1 bosses and
 // their parts, every slot) is set at most once a second per `key` (copy and slot) through `resync` (jitter-b);
 // any other (chests, doors) whenever it is more than kFrameSlack off.
+// `copy`'s own frame may be FrameSlack off first (design-boss-copies-0152: the one place that says how much).
+float FrameSlack(const PlayWish& copy);
 struct CopyFrameCheck {
     std::optional<float> set;
     float gap = 0.0f;
@@ -372,6 +379,7 @@ struct PoseWrite {
     // design-boss-copy-smooth-0151 S5: drawn past its newest sample (extrapolated), and so while it moves (starved).
     bool past_newest = false;
     bool starved = false;
+    std::uint64_t behind_us = 0;  // design-boss-copies-0152 P0: how late it is shown (a number only)
     coop::protocol::Vec3 position{};
     // jitter-b (coop_follow.h): how fast `position` moves, metres a second (unset: still).
     std::optional<coop::protocol::Vec3> velocity;
@@ -2421,6 +2429,13 @@ public:
     std::uint16_t EpochOf(std::uint64_t address) const;
     // Row 178: boss copies' places not taken so far because the owner's was kBossFallBelowStartM below (Poses).
     std::uint64_t BossCopiesKept() const { return boss_copies_kept_; }
+    // design-boss-copies-0152 P0 (N3): the owners' samples of each boss copy (by address) and their bytes since the
+    // last ask.
+    struct SampleBytes {
+        std::size_t samples = 0;
+        std::size_t bytes = 0;
+    };
+    std::unordered_map<std::uint64_t, SampleBytes> TakeBossBytes() { return std::exchange(boss_bytes_, {}); }
     // Our own player number (0: not known yet).
     std::uint8_t Self() const { return self_; }
     // review-dc-0118: the owner of the object at `address`, or, once its owner's dead ObjectRemove forgot that, the
@@ -2506,6 +2521,7 @@ public:
     std::size_t KeptTaken() const { return kept_taken_; }
 
 private:
+    std::unordered_map<std::uint64_t, SampleBytes> boss_bytes_;  // design-boss-copies-0152 P0 (TakeBossBytes)
     struct Owner {
         std::uint8_t player = 0;
         std::uint16_t epoch = 0;
@@ -2710,6 +2726,9 @@ private:
         std::uint64_t off_since = 0;
         std::uint64_t off_said_at = 0;
         std::deque<Received> received;  // the owner's samples, oldest first
+        // design-boss-copies-0152 P0: PlayWish started, started_age_ms and place_time of `wish`, made from the sample
+        // `shown` (one of `received`) for a copy whose place is shown at the owner's time `place_time`.
+        void NotePlayStart(const Received& shown, std::uint64_t place_time, PlayWish& wish) const;
         // design-sync-smoothness-0152 P3: how its drawn place takes up a jump of its owner's (Poses; drawing only).
         mutable coop::presence::blend::JumpBlend blend;
         // design-sync-smoothness-0152 P0: when our game first saw it (Tick; 0: made from a message), and whether its

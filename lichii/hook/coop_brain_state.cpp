@@ -370,7 +370,9 @@ void Table::Publish(std::span<const Member> members) {
     std::map<std::uint64_t, Entry> next;
     for (const Member& m : members) {
         auto it = entries_.find(m.actor);
+        bool owed = false;  // boss-prebattle-0153: the start step's calls, still open in an entry kept alone
         if (it != entries_.end() && it->second.lock_only) {
+            owed = it->second.alone && it->second.member.name == m.name;
             entries_.erase(it);  // (fix-boss-takeover-edges-0145: kept past a session's end for a lock clear: none
             it = entries_.end(); //  of it carries into this listing)
         }
@@ -424,6 +426,10 @@ void Table::Publish(std::span<const Member> members) {
             // fix-gohma-retry-freeze-0152: never into a body that still waits for its fight (SetWaiting).
             const bool came = m.role == Role::owner && !e.in.values.empty();
             e.due = came && !e.waits && !m.keeps_own;
+            e.start_open = m.role == Role::owner && WaitName(m.name).has_value();
+            e.start_missing_since = 0;
+            e.start_asked_at = 0;
+            e.start_tries = 0;
             if (m.role == Role::owner) {
                 ++counts_.made_ours;  // fix-528 phase 1
                 if (e.due) {
@@ -437,6 +443,9 @@ void Table::Publish(std::span<const Member> members) {
                                    "'s move state is another fight's, our own stays (fix-gohma-retry-freeze-0152)"
                              : std::string("no move state came from its old owner: our own stays")));
             }
+        }
+        if (owed && m.role == Role::owner) {
+            e.start_open = true;  // (no change of role to open it: listed as ours at once)
         }
         e.member = m;
         next.emplace(m.actor, std::move(e));
@@ -455,6 +464,9 @@ void Table::Publish(std::span<const Member> members) {
             if (e.clear_lock && !e.lock_only) {  // (kept once: the next session's first listing drops it)
                 // fix-boss-takeover-edges-0145 (1): the session ended with a sister's lock clear still to make (her
                 // re-choice as ours waits for it): kept for that one write.
+                e.lock_only = true;
+                next.emplace(actor, std::move(e));
+            } else if (e.alone && members.empty()) {  // boss-prebattle-0153: EndSession's, kept while no session lists any
                 e.lock_only = true;
                 next.emplace(actor, std::move(e));
             }
@@ -599,6 +611,105 @@ std::optional<std::int32_t> Table::MoveOf(CoopPuppet::Guest& guest, std::uint64_
         return std::nullopt;
     }
     return static_cast<std::int32_t>(move->current);
+}
+
+std::optional<std::uint32_t> WaitName(std::string_view boss) {
+    if (boss == "Enemy_DungeonBoss_Gohma") {
+        return KeyId("PreBattle");
+    }
+    return std::nullopt;
+}
+
+bool FightVerb(std::string_view boss, std::int32_t brain_verb) {
+    return boss == "Enemy_DungeonBoss_Gohma" && (brain_verb == 12 || brain_verb == 15);
+}
+
+bool StillNamed(CoopPuppet::Guest& guest, std::uint64_t actor, std::string_view name) {
+    std::uint64_t at = 0;
+    std::array<char, 64> text{};
+    return name.size() < text.size() && guest.Read(actor + CoopPuppet::addr::kActorName, &at, sizeof at) && at != 0 &&
+           guest.Read(at, text.data(), name.size() + 1) && text[name.size()] == '\0' &&
+           std::string_view(text.data(), name.size()) == name;
+}
+
+std::optional<CoopPuppet::Call> Table::StartCall(CoopPuppet::Guest& guest, std::uint64_t actor, Entry& e,
+                                                 std::uint64_t main_base) {
+    const auto pointer = [&guest](std::uint64_t at) {
+        std::uint64_t p = 0;
+        return guest.Read(at, &p, sizeof p) && p != ~std::uint64_t{0} ? p : 0;
+    };
+    const auto name = WaitName(e.member.name);
+    const std::uint64_t components = pointer(actor + addr::kActorComponents);
+    const std::uint64_t bsa = components != 0 ? pointer(components + start::kComponentBsa) : 0;
+    const std::uint64_t life = components != 0 ? pointer(components + start::kComponentLife) : 0;
+    const std::uint64_t sender = components != 0 ? pointer(components + start::kComponentSender) : 0;
+    std::int32_t verb = 0;
+    if (!name || bsa == 0 || life == 0 || !guest.Read(bsa + start::kBrainVerb, &verb, sizeof verb) ||
+        !FightVerb(e.member.name, verb)) {
+        e.start_missing_since = 0;  // (she still waits: the start step is her own AI's here)
+        return std::nullopt;
+    }
+    std::int32_t count = 0;
+    std::uint32_t reasons = 0;
+    if (!guest.Read(life + start::kNamesCount, &count, sizeof count) ||
+        (sender != 0 && !guest.Read(sender + start::kSenderReasons, &reasons, sizeof reasons))) {
+        return std::nullopt;
+    }
+    bool held = false;
+    if (count == 1) {
+        const std::uint64_t names = pointer(life + start::kNames);
+        std::int32_t head = 0;
+        std::int32_t room = 0;
+        std::uint32_t first = 0;
+        if (names == 0 || !guest.Read(life + start::kNamesHead, &head, sizeof head) ||
+            !guest.Read(life + start::kNamesRoom, &room, sizeof room) || head < 0 || head >= room ||
+            !guest.Read(names + 4 * static_cast<std::uint64_t>(head), &first, sizeof first)) {
+            return std::nullopt;
+        }
+        held = first == *name;
+    }
+    const bool unseen = (reasons & 1u) != 0;
+    if (!held && !unseen) {
+        e.start_missing_since = 0;
+        e.start_open = count > 1;  // (more names at once: looked at again when one is left)
+        return std::nullopt;
+    }
+    if (e.start_missing_since == 0) {
+        e.start_missing_since = frame_;
+    }
+    if (frame_ - e.start_missing_since < kCopyBackFrames ||
+        (e.start_asked_at != 0 && frame_ - e.start_asked_at < kCctRetryFrames)) {
+        return std::nullopt;
+    }
+    if (e.start_tries >= kStartTries) {
+        Note(e.member.name + ": made ours in her fight: her start step's calls were not taken: given up "
+                             "(boss-prebattle-0153)");
+        e.start_open = false;
+        return std::nullopt;
+    }
+    CoopPuppet::Call c;
+    if (held) {
+        if (!guest.Write(block_, &*name, sizeof *name)) {
+            return std::nullopt;
+        }
+        e.start_asked_at = frame_;
+        c.function = main_base + start::kSetInvincible;
+        c.x[0] = life;
+        c.x[1] = 0;
+        c.x[2] = block_;
+    } else {
+        e.start_asked_at = frame_;
+        c.function = main_base + start::kSetAttention;
+        c.x[0] = sender;
+        c.x[1] = 0;
+        c.x[2] = 1;
+    }
+    ++e.start_tries;
+    Note(e.member.name + ": made ours in her fight: her start step never ran here: " +
+         (held ? "'PreBattle' invincibility taken out" : "lock-on put back") + " (boss-prebattle-0153)");
+    pending_ = Pending::start;
+    pending_actor_ = actor;
+    return c;
 }
 
 std::uint64_t Table::TargetPosAt(CoopPuppet::Guest& guest, std::uint64_t actor, std::uint32_t slot_index) {
@@ -855,7 +966,7 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
     if (!after_call) {
         ++frame_;
         // fix-boss-takeover-edges-0145 (1): one kept past the session's end for its lock clear goes once it is made.
-        std::erase_if(entries_, [](const auto& listed) { return listed.second.lock_only && !listed.second.clear_lock; });
+        std::erase_if(entries_, [](const auto& listed) { return listed.second.lock_only && !listed.second.clear_lock && !listed.second.alone; });
         GateCopies();  // design-boss-rally-0151 P-B: the copies whose own CCT asks are refused this frame
         for (auto& [actor, e] : entries_) {
             AskOf(guest, e);  // design-boss-event-flag-0142 P0: one bool per boss with an ask key
@@ -1071,6 +1182,7 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                 }
             }
             break;
+        case Pending::start:
         case Pending::none:
             break;
         }
@@ -1169,8 +1281,17 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
         if (auto call = HoldVar(guest, actor, e, main_base)) return call;
     }
     for (auto& [actor, e] : entries_) {
-        if (e.lock_only) {
-            continue;  // (fix-boss-takeover-edges-0145: its lock clear only, above)
+        if (e.lock_only) {  // (fix-boss-takeover-edges-0145: its lock clear only, above)
+            if (e.alone && !StillNamed(guest, actor, e.member.name)) {
+                e.alone = false;  // boss-prebattle-0153: no session walks the actors now: her body may be gone (a load)
+            }
+            if (e.alone && block_ != 0) {  // boss-prebattle-0153: and her start step's calls
+                if (auto call = StartCall(guest, actor, e, main_base)) {
+                    return call;
+                }
+                e.alone = e.start_open;
+            }
+            continue;
         }
         if (e.member.role != Role::owner) {
             // boss-copy-sync (rows 222, 286, 287): a copy runs on its owner's move state. Its own AI's writes are put
@@ -1363,6 +1484,11 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                 changed_.push_back(actor);
             }
             e.planned = false;
+        }
+        if (e.start_open && block_ != 0 && !e.member.runs_own) {  // boss-prebattle-0153
+            if (auto call = StartCall(guest, actor, e, main_base)) {
+                return call;
+            }
         }
         e.mine = ReadValues(guest, e);
         e.read_mine = e.reads.empty() ? std::nullopt : ReadValues(guest, e, e.reads);  // 6a
@@ -1670,6 +1796,29 @@ std::string Table::SisterStateRead(std::uint64_t actor) const {
         out += std::string(kNames[i]) + "=" + bit(i < e.state_last.size() ? e.state_last[i] : std::nullopt) + " ";
     }
     return out + "lock=" + bit(e.lock_last);
+}
+
+void Table::EndSession() {
+    std::lock_guard lock(mutex_);
+    for (auto& [actor, e] : entries_) {
+        if (e.lock_only || !WaitName(e.member.name)) {
+            continue;
+        }
+        if (e.member.role != Role::owner) {  // (as made ours: Publish)
+            e.start_open = true;
+            e.start_missing_since = 0;
+            e.start_asked_at = 0;
+            e.start_tries = 0;
+        }
+        e.alone = e.start_open;
+    }
+}
+
+void Table::KeepAlone(const std::function<bool(std::uint64_t, std::string_view)>& here) {
+    std::lock_guard lock(mutex_);
+    std::erase_if(entries_, [&here](const auto& listed) {
+        return listed.second.lock_only && listed.second.alone && !here(listed.first, listed.second.member.name);
+    });
 }
 
 bool Table::ClearLock(std::uint64_t actor) {

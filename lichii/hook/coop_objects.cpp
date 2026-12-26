@@ -4044,6 +4044,7 @@ public:
                             TheMover().PlayStart(p.actor, std::move(p.command), p.slot, std::move(p.over), p.given_back);
                         }
                     }
+                    CoopBrainState::TheTable().EndSession();  // boss-prebattle-0153: a copy Gohma's start step
                     // boss-3p G2: the records our copies prepared for the old owner go back by the game's own sleep
                     // (awake for good they used up the part's records: our own AI found none free and the boss
                     // stopped shooting); one our own AI's Prepare node holds stays for it. (Publish({}) below
@@ -4089,6 +4090,7 @@ public:
             }
             if (!scene || scene->empty()) {
                 CoopBossNative::TheTable().DropReleased();  // meg-wipe-0153: a load: a released boss is gone
+                CoopBrainState::TheTable().KeepAlone([](u64, std::string_view) { return false; });  // (and one kept alone)
             }
             // (No scene check: SoloWorld does not use it, and a scene the reader cannot name, as in the adult field, must not
             // stop the play-test's world, BSA and ride reads.)
@@ -4119,6 +4121,8 @@ public:
                 // at the share walk's rate as in a session (a high refresh rate presents more frames)
                 WriterGuest guest(system.ApplicationMemory());
                 Reader r(system.ApplicationMemory());
+                CoopBrainState::TheTable().KeepAlone(  // boss-prebattle-0153
+                    [&r](u64 actor, std::string_view name) { return r.Name(actor) == name; });
                 painting_ride_.StepAlone(
                     guest, [&r](u64 actor, std::string_view name) { return r.Name(actor) == name; });
                 for (const std::string& note : painting_ride_.TakeNotes()) {

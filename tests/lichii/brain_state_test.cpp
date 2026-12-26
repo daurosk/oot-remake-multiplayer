@@ -148,6 +148,56 @@ public:
         Put<std::uint32_t>(node + b::kResult, 0x80000000u);
         return 0;
     }
+    void Name(std::uint64_t actor, std::uint64_t at, const std::string& name) {
+        Write(at, name.c_str(), name.size() + 1);
+        Put<std::uint64_t>(actor + CoopPuppet::addr::kActorName, at);
+    }
+    // An actor's BSA in its component table. After Cct.
+    void Bsa(std::uint64_t actor, std::uint64_t at) {
+        Put<std::uint64_t>(Get<std::uint64_t>(actor + CoopMoveProbe::addr::kActorComponents) + start::kComponentBsa, at);
+    }
+    // boss-prebattle-0153: an actor's Life with the no-reaction invincibility names, and its AttentionSender. After Bsa.
+    void Waiting(std::uint64_t actor, std::uint64_t at, std::uint64_t bsa, std::int32_t brain,
+                 const std::vector<std::uint32_t>& names, std::uint32_t reasons) {
+        const std::uint64_t components = Get<std::uint64_t>(actor + CoopMoveProbe::addr::kActorComponents);
+        Put<std::uint64_t>(components + start::kComponentLife, at);
+        Put<std::uint64_t>(components + start::kComponentSender, at + 0x4000);
+        Put<std::uint32_t>(at + 0x4000 + start::kSenderReasons, reasons);
+        Put<std::int32_t>(bsa + start::kBrainVerb, brain);
+        Put<std::uint64_t>(at + start::kNames, at + 0x5000);
+        Put<std::int32_t>(at + start::kNamesRoom, 4);
+        Put<std::int32_t>(at + start::kNamesHead, 3);  // (a ring: the second name is at 0)
+        Put<std::int32_t>(at + start::kNamesCount, static_cast<std::int32_t>(names.size()));
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            Put<std::uint32_t>(at + 0x5000 + 4 * ((3 + i) % 4), names[i]);
+        }
+    }
+    std::int32_t Names(std::uint64_t life) { return Get<std::int32_t>(life + start::kNamesCount); }
+    std::uint32_t Reasons(std::uint64_t life) { return Get<std::uint32_t>(life + 0x4000 + start::kSenderReasons); }
+    // main+0x8d75e0 (taking out: the whole list goes when the name is in it) and main+0x6b9890 (clearing a reason).
+    std::uint64_t StartStep(const CoopPuppet::Call& c) {
+        ++start_calls;
+        if (start_refused) {
+            return 0;
+        }
+        if (c.function == game + start::kSetAttention) {
+            REQUIRE(c.x[2] == 1);
+            const auto was = Get<std::uint32_t>(c.x[0] + start::kSenderReasons);
+            Put<std::uint32_t>(c.x[0] + start::kSenderReasons, was & ~(1u << c.x[1]));
+            return 0;
+        }
+        REQUIRE(c.x[1] == 0);
+        const std::uint32_t name = Get<std::uint32_t>(c.x[2]);
+        const std::uint64_t names = Get<std::uint64_t>(c.x[0] + start::kNames);
+        const std::int32_t count = Names(c.x[0]);
+        for (std::int32_t i = 0; i < count; ++i) {
+            if (Get<std::uint32_t>(names + 4 * static_cast<std::uint64_t>((3 + i) % 4)) == name) {
+                Put<std::uint64_t>(c.x[0] + start::kNamesHead, 0);
+                break;
+            }
+        }
+        return 0;
+    }
     // The game's malloc and its two setters (main+0x264f170, main+0xd6cb40): the key by its name, a locked key
     // left alone, the value from where x2 points.
     std::uint64_t Invoke(const CoopPuppet::Call& c) {
@@ -158,6 +208,9 @@ public:
         }
         if (c.function == game + CoopMoveState::kChangeExecute) {
             return ChangeMove(c);
+        }
+        if (c.function == game + start::kSetInvincible || c.function == game + start::kSetAttention) {
+            return StartStep(c);
         }
         const bool is_s32 = c.function == game + addr::kSetS32;
         REQUIRE((is_s32 || c.function == game + addr::kSetBool));
@@ -190,6 +243,8 @@ public:
     std::uint64_t malloc_asked = 0;
     std::vector<std::uint64_t> moves;  // row 287: the nodes the game's move-state change was called with
     bool move_refused = false;
+    int start_calls = 0;  // boss-prebattle-0153
+    bool start_refused = false;
     std::vector<std::string> sets;   // the keys the setters were asked for, in order
     std::set<std::string> locked;
 
@@ -2307,6 +2362,268 @@ TEST_CASE("design-boss-rally-0151 P-B: a downed copy's own asks are refused: one
     CHECK(fall_on == 0);
     CHECK(off >= 20);       // (the old path: a put after nearly every own ask)
     CHECK(fall_off >= 200); // (and the body met the frame in the fall state)
+}
+
+TEST_CASE("boss-prebattle-0153: Gohma made ours in her fight can be hit, and only then") {
+    // NEXT2-305 B-run3: a copy that waited ('PreBattle' in her Life's list, brain verb 1) got move state 1 and brain verb
+    // 12 from her owner and was handed over: the name stayed to the end of the log, on the ground and on the ceiling.
+    constexpr char kGohma[] = "Enemy_DungeonBoss_Gohma";
+    constexpr std::uint64_t kQueen = 0x6000000;
+    constexpr std::uint64_t kCct = 0x7000000;
+    constexpr std::uint64_t kBsa = 0x7100000;
+    constexpr std::uint64_t kLife = 0x7200000;
+    const std::uint32_t wait = KeyId("PreBattle");
+    CHECK(wait == 0xd97d6368u);
+    const auto run = [](Table& t, FakeGuest& g, int frames) {
+        for (int i = 0; i < frames; ++i) {
+            (void)Frame(t, g);
+        }
+    };
+    const auto make = [&](FakeGuest& g, std::uint32_t cct, std::int32_t brain, const std::vector<std::uint32_t>& names,
+                          std::uint32_t reasons) {
+        g.Cct(kQueen, kCct, cct);
+        g.Bsa(kQueen, kBsa);
+        g.Waiting(kQueen, kLife, kBsa, brain, names, reasons);
+    };
+    const int done = 2 * static_cast<int>(kCctRetryFrames) + 20;
+    {
+        Table t;
+        FakeGuest g;
+        make(g, 2, 1, {wait}, 0x81);  // (bit 7: another reason, not ours to clear)
+        Publish(t, Theirs(kQueen, kGohma));
+        t.Receive(kQueen, State({{kCctMoveKey.id, 2}}));
+        run(t, g, 30);
+        g.Put<std::int32_t>(kBsa + start::kBrainVerb, 12);
+        t.Receive(kQueen, State({{kCctMoveKey.id, 1}}));
+        run(t, g, 30);
+        CHECK(g.start_calls == 0);  // (a copy: her owner's game judges her hits)
+        Publish(t, Ours(kQueen, kGohma));
+        run(t, g, done);
+        CHECK(g.Names(kLife) == 0);
+        CHECK(g.Reasons(kLife) == 0x80);
+        CHECK(g.start_calls == 2);
+        // Closed: a later hold of the game's own is left alone.
+        g.Waiting(kQueen, kLife, kBsa, 15, {wait}, 1);
+        run(t, g, done);
+        CHECK(g.start_calls == 2);
+        // Handed away and back (leave and come back): asked again.
+        Publish(t, Theirs(kQueen, kGohma));
+        run(t, g, 5);
+        Publish(t, Ours(kQueen, kGohma));
+        run(t, g, done);
+        CHECK(g.Names(kLife) == 0);
+    }
+    {
+        // Made ours while she still waits: she stays invincible until the fight. Her own start step does it: no call.
+        // Her event here: not then either.
+        Table t;
+        FakeGuest g;
+        make(g, 2, 1, {wait}, 1);
+        Publish(t, Theirs(kQueen, kGohma));
+        t.Receive(kQueen, State({{kCctMoveKey.id, 2}}));
+        run(t, g, 5);
+        Member event = Ours(kQueen, kGohma);
+        Publish(t, event);
+        run(t, g, done);
+        g.Put<std::int32_t>(kBsa + start::kBrainVerb, 8);
+        run(t, g, done);
+        event.runs_own = true;
+        g.Put<std::int32_t>(kBsa + start::kBrainVerb, 12);
+        Publish(t, event);
+        run(t, g, done);
+        CHECK(g.start_calls == 0);
+        CHECK(g.Names(kLife) == 1);
+        g.Waiting(kQueen, kLife, kBsa, 12, {}, 0);
+        Publish(t, Ours(kQueen, kGohma));
+        run(t, g, done);
+        CHECK(g.start_calls == 0);
+    }
+    {
+        // A second name (her down's start) is not lost with ours: we wait until ours is alone.
+        Table t;
+        FakeGuest g;
+        make(g, 0, 12, {wait, KeyId("ChanceTimeDownStart")}, 0);
+        Publish(t, Theirs(kQueen, kGohma));
+        Publish(t, Ours(kQueen, kGohma));
+        run(t, g, done);
+        CHECK(g.start_calls == 0);
+        g.Waiting(kQueen, kLife, kBsa, 12, {wait}, 0);
+        run(t, g, done);
+        CHECK(g.Names(kLife) == 0);
+        CHECK(g.start_calls == 1);
+    }
+    {
+        // Another name alone is the game's own; a game that takes no call is given up; hers from the start (solo) and
+        // another boss: never touched.
+        Table other;
+        FakeGuest g;
+        make(g, 0, 12, {KeyId("ChanceTimeDownStart")}, 0);
+        Publish(other, Theirs(kQueen, kGohma));
+        Publish(other, Ours(kQueen, kGohma));
+        run(other, g, done);
+        CHECK(g.start_calls == 0);
+        Table refused;
+        FakeGuest r;
+        r.start_refused = true;
+        make(r, 0, 12, {wait}, 0);
+        Publish(refused, Theirs(kQueen, kGohma));
+        Publish(refused, Ours(kQueen, kGohma));
+        run(refused, r, 10 * done);
+        CHECK(r.start_calls == static_cast<int>(kStartTries));
+        Table solo;
+        FakeGuest s;
+        make(s, 0, 12, {wait}, 1);
+        Publish(solo, Ours(kQueen, kGohma));
+        run(solo, s, done);
+        CHECK(s.start_calls == 0);
+        Table king;
+        FakeGuest k;
+        make(k, 0, 12, {wait}, 1);
+        Publish(king, Theirs(kQueen, kKing));
+        Publish(king, Ours(kQueen, kKing));
+        run(king, k, done);
+        CHECK(k.start_calls == 0);
+    }
+}
+
+TEST_CASE("boss-prebattle-0153: a session that ends while Gohma is a copy in her fight leaves her hittable") {
+    constexpr char kGohma[] = "Enemy_DungeonBoss_Gohma";
+    constexpr std::uint64_t kQueen = 0x6000000;
+    constexpr std::uint64_t kLife = 0x7200000;
+    constexpr std::uint64_t kBsa = 0x7100000;
+    const std::uint32_t wait = KeyId("PreBattle");
+    const int done = 2 * static_cast<int>(kCctRetryFrames) + 20;
+    const auto run = [](Table& t, FakeGuest& g, int frames) {
+        for (int i = 0; i < frames; ++i) {
+            (void)Frame(t, g);
+        }
+    };
+    Table t;
+    FakeGuest g;
+    g.Cct(kQueen, 0x7000000, 1);
+    g.Bsa(kQueen, kBsa);
+    g.Name(kQueen, 0x7300000, kGohma);
+    g.Waiting(kQueen, kLife, kBsa, 12, {wait}, 0x81);
+    Publish(t, Theirs(kQueen, kGohma));
+    t.Receive(kQueen, State({{kCctMoveKey.id, 1}}));
+    run(t, g, 30);
+    REQUIRE(g.start_calls == 0);
+    SUBCASE("we leave, or the host quits") {
+        t.EndSession();
+        t.Publish({});
+        t.Publish({});  // (more than one round with nothing listed)
+        run(t, g, done);
+        CHECK(g.Names(kLife) == 0);
+        CHECK(g.Reasons(kLife) == 0x80);
+        CHECK(g.start_calls == 2);
+        // Done: a later hold of the game's own is left alone.
+        g.Waiting(kQueen, kLife, kBsa, 12, {wait}, 1);
+        run(t, g, done);
+        CHECK(g.start_calls == 2);
+    }
+    SUBCASE("she still waits then: her own start step's, not ours") {
+        g.Waiting(kQueen, kLife, kBsa, 1, {wait}, 1);
+        t.EndSession();
+        t.Publish({});
+        run(t, g, done);
+        CHECK(g.start_calls == 0);
+        CHECK(g.Names(kLife) == 1);
+    }
+    SUBCASE("her body goes, or a load: no call on it") {
+        t.EndSession();
+        t.Publish({});
+        t.KeepAlone([](std::uint64_t, std::string_view) { return false; });
+        run(t, g, done);
+        CHECK(g.start_calls == 0);
+    }
+    SUBCASE("a load with no session to walk the actors: another body, or none, at her address") {
+        t.EndSession();
+        t.Publish({});
+        g.Name(kQueen, 0x7300000, "Enemy_DungeonBoss_Gohma_Egg");
+        run(t, g, done);
+        CHECK(g.start_calls == 0);
+        CHECK(g.Names(kLife) == 1);
+        g.Name(kQueen, 0x7300000, kGohma);  // (forgotten: a new body of hers there is not ours to change)
+        run(t, g, done);
+        CHECK(g.start_calls == 0);
+    }
+    SUBCASE("a new session lists her before the calls: its copy") {
+        t.EndSession();
+        t.Publish({});
+        Publish(t, Theirs(kQueen, kGohma));
+        run(t, g, done);
+        CHECK(g.start_calls == 0);
+    }
+    SUBCASE("a new session lists her as ours at once, before the calls: still made (review of f41fc4005)") {
+        t.EndSession();
+        t.Publish({});
+        Publish(t, Ours(kQueen, kGohma));
+        run(t, g, done);
+        CHECK(g.Names(kLife) == 0);
+        CHECK(g.Reasons(kLife) == 0x80);
+        CHECK(g.start_calls == 2);
+    }
+    SUBCASE("a new session lists her as ours between the two calls: the second is still made") {
+        t.EndSession();
+        t.Publish({});
+        run(t, g, static_cast<int>(kCopyBackFrames) + 5);
+        REQUIRE(g.start_calls == 1);
+        Publish(t, Ours(kQueen, kGohma));
+        run(t, g, done);
+        CHECK(g.Reasons(kLife) == 0x80);
+        CHECK(g.start_calls == 2);
+    }
+    SUBCASE("no longer listed with the session still on (another room): nothing kept") {
+        t.Publish({});
+        run(t, g, done);
+        CHECK(g.start_calls == 0);
+    }
+}
+
+TEST_CASE("boss-prebattle-0153: the event orders of NEXT2-340 and NEXT2-343: a hit refused before counts after") {
+    // Both logs: the guest's copy says "invincible 1+0" through the fight, her owner's 0+0. 340: she is handed over on
+    // the ceiling as she lays eggs ('Spawn'). 343: the session ends with her in 'CeilingMove', then we host again and hit.
+    constexpr char kGohma[] = "Enemy_DungeonBoss_Gohma";
+    constexpr std::uint64_t kQueen = 0x6000000;
+    constexpr std::uint64_t kBsa = 0x7100000;
+    constexpr std::uint64_t kLife = 0x7200000;
+    const int done = 2 * static_cast<int>(kCctRetryFrames) + 20;
+    Table t;
+    FakeGuest g;
+    int life = 21;
+    const auto hit = [&] { life -= g.Names(kLife) == 0 ? 1 : 0; };  // (the game's damage step: none while a name is there)
+    const auto run = [&](int frames) {
+        for (int i = 0; i < frames; ++i) {
+            (void)Frame(t, g);
+        }
+    };
+    const auto copy = [&](std::uint32_t cct, std::int32_t brain) {
+        g.Cct(kQueen, 0x7000000, cct);
+        g.Bsa(kQueen, kBsa);
+        g.Name(kQueen, 0x7300000, kGohma);
+        g.Waiting(kQueen, kLife, kBsa, 1, {KeyId("PreBattle")}, 1);
+        Publish(t, Theirs(kQueen, kGohma));
+        run(30);
+        g.Put<std::int32_t>(kBsa + start::kBrainVerb, brain);  // (into the fight by her owner's verb)
+        t.Receive(kQueen, State({{kCctMoveKey.id, static_cast<std::int32_t>(cct)}}));
+        run(30);
+        hit();
+        CHECK(life == 21);
+    };
+    SUBCASE("340: a new owner") {
+        copy(2, 15);
+        Publish(t, Ours(kQueen, kGohma));
+    }
+    SUBCASE("343: the session ends, then a new one") {
+        copy(2, 15);
+        t.EndSession();
+        t.Publish({});
+        run(done);
+        Publish(t, Ours(kQueen, kGohma));
+    }
+    run(done);
+    hit();
+    CHECK(life == 20);
 }
 
 TEST_CASE("fix-gohma-retry-freeze-0152: a body that waits for its fight takes no old owner's move state") {

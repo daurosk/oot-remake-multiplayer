@@ -31,6 +31,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -108,6 +109,37 @@ inline constexpr std::uint64_t kTargetSlotFlags = 0x120;
 inline constexpr std::uint32_t kTargetHasPos = 0x2;
 inline constexpr std::uint32_t kTargetSlotCount = 16;
 }  // namespace addr
+
+// boss-prebattle-0153 (row A393): what Queen Gohma's brain does once when her fight starts, for a game made her owner
+// after that. Her brain root's wait puts the name 'PreBattle' in her Life's no-reaction invincibility list
+// (OneShotLifeSetInvincible, run main+0x8d7520) and her InitAtCreate module takes her off the lock-on
+// (OneShotAttentionSenderChangeValid false); only the start step, run when THAT game's own AI finds a target, takes the
+// name out again and puts the lock-on back. A copy goes from the wait to the fight by its owner's brain verb, so the
+// step never ran there, and the game that got her kept both: its damage step (main+0x3a9984) refuses every hit.
+namespace start {
+// Build e0f3cc.
+inline constexpr std::uint64_t kSetInvincible = 0x8d75e0;  // main+, x0 the Life, w1 0 takes out, x2 a u32* name hash
+inline constexpr std::uint64_t kSetAttention = 0x6b9890;   // main+, x0 the sender, w1 the reason bit, w2 1 clears it
+inline constexpr std::uint64_t kComponentBsa = 0x188;      // [[actor + 0x270] + ...]
+inline constexpr std::uint64_t kComponentLife = 0x2b8;     // [[actor + 0x270] + ...]
+inline constexpr std::uint64_t kComponentSender = 0x160;
+inline constexpr std::uint64_t kSenderReasons = 0x38;      // u32: 0 = can be locked on; bit 0 is the AI node's
+inline constexpr std::uint64_t kBrainVerb = 0x28;          // BSA + s32
+// The list: a ring of u32 name hashes. kSetInvincible empties ALL of it when the name it takes out is there (it writes
+// 0 over the head and the count), so it is called only when ours is the one name in it.
+inline constexpr std::uint64_t kNames = 0x1c60;     // Life + u32*
+inline constexpr std::uint64_t kNamesRoom = 0x1c68; // s32
+inline constexpr std::uint64_t kNamesHead = 0x1c6c; // s32
+inline constexpr std::uint64_t kNamesCount = 0x1c70;// s32
+}  // namespace start
+// The name a boss's wait holds her invincible by (nothing: no such boss), and whether her brain verb is the fight's
+// (Queen Gohma: 12 the ground, 15 the ceiling; 1 and 8 are her wait's and its start's). From every boss's AI files she
+// is the only one whose start step alone takes such a name out.
+std::optional<std::uint32_t> WaitName(std::string_view boss);
+bool FightVerb(std::string_view boss, std::int32_t brain_verb);
+// Whether the actor at this address still has that name (false: gone, unreadable, or another body there now).
+bool StillNamed(CoopPuppet::Guest& guest, std::uint64_t actor, std::string_view name);
+inline constexpr std::uint32_t kStartTries = 4;  // the start step's calls for one hand-over, both together
 
 // The kinds carried now (all go as the wire's s32). cct_move (row 287) is no blackboard key: the index of the move
 // state the actor's physics character controller is in (coop_move_probe.h's chain), put in through the game's own
@@ -768,6 +800,12 @@ public:
     // table's caller sets her brain verb (kBrainState < kBossTable). Already false, or no such key: no call, one note.
     // False: not listed, or an actor with no lock key.
     bool ClearLock(std::uint64_t actor);
+    // boss-prebattle-0153: our session ends in her scene, told before the Publish({}) of it. Nobody is made her owner
+    // then, but a copy goes on by our own AI all the same: her start step's calls are still to make. Such an entry is
+    // kept alone (Step makes those calls and nothing else for it) until they are seen done, she is listed again or gone.
+    void EndSession();
+    // The entries kept alone whose body is no longer `name`'s (gone, or a load: always false) are forgotten.
+    void KeepAlone(const std::function<bool(std::uint64_t actor, std::string_view name)>& here);
     // Test only: OUR listed boss `name` has its key held at `value` for `frames` Step frames (1 to kTestVarMaxFrames),
     // written through the game's own setter whenever it differs, at most once a frame. Its notes start "test bossvar".
     // Returns why not ("": taken). A second one for the same boss replaces the first.
@@ -822,6 +860,7 @@ private:
         // fix-boss-takeover-edges-0145 (1): no longer listed (the session ended: Publish({})) with clear_lock still to
         // make: kept for that write only (Step does nothing else for it), then forgotten. Listed again: a new entry.
         bool lock_only = false;
+        bool alone = false;  // boss-prebattle-0153: EndSession's (lock_only too, once no longer listed)
         std::optional<bool> lock_last;   // ... the flag as last read
         std::vector<Slot> states;        // build-twinrova-idle-2-0144 B2: her state keys (SisterStateKeysOf), found as `slots`
         std::vector<std::optional<bool>> state_last;  // ... as last read (LockOf), one per key
@@ -846,6 +885,12 @@ private:
         std::uint32_t cct_tries = 0;
         std::uint64_t cct_differ_since = 0;
         bool cct_stuck_said = false;
+        // boss-prebattle-0153: made ours from a copy, and the start step's two changes not yet seen done here; the frame
+        // one was first seen missing in the fight, and the frame of the last call.
+        bool start_open = false;
+        std::uint64_t start_missing_since = 0;
+        std::uint64_t start_asked_at = 0;
+        std::uint32_t start_tries = 0;
         // design-boss-sync-adult1 r7 (L1): the keys whose first put-back / first refusal was noted (a watched key's
         // are all noted, L2).
         std::set<std::uint32_t> copy_said;
@@ -887,6 +932,9 @@ private:
     bool FindBoard(CoopPuppet::Guest& guest, Entry& e);
     // The index of the move state the actor's CCT is in (nothing: no CCT, or a link of its chain is not there).
     static std::optional<std::int32_t> MoveOf(CoopPuppet::Guest& guest, std::uint64_t actor);
+    // boss-prebattle-0153: the next of the start step's calls her game still misses (nothing: none, or not now).
+    std::optional<CoopPuppet::Call> StartCall(CoopPuppet::Guest& guest, std::uint64_t actor, Entry& e,
+                                              std::uint64_t main_base);
     static std::optional<BrainState> ReadValues(CoopPuppet::Guest& guest, const Entry& e);
     static std::optional<BrainState> ReadValues(CoopPuppet::Guest& guest, const Entry& e, std::span<const Slot> slots);
     // design-boss-sync-adult2 P0: the entry's fight line, when its blackboard holds a row or a watched key.
@@ -922,7 +970,7 @@ private:
     std::uint64_t block_ = 0;
     bool allocating_ = false;
     bool malloc_failed_ = false;
-    enum class Pending : std::uint8_t { none, malloc, set, ask, merge, lock, var } pending_ = Pending::none;  // ask: ForceAsk's
+    enum class Pending : std::uint8_t { none, malloc, set, ask, merge, lock, var, start } pending_ = Pending::none;  // ask: ForceAsk's
     std::uint64_t pending_actor_ = 0;
     std::uint64_t frame_ = 0;  // Step's frames (a call of Step with after_call false), for CopyPlan
     // boss-copy-sync: the game's setter call for one s32 or bool value (the block written first). Nothing: no slot of

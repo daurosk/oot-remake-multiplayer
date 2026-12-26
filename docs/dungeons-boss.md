@@ -1693,7 +1693,9 @@ screen and refused its player's hits. Seen for King Dodongo; the others are from
 **Now** (`CoopBrainState::kGuards`, `Table::FollowGuards`). The guard's value goes with the owner's other keys. A copy has
 it at every frame's start, before its AI reads it, so its AI's own writes cannot take turns with it and flicker. It is
 never put in at a hand-over: only the move that opened it closes it. The new owner's game puts it at rest instead
-(`GuardCloses`, `PutAfter`), after the stun if our own hit made that stun. King Dodongo keeps the put-back after 6 frames.
+(`GuardCloses`, `PutAfter`), after the stun if our own hit made that stun. The rest goes in before a move of ours starts
+in that frame, so what the move writes once at its start (a hand's shield) stays. A hand whose own AI goes on in its move
+keeps its guards (`GuardKeptByMove`): that move wrote them once and puts them back itself. King Dodongo keeps the put-back after 6 frames.
 
 | Boss | Key | Who opens it | Can a copy miss it |
 |---|---|---|---|

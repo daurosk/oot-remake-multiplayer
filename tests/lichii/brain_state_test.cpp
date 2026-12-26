@@ -1549,12 +1549,12 @@ TEST_CASE("fix-boss-guards-follow-owner-0152: a copy's guard is its owner's at e
         SUBCASE("made ours: not handed over, put at rest once, then our own AI's") {
             Publish(t, ours);
             CHECK(t.PutAfter(kBoss, true, false));
-            // The hand-over's own plan has the first frame (no guard is in it); its rest goes in at the next one.
-            CHECK(Frame(t, g).empty());
-            CHECK(g.Bool(kBossBoard, 1) == !rest);
+            // In at the hand-over's own frame, before the boss table's caller starts a move of ours in it: what that
+            // move writes once (a hand's shield) stays.
+            CHECK(Frame(t, g).size() == 1);
             for (std::uint64_t i = 0; i < 3; ++i) {
-                (void)Frame(t, g);
                 CHECK(g.Bool(kBossBoard, 1) == rest);
+                (void)Frame(t, g);
             }
             CHECK(t.TakeChanged().empty());
             g.SetBool(kBossBoard, 1, !rest);

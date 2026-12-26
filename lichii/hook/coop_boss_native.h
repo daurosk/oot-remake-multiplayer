@@ -888,6 +888,11 @@ constexpr bool GuardCloses(std::string_view name, std::string_view shown) {
     return name == "Enemy_DungeonBoss_BongoBongo" || name == "Enemy_DungeonBoss_BongoBongo_LeftHand" ||
            name == "Enemy_DungeonBoss_BongoBongo_RightHand" || name == "Enemy_MiddleBoss_BigOcto";
 }
+// ... but not a hand of Bongo Bongo's whose own AI goes on in the move its body runs (MadeOurs::resume): that move wrote
+// its guards once at its start (hidden while he lies down) and puts them back itself at its end.
+constexpr bool GuardKeptByMove(std::string_view name, bool goes_on) {
+    return goes_on && name.starts_with("Enemy_DungeonBoss_BongoBongo_");
+}
 // ... the stun whose chance time leaves it open: King Dodongo's bomb, from the eating to the end of his 'Down'; Bongo
 // Bongo's 'Down', and 'Damage', which a hit in it plays.
 constexpr bool GuardStunned(std::string_view name, std::string_view shown) {

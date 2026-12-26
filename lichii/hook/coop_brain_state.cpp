@@ -1182,13 +1182,15 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
             return c;
         }
         // fix-king-dodongo-roll-hits-0152: PutAfter's values, through the same setters (a target place is written into its
-        // slot, as a hand-over's). After the hand-over's own plan.
+        // slot, as a hand-over's). After the hand-over's own plan; a guard's rest before it (no guard is in that plan): it is in
+        // before the boss table starts a move of ours in this same frame, whose own write (a hand's shield, once) stays.
         for (auto& [actor, e] : entries_) {
-            if (e.after.empty() || e.due) continue;
+            if (e.after.empty()) continue;
             (void)FindBoard(guest, e);
             const std::optional<BrainState> now = ReadValues(guest, e);
             while (!e.after.empty()) {
                 const BrainValue v = e.after.front();
+                if (e.due && HandedOver(v.key)) break;
                 const auto slot = std::find_if(e.slots.begin(), e.slots.end(),
                                                [&v](const Slot& s) { return s.key.id == v.key; });
                 const BrainValue* have = now ? ValueOf(*now, v.key) : nullptr;

@@ -47,6 +47,10 @@ std::string_view Word(std::string_view& text) {
     return word;
 }
 
+constexpr float kSide = 0.81f, kUp = 0.32f;      // the band's half: across the way, and up (its usual tilt)
+constexpr float kLeanStep = 1.5707963f / 127.0f;  // radians a step of Flight::lean
+constexpr float kMinAcross = 0.35f;               // CHOICE: a blade less across the flight than this says nothing
+
 std::uint64_t ManagerAt(CoopPuppet::Guest& guest, std::uint64_t main) {
     std::uint64_t system = 0, manager = 0;
     if (main == 0 || !Read(guest, main + addr::kFxSystem, system) || system == 0 ||
@@ -119,17 +123,31 @@ std::optional<Flight> Ahead(const Blade& blade, const Vec3& facing, float speed)
                    speed);
 }
 
+std::uint8_t LeanOf(const Blade& blade, const Flight& f) {
+    const Vec3 along = Unit(blade.along, {});
+    const float dx = f.to[0] - f.from[0], dz = f.to[2] - f.from[2], flat = std::hypot(dx, dz);
+    if (!std::isfinite(flat) || flat < 1e-4f) return 0;
+    const float side = (along[0] * dz - along[2] * dx) / flat, up = along[1];  // (the band's own side, AnchorAt)
+    if (std::hypot(side, up) < kMinAcross) return 0;
+    // A line, not an arrow: the side end is the one that counts.
+    const float angle = side < 0.0f ? std::atan2(-up, -side) : std::atan2(up, side);
+    return static_cast<std::uint8_t>(std::clamp(128.0f + std::round(angle / kLeanStep), 1.0f, 255.0f));
+}
+
 Vec3 AnchorAt(const Flight& f, std::size_t anchor, float flown) {
     const float t = f.seconds > 0.0f ? std::clamp(flown / f.seconds, 0.0f, 1.0f) : 1.0f;
     const float flat = std::max(0.01f, std::hypot(f.to[0] - f.from[0], f.to[2] - f.from[2]));
     const float dx = (f.to[0] - f.from[0]) / flat, dz = (f.to[2] - f.from[2]) / flat;
     const float u = (2.0f * static_cast<float>(anchor) / static_cast<float>(kAnchors - 1) - 1.0f) *
                     (0.46f + 0.54f * std::min(1.0f, 5.0f * t));
+    const float angle = (static_cast<float>(f.lean) - 128.0f) * kLeanStep;
+    const float side = f.lean == 0 ? kSide : std::hypot(kSide, kUp) * std::cos(angle);
+    const float up = f.lean == 0 ? kUp : std::hypot(kSide, kUp) * std::sin(angle);
     Vec3 at{};
     for (std::size_t k = 0; k < 3; ++k) at[k] = f.from[k] + t * (f.to[k] - f.from[k]);
-    at[0] += 0.81f * u * dz - 0.43f * u * u * dx;
-    at[1] += 0.32f * u + 0.12f * std::sin(3.14159f * t);
-    at[2] -= 0.81f * u * dx + 0.43f * u * u * dz;
+    at[0] += side * u * dz - 0.43f * u * u * dx;
+    at[1] += up * u + 0.12f * std::sin(3.14159f * t);
+    at[2] -= side * u * dx + 0.43f * u * u * dz;
     return at;
 }
 

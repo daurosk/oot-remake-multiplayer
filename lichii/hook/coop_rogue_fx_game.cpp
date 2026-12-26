@@ -183,11 +183,12 @@ void Waves(CoopPuppet::Guest& guest, const fx::In& in, std::uint64_t frame) {
     const auto element = wave ? ElementOf(wave->row->element) : std::nullopt;
     const auto foe = element ? LockedFoe(guest, in.main, in.link, frame) : std::nullopt;
     const std::string name = foe ? NameOf(guest, foe->actor) : std::string{};
-    const auto flight = name.starts_with("Enemy_") && CoopDifficulty::IsEnemy(name, false)
+    auto flight = name.starts_with("Enemy_") && CoopDifficulty::IsEnemy(name, false)
                             ? fx::Plan(*blade, foe->at, fx::LookOf(*element).speed)
                             : std::nullopt;
     const auto serial = flight ? caster.Cast(in.now_ms) : std::nullopt;
     if (!serial) return;
+    flight->lean = fx::LeanOf(*blade, *flight);
     TheBands().Throw(0, *element, *flight);
     const bool lands = CoopRogueItems::Roll(CoopRogueItems::Seed(in.now_ms | 1, 0, foe->actor, *serial),
                                             0x77617665, wave->chance);
@@ -203,7 +204,7 @@ void Waves(CoopPuppet::Guest& guest, const fx::In& in, std::uint64_t frame) {
         std::lock_guard lock(g_out_mutex);
         if (g_out.size() < 8) {
             g_out.push_back({coop::protocol::kPlayerSelf, kWire[static_cast<std::size_t>(*element)], *serial,
-                             flight->from, flight->to});
+                             flight->from, flight->to, flight->lean});
         }
     }
 }
@@ -263,8 +264,9 @@ std::optional<std::string> OnChat(std::string_view text) {
 void OnWave(const coop::protocol::RogueWave& wave) {
     const auto element = ElementOf(wave.element);
     if (!element || wave.player_number == 0) return;
-    const auto flight = fx::Between(wave.start, wave.end, fx::LookOf(*element).speed);
+    auto flight = fx::Between(wave.start, wave.end, fx::LookOf(*element).speed);
     if (!flight) return;
+    flight->lean = wave.lean;
     TurnOn();
     TheBands().Throw(wave.player_number, *element, *flight);
 }

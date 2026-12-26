@@ -458,6 +458,20 @@ Check ($lj -match 'device lost: memory: late recordings 3 \(last at recording 70
 Remove-Item -LiteralPath $lateRec, $lateLog -Force
 # build-devlost-fault-map-0144 (patches-v4 0086): the renderer's fault map start line is among the GPU lines (its first)
 Check ($script:DevLostGpuFirst -contains 'vk: fault map:') 'fault map: its start line among the device-lost GPU lines'
+# fix-devlost-dlss-evaluate-0152 (row 2553): the last line of each DLSS kind is among them, and the GPU's own name line beside them
+$dssLog = Join-Path $pend 'dlss_log.txt'
+$dssRec = Join-Path $pend 'crash-20261226T001057Z.txt'
+[System.IO.File]::WriteAllText($dssRec, "when: 2026-12-26T00:10:54Z`r`nreason: device lost`r`nrun_id: 77777777777777777777777777777777`r`n")
+[System.IO.File]::WriteAllText($dssLog, ((@('[hos host] run_id: 77777777777777777777777777777777', '[hos host] vk: device 0: NVIDIA Test 9000, driver 0x1',
+    '[hos host] vk: async DLSS: on, a compute queue for it (RX_VK_ASYNC_DLSS=0: off)', '[hos host] vk: NVIDIA DLSS: feature 1 made (first): 1280x720',
+    '[hos host] vk: NVIDIA DLSS: feature 2 made (size): 1707x960', '[hos host] vk: DLSS Frame Gen (NGX): inputs 1707x960',
+    '[hos host] vk: async DLSS: DLSS on the graphics queue now: frame generation') + @(1..79 | ForEach-Object { "[hos host] vk: GPU line $_" }) +
+    '[hos host] vk: device lost: 2 checkpoints (9000 markers set)') -join "`r`n"))
+$dj = @((Get-ProblemDevLostLines $dssRec @($dssLog)).Gpu) -join "`n"
+Check ($dj -match 'graphics queue now: frame generation' -and $dj -match 'feature 2 made' -and $dj -match 'Frame Gen \(NGX\): inputs' -and $dj -match 'NVIDIA Test 9000' -and
+       $dj -notmatch 'a compute queue for it' -and $dj -notmatch 'feature 1 made') 'dlss: the last line of each DLSS kind among the device-lost GPU lines'
+Check ($script:DevLostGpuFirst.Count + $script:DevLostGpuLast.Count + 3 -le $script:DevLostGpuMax) 'dlss: every named line fits beside the GPU name lines'
+Remove-Item -LiteralPath $dssRec, $dssLog -Force
 $script:ProblemEventReader = { param([hashtable]$Filter) throw 'no such source' }
 Check (@((Get-ProblemDevLostLines (Join-Path $pend 'crash-20261212T100100Z.txt') @($gapLog)).Events).Count -eq 0) 'gap: no events readable: none, no error'
 $script:ProblemEventReader = { param([hashtable]$Filter) if ($Filter.Id -eq 4101) { [pscustomobject]@{ TimeCreated = [datetime]::new(2026, 12, 12, 9, 59, 0, [DateTimeKind]::Utc).ToLocalTime(); Id = 4101; ProviderName = 'Display' } } }

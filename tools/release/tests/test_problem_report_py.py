@@ -2878,6 +2878,28 @@ class FaultMap(unittest.TestCase):
         tail, gpu = pr.devlost_lines(rec, [str(log)])
         self.assertIn("vk: fault map: on (", "\n".join(gpu))
 
+    def test_dlss_lines_among_gpu_lines(self):
+        """fix-devlost-dlss-evaluate-0152 (row 2553): the last line of each DLSS kind, however early in the log it stands and
+        however many other GPU lines there are; the GPU's own name line still has room beside every named line."""
+        self.assertLessEqual(len(pr.DEVLOST_GPU_FIRST) + len(pr.DEVLOST_GPU_LAST) + 3, pr.DEVLOST_GPU_MAX)
+        log = self.game / "longshot_log.txt"
+        log.write_text("\r\n".join([f"[hos host] run_id: {'a' * 32}",
+                                    "[hos host] vk: device 0: NVIDIA Test 9000, driver 0x1",
+                                    "[hos host] vk: async DLSS: on, a compute queue for it (RX_VK_ASYNC_DLSS=0: off)",
+                                    "[hos host] vk: NVIDIA DLSS: feature 1 made (first; frame 90, 8.0 ms of CPU): 1280x720",
+                                    "[hos host] vk: NVIDIA DLSS: feature 2 made (size; frame 99, 8.0 ms of CPU): 1707x960",
+                                    "[hos host] vk: DLSS Frame Gen (NGX): inputs 1707x960",
+                                    "[hos host] vk: async DLSS: DLSS on the graphics queue now: frame generation"]
+                                   + [f"[hos host] vk: GPU line {i}" for i in range(1, 80)]
+                                   + ["[hos host] vk: device lost: 2 checkpoints (9000 markers set)"]), encoding="utf-8")
+        _, gpu = pr.devlost_lines(self.rec("crash-20261226T001057Z.txt", "device lost"), [str(log)])
+        text = "\n".join(gpu)
+        for want in ("graphics queue now: frame generation", "feature 2 made", "DLSS Frame Gen (NGX): inputs", "NVIDIA Test 9000"):
+            self.assertIn(want, text)
+        for old in ("a compute queue for it", "feature 1 made"):   # (only the last of each)
+            self.assertNotIn(old, text)
+        self.assertLessEqual(len(gpu), pr.DEVLOST_GPU_MAX)
+
 
 class CctWriterLine(unittest.TestCase):
     def test_gate_on_is_routine(self):

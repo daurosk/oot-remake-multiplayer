@@ -6,6 +6,7 @@
 #include <optional>
 #include <vector>
 
+#include "coop_pvp_native.h"  // kBlastReachM
 #include "coop_rogue_arsenal.h"
 #include "coop_rogue_combos.h"
 #include "coop_rogue_effects.h"
@@ -357,4 +358,20 @@ TEST_CASE("rogue make owner-request: a stagger at the foes is rings, one bomb on
     CHECK(areas[0].most == 3);   // (the rings' own enemies)
     // no stagger: one bomb on each enemy, as before (mountain_roar's wave part, ward_breaker)
     CHECK(rc::Orders(*ra::Find("ward_breaker"), link, std::nullopt, five, 1, 1).size() == 3);
+}
+
+TEST_CASE("fix-trial-spawns-powers-0152: the blast shield is ours always, a teammate's bomb's only with PvP off, in reach only") {
+    CHECK(CoopRogueMake::kBlastReachM == CoopPvpNative::kBlastReachM);
+    CHECK(CoopRogueMake::InBlastReach({0, 0, 0}, {2, 0, 2}));
+    CHECK_FALSE(CoopRogueMake::InBlastReach({0, 0, 0}, {3, 0, 1}));
+    CoopRogueMake::BlastShield s;
+    CHECK_FALSE(s.On(false));
+    s.SetOthers(true);
+    CHECK(s.On(false));
+    CHECK_FALSE(s.On(true));
+    s.SetOwn(true);
+    CHECK(s.On(true));
+    s.SetOwn(false);
+    s.SetOthers(false);
+    CHECK_FALSE(s.On(false));
 }

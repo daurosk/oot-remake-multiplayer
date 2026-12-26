@@ -525,6 +525,10 @@ std::optional<CoopPuppet::Call> Step(CoopPuppet::Guest& guest, const Here& here)
     if (s.link != 0) {
         Write(s, guest, o);
     }
+    if (o.ward_moved) {
+        s.ward_until = s.loadout.WardUntil();
+        g_ward_until.store(s.ward_until, std::memory_order_release);
+    }
     if (o.ward_up_ms) {
         s.ward_until = here.now_ms + *o.ward_up_ms;
         g_ward_until.store(s.ward_until, std::memory_order_release);

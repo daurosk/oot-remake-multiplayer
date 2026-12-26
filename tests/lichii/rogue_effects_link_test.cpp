@@ -567,3 +567,30 @@ TEST_CASE("rogue link: the Magic kit's bonus gives magic back as Magic Font does
     CHECK(l.mods().font_pct == 9);
     CHECK(l.mods().font_every_ms == 2000);
 }
+
+TEST_CASE("fix-trial-spawns-powers-0152: Nayru's Ward waits for the end of the party's pause, one that is up keeps its time") {
+    re::Hold pick;
+    pick.party = true;
+    CHECK(pick.Any());
+    CHECK_FALSE(pick.OnlyDowned());
+    rl::Loadout l;
+    REQUIRE(l.Arm("nayrus_ward", 1) == rl::Loadout::Armed::ok);
+    CHECK_FALSE(l.Step(1000, pick, V(12, 12)).ward_up_ms);  // (before: up here, and down before the pause's end)
+    CHECK_FALSE(l.Step(15000, pick, V(12, 12)).ward_up_ms);
+    REQUIRE(l.Step(15100, {}, V(12, 12)).ward_up_ms);
+    CHECK(l.WardUntil() == 17100);
+    // A teammate picks while it is up: the 1.5 s it had left are there after the pause.
+    CHECK_FALSE(l.Step(15600, {}, V(12, 12)).ward_moved);
+    auto o = l.Step(20600, pick, V(12, 12));
+    CHECK(o.ward_moved);
+    CHECK_FALSE(o.ward_end);
+    CHECK(l.WardUntil() == 22100);
+    CHECK_FALSE(l.Step(22099, {}, V(12, 12)).ward_end);
+    CHECK(l.Step(22100, {}, V(12, 12)).ward_end);
+    // A scene swap in the pause still ends it.
+    rl::Loadout r;
+    REQUIRE(r.Arm("nayrus_ward", 1) == rl::Loadout::Armed::ok);
+    REQUIRE(r.Step(1000, {}, V(12, 12)).ward_up_ms);
+    r.Rearm(1100);
+    CHECK(r.Step(1200, pick, V(12, 12)).ward_end);
+}

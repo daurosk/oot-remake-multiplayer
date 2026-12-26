@@ -10640,6 +10640,8 @@ private:
         rules.centre_x = arena_row.centre_x;
         rules.centre_z = arena_row.centre_z;
         rules.r_m = arena_row.r_m;
+        // (a circle arena: every game makes its own share round its own Link)
+        rules.each_player = run_on && session && !rules.circle;
         rogue_.SetJointRoom(CoopRogueSpawn::JointRoom(scene, rules, walk.others_joints));
         rogue_.Pulse(now, candidates, players, walk.enemies, rules, walk.enemy_ids);
         if (const auto ring = rogue_.TakeRingFill();
@@ -10841,6 +10843,7 @@ private:
         facts.candidates = CoopRogueSpawn::ArenaSpots(scene).size() + rogue_spots_.Learned();
         facts.refusals = rogue_.LastRefusals();  // (build-trial-spots-0144 fix 6)
         facts.waiting = waiting;
+        facts.held = rogue_.Held();
         facts.counts = counts;
         facts.caps = caps;
         facts.ours_alive = ours_alive + unbound;

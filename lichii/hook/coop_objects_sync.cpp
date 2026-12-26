@@ -5206,25 +5206,18 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             spawn.actor = o.name;
             spawn.state = StateOf(o, now_us);
             send.emplace_back(std::move(spawn));
-        } else if (IsHatchling(s->name) &&
-                   std::any_of(decided_.begin(), decided_.end(), [&](const auto& e) {
-                       const Decided& d = e.second;
-                       return d.address == 0 && !d.removed && d.name == s->name &&
-                              now_us - d.got_us < kCreateWaitUs &&
-                              Distance(d.position, s->position) < kClaimDistance;
-                   })) {
+        } else if (IsHatchling(s->name) && AnnouncedHere(*s, now_us)) {
             continue;  // the copy of another game's hatchling, not yet bound
         } else if (const auto woke = WokeAs(*s)) {
             o.id = *woke;  // fix-enemy-double-on-return-0152: only asleep since
-        } else if (std::any_of(decided_.begin(), decided_.end(), [&](const auto& e) {
-                       const Decided& d = e.second;
-                       return d.address == 0 && !d.removed && d.name == s->name &&
-                              now_us - d.got_us < kCreateWaitUs && Distance(d.position, s->position) < kClaimDistance;
-                   })) {
+        } else if (AnnouncedHere(*s, now_us)) {
             // The copy of an enemy another game announced (a Gold Skulltula, a late encounter), made here but not yet
             // bound to its id: taken as a new one of ours, it was shared under a scene id, its death never reached its
             // copy's entry, and the director made it again after each kill (a Gold Skulltula three times, four
             // players, 2026-11-20).
+            // fix-dead-copy-made-again-0152: however long ago it was announced, while the director still makes it: a
+            // Trial's copies wait for a free slot far past kCreateWaitUs (all 20 busy), and each one first seen before
+            // its bind came back after its death, up to 3 times.
             continue;
         } else if (now_us - scene_since_ >= kLateUs && IsRunTimeSpawn(s->name) && s->life && s->life->max > 0 &&
                    !s->event_member.value_or(false) && !OwnLogicEncounter(s->name, scene_)) {

@@ -5129,16 +5129,11 @@ public:
                                        b.owner, b.name, CoopEnemyShots::FiresGuardBall(b.name)});
                 }
                 shooter.Publish(members, SteadyNowMs());
-                for (const auto& [address, state] : sync_.BossShooterIn()) {
-                    shooter.Receive(address, state);
-                    if (const auto* bodies = sync_.BossShooterBodiesIn(address)) {
-                        shooter.ReceiveBodies(address, *bodies);  // component 39
-                    }
-                }
+                ShooterCallsIn(server_now_us);
                 // fix-twinrova-field (coop_boss_fields.h): the same parts, then what the owners' shots left.
                 CoopBossFields::Table& fields = CoopBossFields::TheTable();
                 fields.Publish(members);
-                for (const auto& [address, state] : sync_.ShotFieldsIn()) {
+                for (const auto& [address, state] : sync_.ShotFieldsIn(server_now_us)) {
                     fields.Receive(address, state, SteadyNowMs());
                 }
                 for (const std::string& note : fields.TakeNotes()) {
@@ -5228,7 +5223,7 @@ public:
                                        b.owner, b.name, sync_.EpochOf(b.actor)});
                 }
                 shots.Publish(members, *scene);
-                for (const auto& [address, state] : sync_.BossShotsIn()) {
+                for (const auto& [address, state] : sync_.BossShotsIn(server_now_us)) {
                     shots.Receive(address, state, CoopEvery::NowUs());
                 }
                 for (const std::string& note : shots.TakeNotes()) {
@@ -12340,10 +12335,26 @@ private:
         }
     }
 
+    // design-boss-copies-0152 P4: the owners' Shooter calls our boss copies are shown at now, each once (the table counts
+    // them). In the walk after Publish, and every frame: a walk comes every second frame only, the throw's animation in
+    // each. Between two walks the table's owners are the sync's (an owner change is taken in the walk, before Publish).
+    void ShooterCallsIn(u64 now_us) {
+        CoopBossShooter::Table& shooter = CoopBossShooter::TheTable();
+        for (const auto& [address, state] : sync_.BossShooterIn(now_us)) {
+            shooter.Receive(address, state);
+            if (const auto* bodies = sync_.BossShooterBodiesIn(address)) {
+                shooter.ReceiveBodies(address, *bodies);  // component 39
+            }
+        }
+    }
+
     // Every frame: each copy we do not own goes where the owner's enemy was.
     // How far the game moved it since our last write is logged every 5 s: if
     // its AI or physics fight the write, that shows here.
     void Place(Core::System& system, u64 now_us) {
+        if (CoopBossShooter::TheTable().On()) {
+            ShooterCallsIn(now_us);
+        }
         std::vector<PoseWrite> poses;
         sync_.Poses(now_us, poses);
         // A placed world object goes where coop_world says, or stays where

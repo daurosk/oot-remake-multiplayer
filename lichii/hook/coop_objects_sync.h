@@ -232,6 +232,7 @@ struct Seen {
     std::optional<bool> sensor_in_area;
     // design-child-ids-0142 phase 1: a made child of a holder kind, found in a live maker's holder (no placement hash).
     std::optional<ChildSlotSeen> child_slot;
+    bool child_slot_pending = false;  // no slot read yet, and its maker's holder still waits for an actor it asked for
     // fix-copy-asleep-hit-doubled-0144: what its game's Life step took of a change kept for it (GivenFate::keep)
     // since the last walk (the kept give's Pending went to 0). That part of a fall is its owner's, never our hit.
     std::int32_t kept_taken = 0;

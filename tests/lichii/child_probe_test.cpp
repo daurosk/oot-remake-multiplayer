@@ -18,11 +18,16 @@ struct Fake {
     std::map<std::uint64_t, std::uint64_t> words;
     void Put(std::uint64_t at, std::uint64_t v) { words[at] = v; }
     bool operator()(std::uint64_t at, void* out, std::size_t size) const {
-        auto it = words.lower_bound(at);
+        auto it = words.lower_bound(at & ~std::uint64_t{7});
         if (it == words.end() || it->first >= at + size) return false;  // an unmapped block
         std::memset(out, 0, size);
-        auto* w = static_cast<std::uint64_t*>(out);
-        for (; it != words.end() && it->first < at + size; ++it) w[(it->first - at) / 8] = it->second;
+        auto* bytes = static_cast<unsigned char*>(out);
+        for (; it != words.end() && it->first < at + size; ++it) {
+            for (std::uint64_t i = 0; i < 8; ++i) {  // (a read may be a part of a word)
+                const std::uint64_t byte = it->first + i;
+                if (byte >= at && byte < at + size) bytes[byte - at] = static_cast<unsigned char>(it->second >> (i * 8));
+            }
+        }
         return true;
     }
 };
@@ -93,36 +98,99 @@ TEST_CASE("child probe: the line names child, maker, holder, item, state") {
                "(0xabf86a0d, max 3, recreate) item +0x270>+0x40>+0x18>+0x8 back none state 6 after maker 1500 ms");
 }
 
-// design-child-ids-0142 phase 1: the slot read. The search's first path is the slot (prefix + item); a learned prefix
-// finds a later sibling with one block read; a stranger is in no slot.
-TEST_CASE("child slot: found by search, then through the learned prefix") {
+// fix-phantom-ganon-nonowner-0152: the slot is read from the maker's ActorHolder table (main+0x2db7f60), laid out here
+// as the lane logs show it (Phantom Ganon's horse: entries +0x60 is the slot's record, the actor in its word 8).
+namespace {
+constexpr std::uint64_t kMaker = 0x10000000, kTable = 0x20000000, kHolderAt = 0x30000000, kEntriesAt = 0x40000000;
+constexpr std::uint32_t kHorse = 0x7b39ce95u;  // Murmur3("Horse")
+struct Holders {
     Fake m;
-    const std::uint64_t maker = 0x10000000, table = 0x20000000, holder = 0x30000000, slots = 0x40000000;
-    const std::uint64_t a = 0x50000000, b = 0x50001000;
-    m.Put(maker, 1);
-    m.Put(maker + 0x270, table);
-    m.Put(table + 0x40, holder);
-    m.Put(holder + 0x18, slots);
-    m.Put(slots + 0x08, a);  // item 1 (word 1)
-    m.Put(slots + 0x38, b);  // item 7
-    m.Put(a, 2);
-    m.Put(b, 3);
-    const auto limits = CoopChildProbe::SlotLimits();
-    const auto sa = CoopChildProbe::FindSlot(m, maker, a, nullptr, limits);
-    REQUIRE(sa);
-    CHECK(sa->prefix == std::vector<std::uint64_t>{0x270, 0x40, 0x18});
-    CHECK(sa->item == 1);
-    const auto sb = CoopChildProbe::FindSlot(m, maker, b, &sa->prefix, limits);
-    REQUIRE(sb);
-    CHECK(sb->prefix == sa->prefix);
-    CHECK(sb->item == 7);
-    CHECK(CoopChildProbe::FollowPrefix(m, maker, sa->prefix) == slots);
-    CHECK_FALSE(CoopChildProbe::FindSlot(m, maker, 0x77777000, &sa->prefix, limits));
-    // A learned prefix that leads nowhere for this maker: the search still finds it.
-    const std::vector<std::uint64_t> wrong{0x270, 0x48};
-    const auto again = CoopChildProbe::FindSlot(m, maker, b, &wrong, limits);
-    REQUIRE(again);
-    CHECK(again->item == 7);
+    explicit Holders(std::uint32_t capacity) {
+        m.Put(kMaker + 0x270, kTable);
+        m.Put(kTable + 0x110, kHolderAt);
+        m.Put(kHolderAt + 0x28, kEntriesAt);
+        m.Put(kHolderAt + 0x30, std::uint64_t{capacity} << 32);
+        for (std::uint32_t i = 0; i < capacity; ++i) m.Put(kEntriesAt + i * 0x20, 0);
+    }
+    // A holder at place `at` of the table with `slots` empty slots.
+    void Holder(std::uint32_t at, std::uint32_t hash, std::uint32_t slots) {
+        const std::uint64_t entry = kEntriesAt + at * 0x20;
+        m.Put(entry, hash);
+        m.Put(entry + 0x10, slots);
+        m.Put(entry + 0x18, List(at));
+        for (std::uint32_t i = 0; i < slots; ++i) {
+            m.Put(List(at) + i * 8, Slot(at, i));
+            m.Put(Slot(at, i) + 0x18, 0);
+            m.Put(Slot(at, i) + 0x38, 0xffffffffu);
+        }
+    }
+    void Link(std::uint32_t at, std::uint32_t slot, std::uint64_t actor, std::uint32_t generation = 5) {
+        const std::uint64_t record = 0x60000000 + at * 0x10000 + slot * 0x100;
+        m.Put(Slot(at, slot) + 0x30, record);
+        m.Put(Slot(at, slot) + 0x38, generation);
+        m.Put(record + 0x40, actor);
+        m.Put(record + 0x48, 5);
+    }
+    static std::uint64_t List(std::uint32_t at) { return 0x50000000 + at * 0x10000; }
+    static std::uint64_t Slot(std::uint32_t at, std::uint32_t i) { return List(at) + 0x1000 + i * 0x40; }
+};
+}  // namespace
+
+TEST_CASE("child slot: the item is the place in the holder's list, whatever other links the maker has to the child") {
+    const std::uint64_t horse = 0x70000000;
+    Holders a(1), b(1);
+    a.Holder(0, kHorse, 1);
+    b.Holder(0, kHorse, 1);
+    a.Link(0, 0, horse);
+    b.Link(0, 0, horse);
+    // Game B's Phantom Ganon has his AI's link to the horse already (rc4, profileB: +0xa8>+0x90>+0x10, item 2), game
+    // A's not yet (item 8): the same slot all the same.
+    b.m.Put(kTable + 0xa8, 0x71000000);
+    b.m.Put(0x71000090, 0x72000000);
+    b.m.Put(0x72000010, 0x73000000);
+    b.m.Put(0x73000010, horse);
+    const auto sa = CoopChildProbe::FindSlot(a.m, kMaker, horse, kHorse);
+    const auto sb = CoopChildProbe::FindSlot(b.m, kMaker, horse, kHorse);
+    REQUIRE(sa.item);
+    REQUIRE(sb.item);
+    CHECK(*sa.item == 0);
+    CHECK(*sb.item == 0);
+}
+
+TEST_CASE("child slot: siblings have their own items, holders their own lists, a taken place in the table is passed") {
+    Holders h(3);
+    const std::uint32_t egg = 7, other = 10;  // both 1 mod 3: the second one sits in the next place
+    h.Holder(1, other, 1);
+    h.Holder(2, egg, 3);
+    h.Link(1, 0, 0x70001000);
+    for (std::uint32_t i = 0; i < 3; ++i) h.Link(2, i, 0x70000000 + i * 0x100);
+    for (std::uint32_t i = 0; i < 3; ++i) {
+        const auto s = CoopChildProbe::FindSlot(h.m, kMaker, 0x70000000 + i * 0x100, egg);
+        REQUIRE(s.item);
+        CHECK(int{*s.item} == int(i));
+    }
+    CHECK_FALSE(CoopChildProbe::FindSlot(h.m, kMaker, 0x70001000, egg).item);  // the other holder's
+    CHECK(CoopChildProbe::FindSlot(h.m, kMaker, 0x70001000, other).item);
+    CHECK_FALSE(CoopChildProbe::FindSlot(h.m, kMaker, 0x70000000, 4).item);  // no such holder: the search ends
+}
+
+TEST_CASE("child slot: a slot still being filled is told, a stranger or a stale link is no slot") {
+    Holders h(1);
+    h.Holder(0, kHorse, 1);
+    const std::uint64_t horse = 0x70000000;
+    auto s = CoopChildProbe::FindSlot(h.m, kMaker, horse, kHorse);
+    CHECK((!s.item && !s.pending));  // empty, nothing asked for
+    h.m.Put(Holders::Slot(0, 0) + 0x18, 0x74000000);  // its create runs
+    s = CoopChildProbe::FindSlot(h.m, kMaker, horse, kHorse);
+    CHECK((!s.item && s.pending));
+    h.Link(0, 0, horse);
+    s = CoopChildProbe::FindSlot(h.m, kMaker, horse, kHorse);
+    CHECK((s.item && !s.pending));
+    s = CoopChildProbe::FindSlot(h.m, kMaker, 0x77777000, kHorse);  // made by name, in nobody's slot
+    CHECK((!s.item && !s.pending));
+    h.Link(0, 0, horse, 4);  // the record is another actor's by now
+    CHECK_FALSE(CoopChildProbe::FindSlot(h.m, kMaker, horse, kHorse).item);
+    CHECK_FALSE(CoopChildProbe::FindSlot(Fake{}, kMaker, horse, kHorse).item);  // unreadable
 }
 
 TEST_CASE("child slot: a copy maker's own fill is stopped at the create, by the holder table (design-child-ids-0142 P2)") {

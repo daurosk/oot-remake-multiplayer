@@ -3716,8 +3716,12 @@ void Sync::NoteDrift(std::uint64_t address, const proto::Vec3& put, const proto:
 // maker holds the child everybody sees. A maker nobody owns yet, or one not in our walk: today's rules (none).
 Sync::SlotCall Sync::SlotCallOf(std::uint8_t self, const Seen& s, std::uint64_t now_us, std::uint64_t& key,
                                 std::optional<proto::ObjectSlot>& slot) {
-    if (!child_slots_on_ || !s.child_slot || (s.hash != 0 && s.hash != kNoHash)) {
+    if (!child_slots_on_ || (s.hash != 0 && s.hash != kNoHash)) {
         return SlotCall::none;
+    }
+    if (!s.child_slot) {
+        // Its maker's holder is not done with a create: that slot may be this one's (a few walks, ChildSlots).
+        return s.child_slot_pending ? SlotCall::hold : SlotCall::none;
     }
     const auto maker = objects_.find(s.child_slot->maker);
     if (maker == objects_.end()) {

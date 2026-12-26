@@ -189,7 +189,8 @@ bool Icons::Block(CoopNativeTags::Game& game) {
     for (const char* n : kIconHidden) names_.emplace_back(n);
     for (const char* n : kEntranceHidden) names_.emplace_back(n);
     for (const char* n : {"N_Player_00", "Pa_Player_00", "N_Entrance_00", "Pa_Entrance_00", "N_Location_00",
-                          "T_Location_00", "N_Type_00", "N_Type_01", "N_PlayerRotate_00", kGamePart, kOwnOnlyPane}) {
+                          "T_Location_00", "N_Type_00", "N_Type_01", "N_PlayerRotate_00", kGamePart, kOwnOnlyPane,
+                          "N_InOut_00"}) {
         names_.emplace_back(n);
     }
     const auto got = game.Call(game.MainBase() + addr::kMalloc, {kBlockBytes, 0, 0, 0, 0});
@@ -681,6 +682,48 @@ State Icons::Snapshot(CoopNativeTags::Game& game) {
         one.wrote_turn = c.turned;
         one.name = c.named;
         one.name_set = c.name_set;
+        const std::pair<const char*, std::uint64_t> chain[] = {
+            {kClipPane, clip_},
+            {"copy", c.pane},
+            {"N_Player_00", c.arrow},
+            {"Pa_Player_00", Own(game, c.icon, "Pa_Player_00")},
+            {"N_InOut_00", Own(game, c.player, "N_InOut_00")},
+            {"N_Type_00", Own(game, c.player, "N_Type_00")},
+            {"N_PlayerRotate_00", c.turn}};
+        for (const auto& [name, pane] : chain) {
+            State::Shown::Alpha a;
+            a.pane = name;
+            if (pane != 0) {
+                ReadValue(game, pane + addr::kPaneOwnAlpha, a.own);
+                ReadValue(game, pane + kPaneGlobalAlpha, a.drawn);
+                ReadValue(game, pane + addr::kPaneFlags, a.flags);
+            }
+            one.alphas.push_back(a);
+        }
+        for (std::size_t k = 0; k < one.open.size(); ++k) {
+            std::uint8_t state = 0;
+            if (c.parts[k] != 0 && ReadValue(game, c.parts[k] + addr::kLayoutState, state)) one.open[k] = state;
+        }
+        constexpr const char* kAnimNames[3][2] = {{"icon in", "icon out"}, {"arrow in", "arrow out"}, {"label in", "label out"}};
+        for (std::size_t k = 0; k < 3; ++k) {
+            for (std::size_t o = 0; o < 2; ++o) {
+                State::Shown::Anim a;
+                a.name = kAnimNames[k][o];
+                std::uint64_t anim = 0, player = 0, data = 0;
+                if (c.parts[k] != 0) ReadValue(game, c.parts[k] + (o == 0 ? kPartInAnim : kPartOutAnim), anim);
+                if (anim >= 0x80000000ull && ReadValue(game, anim + kAnimPlayer, player) && player >= 0x80000000ull) {
+                    std::uint16_t flags = 0;
+                    std::int32_t last = 0;
+                    if (ReadValue(game, anim + kAnimFlags, flags)) a.flags = flags;
+                    ReadValue(game, anim + kAnimSpeed, a.speed);
+                    ReadValue(game, player + kAnimPlayerFrame, a.frame);
+                    if (ReadValue(game, player, data) && data >= 0x80000000ull && ReadValue(game, data + kAnimDataLast, last)) {
+                        a.last = static_cast<float>(last);
+                    }
+                }
+                one.anims.push_back(a);
+            }
+        }
         st.shown.push_back(std::move(one));
     }
     // The game's own icon part (Pa_MapIcon_00, the one it shows Link with): its arrow's words +0x60..+0x7c, for the
@@ -773,7 +816,20 @@ std::string Json(const State& st) {
         o += std::string(i ? "," : "") + "{\"copy\":" + std::to_string(s.copy) + ",\"x\":" + num(s.at[0]) +
              ",\"y\":" + num(s.at[1]) + ",\"turn\":" + (s.turn ? num(*s.turn) : "null") +
              ",\"wrote_turn\":" + (s.wrote_turn ? num(*s.wrote_turn) : "null") + ",\"name\":" + quote(s.name) +
-             ",\"name_set\":" + (s.name_set ? "true" : "false") + "}";
+             ",\"name_set\":" + (s.name_set ? "true" : "false") + ",\"open\":[" + std::to_string(s.open[0]) + "," +
+             std::to_string(s.open[1]) + "," + std::to_string(s.open[2]) + "],\"alphas\":[";
+        for (std::size_t k = 0; k < s.alphas.size(); ++k) {
+            const auto& a = s.alphas[k];
+            o += std::string(k ? "," : "") + "{\"pane\":" + quote(a.pane) + ",\"own\":" + num(a.own) + ",\"drawn\":" +
+                 num(a.drawn) + ",\"flags\":" + std::to_string(a.flags) + "}";
+        }
+        o += "],\"anims\":[";
+        for (std::size_t k = 0; k < s.anims.size(); ++k) {
+            const auto& a = s.anims[k];
+            o += std::string(k ? "," : "") + "{\"name\":" + quote(a.name) + ",\"frame\":" + num(a.frame) + ",\"last\":" +
+                 num(a.last) + ",\"speed\":" + num(a.speed) + ",\"flags\":" + std::to_string(a.flags) + "}";
+        }
+        o += "]}";
     }
     return o + "]}";
 }

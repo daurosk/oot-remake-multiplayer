@@ -254,6 +254,14 @@ them keeps the hearts.
 - A pane's `+0x78` is its alpha with its parents': 0 hidden, fading to 1 as the game shows it (seen in run
   hs-minimap-icons 20261114-105315). The matrix at `+0x28` is proven in run hs-minimap-icons 20261114-115734. Both in
   [overlay.md](overlay.md#players-on-the-map). (run)
+- `main+0x152c890` works a pane's `+0x78` out: its own alpha (`+0x74`, with flag bit 3) x its parent's `+0x78` (not with
+  flag bit 4, nor under a parent of kind 5). Only while dirty bit 5 (`+0x0`) is set and the pane is visible.
+  `main+0x152d720` passes the bit to the children when the value changed. `main+0x152d600(pane)` is the game's own "work
+  this pane's alpha and matrix out again" (dirty bits 5 and 6, as far as `+0x4` allows). `main+0x209690(pane)` gives
+  its parent. (checked)
+- A pane of ours shown just after a load stayed at the alpha the screen had while it faded in (map arrows at about 0.30,
+  own alpha 1, parent 1). Why the parent's later changes did not reach it is not known. (run)
+  `hookshot/src/coop_pane_alpha.h` has the game work such a pane out again.
 - A matrix of all 0 is a pane the game has not shown since its screen came up. (notes)
 
 ### Finding a pane

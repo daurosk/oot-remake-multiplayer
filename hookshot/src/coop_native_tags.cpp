@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The other players' name tags on the game's own balloons (coop_native_tags.h).
 #include "coop_native_tags.h"
+#include "coop_pane_alpha.h"
 #include "coop_show_step.h"
 #include "coop_native_ui.h"   // ScreenLive: only a live screen handed out (party-hud-crash-c126)
 
@@ -82,7 +83,10 @@ void OpenPart(Game& game, std::uint64_t part, std::uint64_t root, Fade& fade) {
         ReadValue(game, part + addr::kLayoutOpenArg, open_arg);
         game.Call(game.MainBase() + addr::kLayoutOpen, {part, 0, 0, 1, open_arg != 0 ? 1u : 0u});
     }
-    if (HasAnims(game, part)) return;
+    if (HasAnims(game, part)) {
+        CoopPaneAlpha::Refresh(game, game.MainBase(), root);   // (A277: as FadeShow does for the others)
+        return;
+    }
     if (fade.shown == 1 && !PaneShown(game, root)) fade.shown = 0;   // (hidden since by someone else: shown again)
     FadeShow(game, root, fade, true);
 }
@@ -120,6 +124,8 @@ void FadeShow(Game& game, std::uint64_t pane, Fade& fade, bool want) {
         bool show(bool on) { return ShowPane(game, pane, on); }
     } ops{game, pane};
     CoopShowStep::Step(ops, fade, want);
+    // (A277: worked out while the screen still faded in after a load, and left so: worked out again by the game)
+    if (want && fade.shown == 1) CoopPaneAlpha::Refresh(game, game.MainBase(), pane);
 }
 
 std::string Clean(std::string_view utf8, std::size_t max_bytes) {

@@ -14,6 +14,7 @@
 
 #include "coop_map_icons.h"
 #include "coop_native_ui.h"
+#include "coop_pane_alpha.h"
 
 namespace {
 
@@ -45,6 +46,8 @@ struct FakeGame final : T::Game {
     // Row 379: panes hidden while still lit (shown, own alpha not 0): the game draws such a pane, shown again, one
     // frame where and as its last calc left it.
     int hidden_lit = 0;
+    std::map<std::uint64_t, std::uint64_t> parents;   // pane -> its parent (CoopPaneAlpha::kParent)
+    std::vector<std::uint64_t> again;                 // panes marked to be worked out again (kMarkAgain)
     std::uint64_t next = 0xc0000000;
     std::uint64_t game_icon = 0, game_arrow = 0;   // the layout's own Pa_MapIcon_00 (its parts-list node), its arrow
 
@@ -91,6 +94,14 @@ struct FakeGame final : T::Game {
             Put<std::uint32_t>(x[0] + T::addr::kPaneFlags, x[1] != 0 ? flags | 1u : flags & ~1u);
         }
         if (f == kBase + T::addr::kPaneShow || f == kBase + T::addr::kPaneMarkB) touched.push_back(x[0]);
+        if (f == kBase + CoopPaneAlpha::kParent) {
+            const auto it = parents.find(x[0]);
+            return it == parents.end() ? 0 : it->second;
+        }
+        if (f == kBase + CoopPaneAlpha::kMarkAgain) {
+            again.push_back(x[0]);
+            CalcAlpha(x[0]);
+        }
         if (f == kBase + T::addr::kLayoutOpen) {
             opened.push_back(x[0]);
             Put<std::uint8_t>(x[0] + T::addr::kLayoutState, 2);
@@ -117,6 +128,13 @@ struct FakeGame final : T::Game {
         if (f == kBase + M::kAnimStopAt) stops.emplace_back(x0, s0);
         if (f == kBase + T::addr::kPaneAlpha) Put<float>(x0 + T::addr::kPaneOwnAlpha, s0);   // (main+0x2d8ac0)
         return 0;
+    }
+    // As the game's alpha calc (main+0x152c890) on a marked pane: drawn = own x the parent's drawn.
+    void CalcAlpha(std::uint64_t pane) {
+        float own = 0.0f, over = 0.0f;
+        Read(pane + CoopPaneAlpha::kOwn, &own, 4);
+        Read(parents[pane] + CoopPaneAlpha::kDrawn, &over, 4);
+        Put<float>(pane + CoopPaneAlpha::kDrawn, own * over);
     }
     template <typename V>
     void Put(std::uint64_t a, V v) { Write(a, &v, sizeof v); }
@@ -294,6 +312,11 @@ TEST_CASE("map icons: the steps show a copy per player with the name on its labe
     CHECK(js.find("\"up\":true") != std::string::npos);
     CHECK(js.find("\"game_arrow\":true") != std::string::npos);
     CHECK(js.find("\"name\":\"Saria\",\"name_set\":true") != std::string::npos);
+    // A277: the arrow's alpha, pane by pane, and its parts' open state
+    CHECK(js.find("\"open\":[2,2,2],\"alphas\":[{\"pane\":\"S_MapIcon_00\",\"own\":1.0000,") != std::string::npos);
+    CHECK(js.find("{\"pane\":\"N_PlayerRotate_00\",\"own\":1.0000,") != std::string::npos);
+    CHECK(js.find("\"anims\":[{\"name\":\"icon in\",") != std::string::npos);
+    CHECK(js.find("{\"name\":\"arrow in\",\"frame\":") != std::string::npos);
     // the icon types not ours hidden (in the two copies used), the arrow and the label shown, the other look hidden
     int doors = 0, players = 0, minis = 0;
     for (const auto& [key, pane] : g.panes) {
@@ -363,6 +386,47 @@ TEST_CASE("map icons: row 379, a copy or arrow is never hidden lit, so shown aga
     CHECK(g.shown[c1] == 0);
     CHECK(icons.Settled());
     CHECK(g.hidden_lit == 0);
+}
+
+TEST_CASE("map icons: a copy worked out while the screen fades in after a load is worked out again, by the game") {
+    FakeGame g;
+    SetUp(g, 2);
+    M::Icons icons;
+    M::Frame f;
+    f.marks = {At(2, 2020, 980, "Saria")};
+    const std::uint64_t clip = g.panes[{kLayout, M::kClipPane}];
+    REQUIRE(icons.Step(g, f));
+    const std::uint64_t copy = icons.copy(0);
+    const auto drawn = [&] {
+        float a = -1.0f;
+        g.Read(copy + CoopPaneAlpha::kDrawn, &a, sizeof a);
+        return a;
+    };
+    g.parents[copy] = clip;
+    g.Put<std::uint32_t>(copy + CoopPaneAlpha::kFlags, 0x8199404B);   // (as read in the game: shown, own alpha used)
+    // The screen at 0.3 as the copy is shown: right for now, nothing asked.
+    g.Put<float>(clip + CoopPaneAlpha::kDrawn, 0.3f);
+    g.CalcAlpha(copy);
+    REQUIRE(icons.Step(g, f));
+    CHECK(g.again.empty());
+    // The screen fully in, the copy still at 0.3: the game is asked once, and it is full.
+    g.Put<float>(clip + CoopPaneAlpha::kDrawn, 1.0f);
+    REQUIRE(icons.Step(g, f));
+    REQUIRE(g.again == std::vector<std::uint64_t>{copy});
+    CHECK(drawn() == 1.0f);
+    REQUIRE(icons.Step(g, f));
+    CHECK(g.again.size() == 1);
+    // A pane that does not take its parent's alpha, or hidden, or with no parent is left alone.
+    g.again.clear();
+    g.Put<float>(copy + CoopPaneAlpha::kDrawn, 0.3f);
+    g.Put<std::uint32_t>(copy + CoopPaneAlpha::kFlags, 0x8199405B);
+    CHECK_FALSE(CoopPaneAlpha::Refresh(g, kBase, copy));
+    g.Put<std::uint32_t>(copy + CoopPaneAlpha::kFlags, 0x8199404A);
+    CHECK_FALSE(CoopPaneAlpha::Refresh(g, kBase, copy));
+    g.Put<std::uint32_t>(copy + CoopPaneAlpha::kFlags, 0x8199404B);
+    g.parents[copy] = 0;
+    CHECK_FALSE(CoopPaneAlpha::Refresh(g, kBase, copy));
+    CHECK(g.again.empty());
 }
 
 TEST_CASE("map icons: a game without the pack's copies has nothing touched and says so") {

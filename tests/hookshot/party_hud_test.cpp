@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "coop_pane_alpha.h"
 #include "coop_party_hud.h"
 #include "coop_rogue_hud.h"
 
@@ -65,6 +66,8 @@ struct FakeGame final : party::Game {
     bool bar_pack = true;                                // the health bars (party_hud.py bar_names)
     bool functional_listed = true;                       // the game's lookup lists the gauge's code-made animations
     std::int32_t gauge_last = 100;
+    std::uint64_t scale_pane = 0;                         // the parent of every pane, when a test gives one
+    std::vector<std::uint64_t> again;                    // panes the game was asked to work out again
     int calls = 0;
     // The game's own heart part (Pa_HeartGauge_00 under N_ScaleL_00): run-time gauges can be made from it (R2/R3).
     bool game_gauge = false;
@@ -199,6 +202,8 @@ struct FakeGame final : party::Game {
         if (f == At(party::addr::kAnimLastFrame)) {
             return static_cast<std::uint64_t>(static_cast<std::uint32_t>(gauge_last));
         }
+        if (f == At(CoopPaneAlpha::kParent)) return scale_pane;
+        if (f == At(CoopPaneAlpha::kMarkAgain)) return again.push_back(x[0]), 0;
         if (f == At(party::addr::kPaneShow)) {
             // Row 379: the game's calc skips a hidden pane, so what it last calculated is drawn for one frame when it
             // is shown again: a pane hidden while lit (shown, its own alpha not 0) comes back one frame as it was.
@@ -282,6 +287,11 @@ struct FakeGame final : party::Game {
         if (f == At(party::addr::kPaneAlpha)) {
             alphas[x0] = s0;
             Write(x0 + party::addr::kPaneOwnAlpha, &s0, sizeof s0);   // (main+0x2d8ac0: str s0, [x0, #0x74])
+            // (the game's calc before the next step: drawn = own alpha when flag bit 3 is set, else 1; parent at 1)
+            std::uint32_t flags = 0;
+            Read(x0 + CoopPaneAlpha::kFlags, &flags, sizeof flags);
+            const float drawn = (flags & CoopPaneAlpha::kOwnUsed) != 0 ? s0 : 1.0f;
+            Write(x0 + CoopPaneAlpha::kDrawn, &drawn, sizeof drawn);
             return 0;
         }
         if (f != At(party::addr::kAnimStopAt)) return std::nullopt;
@@ -688,6 +698,30 @@ TEST_CASE("party hud: double defence on every heart, and off") {
     blocks[0].double_defence = false;
     REQUIRE(hud.Step(game, blocks, 0.15));
     CHECK(game.Frame(HeartName(0, 0) + "/DefenceBorn") == 0.0f);
+}
+
+TEST_CASE("party hud: a line lit while the HUD fades in after a load is worked out again once the HUD is in") {
+    FakeGame game;
+    game.Hud();
+    party::Hud hud;
+    hud.AllowRunTimeClones(true);
+    const std::vector<party::Block> blocks = {{"Saria", Quarters(12, 12)}};
+    REQUIRE(hud.Step(game, blocks, 0.15));
+    const std::uint64_t name = game.panes["Pa_CoopName_0"];
+    REQUIRE(name != 0);
+    game.scale_pane = 0x9b900000;
+    const auto drawn = [&](std::uint64_t pane, float a) { game.Write(pane + CoopPaneAlpha::kDrawn, &a, sizeof a); };
+    const std::uint32_t flags = CoopPaneAlpha::kShown | CoopPaneAlpha::kOwnUsed;
+    game.Write(name + CoopPaneAlpha::kFlags, &flags, sizeof flags);
+    game.Write(game.scale_pane + CoopPaneAlpha::kFlags, &flags, sizeof flags);
+    const auto asked = [&] { return std::count(game.again.begin(), game.again.end(), name); };
+    drawn(name, 0.3f);
+    drawn(game.scale_pane, 0.3f);
+    REQUIRE(hud.Step(game, blocks, 0.15));
+    CHECK(asked() == 0);   // (as the HUD itself)
+    drawn(game.scale_pane, 1.0f);
+    REQUIRE(hud.Step(game, blocks, 0.15));
+    CHECK(asked() == 1);
 }
 
 TEST_CASE("party hud: a player not connected is dimmed, and lit again") {

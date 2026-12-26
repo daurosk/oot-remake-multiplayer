@@ -13,6 +13,7 @@
 
 #include "coop_native_tags.h"
 #include "coop_native_ui.h"
+#include "coop_pane_alpha.h"
 
 namespace {
 
@@ -44,6 +45,8 @@ struct FakeGame final : T::Game {
     // frame where and as its last calc left it.
     int hidden_lit = 0;
 
+    std::uint64_t parent = 0;      // A277: every pane's parent (CoopPaneAlpha::kParent)
+
     std::uint64_t MainBase() const override { return kBase; }
     bool Read(std::uint64_t a, void* out, std::size_t n) override {
         auto* o = static_cast<std::uint8_t*>(out);
@@ -60,6 +63,7 @@ struct FakeGame final : T::Game {
     }
     std::optional<std::uint64_t> Call(std::uint64_t f, const std::array<std::uint64_t, 5>& x) override {
         calls.push_back({f, x});
+        if (f == kBase + CoopPaneAlpha::kParent) return parent;
         if (f == kBase + T::addr::kMalloc) return malloc_ok ? next_malloc : 0;
         if (f == kBase + T::addr::kPartRootPane) return x[0] - 0x40 + 0x1000;   // a part's root pane: part + 0x1000
         if (f == kBase + T::addr::kPaneByName) return own_boxes ? x[0] + 0x2000 : text_pane;
@@ -656,6 +660,23 @@ TEST_CASE("native tags: a part with animations: opened by the game's call, its r
     b.HideAll(g);
     CHECK(g.Count(T::addr::kLayoutClose) == 1);
     CHECK((g.Get<std::uint32_t>(kLayout + 0x1000 + T::addr::kPaneFlags) & 1u) == 1u);   // not ours to hide
+}
+
+TEST_CASE("native tags: a part with animations left pale after a load is worked out again by the game") {
+    FakeGame g;
+    SetUp(g);
+    g.Put<std::uint64_t>(PartObj(15) + T::addr::kLayoutAnims, 0xe0000000);   // an in animation
+    const std::uint64_t root = PartObj(15) + 0x1000;
+    g.parent = 0xe1000000;
+    g.Put<std::uint32_t>(root + CoopPaneAlpha::kFlags, CoopPaneAlpha::kShown | CoopPaneAlpha::kOwnUsed);
+    g.Put<float>(root + CoopPaneAlpha::kOwn, 1.0f);
+    g.Put<float>(root + CoopPaneAlpha::kDrawn, 0.3f);
+    g.Put<float>(g.parent + CoopPaneAlpha::kDrawn, 1.0f);
+    T::Balloons balloons;
+    REQUIRE(balloons.Step(g, {{"Saria", 640, 300, 1.0f, 0xFF0000, ""}}, 1280, 720));
+    std::size_t marked = 0;
+    for (const auto& c : g.calls) marked += c.f == kBase + CoopPaneAlpha::kMarkAgain && c.x[0] == root;
+    CHECK(marked == 1);
 }
 
 TEST_CASE("native tags: no colour on a pane that is not a text pane, no memory: said, nothing shown") {

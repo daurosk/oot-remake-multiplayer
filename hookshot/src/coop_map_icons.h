@@ -95,6 +95,12 @@ inline constexpr char kRotateAnim[] = "PlayerRotate";
 inline constexpr std::uint64_t kAnimFind = 0x43d870;       // (layout, "part/part/animation") -> animation, 0 none
 inline constexpr std::uint64_t kAnimPlayer = 0x20;         // animation+: its player
 inline constexpr std::uint64_t kAnimLastFrame = 0x2d1340;  // (player) -> s32 its last frame
+// Read only, for the play-test state (from the code of kAnimStopAt, kAnimLastFrame and kLayoutOpen):
+inline constexpr std::uint64_t kAnimSpeed = 0x10;          // animation+: f32, 0 stopped (kAnimStopAt)
+inline constexpr std::uint64_t kAnimFlags = 0x14;          // animation+: u16
+inline constexpr std::uint64_t kAnimPlayerFrame = 0x18;    // player+: f32 its frame
+inline constexpr std::uint64_t kAnimDataLast = 0x28;       // [player]+: s32 its last frame
+inline constexpr std::uint64_t kPartInAnim = 8, kPartOutAnim = 0x10;   // part+: its open and close animations, 0 none
 inline constexpr std::uint64_t kAnimStopAt = 0x2d2d90;     // (animation, s0 frame): stopped at that frame
 // The frame of a turn (radians counter-clockwise from up) on an animation of `last` frames: [0, last).
 float RotateFrame(float turn, std::int32_t last);
@@ -189,6 +195,21 @@ struct State {
         std::optional<float> wrote_turn;       // what Step wrote there
         std::string name;
         bool name_set = false;
+        // The arrow's alpha pane by pane from the copy down (A277: another player's arrow paler after each load):
+        // each pane's own alpha (+0x74), alpha with its parents' (+0x78) and flags; -1 where not readable.
+        struct Alpha {
+            const char* pane = "";
+            float own = -1.0f, drawn = -1.0f;
+            std::uint32_t flags = 0;
+        };
+        std::vector<Alpha> alphas;
+        std::array<int, 3> open{-1, -1, -1};   // the icon's, the arrow's, the label's part state (kLayoutState)
+        struct Anim {
+            const char* name = "";
+            float frame = -1.0f, last = -1.0f, speed = 0.0f;   // -1: none or not readable
+            std::uint32_t flags = 0;
+        };
+        std::vector<Anim> anims;   // the same parts' open (In) and close animations
     };
     std::vector<Shown> shown;
 };

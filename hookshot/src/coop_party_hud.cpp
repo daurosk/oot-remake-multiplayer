@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The other players' hearts on the game's own HUD (coop_party_hud.h).
 #include "coop_party_hud.h"
+#include "coop_pane_alpha.h"
 #include "coop_rogue_hud.h"
 
 #include <algorithm>
@@ -751,6 +752,7 @@ void Hud::Light(Game& game, std::uint64_t pane, Lit& lit, float& alpha, float wa
     if (lit.vis == 2 && steps_ > lit.primed) lit.vis = 1;
     if (want > 0.0f && lit.vis == 1) {
         Alpha(game, pane, alpha, want);
+        CoopPaneAlpha::Refresh(game, game.At(0), pane);   // (A277: lit while the HUD still faded in)
         return;
     }
     Alpha(game, pane, alpha, 0.0f);   // (out, or not calculated yet)

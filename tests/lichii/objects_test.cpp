@@ -4163,18 +4163,23 @@ TEST_CASE("objects: a boss copy's wish says when its owner's play started and wh
     attack.state.time = {1132 * kMs, 1};
     attack.state.animation->frame = 3.5f;
     copy.Receive(attack);
+    // P2: the place is shown at 1052, before the attack's first sample: no slot of it plays yet.
     plays = EnemyPlays(copy, 1152 * kMs, name);
+    REQUIRE(plays.size() == 1);
+    CHECK(plays[0].name == "Walk");
+    CHECK(plays[0].place_time == 1052 * kMs);
+    plays = EnemyPlays(copy, 1170 * kMs, name);
     REQUIRE(plays.size() == 2);
     for (const auto& p : plays) {
         CHECK(p.started == 1066 * kMs);        // the first sample that told of it, not the newest
-        CHECK(p.place_time == 1052 * kMs);     // the place is 100 ms late: the play is ahead of it
+        CHECK(p.place_time == 1070 * kMs);     // the place is 100 ms late, and the play with it
     }
     CHECK(plays[0].started_age_ms == doctest::Approx(50.0f));
     // The same name played again (its count moved) is a start of its own.
     attack.state.time = {1198 * kMs, 1};
     attack.state.anim_plays = std::vector<std::uint8_t>{7, 1};
     copy.Receive(attack);
-    plays = EnemyPlays(copy, 1200 * kMs, name);
+    plays = EnemyPlays(copy, 1300 * kMs, name);
     REQUIRE(!plays.empty());
     CHECK(plays[0].started == 1198 * kMs);
     // N3: the bytes of its samples, once.
@@ -14188,7 +14193,7 @@ TEST_CASE("objects: a boss sample with no shots clears the copy's owner shots (T
     s.state.time = {1000 * kMs, 1};
     copy.Receive(s);
     Tick(copy, 1010 * kMs, {c}, 2);
-    auto in = copy.BossShotsIn();
+    auto in = copy.BossShotsIn(2000 * kMs);
     REQUIRE(in.size() == 1);
     CHECK(in[0].second.recent.size() == 1);
     // The tail was missed: the next sample has no shots at all. None is awake there now.
@@ -14196,7 +14201,7 @@ TEST_CASE("objects: a boss sample with no shots clears the copy's owner shots (T
     s.state.time = {1100 * kMs, 1};
     copy.Receive(s);
     Tick(copy, 1110 * kMs, {c}, 2);
-    in = copy.BossShotsIn();
+    in = copy.BossShotsIn(2000 * kMs);
     REQUIRE(in.size() == 1);
     CHECK(in[0].second.recent.empty());
 }
@@ -14397,6 +14402,106 @@ TEST_CASE("objects: the owner's short stun, still shown on our boss copy, is no 
     CHECK(b.copy.TakeOwnStuns().empty());
 }
 
+// design-boss-copies-0152 P4: ShownBoss, and what its owner's shots say: call 1 (prepare) while it walks, call 2 (shoot) in
+// the sample its 'Attack' starts in, the bullet awake and the field it leaves from there on.
+namespace {
+struct ShownThrower : ShownBoss {
+    using ShownBoss::ShownBoss;
+    void Throw(std::uint64_t ms) {
+        const bool thrown = ms >= kAttackMs;
+        proto::BossShooterCall prepare, shoot;
+        prepare.seq = 1;
+        prepare.key = 0x77;
+        prepare.index = 0;
+        shoot = prepare;
+        shoot.seq = 2;
+        shoot.kind = proto::BossShooterKind::shoot;
+        shoot.asked = 0;
+        s.state.shooter = proto::BossShooterCalls{1, {prepare}};
+        s.state.shots = proto::BossShots{0, {}};
+        s.state.shot_fields = proto::ShotFields{0, {}, {}};
+        if (thrown) {
+            s.state.shooter = proto::BossShooterCalls{2, {prepare, shoot}};
+            s.state.shots = proto::BossShots{1, {{1, "Bullet", {1.0f, 2.0f, 3.0f}}}};
+            s.state.shot_fields = proto::ShotFields{1, {}, {1}};
+        }
+        Send(ms);
+    }
+    std::uint32_t Calls(std::uint64_t ms) const { return copy.BossShooterIn(ms * kMs).at(0).second.seq; }
+    std::uint32_t Shots(std::uint64_t ms) const { return copy.BossShotsIn(ms * kMs).at(0).second.seq; }
+};
+} // namespace
+
+TEST_CASE("objects: a boss copy's shot leaves in the frame its throw starts (boss copies P4)") {
+    for (const std::string name : {"Enemy_DungeonBoss_PhantomGanon", "Enemy_DungeonBoss_Twinrova", "Enemy_MiddleBoss_Poe_Meg"}) {
+        CAPTURE(name);
+        REQUIRE(CoopObjects::IsBossOrPart(name));
+        ShownThrower b(name);
+        const std::uint64_t behind = Sync::ShownDelayUs(1) / kMs;
+        const std::uint64_t first = ShownBoss::kAttackMs - 10 * ShownBoss::kStepMs;
+        std::uint64_t next = first;
+        int fields = 0, sent = 0;
+        std::uint32_t field = 0;
+        for (std::uint64_t now = first + 20; now < ShownBoss::kAttackMs + 1000; now += 4) {
+            CAPTURE(now);
+            for (; next + 20 <= now; next += ShownBoss::kStepMs) {
+                b.Throw(next);
+                ++sent;
+            }
+            const bool throws = b.Plays(now).at(0).name == "Attack";
+            REQUIRE(throws == (now >= ShownBoss::kAttackMs + behind));
+            REQUIRE(b.Calls(now) == (throws ? 2u : 1u));
+            REQUIRE(b.Shots(now) == (throws ? 1u : 0u));
+            for (const auto& [address, f] : b.copy.ShotFieldsIn(now * kMs)) {
+                ++fields;
+                field = f.seq;
+            }
+            REQUIRE(field == (throws ? 1u : 0u));
+        }
+        CHECK(fields > sent - 4);  // each sample's once, as it is shown
+        CHECK(fields <= sent);
+    }
+}
+
+TEST_CASE("objects: a joiner's or a new owner's first shots are taken at once, an old owner's never late (boss copies P4)") {
+    ShownThrower b("Enemy_DungeonBoss_PhantomGanon");
+    b.Throw(ShownBoss::kAttackMs - 66);
+    CHECK(b.Calls(ShownBoss::kAttackMs - 46) == 1);  // (nothing older is known)
+    b.Throw(ShownBoss::kAttackMs);
+    CHECK(b.Calls(ShownBoss::kAttackMs + 20) == 1);
+    CHECK(b.copy.BossShooterBodiesIn(0x200) == nullptr);
+    // Player 3's now, the throw not shown yet: it is not made later as one of the new owner's.
+    Own(b.copy, b.id, 3, 5);
+    Tick(b.copy, (ShownBoss::kAttackMs + 40) * kMs, {b.seen}, 2);
+    for (const std::uint64_t later : {41, 150, 400}) {
+        CHECK(b.copy.BossShooterIn((ShownBoss::kAttackMs + later) * kMs).empty());
+        CHECK(b.copy.BossShotsIn((ShownBoss::kAttackMs + later) * kMs).empty());
+        CHECK(b.copy.ShotFieldsIn((ShownBoss::kAttackMs + later) * kMs).empty());
+    }
+    b.s.player_number = 3;
+    b.s.epoch = 5;
+    b.Throw(ShownBoss::kAttackMs + 420);
+    CHECK(b.Calls(ShownBoss::kAttackMs + 440) == 2);
+    // Ours now: nobody's shots are made here.
+    Own(b.copy, b.id, 2, 6);
+    Tick(b.copy, (ShownBoss::kAttackMs + 460) * kMs, {b.seen}, 2);
+    CHECK(b.copy.BossShooterIn((ShownBoss::kAttackMs + 600) * kMs).empty());
+}
+
+TEST_CASE("objects: LICHII_COOP_BOSS_SHOWN_TIME=0 and a plain enemy take the newest shots (boss copies P4)") {
+    for (const bool boss : {true, false}) {
+        CAPTURE(boss);
+        ShownThrower b(boss ? "Enemy_DungeonBoss_PhantomGanon" : "Enemy_Octorok");
+        b.copy.boss_shown_time = !boss;
+        b.Throw(ShownBoss::kAttackMs - 66);
+        b.Throw(ShownBoss::kAttackMs);
+        CHECK(b.Calls(ShownBoss::kAttackMs + 21) == 2);
+        CHECK(b.Shots(ShownBoss::kAttackMs + 21) == 1);
+        CHECK(b.copy.ShotFieldsIn((ShownBoss::kAttackMs + 21) * kMs).at(0).second.seq == 1);
+        CHECK(b.copy.ShotFieldsIn((ShownBoss::kAttackMs + 22) * kMs).empty());
+    }
+}
+
 TEST_CASE("objects: LICHII_COOP_BOSS_SHOWN_TIME=0 and a plain enemy take the newest animation (boss copies P2)") {
     for (const bool boss : {true, false}) {
         CAPTURE(boss);
@@ -14441,7 +14546,7 @@ TEST_CASE("objects: a late boss sample does not bring back older shots or orders
         copy.Receive(s);
         next();
     };
-    const auto shots = [&] { return copy.BossShotsIn().at(0).second; };
+    const auto shots = [&] { return copy.BossShotsIn(100'000 * kMs).at(0).second; };
     const proto::BossShots one{1, {{1, "Twinrova_Bullet_FireBullet", {1.0f, 2.0f, 3.0f}}}};
     const proto::BossShots two{2, {{2, "Twinrova_Bullet_FireBullet", {1.0f, 2.0f, 3.0f}}}};
     const auto owner_life = [&] {
@@ -14466,10 +14571,10 @@ TEST_CASE("objects: a late boss sample does not bring back older shots or orders
     s.state.shot_fields = proto::ShotFields{3, {}, {}};
     take(1100);
     CHECK(copy.BossLookIn(0x200, 2000 * kMs) == look);
-    const auto fields = copy.ShotFieldsIn();  // fix-twinrova-field (component 51)
+    const auto fields = copy.ShotFieldsIn(2000 * kMs);  // fix-twinrova-field (component 51)
     REQUIRE(fields.size() == 1);
     CHECK(fields[0].second.seq == 3);
-    CHECK(copy.ShotFieldsIn().empty());  // each sample once: a field ends when the news stops
+    CHECK(copy.ShotFieldsIn(2000 * kMs).empty());  // each sample once: a field ends when the news stops
     REQUIRE(copy.BossVerbsIn(2000 * kMs).size() == 1);
     CHECK(owner_life() == "4");
     REQUIRE(copy.BrainStateIn().size() == 1);
@@ -14521,7 +14626,7 @@ TEST_CASE("objects: a late boss sample does not bring back older shots or orders
     CHECK(shots() == two);
     // Another ownership: the old one's shots are not the new one's, and its clock may be behind.
     own(3, 5);
-    CHECK(copy.BossShotsIn().empty());
+    CHECK(copy.BossShotsIn(100'000 * kMs).empty());
     s.player_number = 3;
     s.epoch = 5;
     s.state.shots = one;
@@ -14529,11 +14634,11 @@ TEST_CASE("objects: a late boss sample does not bring back older shots or orders
     CHECK(shots() == one);
     // The same player's next ownership (a change away and back that this game saw as one): not the one before's.
     own(3, 7);
-    CHECK(copy.BossShotsIn().empty());
+    CHECK(copy.BossShotsIn(100'000 * kMs).empty());
     CHECK(copy.EpochOf(0x200) == 7);
     s.state.shots = two;
     take(950);  // (the old ownership's sample: not taken)
-    CHECK(copy.BossShotsIn().empty());
+    CHECK(copy.BossShotsIn(100'000 * kMs).empty());
     s.epoch = 7;
     take(960);
     CHECK(shots() == two);

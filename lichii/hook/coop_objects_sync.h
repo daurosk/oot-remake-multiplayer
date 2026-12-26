@@ -2420,21 +2420,24 @@ public:
     // design-boss-part-targets S4: the root owner's orders to its parts, for the roots that are our copies (by the
     // root's address), as BossOrdersIn.
     std::vector<std::pair<std::uint64_t, coop::protocol::BossPartOrders>> BossPartOrdersIn(std::uint64_t now_us) const;
-    // Rows 222, 286: the owner's Shooter calls for our copies (by address), as BossOrdersIn.
-    std::vector<std::pair<std::uint64_t, coop::protocol::BossShooterCalls>> BossShooterIn() const;
+    // Rows 222, 286: the owner's Shooter calls for our copies (by address), as BossOrdersIn. design-boss-copies-0152 P4:
+    // these, BossShotsIn and ShotFieldsIn are the ones of the sample a boss or part copy is shown at, so a shot leaves
+    // the hand when the copy throws. A plain enemy's stay the newest, as its animation does.
+    std::vector<std::pair<std::uint64_t, coop::protocol::BossShooterCalls>> BossShooterIn(std::uint64_t now_us) const;
     // fix-twinrova-beam: where a copy's owner's look-IK bones turn (nullopt: ours, or none came).
     std::optional<coop::protocol::BossLookIk> BossLookIn(std::uint64_t address, std::uint64_t now_us) const;
     // The final rally volley (component 44): for our copies (by address), who has sent a ball back by the owner's newest
     // sample (0: nobody), kept for a hand-over to us.
     std::vector<std::pair<std::uint64_t, std::uint16_t>> RallyDoneIn() const;
     // fix-twinrova-field: the fields the shots of other games' bosses left (component 51), by our copy's address.
-    std::vector<std::pair<std::uint64_t, coop::protocol::ShotFields>> ShotFieldsIn() const;
-    // The bodies that came with a copy's owner's calls, its newest few (nullptr: none).
+    std::vector<std::pair<std::uint64_t, coop::protocol::ShotFields>> ShotFieldsIn(std::uint64_t now_us) const;
+    // The bodies that came with a copy's owner's calls, its newest few (nullptr: none). As they come, also for a call not
+    // shown yet: a body is looked up by its call's seq and does nothing before it.
     const coop::protocol::BossShooterBodies* BossShooterBodiesIn(std::uint64_t address) const;
     // Row 149 (coop_brain_state.h): the last owner's blackboard move state (by address), for our copies and for one
     // just made ours (until our own values are sent).
     std::vector<std::pair<std::uint64_t, coop::protocol::KeyedValues>> BrainStateIn() const;
-    std::vector<std::pair<std::uint64_t, coop::protocol::BossShots>> BossShotsIn() const;
+    std::vector<std::pair<std::uint64_t, coop::protocol::BossShots>> BossShotsIn(std::uint64_t now_us) const;
     // The actors of the enemies we own, with their names (for the test drive).
     std::vector<std::pair<std::uint64_t, std::string>> Owned() const;
     // design-enemy-status-looks P0: whether the object at `address` is ours (true), another player's (false), or has
@@ -2585,6 +2588,9 @@ private:
         std::optional<coop::protocol::BossOrders> orders{};
         std::optional<coop::protocol::BossPartOrders> part_orders{};
         std::optional<coop::protocol::BossLookIk> look_ik{};
+        std::optional<coop::protocol::BossShooterCalls> shooter{};  // P4: these three
+        std::optional<coop::protocol::BossShots> shots{};
+        std::optional<coop::protocol::ShotFields> shot_fields{};
         float loop = 0.0f;
         std::vector<float> slot_loop{};  // (as `slots`)
     };
@@ -2622,6 +2628,7 @@ private:
         std::optional<coop::protocol::ShotFields> shot_fields;     // component 51: ours, as last read
         std::optional<coop::protocol::ShotFields> shot_fields_in;  // component 51: a copy's, the owner's latest
         mutable bool shot_fields_fresh = false;                    // component 51: a sample since ShotFieldsIn
+        mutable std::uint64_t shot_fields_shown = 0;  // the time of the sample ShotFieldsIn gave last (P4)
         std::optional<coop::protocol::BossLookIk> look_ik;       // component 45: ours, as last read
         std::optional<coop::protocol::BossLookIk> sent_look_ik;  // component 45: as last sent
         std::optional<coop::protocol::BossLookIk> look_ik_in;    // component 45: a copy's, the owner's latest

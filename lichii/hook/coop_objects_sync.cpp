@@ -2604,7 +2604,7 @@ std::vector<std::pair<std::uint64_t, proto::KeyedValues>> Sync::BrainStateIn() c
     return out;
 }
 
-std::vector<std::pair<std::uint64_t, proto::BossShots>> Sync::BossShotsIn() const {
+std::vector<std::pair<std::uint64_t, proto::BossShots>> Sync::BossShotsIn(std::uint64_t now_us) const {
     std::vector<std::pair<std::uint64_t, proto::BossShots>> out;
     for (const auto& [address, o] : objects_) {
         if (!o.shots_in) {
@@ -2613,7 +2613,10 @@ std::vector<std::pair<std::uint64_t, proto::BossShots>> Sync::BossShotsIn() cons
         const auto owner = owners_.find(o.id);
         if (owner != owners_.end() && owner->second.player != 0 && owner->second.player != self_ &&
             o.newest_sample.first >= owner->second.epoch) {  // (not an ownership's before the last change)
-            out.emplace_back(address, *o.shots_in);
+            const Received* shown = ShownState(o, owner->second.player, now_us);
+            if (const auto& shots = shown != nullptr ? shown->shots : o.shots_in) {
+                out.emplace_back(address, *shots);
+            }
         }
     }
     return out;
@@ -2749,7 +2752,7 @@ bool Sync::SendAreaCond(std::uint64_t address, int type) {
     return true;
 }
 
-std::vector<std::pair<std::uint64_t, proto::BossShooterCalls>> Sync::BossShooterIn() const {
+std::vector<std::pair<std::uint64_t, proto::BossShooterCalls>> Sync::BossShooterIn(std::uint64_t now_us) const {
     std::vector<std::pair<std::uint64_t, proto::BossShooterCalls>> out;
     for (const auto& [address, o] : objects_) {
         if (!o.shooter_in) {
@@ -2757,7 +2760,10 @@ std::vector<std::pair<std::uint64_t, proto::BossShooterCalls>> Sync::BossShooter
         }
         const auto owner = owners_.find(o.id);
         if (owner != owners_.end() && owner->second.player != 0 && owner->second.player != self_) {
-            out.emplace_back(address, *o.shooter_in);
+            const Received* shown = ShownState(o, owner->second.player, now_us);
+            if (const auto& calls = shown != nullptr ? shown->shooter : o.shooter_in) {
+                out.emplace_back(address, *calls);
+            }
         }
     }
     return out;
@@ -2777,15 +2783,24 @@ std::vector<std::pair<std::uint64_t, std::uint16_t>> Sync::RallyDoneIn() const {
     return out;
 }
 
-std::vector<std::pair<std::uint64_t, proto::ShotFields>> Sync::ShotFieldsIn() const {
+std::vector<std::pair<std::uint64_t, proto::ShotFields>> Sync::ShotFieldsIn(std::uint64_t now_us) const {
     std::vector<std::pair<std::uint64_t, proto::ShotFields>> out;
     for (const auto& [address, o] : objects_) {
         // Each sample once: coop_boss_fields.h ends a copy's field when the news stops.
-        if (!o.shot_fields_in || !std::exchange(o.shot_fields_fresh, false)) {
+        if (!o.shot_fields_in) {
             continue;
         }
         const auto owner = owners_.find(o.id);
-        if (owner != owners_.end() && owner->second.player != 0 && owner->second.player != self_) {
+        if (owner == owners_.end() || owner->second.player == 0 || owner->second.player == self_) {
+            o.shot_fields_fresh = false;
+            continue;
+        }
+        if (const Received* shown = ShownState(o, owner->second.player, now_us)) {
+            if (shown->shot_fields && std::exchange(o.shot_fields_shown, shown->time) != shown->time) {
+                out.emplace_back(address, *shown->shot_fields);
+            }
+        } else if (std::exchange(o.shot_fields_fresh, false)) {  // (the newest is reached, or not on the shown time)
+            o.shot_fields_shown = o.newest_sample.second;
             out.emplace_back(address, *o.shot_fields_in);
         }
     }
@@ -7313,6 +7328,7 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             o->shooter_body_in.reset();
             o->look_ik_in.reset();
             o->shot_fields_in.reset();
+            o->shot_fields_shown = 0;
             o->rally_done_in.reset();
             o->shots_in.reset();
             o->newest_sample = {};  // (the new owner, and a forgotten object, start anew)
@@ -7521,6 +7537,9 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                         r.orders = o->orders_in;
                         r.part_orders = o->part_orders_in;
                         r.look_ik = o->look_ik_in;
+                        r.shooter = o->shooter_in;
+                        r.shots = o->shots_in;
+                        r.shot_fields = sample->state.shot_fields;  // (its own: each sample's is given once)
                         r.loop = o->frame_loop.Length();
                         for (const proto::SlotAnimation& s : r.slots) {
                             r.slot_loop.push_back(SlotLoop(o->slot_loops, s.slot));

@@ -129,6 +129,7 @@ std::vector<BallWait::Hold> BallWait::See(std::span<const Ball> balls, const Fig
         if (!leg.player && b.player) {
             leg.player = b.player;
             leg.aim = figure_of(*b.player);
+            leg.shown_ms = b.shown_ms;
         }
         const auto figure = leg.player ? figure_of(*leg.player) : std::nullopt;
         const std::uint64_t flew = (leg.held_ms != 0 ? leg.held_ms : now_ms) - leg.shot_ms;
@@ -136,7 +137,7 @@ std::vector<BallWait::Hold> BallWait::See(std::span<const Ball> balls, const Fig
             const std::uint64_t waited = now_ms - leg.held_ms;
             const char* why = leg.over         ? "their game says it is over there"
                               : !figure        ? "they are down or gone"
-                              : waited > flew  ? "no word in as long as it flew"
+                              : waited > flew + leg.shown_ms ? "no word in as long as it flew"
                                                : nullptr;
             if (why != nullptr) {
                 leg.done = true;

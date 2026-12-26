@@ -724,8 +724,8 @@ LifeRouted RouteLife(const LifeAsk& a) {
             return {LifeRoute::step, a.old - a.life, true};
         }
         if (a.native) {
-            // A stale give is merged: a fall to a life already holds it, a hurt adds it.
-            return {LifeRoute::step, a.hurt > 0 ? a.hurt + a.stale : a.old - a.life};
+            // A stale give is merged: a fall to a life already holds it, a hurt adds it (but for what it gives again).
+            return {LifeRoute::step, a.hurt > 0 ? a.hurt + std::max(0, a.stale - a.again) : a.old - a.life};
         }
         if (a.stale == 0) {
             return {LifeRoute::step, a.hurt > 0 ? a.hurt : a.old - a.life};
@@ -5368,6 +5368,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                 ++boss_hits_stepped_;
                 LifeWrite w{o.address, o.hurt_target, *o.life - o.hurt_target, std::nullopt};
                 w.direct = true;
+                w.again = o.hurt_given;
                 writes.push_back(w);
                 notes_.emplace_back("a hit our boss's game did not take as a replay: " +
                                     std::to_string(*o.life - o.hurt_target) +
@@ -5381,6 +5382,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                 o.death_given = o.hurt_target <= 0;  // the owner's killing hit: given once
                 LifeWrite w{o.address, o.hurt_target, *o.life - o.hurt_target, std::nullopt};
                 w.direct = true;
+                w.again = o.hurt_given;
                 writes.push_back(w);
                 notes_.emplace_back("a hit the dying boss's game did not take: " +
                                     std::to_string(*o.life - o.hurt_target) +
@@ -8399,10 +8401,12 @@ void Sync::GiveOldHurts(Object& o, std::uint8_t self, std::uint64_t now_us, std:
         ++boss_hits_stepped_;
         LifeWrite w{o.address, *to, *o.life - *to, std::nullopt};
         w.direct = true;
+        w.again = o.hurt_given;  // (its life as read may not show the last give yet: asleep, paused)
         writes.push_back(w);
     } else {
         GiveOwnerLife(o, *to, now_us, writes, true);
     }
+    o.hurt_given = *o.life - *to;
     notes_.emplace_back("a hit the boss's game did not take, more came since: life " + std::to_string(*to) +
                         " given to its own Life step: " + o.name);
 }
@@ -8615,6 +8619,7 @@ void Sync::Lower(Object& o, std::int32_t life, std::uint64_t now_us,
     }
     if (o.hurt_until == 0) {
         o.hurt_steps.clear();
+        o.hurt_given = 0;
     }
     if (IsBossOrPart(o.name)) {
         o.hurt_steps.push_back({life, now_us + kHurtWaitUs});

@@ -434,6 +434,9 @@ struct LifeWrite {
     // The replay this give stands in for can no longer land (a later hit took its place in the game's one waiting
     // record): given untied, or the later replay would drop it.
     bool replay_over = false;
+    // With a `direct` hurt: how much of it went to the Life step already in this wait (GiveOldHurts), so that part is
+    // not added a second time where the step has not run since (LifeAsk::again).
+    std::int32_t again = 0;
 };
 
 // Shared: enemies, animals (a cucco is Animal_Cucco), townspeople (Npc_, but
@@ -1111,6 +1114,7 @@ struct LifeAsk {
     bool stun = false;         // LifeWrite::stun: a hit with no life, replayed (design-enemy-sync phase 4)
     bool kept = false;         // fix-copy-asleep-hit-doubled-0144: a change kept for its Life step waits (its steps
                                // do not run): a hurt goes there too, merged, never as a new replay
+    std::int32_t again = 0;    // LifeWrite::again: this much of `stale` is in `hurt` already
 };
 struct LifeRouted {
     LifeRoute route = LifeRoute::lost;
@@ -2714,6 +2718,7 @@ private:
             std::uint64_t due = 0;
         };
         std::vector<HurtStep> hurt_steps;
+        std::int32_t hurt_given = 0;  // what the last of them gave to the Life step in this wait (LifeWrite::again)
         // A boss copy with less life than its owner's: since when (0: not so), see kLowLifeUs.
         std::uint64_t low_since = 0;
         // The owner's life that raise asked for (0: none, or the copy reached it): asked once, also while not taken.

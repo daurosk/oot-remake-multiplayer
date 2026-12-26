@@ -11571,6 +11571,7 @@ private:
         ask.replay_on = replay_;
         ask.has_player = player != 0;
         ask.hurt = w.hurt;
+        ask.again = w.again;
         ask.life = w.life;
         ask.old = old;
         ask.heal = w.heal;

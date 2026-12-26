@@ -1545,7 +1545,7 @@ try {
         Set-Item function:Write-KitLocalInstances { }
         Set-Item function:Get-KitLocalSeatShape { param($Profile, $GamePid) @{ State = $script:fV[[int]$GamePid - 1000] } }
         Set-Item function:Test-KitLocalReshape { param($Old, $New) if ($Old.State) { $Old.State } else { 'same' } }
-        Set-Item function:Restart-KitLocalHostV4 { $script:fDid += 1; @{ State = $script:fHost; Game = [pscustomobject]@{ Id = 2001; HasExited = $false }; Why = $(if ($script:fHost -ne 'restarted') { 'host why' } else { '' }); Since = (Get-Date) } }
+        Set-Item function:Restart-KitLocalHostV4 { $script:fDid += 1; @{ State = $script:fHost; Game = [pscustomobject]@{ Id = 2001; HasExited = $false }; Why = $(if ($script:fHost -ne 'restarted') { 'host why' } else { '' }); Since = (Get-Date); Again = $script:fAgain } }
         Set-Item function:Restart-KitLocalSeatV4 { param($Layout, $Player) $script:fDid += $Player; $s = if ($script:fSeat[$Player]) { $script:fSeat[$Player] } else { 'restarted' }; @{ State = $s; Game = $(if ($s -eq 'restarted') { [pscustomobject]@{ Id = 2000 + $Player; HasExited = $false } } else { $null }); Why = $(if ($s -ne 'restarted') { "seat $Player $s" } else { '' }) } }
         Set-Item function:Wait-KitV4LocalHost { $true }
         Set-Item function:Initialize-KitV4LocalProfile { param($Install, $P) Join-Path $Install.Home "p$P" }
@@ -1595,6 +1595,16 @@ try {
         Check ($o.Did -eq '2,3' -and $o.lost -eq '2' -and $o.restarted -eq '3' -and $o.Moved -eq '1') "R2 add: seat 2 lost: lost=2, seat 3 still restarted [$(& $show $o)]"
         $o = & $add 3 @(2) @{ 1 = 'restart'; 2 = 'same' } '1,2' -HostState 'lost'
         Check ($o.Did -eq '1' -and $o.lost -eq '1' -and $o.failed -eq '3' -and $o.Start -eq 0 -and $o.restarted -eq '') "R2 add: seat 1 lost: nothing else restarted or started [$(& $show $o)]"
+        # fix-local-coop-builder-held-0152: Longshot itself started game 1 again: alone before, it does not host the session;
+        # started by the kit before, its builder still has the session
+        $script:fAgain = $true
+        $o = & $add 3 @() @{ 1 = 'keep' } -Restart
+        Check ($o.Did -eq '1' -and $o.lost -eq '1' -and $o.failed -eq '2,3' -and $o.Start -eq 0 -and $o.problem -match 'without this session') "add: a lone game 1 Longshot started again itself: no other game started [$(& $show $o)] [$($o.problem)]"
+        $o = & $add 3 @(2) @{ 1 = 'restart'; 2 = 'same' } '1,2'
+        Check ($o.Did -eq '1,2' -and $o.restarted -eq '1,2' -and $o.started -eq '3') "add: a session's game 1 Longshot started again itself: the others follow [$(& $show $o)]"
+        $script:fAgain = $false
+        $o = & $add 3 @() @{ 1 = 'keep' } -Restart
+        Check ($o.restarted -eq '1' -and $o.started -eq '2,3') "add: a lone game 1 our restart started: the others start [$(& $show $o)]"
         $o = & $add 3 @(2) @{ 1 = 'restart'; 2 = 'restart' } -KeepHost -Restart
         Check ($o.restart -eq '2' -and $o.notrefit -eq '1' -and -not $o.Did) "R2 add: -KeepHost first press: restart=2, notrefit=1 [$(& $show $o)]"
         $o = & $add 3 @(2) @{ 1 = 'restart'; 2 = 'restart' } '1,2' -KeepHost -Restart

@@ -2720,7 +2720,7 @@ function Wait-KitV4BuilderLetGo($Builder, [int]$GamePid, [string]$Profile, [int]
 # so it is waited for too (Wait-KitV4BuilderLetGo, at most $LetGoSeconds; $Say is given a line for the
 # page meanwhile). Never a lost game when the close is not
 # taken or the game does not end: 'kept'. The new start is recorded (Save-KitLocalSeatShape). Returns
-# @{ State = 'restarted' | 'kept' | 'lost'; Game; Why; Since }. $Close, $Launch (tests): closing the old game ($true when
+# @{ State = 'restarted' | 'kept' | 'lost'; Game; Why; Since; Again ($true: by Longshot itself, its old environment) }. $Close, $Launch (tests): closing the old game ($true when
 # asked); starting the new one (given the player: the game process).
 function Restart-KitLocalSeatV4($Layout, [int]$Player, [int]$GamePid, [int]$Port, [string]$Password, [int]$Fps, [hashtable]$Place,
         [int]$CloseSeconds = 20, [scriptblock]$Close = $null, [scriptblock]$Launch = $null, [int]$LetGoSeconds = 120, [string]$Kit = '',
@@ -2753,7 +2753,7 @@ function Restart-KitLocalSeatV4($Layout, [int]$Player, [int]$GamePid, [int]$Port
     if ($w.State -eq 'again') {
         # (Longshot's own restart: it still has the shape its builder was started with, so run-shape.txt stays as it is)
         $since = try { $w.Game.StartTime } catch { Get-Date }
-        return @{ State = 'restarted'; Game = $w.Game; Why = "$who was started again by Longshot itself."; Since = $since }
+        return @{ State = 'restarted'; Game = $w.Game; Why = "$who was started again by Longshot itself."; Since = $since; Again = $true }
     }
     if ($w.State -ne 'free') {
         $code = try { "$($old.ExitCode)" } catch { '' }
@@ -2917,7 +2917,13 @@ function Add-KitLocalCoopV4([string]$Kit, $Install, [int]$Players, [int]$Port, [
         Write-KitLocalWorking $Result 'Restarting game 1...'
         $r = Restart-KitLocalHostV4 $l1 $HostPid $Port $Password $fps $place -Close $Close -Launch $Launch -VramMB $vram.Share -Say $sayWait
         Write-Host "Local co-op: game 1: $($r.State)$(if ($r.Why) { ": $($r.Why)" })"
-        if ($r.State -eq 'restarted') {
+        if ($r.State -eq 'restarted' -and $r.Again -and $old446) {
+            # (a game 1 started alone that Longshot started again itself has no OOT_COOP_LOCAL_HOST: it does not host this
+            # session, so no other game is started into it)
+            $lost = $true
+            $problem = 'Longshot started game 1 again by itself, without this session. No other game was started. Press Start the games in game 1 again.'
+            Show-KitLocalProblem $Kit "Local co-op: $problem"
+        } elseif ($r.State -eq 'restarted') {
             $host1 = $r.Game
             $hostSince = if ($r.Since) { $r.Since } else { Get-Date }
             if (-not (Wait-KitV4LocalHost $host1 $hostSince $place $PlaceSeconds $Settle)) {

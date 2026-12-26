@@ -456,6 +456,11 @@ void TrackOurEffects(std::string_view playing, std::uint64_t now_ms, std::uint8_
 namespace {
 std::array<std::atomic<std::uint64_t>, kBodyUsersMax> g_body_users{};
 std::array<std::atomic<std::uint64_t>, kBodyUsersMax> g_body_ms{};
+// fix-puppet-voices-0152: 0: the body's own voice runs; else their voice is relayed and this is the block our starts on
+// it use (1: no block yet, no cell is in it).
+std::array<std::atomic<std::uint64_t>, kBodyUsersMax> g_body_voice{};
+std::atomic<std::uint32_t> g_voice_relayed{0};  // bit n: player n's game sends their Link's sounds
+std::atomic<std::uint64_t> g_voice_answered{0};
 std::atomic<bool> g_body_any{false};  // some body user noted (the one read every emit makes)
 std::atomic<std::uint64_t> g_boom_answered{0};
 std::atomic<bool> g_boom_said{false};
@@ -469,11 +474,13 @@ std::set<std::string, std::less<>>& BodyNamesSaid() {  // under CaughtMutex: the
     static std::set<std::string, std::less<>> said;
     return said;
 }
-}  // namespace
+std::set<std::string, std::less<>>& VoicesSaid() {  // under CaughtMutex: the answered voice keys said so far
+    static std::set<std::string, std::less<>> said;
+    return said;
+}
 
-void NoteBodyUser(std::uint64_t user, std::uint64_t now_ms) {
-    if (user == 0) return;
-    std::lock_guard lock(g_body_mutex);
+// The body's cell, noted now. Under g_body_mutex.
+std::size_t NoteBodyCell(std::uint64_t user, std::uint64_t now_ms) {
     std::size_t pick = kBodyUsersMax;
     std::uint64_t oldest = ~std::uint64_t{0};
     for (std::size_t i = 0; i < kBodyUsersMax; ++i) {
@@ -489,9 +496,55 @@ void NoteBodyUser(std::uint64_t user, std::uint64_t now_ms) {
             pick = i;
         }
     }
+    if (g_body_users[pick].load(std::memory_order_relaxed) != user) {
+        g_body_voice[pick].store(0, std::memory_order_relaxed);  // another body's cell: its own voice until noted
+    }
     g_body_ms[pick].store(now_ms, std::memory_order_relaxed);
     g_body_users[pick].store(user, std::memory_order_relaxed);
     g_body_any.store(true, std::memory_order_release);
+    return pick;
+}
+}  // namespace
+
+void NoteBodyUser(std::uint64_t user, std::uint64_t now_ms) {
+    if (user == 0) return;
+    std::lock_guard lock(g_body_mutex);
+    NoteBodyCell(user, now_ms);
+}
+
+bool VoiceKey(std::string_view name) {
+    if (std::find(kVoiceNames.begin(), kVoiceNames.end(), name) != kVoiceNames.end()) return true;
+    const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+    if (name.empty() || !digit(name.back())) return false;
+    while (!name.empty() && digit(name.back())) {  // "Wait_31_00" -> "Wait"
+        while (!name.empty() && digit(name.back())) name.remove_suffix(1);
+        if (!name.empty() && name.back() == '_') name.remove_suffix(1);
+    }
+    return std::find(kVoiceStems.begin(), kVoiceStems.end(), name) != kVoiceStems.end();
+}
+
+void NoteVoiceRelayed(std::uint8_t player) {
+    if (player == 0 || player >= 32) return;
+    const std::uint32_t bit = std::uint32_t{1} << player;
+    if ((g_voice_relayed.load(std::memory_order_relaxed) & bit) == 0) {
+        g_voice_relayed.fetch_or(bit, std::memory_order_relaxed);
+    }
+}
+
+bool VoiceRelayed(std::uint8_t player) {
+    return player != 0 && player < 32 &&
+           (g_voice_relayed.load(std::memory_order_relaxed) & (std::uint32_t{1} << player)) != 0;
+}
+
+void NoteBodyVoice(std::uint64_t user, bool relayed, std::uint64_t block, std::uint64_t now_ms) {
+    if (user == 0) return;
+    std::lock_guard lock(g_body_mutex);
+    const std::size_t cell = NoteBodyCell(user, now_ms);
+    g_body_voice[cell].store(!relayed ? 0 : block != 0 ? block : 1, std::memory_order_relaxed);
+}
+
+std::uint64_t VoiceEmitsAnswered() {
+    return g_voice_answered.load(std::memory_order_relaxed);
 }
 
 void NoteParkFall(std::uint64_t user, std::uint64_t now_ms) {
@@ -548,16 +601,20 @@ bool AnswerBoomEmit(std::uint64_t user, std::uint64_t asset_cell, const Read& re
         return false;  // nearly every call (Solo and co-op idle: always): one load
     }
     bool body = false;
+    std::uint64_t voice = 0;
     for (std::size_t i = 0; i < kBodyUsersMax && !body; ++i) {
         if (g_body_users[i].load(std::memory_order_relaxed) != user) continue;
         const std::uint64_t at = g_body_ms[i].load(std::memory_order_relaxed);
         body = now_ms < at || now_ms - at < kBodyUserStaleMs;
+        voice = g_body_voice[i].load(std::memory_order_relaxed);
     }
     if (!body) {
         return false;
     }
     const std::string name = NameAt(asset_cell, read);
-    {
+    // fix-puppet-voices-0152: a relayed start of ours (its asset cell is in the body's block) is not the body's own.
+    const bool ours = voice > 1 && asset_cell >= voice && asset_cell - voice < CoopPuppet::block::kSize;
+    if (!ours) {
         // review-0144-ku: each name another player's body emits on its own, said once (kBodyNamesSaidMax), so the
         // owner's log names every key a body still sounds by itself (the one list, kBoomKeys, to extend if needed).
         std::lock_guard lock(CaughtMutex());
@@ -576,6 +633,18 @@ bool AnswerBoomEmit(std::uint64_t user, std::uint64_t asset_cell, const Read& re
             ProbeLines().push_back("coop: link sound: '" + name + "' of a real Player copy put back from its park on " +
                                    "body user " + Hex(user) + " answered, not played (fix-boom-sound-again-0144; " +
                                    "first time)");
+        }
+        return true;
+    }
+    if (voice != 0 && !ours && VoiceKey(name)) {
+        // Their own game sends their Link's voice: the relayed clip is the one heard.
+        g_voice_answered.fetch_add(1, std::memory_order_relaxed);
+        std::lock_guard lock(CaughtMutex());
+        auto& said = VoicesSaid();
+        if (said.size() < kBodyNamesSaidMax && said.insert(name).second) {
+            ProbeLines().push_back("coop: link sound: another player's body's own voice '" + name +
+                                   "' answered, not played: their game sends their voice (first time; " +
+                                   std::to_string(said.size()) + " names so far; fix-puppet-voices-0152)");
         }
         return true;
     }
@@ -600,7 +669,10 @@ void ResetBodyUsers() {
     for (std::size_t i = 0; i < kBodyUsersMax; ++i) {
         g_body_users[i].store(0, std::memory_order_relaxed);
         g_body_ms[i].store(0, std::memory_order_relaxed);
+        g_body_voice[i].store(0, std::memory_order_relaxed);
     }
+    g_voice_relayed.store(0, std::memory_order_relaxed);
+    g_voice_answered.store(0, std::memory_order_relaxed);
     g_body_any.store(false, std::memory_order_relaxed);
     g_boom_answered.store(0, std::memory_order_relaxed);
     g_boom_said.store(false, std::memory_order_relaxed);
@@ -613,6 +685,7 @@ void ResetBodyUsers() {
     g_carry_boom_said.store(false, std::memory_order_relaxed);
     std::lock_guard said_lock(CaughtMutex());
     BodyNamesSaid().clear();
+    VoicesSaid().clear();
 }
 
 bool OwnOnly(std::string_view name) {
@@ -1381,7 +1454,7 @@ bool Limiter::Allow(std::string_view name, std::uint64_t now_ms) {
     if (last != last_ms_.end() && now_ms - last->second < kRepeatMs) {
         return false;
     }
-    if (sent_ms_.size() >= kSendPerSecond) {
+    if (sent_ms_.size() >= kSendPerSecond + (VoiceKey(name) ? kSendVoicePerSecond : 0)) {
         return false;
     }
     if (last_ms_.size() > 256) {
@@ -1713,6 +1786,7 @@ void NoteEffect(std::uint8_t player, std::string_view name, bool end, std::uint6
 }
 
 void ForgetPlayer(std::uint8_t player) {
+    if (player < 32) g_voice_relayed.fetch_and(~(std::uint32_t{1} << player), std::memory_order_relaxed);
     if (player == 0 || player >= kCastPlayers) {
         return;
     }

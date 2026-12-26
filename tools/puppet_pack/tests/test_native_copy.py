@@ -358,9 +358,15 @@ class NativeCopyTest(unittest.TestCase):
         row = native_copy.native_info_row({"__RowId": "Player_Adult", "ModelProjectName": "Player_Adult"}, "Adult",
                                           project="CoopLink_Adult")
         self.assertEqual(row, {"__RowId": "CoopNative_Adult", "ModelProjectName": "CoopLink_Adult"})
+        # fix-puppet-voices-0152: the sound list its puppet names, not the player's (the hook gives that the viewer's voice).
+        src = {"__RowId": "Player_Adult", "SLinkUserName": "Player_Adult"}
+        self.assertEqual(native_copy.native_info_row(src, "Adult", sound_list="Player_Adult_V07")["SLinkUserName"],
+                         "Player_Adult_V07")
+        self.assertEqual(native_copy.native_info_row(src, "Adult")["SLinkUserName"], "Player_Adult")
+        self.assertEqual(src["SLinkUserName"], "Player_Adult")
 
     def _add(self, projects, characters=None, members=None, made_names=None, game=None, pvp=False,
-             attention_members=None, own_steps=False):
+             attention_members=None, own_steps=False, sound_lists=None):
         made_names = made_names or ("CoopNative_Adult",) + (("CoopNative_Adult_Pvp",) if pvp else ())
         # add_native_copies over a made-up romfs (one age, no compression): its pack, rows and size table.
         import tempfile
@@ -397,7 +403,9 @@ class NativeCopyTest(unittest.TestCase):
             new_ai, new_gai, log=lambda *_: None, projects=projects, characters=characters,
             pvp_clients=CLIENTS if pvp else None,
             client_chains={build._client_src(c): [build._client_src(c), "Attention/ClientParam/Base.bgyml"]
-                           for c in CLIENTS} if pvp else None, attention_members=attention_members, own_steps=own_steps)
+                           for c in CLIENTS} if pvp else None, attention_members=attention_members, own_steps=own_steps,
+            sound_lists=sound_lists)
+        self.rows = {r["__RowId"]: r for r in new_ai}
         self.assertEqual([c["actor"] for c in made], list(made_names))
         self.made, self.out = made, out  # row 707 phase 2: every copy's pack is read back
         self.assertEqual([r["__RowId"] for r in new_ai], list(made_names))
@@ -425,6 +433,21 @@ class NativeCopyTest(unittest.TestCase):
         own = build.ref_to_member(doc["Components"]["ModelInfoRef"])
         self.assertNotEqual(own, MODEL)
         self.assertGreaterEqual(table.get(own), 9440)
+
+    def test_sound_lists(self):
+        # fix-puppet-voices-0152 (owner rc4: "The voice is always link"): a real Player copy and its PvP twin name the
+        # sound list of their character, Link's copies the list the mod's hook leaves alone; no voice lists: the player's.
+        chars = {"Adult": [{"file": 5, "project": "Player_Adult_C005", "params": {}, "sound_list": "Player_Adult_V07"}]}
+        names = ("CoopNative_Adult", "CoopNative_Adult_Pvp", "CoopNative_Adult_C005", "CoopNative_Adult_C005_Pvp")
+        self._add({"Adult": "CoopLink_Adult"}, chars, self._character_members(), names, pvp=True,
+                  sound_lists={"Adult": "CoopPuppet_Adult"})
+        want = dict(zip(names, ("CoopPuppet_Adult",) * 2 + ("Player_Adult_V07",) * 2))
+        self.assertEqual({n: r.get("SLinkUserName") for n, r in self.rows.items()}, want)
+        self.assertEqual({c["actor"]: c["sound_list"] for c in self.made}, want)
+        del chars["Adult"][0]["sound_list"]
+        self._add({"Adult": "CoopLink_Adult"}, chars, self._character_members(), names, pvp=True)
+        self.assertFalse(any("SLinkUserName" in r for r in self.rows.values()))
+        self.assertFalse(any("sound_list" in c for c in self.made))
 
     def test_no_mod_keeps_the_players_project(self):
         files, doc, row, _ = self._add(None)

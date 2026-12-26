@@ -101,6 +101,7 @@ inline constexpr std::size_t kNameMax = 55;            // = coop::protocol::kMax
 inline constexpr std::size_t kCaughtMax = 32;          // kept between two frames, then dropped
 inline constexpr std::uint64_t kRepeatMs = 80;         // the same name again this soon: not sent
 inline constexpr std::uint32_t kSendPerSecond = 20;    // per player sent
+inline constexpr std::uint32_t kSendVoicePerSecond = 10;  // and this many voice keys (VoiceKey) with that full of steps
 inline constexpr float kHearDistance = 30.0f;          // game units (about metres)
 inline constexpr std::size_t kHeardMax = 6;            // waiting per player; the oldest goes
 inline constexpr std::uint64_t kHeardStaleMs = 400;    // older than this when it could play: dropped
@@ -191,12 +192,54 @@ inline constexpr std::array<std::string_view, 1> kBoomKeys{"SleepParalysis_Mashi
 inline bool BoomKey(std::string_view name) {
     return std::find(kBoomKeys.begin(), kBoomKeys.end(), name) != kBoomKeys.end();
 }
-inline constexpr std::size_t kBodyUsersMax = 48;          // shown bodies at once (players, donors, twins)
+inline constexpr std::size_t kBodyUsersMax = 96;          // live bodies at once (16 players: real Player, puppet,
+                                                          // donor, spare; their fairies)
 inline constexpr std::uint64_t kBodyUserStaleMs = 5000;  // a body user not noted again for this long is gone
 inline constexpr std::size_t kBodyNamesSaidMax = 64;     // a body's own emit names said once each, at most
 // The Director, each pass over a shown body of another player: its sound user (0: nothing). Any thread.
 void NoteBodyUser(std::uint64_t user, std::uint64_t now_ms);
-// The emit wrap's phase 0: true when `user` is a noted body's (not our Link's) and the asset is a BoomKey; the
+// fix-puppet-voices-0152 (owner rc4: "randomly another players puppet can make a link sound"): Link's voice keys. Every
+// body that shows another player runs the game's own animation events, so it said voice clips by itself: another clip of
+// the set than their player's (each game rolls its own SwordAttack_S_01 to _05), an idle's breath their player never made,
+// a hurt their player did not have. Every sound their Link makes, his voice too, is sent (LINK_SOUND), so a body's own
+// voice key is answered (not played) and only the relayed one is heard. The names: each key of the game's SLink users
+// Player_Child / Player_Adult that plays Link's voice clips: a stem of kVoiceStems and a number ("SwordAttack_S_03",
+// "Flail00", "Wait_31_00"), or a whole name of kVoiceNames. A stem alone (BackFlip, Climb, JumpAttack, SideStep) is the
+// cloth and the body, not the voice. The demos' own keys (Dm_, TimeTemple_) are left out.
+inline constexpr std::array<std::string_view, 103> kVoiceStems{
+    "AntlionDamage", "BS_JumpAttack", "BackFlip", "BigSwordAttack_B", "BigSwordAttack_M", "BigSwordAttack_S",
+    "Boomerang", "BoomerangC", "Climb", "ClimbJump", "ClimbSt", "CrawlingForward", "CrawlingPosition", "Damage_B",
+    "Damage_M", "Damage_S", "Death", "DinsFire_Charge", "DinsFire_Shoot", "Diving", "Drink", "DrinkEnd",
+    "DyingStandup", "ElectricDamage_L", "ElectricDamage_S", "Emerge", "FallSuddenly", "FallingScream",
+    "FaroresWind_Chage", "FaroresWind_Charge", "FaroresWind_Shoot", "FireDamage_L", "FireDamage_S", "Flail",
+    "GrabFall", "GrabJump", "H_JumpAttack", "Hammer", "HeavyBbreathing", "HookShot", "HorseGetoff", "HorseJumpoff",
+    "HorseRide", "HorseSpurs_B", "HorseSpurs_M", "HorseSpurs_S", "IceDamage", "JumpAttack", "JumpCliffs", "Jump_B",
+    "Jump_S", "LandingDamage", "LavaDamage", "NayrsLove_Charge", "NayrsLove_Shoot", "Nod", "NormalBlock", "Plug",
+    "PoisonDamage", "Push", "RC_Store", "ReachingTop", "Release", "RollAttack", "RollAttackDamage_B",
+    "RollAttackDamage_S", "RotaryCut_B", "RotaryCut_S", "Shield_B", "Shield_S", "Shoes", "SideStep",
+    "SilverGloveLiftUp", "SilverGloveLiftUpEnd", "SilverGloveLiftUpStart", "SilverGloveThrow", "SleepingBreath",
+    "SlidingSlope", "StandDesperately", "StandUp", "StickBurnsOut", "Stretching", "Surprised", "Swing",
+    "SwordAttack_B", "SwordAttack_M", "SwordAttack_S", "Throw", "ThrowingBom", "ThrowingNuts", "TreasureBox_B",
+    "TreasureBox_S", "Wait", "WakeUp", "WallMasterReturn_Scream", "WaterDeath", "WaterInBubble", "WaveArms",
+    "ZeroBullet", "ZeroMasterSword", "ZeroTool", "lifting", "liftingImpossible"};
+inline constexpr std::array<std::string_view, 22> kVoiceNames{
+    "Bottle_Drink", "Bottle_DrinkBreath", "Bottle_DrinkDamage", "Bottle_DrinkEd", "BoxClimb_Voice",
+    "BoxLidLiftUp_Voice", "DinsFire_01_Charge", "DinsFire_01_Shoot", "DinsFire_02_Charge", "DinsFire_02_Shoot",
+    "EvtEscaped_Breath", "FallingScream_For_Demo", "FaroresWind_01_Charge", "FaroresWind_01_Shoot",
+    "FaroresWind_02_Charge", "FaroresWind_02_Shoot", "NayrsLove_01_Charge", "NayrsLove_01_Shoot",
+    "NayrsLove_02_Charge", "NayrsLove_02_Shoot", "OpenBox_Voice", "TurnInFrontOfBox_Voice"};
+bool VoiceKey(std::string_view name);
+// A LINK_SOUND of player `player`'s Link came: their game sends his sounds, so his bodies here need no voice of their own
+// (a game without the sound wrap sends none: his bodies then speak by themselves, as before). ForgetPlayer ends it.
+void NoteVoiceRelayed(std::uint8_t player);
+bool VoiceRelayed(std::uint8_t player);
+// The Director, each frame, every live body of another player (shown, hidden, parked, a donor or a spare): its sound
+// user, whether that player's voice is relayed, and the block our relayed starts on it use (0: none yet), whose asset
+// cell tells such a start from the body's own emit (AnswerBoomEmit).
+void NoteBodyVoice(std::uint64_t user, bool relayed, std::uint64_t block, std::uint64_t now_ms);
+std::uint64_t VoiceEmitsAnswered();
+// The emit wrap's phase 0: true when `user` is a noted body's (not our Link's) and the asset is a BoomKey, or a VoiceKey
+// of a body whose player's voice is relayed (not one of our relayed starts, NoteBodyVoice); the
 // caller then answers the call (x0 = 0). Reads the name only for a noted body's user. The first answer is said once.
 // fix-boom-sound-again-0144: our_carry = our Link lifts or is lifted by another player now (CoopLiftPlayerGame):
 // then the boom key on our own Link is answered too (no real paralysis in a co-op carry; owner: "when I lift or
@@ -394,7 +437,8 @@ std::string NameAt(std::uint64_t asset_cell, const Read& read);
 
 // The sender's rule: the same name again within kRepeatMs is dropped (the
 // game starting one sound twice in a frame), and at most kSendPerSecond
-// names go out in any second.
+// names go out in any second. A voice key (VoiceKey) past that still goes, kSendVoicePerSecond more: the others' bodies
+// say no voice of their own (fix-puppet-voices-0152), so one held back behind the steps and the cloth would be missing.
 class Limiter {
 public:
     bool Allow(std::string_view name, std::uint64_t now_ms);

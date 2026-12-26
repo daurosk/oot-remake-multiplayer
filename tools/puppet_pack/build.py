@@ -4436,11 +4436,13 @@ def make_puppets(out, log, rec, romfs, dicts, ai_rows, sp, heaps, sound, player_
 
 
 def make_native(out, log, rec, romfs, dicts, ai_rows, sp, characters, cloth, link_projects, pvp_on, sound,
-                player_footsteps, skins=(), gai=None):
+                player_footsteps, skins=(), gai=None, voiced=None):
     """The "native" part (parts.py): the remote players' real Player copies (native_copy.add_native_copies), with their
     rows and size-table entries. pvp_on: the pack says "pvp" (no _Pvp copy left out by the puppets part). skins
     (design-custom-models-0145 phase 3): [[id, hash, {age: project}]] of the model-only skins the puppets part made: each
-    gets its real Player copy CoopNative_<Age>_Skin_<id> (the module shows a wearer as it when the pack lists it)."""
+    gets its real Player copy CoopNative_<Age>_Skin_<id> (the module shows a wearer as it when the pack lists it).
+    voiced (character_voices, with "lists"; None: no voice lists): each copy's row names the sound list its puppet's
+    does (puppet_sound_list_for), so a real Player speaks with its character's voice too (fix-puppet-voices-0152)."""
     out_romfs = os.path.join(out, "romfs")
     mod_dir = out   # (the part's folder: the pack's, or its store's temp folder)
     table, new_ai, new_gai = rec.table, rec.ai, rec.gai
@@ -4460,7 +4462,8 @@ def make_native(out, log, rec, romfs, dicts, ai_rows, sp, characters, cloth, lin
             anims = character_mod_anims(characters, v, members, dicts, lambda *_: None)
             native_characters[v] = [
                 {"file": n, "project": character_project(v, n), "params": character_own_sets(anims, n, has_file),
-                 "cloth_path": character_cloth(v, n, has_file) if cloth else None, "heaps": characters["heaps"][v]}
+                 "cloth_path": character_cloth(v, n, has_file) if cloth else None, "heaps": characters["heaps"][v],
+                 "sound_list": puppet_sound_list_for(voiced, v, characters["numbers"][n]) if voiced else None}
                 for n in files]
     # rc17 (native-pvp-0130): in a pack that says "pvp", each copy's PvP twin (CoopNative_<Age>_Pvp, and
     # CoopNative_<Age>_C<nnn>_Pvp for a character) too, so with PvP on (the default) the other players are still
@@ -4471,6 +4474,7 @@ def make_native(out, log, rec, romfs, dicts, ai_rows, sp, characters, cloth, lin
                                                   client_chains=sp.client_chains, characters=native_characters,
                                                   attention_members=sp.attention_members or None,
                                                   own_steps=sound and not player_footsteps,
+                                                  sound_lists={v: puppet_sound_list(v) for v in VARIANTS} if voiced else None,
                                                   skins={v: [{"skin": sid, "project": projects[v]}
                                                              for sid, _, projects in skins or () if v in projects]
                                                          for v in VARIANTS})
@@ -4479,7 +4483,8 @@ def make_native(out, log, rec, romfs, dicts, ai_rows, sp, characters, cloth, lin
     native_gear = native_copy.add_gear_twins(romfs, out_romfs, dicts, table, ai_rows,
                                              {r["__RowId"]: r for r in gai or ()}, new_ai, new_gai, log) \
         if native_copies else []
-    return {"native_copies": [c["actor"] for c in native_copies], "native_gear": [g["actor"] for g in native_gear]}
+    return {"native_copies": [c["actor"] for c in native_copies], "native_gear": [g["actor"] for g in native_gear],
+            "sound_lists": {c["actor"]: c["sound_list"] for c in native_copies if c.get("sound_list")}}
 
 
 def make_actors_small(out, log, rec, romfs, dicts, ai_rows, sp, stand_in_effects, enemy_forms_on):
@@ -4953,11 +4958,13 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
     stages.start("native")
     made_native = part("native", lambda out, say, rec: make_native(
         out, say, rec, romfs, dicts, ai_rows, sp, characters, cloth, link_projects, pvp_on, sound, player_footsteps,
-        native_skins, gai),
+        native_skins, gai, voiced),
         {"characters": characters, "mod": mod_key, "cloth": cloth, "link_projects": link_projects, "pvp": pvp_on,
-         "sound": sound, "player_footsteps": player_footsteps, "skins": native_skins}, reads=parts.READS["native"])
+         "sound": sound, "player_footsteps": player_footsteps, "skins": native_skins,
+         "voices": sorted(voiced["lists"]) if voiced else None}, reads=parts.READS["native"])
     native_copies = made_native["native_copies"]
     native_gear = made_native.get("native_gear", [])
+    sound_lists = {**sound_lists, **made_native["sound_lists"]}
     stages.start("actors-small")
     if side_wait:   # (the side process fetches the same forms' files into the same romfs folder: none written by both)
         side_wait.pop()()

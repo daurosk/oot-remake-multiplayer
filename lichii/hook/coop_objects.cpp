@@ -12231,7 +12231,7 @@ private:
     // for their game's word (CoopBossRally::BallWait). The boss's owner waits for whom the ball goes at. A copy waits only
     // for a third player's ball: its owner's reflect of it is two trips late against this game's ball, as the ball of the
     // owner's own Link is not (shot and sent back one trip late, both).
-    void WaitBalls(const Reader& r, std::vector<Mover::Pose>& wish) {
+    void WaitBalls(Reader& r, std::vector<Mover::Pose>& wish) {
         const auto boss = names_.find(rally_wait_boss_);
         if (rally_wait_.empty() || boss == names_.end()) {
             ball_wait_.Forget();

@@ -2894,6 +2894,14 @@ TEST_CASE("objects: RouteLife: an enemy goes only through its game's own steps, 
     CHECK(r.route == LifeRoute::step);
     CHECK(r.amount == 4);
     CHECK_FALSE(r.tied);  // (a hurt is not the replay's fall)
+    // fix-boss-life-late-parts-0152: a combo's next give holds the one before: that part is not added again.
+    a.stale = 3;
+    a.again = 1;
+    CHECK(RouteLife(a).amount == 5);
+    a.stale = 0;  // (its step took that one)
+    CHECK(RouteLife(a).amount == 3);
+    a.stale = 1;
+    a.again = 0;
     // Not native (a pot): a stale give means the old direct write, as before.
     LifeAsk pot = a;
     pot.native = false;
@@ -11752,6 +11760,187 @@ TEST_CASE("objects: issue 403: a boss copy that joined mid fight takes its owner
     CHECK(step.writes.empty());
 }
 
+TEST_CASE("objects: a combo on a boss reaches its copy hit by hit, not after the last one (fix-boss-life-late-parts-0152)") {
+    // King Dodongo, rc4: three hits inside 0.4 s of each other, all refused by the copy: 20 -> 16 only after the last.
+    const std::string kBoss = "Enemy_DungeonBoss_Dodongo";
+    const auto body = [&kBoss](std::int32_t life) { return Enemy(0x100, 0x11, life, 0.0f, kBoss); };
+    Sync copy;
+    copy.SetHurt(true);
+    Tick(copy, 0, {body(24)});
+    const proto::ObjectId id = *copy.IdOf(0x100);
+    Own(copy, id, 2, 1);
+    std::int32_t here = 24;    // our game's life: it refuses each replay, its Life step takes what is given
+    std::int32_t owner = 24;
+    int gave = 0;
+    for (std::uint64_t ms = 100; ms <= 2000; ms += 50) {
+        if (ms % 300 == 100) {  // the owner's Link hits every 0.3 s
+            --owner;
+        }
+        copy.Receive(LifeSample(id, owner, 24));
+        const auto step = Tick(copy, ms * kMs, {body(here)});
+        CHECK(All<proto::Damage>(step).empty());  // none of it is a hit of ours
+        for (const auto& w : step.writes) {
+            if (w.hurt == 0) {
+                CHECK(w.owner_life);
+                CHECK(w.replay_over);
+                CHECK(w.life >= owner);
+                copy.Stepped(0x100, here - w.life, ms * kMs);
+                here = w.life;
+                ++gave;
+            }
+        }
+        CHECK(here - owner <= 2);
+    }
+    CHECK(gave >= 4);
+}
+
+TEST_CASE("objects: a combo of another player's on our boss is taken hit by hit too (fix-boss-life-late-parts-0152)") {
+    const std::string kBoss = "Enemy_DungeonBoss_Dodongo";
+    const auto body = [&kBoss](std::int32_t life) { return Enemy(0x100, 0x11, life, 0.0f, kBoss); };
+    Sync ours;
+    ours.SetHurt(true);
+    Tick(ours, 0, {body(24)});
+    const proto::ObjectId id = *ours.IdOf(0x100);
+    Own(ours, id, 1, 1);
+    std::int32_t here = 24;
+    for (std::uint64_t ms = 100; ms <= 1300; ms += 100) {
+        if (ms % 300 == 100) {
+            proto::Damage d;
+            d.player_number = 2;
+            d.id = id;
+            d.epoch = 1;
+            d.amount = 1;
+            ours.Receive(d);
+        }
+        for (const auto& w : Tick(ours, ms * kMs, {body(here)}).writes) {
+            if (w.direct) {
+                CHECK_FALSE(w.owner_life);  // (our own game's stops hold: it judges its own boss)
+                here -= w.hurt;
+            }
+        }
+    }
+    CHECK(here <= 21);
+    CHECK(here >= 19);
+}
+
+TEST_CASE("objects: a combo on our own boss while its Life step does not run counts each hit once (fix-boss-life-late-parts-0152)") {
+    // Our game's boss asleep or paused: nothing given is taken, and its life reads the same all the time.
+    const std::string kBoss = "Enemy_DungeonBoss_Dodongo";
+    Sync ours;
+    ours.SetHurt(true);
+    Tick(ours, 0, {Enemy(0x100, 0x11, 24, 0.0f, kBoss)});
+    const proto::ObjectId id = *ours.IdOf(0x100);
+    Own(ours, id, 1, 1);
+    std::int32_t waits = 0;  // what waits for the Life step (LifeTable), as WriteLife merges it
+    std::int32_t dealt = 0;
+    int gave = 0;
+    for (std::uint64_t ms = 100; ms <= 4000; ms += 100) {
+        if (ms == 100 || ms == 300 || ms == 500 || ms == 2000 || ms == 2200) {  // two combos: 3 hits, then 2
+            proto::Damage d;
+            d.player_number = 2;
+            d.id = id;
+            d.epoch = 1;
+            d.amount = 2;
+            ours.Receive(d);
+            dealt += 2;
+        }
+        for (const auto& w : Tick(ours, ms * kMs, {Enemy(0x100, 0x11, 24, 0.0f, kBoss)}).writes) {
+            if (!w.direct) {
+                continue;  // (the replay: its damage step does not run either)
+            }
+            CoopObjects::LifeAsk a;
+            a.native = a.direct = a.replay_on = a.has_player = a.step_seen = a.has_component = true;
+            a.hurt = w.hurt;
+            a.life = w.life;
+            a.old = 24;
+            a.stale = waits;
+            a.again = w.again;
+            const auto routed = CoopObjects::RouteLife(a);
+            REQUIRE(routed.route == CoopObjects::LifeRoute::step);
+            waits = routed.amount;
+            CHECK(waits <= dealt);
+            ++gave;
+        }
+    }
+    CHECK(gave == 5);
+    CHECK(waits == 10);
+}
+
+TEST_CASE("objects: our own hit in the wait does not cost the copy its owner's life (fix-boss-life-late-parts-0152)") {
+    const std::string kBoss = "Enemy_DungeonBoss_Volvagia";
+    const auto body = [&kBoss](std::int32_t life) { return Enemy(0x100, 0x11, life, 0.0f, kBoss); };
+    Sync copy;
+    copy.SetHurt(true);
+    copy.SetLifeEvents(true);
+    Tick(copy, 0, {body(40)});
+    const proto::ObjectId id = *copy.IdOf(0x100);
+    Own(copy, id, 2, 1);
+    copy.Receive(LifeSample(id, 34, 60));
+    REQUIRE(Tick(copy, 100 * kMs, {body(40)}).writes.size() == 1);  // the owner's hit of 6, refused
+    copy.GameHit(0x100, 1);                                         // ours, taken here
+    Tick(copy, 200 * kMs, {body(39)});
+    const auto step = Tick(copy, 600 * kMs, {body(39)});
+    REQUIRE(step.writes.size() == 1);
+    CHECK(step.writes[0].life == 34);
+    CHECK(step.writes[0].hurt == 0);
+    CHECK(step.writes[0].owner_life);
+}
+
+TEST_CASE("objects: an owner's life lost on its way to a boss copy is given again (fix-boss-life-late-parts-0152)") {
+    const std::string kBoss = "Enemy_DungeonBoss_Dodongo";
+    const auto body = [&kBoss](std::int32_t life) { return Enemy(0x100, 0x11, life, 0.0f, kBoss); };
+    Sync copy;
+    copy.SetHurt(true);
+    Tick(copy, 0, {body(9)});
+    const proto::ObjectId id = *copy.IdOf(0x100);
+    Own(copy, id, 2, 1);
+    int hits = 0, lives = 0;
+    for (std::uint64_t ms = 100; ms <= 5100; ms += 100) {  // nothing is ever taken
+        copy.Receive(LifeSample(id, 8, 24));
+        for (const auto& w : Tick(copy, ms * kMs, {body(9)}).writes) {
+            CHECK(w.life == 8);
+            ++(w.hurt > 0 ? hits : lives);
+        }
+    }
+    CHECK(hits == 1);  // (never the hit again: issue 150's 690 replays)
+    CHECK(lives >= 3);
+    CHECK(lives <= 6);
+}
+
+TEST_CASE("objects: a boss copy under its owner's life takes it back once that lasts (fix-boss-life-late-parts-0152)") {
+    const std::string kBoss = "Enemy_DungeonBoss_Dodongo";
+    const auto body = [&kBoss](std::int32_t life) { return Enemy(0x100, 0x11, life, 0.0f, kBoss); };
+    Sync copy;
+    copy.SetHurt(true);
+    Tick(copy, 0, {body(15)});
+    const proto::ObjectId id = *copy.IdOf(0x100);
+    Own(copy, id, 2, 1);
+    std::uint64_t raised = 0;
+    std::int32_t here = 13;  // our hit of 2, which the owner's game never took
+    for (std::uint64_t ms = 100; ms <= 6000; ms += 100) {
+        copy.Receive(LifeSample(id, 15, 24));
+        for (const auto& w : Tick(copy, ms * kMs, {body(here)}).writes) {
+            CHECK(w.heal);
+            CHECK(w.life == 15);
+            CHECK(raised == 0);
+            raised = ms;
+            here = 15;
+        }
+    }
+    CHECK(raised >= 2000);  // past the owner's answer
+    CHECK(raised <= 3500);
+    // Again, by another hit of ours the owner's game did not take: the same life of the owner's, a new raise.
+    int again = 0;
+    here = 14;
+    for (std::uint64_t ms = 6100; ms <= 12000; ms += 100) {
+        copy.Receive(LifeSample(id, 15, 24));
+        for (const auto& w : Tick(copy, ms * kMs, {body(here)}).writes) {
+            again += w.heal ? 1 : 0;  // (not taken this time: asked once)
+        }
+    }
+    CHECK(again == 1);
+}
+
 // Native puppets phase 2 (coop_bomb_share.h): a HANDOVER_ASK for one of the
 // spawn sync's own bombs is answered there (with its fuse), not here with the
 // time only. Any other unknown id is answered as before.
@@ -17157,6 +17346,155 @@ TEST_CASE("objects: a child whose maker is deleted here is made at once, and sta
         Tick(sync, 30 * kMs, {BigLeever()});
         CHECK(sync.Creates().empty());
     }
+}
+
+// fix-boss-life-late-parts-0152: the parts of a boss that stands here, late by the full wait in the other games.
+namespace {
+proto::ObjectSpawn BossPartOf(const proto::ObjectId& boss, std::uint64_t n, std::uint32_t holder, const std::string& actor) {
+    proto::ObjectSpawn s;
+    s.player_number = 1;
+    s.id = {proto::ObjectKind::made, 1, n};
+    s.actor = actor;
+    s.state.position = proto::Vec3{1.0f, 0.0f, 0.0f};
+    s.state.slot = proto::ObjectSlot{boss, holder, 8};
+    return s;
+}
+}  // namespace
+
+TEST_CASE("objects: Gohma's egg is made at once beside her copy, which never lays one (fix-boss-life-late-parts-0152)") {
+    const std::vector<Seen> boss{Enemy(0x100, 0x11, 21, 0.0f, "Enemy_DungeonBoss_Gohma")};
+    Sync b;
+    Tick(b, 0, boss, 2, kDeku);
+    const proto::ObjectId id = *b.IdOf(0x100);
+    Own(b, id, 1, 1);
+    Tick(b, 20 * kMs, boss, 2, kDeku);
+    b.Receive(BossPartOf(id, 1, 0xd6849fe7u, kEgg));
+    Tick(b, 40 * kMs, boss, 2, kDeku);
+    REQUIRE(b.Creates().size() == 1);
+    CHECK(b.Creates()[0].name == kEgg);
+    Tick(b, 60 * kMs, boss, 2, kDeku);
+    CHECK(b.Creates().size() == 1);
+}
+
+TEST_CASE("objects: a part our boss copy did not make once is not waited for again (fix-boss-life-late-parts-0152)") {
+    const std::string kPart = "Enemy_DungeonBoss_Dodongo_Attention_RollingCenter";
+    constexpr std::uint32_t kHolder = 0xfeec4a7bu;
+    const std::string kCave = "DodongoCavern";
+    const Seen boss = Enemy(0x100, 0x11, 24, 0.0f, "Enemy_DungeonBoss_Dodongo");
+    const auto own_part = [&](std::uint64_t address) {
+        Seen s = Enemy(address, 0, 1, 1.0f, kPart);
+        s.child_slot = CoopObjects::ChildSlotSeen{0x100, kHolder, 8};
+        return s;
+    };
+    const std::uint64_t kFull = Sync::kSlotWaitUs;
+    const std::uint64_t kShort = Sync::BehindUs(1) + Sync::kSlotFramesUs;
+    REQUIRE(kShort < kFull / 2);
+    Sync b;
+    Tick(b, 0, {boss}, 2, kCave);
+    const proto::ObjectId id = *b.IdOf(0x100);
+    Own(b, id, 1, 1);
+    // The first one: the full wait, our copy may make its own.
+    std::uint64_t t = 100 * kMs;
+    const auto announce = [&](std::uint64_t n) {
+        b.Receive(BossPartOf(id, n, kHolder, kPart));
+        Tick(b, t, {boss}, 2, kCave);
+        CHECK(b.Creates().empty());
+    };
+    const auto gone = [&](std::uint64_t n) {
+        b.Receive(proto::ObjectRemove{1, {proto::ObjectKind::made, 1, n}, 0, proto::RemoveReason::gone, {}});
+        t += 100 * kMs;
+        Tick(b, t, {boss}, 2, kCave);
+    };
+    const auto wanted = [&] {
+        const auto all = b.Creates();
+        return std::count_if(all.begin(), all.end(), [](const auto& c) { return !c.removed; });
+    };
+    announce(1);
+    Tick(b, t + kFull - kMs, {boss}, 2, kCave);
+    CHECK(wanted() == 0);
+    t += kFull;
+    Tick(b, t, {boss}, 2, kCave);
+    CHECK(wanted() == 1);
+    gone(1);
+    // The second: only as long as our copy is behind its owner.
+    b.Receive(BossPartOf(id, 2, kHolder, kPart));
+    Tick(b, t, {boss}, 2, kCave);
+    CHECK(wanted() == 0);
+    SUBCASE("not made here: by name soon") {
+        Tick(b, t + kShort, {boss}, 2, kCave);
+        CHECK(wanted() == 1);
+    }
+    SUBCASE("made here in that time: ours is it, none by name") {
+        Tick(b, t + kShort / 2, {boss, own_part(0x200)}, 2, kCave);
+        CHECK(b.IdOf(0x200) == proto::ObjectId{proto::ObjectKind::made, 1, 2});
+        Tick(b, t + kFull, {boss, own_part(0x200)}, 2, kCave);
+        CHECK(wanted() == 0);
+    }
+    SUBCASE("made here after it: the next one gets the full wait again") {
+        Tick(b, t + kShort, {boss}, 2, kCave);
+        CHECK(wanted() == 1);
+        Tick(b, t + kShort + 100 * kMs, {boss, own_part(0x200)}, 2, kCave);
+        CHECK(b.IdOf(0x200) == proto::ObjectId{proto::ObjectKind::made, 1, 2});
+        t += kShort + 200 * kMs;
+        gone(2);
+        b.Receive(BossPartOf(id, 3, kHolder, kPart));
+        Tick(b, t, {boss}, 2, kCave);
+        Tick(b, t + kShort, {boss}, 2, kCave);
+        CHECK(wanted() == 0);
+        Tick(b, t + kFull, {boss}, 2, kCave);
+        CHECK(wanted() == 1);
+    }
+}
+
+TEST_CASE("objects: a part our boss copy made and lost again keeps the full wait (fix-boss-life-late-parts-0152)") {
+    const std::string kPart = "Enemy_DungeonBoss_Dodongo_Attention";
+    constexpr std::uint32_t kHolder = 0xd31c4905u;
+    const std::string kCave = "DodongoCavern";
+    const Seen boss = Enemy(0x100, 0x11, 24, 0.0f, "Enemy_DungeonBoss_Dodongo");
+    Seen part = Enemy(0x200, 0, 1, 1.0f, kPart);
+    part.child_slot = CoopObjects::ChildSlotSeen{0x100, kHolder, 8};
+    Sync b;
+    Tick(b, 0, {boss}, 2, kCave);
+    const proto::ObjectId id = *b.IdOf(0x100);
+    Own(b, id, 1, 1);
+    b.Receive(BossPartOf(id, 1, kHolder, kPart));
+    Tick(b, 100 * kMs, {boss}, 2, kCave);
+    Tick(b, 200 * kMs, {boss, part}, 2, kCave);
+    REQUIRE(b.IdOf(0x200) == proto::ObjectId{proto::ObjectKind::made, 1, 1});
+    for (std::uint64_t ms = 2000; ms <= 4000; ms += 100) {  // ours went, the owner's lives (its wait starts anew then)
+        Tick(b, ms * kMs, {boss}, 2, kCave);
+    }
+    CHECK(b.Creates().size() == 1);
+    b.Receive(proto::ObjectRemove{1, {proto::ObjectKind::made, 1, 1}, 0, proto::RemoveReason::gone, {}});
+    Tick(b, 4100 * kMs, {boss}, 2, kCave);
+    b.Receive(BossPartOf(id, 2, kHolder, kPart));
+    Tick(b, 4200 * kMs, {boss}, 2, kCave);
+    Tick(b, 4200 * kMs + Sync::BehindUs(1) + Sync::kSlotFramesUs + 50 * kMs, {boss}, 2, kCave);
+    const auto all = b.Creates();
+    CHECK(std::none_of(all.begin(), all.end(), [](const auto& c) { return !c.removed; }));
+}
+
+TEST_CASE("objects: a boss that came a moment before the wait's end teaches nothing (fix-boss-life-late-parts-0152)") {
+    const std::string kPart = "Enemy_DungeonBoss_Dodongo_Attention";
+    const std::string kCave = "DodongoCavern";
+    const Seen boss = Enemy(0x100, 0x11, 24, 0.0f, "Enemy_DungeonBoss_Dodongo");
+    Sync other;  // (the boss's id, as every game has it)
+    Tick(other, 0, {boss}, 1, kCave);
+    const proto::ObjectId id = *other.IdOf(0x100);
+    Sync b;
+    Tick(b, 0, {}, 2, kCave);
+    Own(b, id, 1, 1);
+    b.Receive(BossPartOf(id, 1, 0xd31c4905u, kPart));
+    Tick(b, 20 * kMs, {}, 2, kCave);
+    Tick(b, 1400 * kMs, {boss}, 2, kCave);
+    Tick(b, 20 * kMs + Sync::kSlotWaitUs, {boss}, 2, kCave);
+    CHECK(b.Creates().size() == 1);
+    b.Receive(BossPartOf(id, 2, 0xd31c4905u, kPart));
+    b.Receive(proto::ObjectRemove{1, {proto::ObjectKind::made, 1, 1}, 0, proto::RemoveReason::gone, {}});
+    Tick(b, 1600 * kMs, {boss}, 2, kCave);
+    Tick(b, 2200 * kMs, {boss}, 2, kCave);
+    const auto all = b.Creates();
+    CHECK(std::none_of(all.begin(), all.end(), [](const auto& c) { return !c.removed; }));
 }
 
 // A336 (NEXT2-261): player 1's horse was announced by its slot, and made by name here before our own Phantom Ganon came.

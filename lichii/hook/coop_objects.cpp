@@ -11687,6 +11687,7 @@ private:
         ask.replay_on = replay_;
         ask.has_player = player != 0;
         ask.hurt = w.hurt;
+        ask.again = w.again;
         ask.life = w.life;
         ask.old = old;
         ask.heal = w.heal;
@@ -11752,7 +11753,7 @@ private:
             life = table ? r.Ptr(*table + kComponentLife) : std::nullopt;
             ask.has_component = life.has_value();
             if (life) {
-                ask.replay_seen = ReplaySeen(r, *life);
+                ask.replay_seen = w.replay_over || ReplaySeen(r, *life);
                 // fix-copy-asleep-hit-doubled-0144: a change kept for its Life step waits (its steps do not run).
                 ask.kept = std::any_of(life_given_.begin(), life_given_.end(), [&](const LifeGiven& g) {
                     return g.component == *life && g.address == w.address && g.kept;
@@ -11840,7 +11841,8 @@ private:
             // the Life step drops it if the replay lands first and withdraws the replay if it takes the fall.
             const u32 tied_to = routed.tied ? TheMover().ReplayedId(*life) : CoopActorEvents::kNoHitId;
             CoopActorEvents::GiveRefused why = CoopActorEvents::GiveRefused::none;
-            const bool given = steps.Give(*life, routed.amount, (w.hurt <= 0 && !w.heal) || w.test_kill, tied_to, &why);
+            const bool given = steps.Give(*life, routed.amount, (w.hurt <= 0 && !w.heal) || w.test_kill, tied_to, &why,
+                                          w.owner_life);
             if (w.direct) {
                 // fix-owner-hit-not-taken-0144: a test hook's hurt, watched until its Life step takes it (log only).
                 if (given) {

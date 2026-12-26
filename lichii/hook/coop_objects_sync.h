@@ -440,6 +440,15 @@ struct LifeWrite {
     // way it flew. Its guard's look back is not stretched by kStunReplayUs: it was not kept waiting.
     bool judged = false;
     std::optional<coop::protocol::Vec3> way{};
+    // fix-boss-life-late-parts-0152: `life` is what the copy's owner's game says it has: past our game's own life stops
+    // (CoopActorEvents::PassStops), a death or not.
+    bool owner_life = false;
+    // The replay this give stands in for can no longer land (a later hit took its place in the game's one waiting
+    // record): given untied, or the later replay would drop it.
+    bool replay_over = false;
+    // With a `direct` hurt: how much of it went to the Life step already in this wait (GiveOldHurts), so that part is
+    // not added a second time where the step has not run since (LifeAsk::again).
+    std::int32_t again = 0;
 };
 
 // Shared: enemies, animals (a cucco is Animal_Cucco), townspeople (Npc_, but
@@ -1126,6 +1135,7 @@ struct LifeAsk {
     bool stun = false;         // LifeWrite::stun: a hit with no life, replayed (design-enemy-sync phase 4)
     bool kept = false;         // fix-copy-asleep-hit-doubled-0144: a change kept for its Life step waits (its steps
                                // do not run): a hurt goes there too, merged, never as a new replay
+    std::int32_t again = 0;    // LifeWrite::again: this much of `stale` is in `hurt` already
 };
 struct LifeRouted {
     LifeRoute route = LifeRoute::lost;
@@ -1423,6 +1433,9 @@ public:
     static constexpr float kBossFallBelowStartM = 40.0f;
     mutable std::uint64_t boss_copies_kept_ = 0;  // (BossCopiesKept: counted where Poses skips one)
     static constexpr std::uint64_t kHurtWaitUs = 400'000;     // then write life directly
+    // fix-boss-life-late-parts-0152: a boss copy's life under its owner's for this long, past the answer's hold for a
+    // hit of ours: the owner's game did not take that hit, so the copy takes the owner's life back.
+    static constexpr std::uint64_t kLowLifeUs = 1'000'000;
     // Protocol 14: how long the owner's samples carry its newest hit (a few samples: one may be lost).
     static constexpr std::uint64_t kHitShowUs = 500'000;
     static constexpr std::uint64_t kHandedUs = 2'000'000;     // a DAMAGE of ours that crossed a hand-over is back by then
@@ -1708,6 +1721,9 @@ public:
     // A copy maker's own fill of a slot waits this long for the owner's word (bound to it), then is deleted; an
     // announced slot that our game has not filled by then is made by the director by name.
     static constexpr std::uint64_t kSlotWaitUs = 1'500'000;
+    // fix-boss-life-late-parts-0152: the same wait for a part our copies' makers were seen not to fill: a copy plays its
+    // owner's move BehindUs late, and its own part is made a few frames after that, or not at all.
+    static constexpr std::uint64_t kSlotFramesUs = 150'000;
     // A336: how long after a maker is first seen here its own children pass the create wrap although each stands here
     // made by name already (it fills its slots as it starts).
     static constexpr std::uint64_t kLateMakerFillUs = 5'000'000;
@@ -2739,6 +2755,18 @@ private:
         std::int32_t hurt_left = 0;
         std::int32_t hurt_target = 0;
         std::uint64_t hurt_until = 0;
+        // fix-boss-life-late-parts-0152 (a boss or its part): each hurt asked in this wait, the life after it and when
+        // its own wait ends. hurt_until starts anew with every hit, so in a combo no life came until its last hit.
+        struct HurtStep {
+            std::int32_t life = 0;
+            std::uint64_t due = 0;
+        };
+        std::vector<HurtStep> hurt_steps;
+        std::int32_t hurt_given = 0;  // what the last of them gave to the Life step in this wait (LifeWrite::again)
+        // A boss copy with less life than its owner's: since when (0: not so), see kLowLifeUs.
+        std::uint64_t low_since = 0;
+        // The owner's life that raise asked for (0: none, or the copy reached it): asked once, also while not taken.
+        std::int32_t low_raised_to = 0;
         // A hurt written as life after the wait: a late fall of up to this
         // much is the game taking that same hit.
         std::int32_t late_left = 0;
@@ -2943,6 +2971,12 @@ private:
     // A boss copy takes `owner_life` (its old owner's last life): raised (heal) or lowered (direct) through its
     // own Life step, never a write. False when it is no boss, has no life read, or the lives agree.
     bool TakeOwnerLife(Object& o, std::int32_t owner_life, std::vector<LifeWrite>& writes, std::string_view why);
+    // fix-boss-life-late-parts-0152: `life` (its owner's) to a boss copy's own Life step. replay_over: the replay it
+    // stands in for can no longer land (LifeWrite::replay_over), and its hurt still waits.
+    void GiveOwnerLife(Object& o, std::int32_t life, std::uint64_t now_us, std::vector<LifeWrite>& writes,
+                       bool replay_over);
+    // A boss's hurts of this wait whose own time is over, while later ones still wait.
+    void GiveOldHurts(Object& o, std::uint8_t self, std::uint64_t now_us, std::vector<LifeWrite>& writes);
 
     // enemy-sync-3 (issue 133): an enemy we own whose life was written to 0
     // (another game's hit our game did not take, or hurt off) may stand on
@@ -3027,6 +3061,10 @@ private:
         // fix-gohma-larvae-invisible-0152: its maker is gone here, so nothing of ours fills its slot any more
         // (EndSlotWaits): made by name at once. Kept once set: a copy asked for is not taken off the list again.
         bool maker_gone = false;
+        // fix-boss-life-late-parts-0152: our own maker had its time to fill the slot (EndSlotWaits). Kept once set.
+        bool slot_waited = false;
+        bool slot_filled = false;         // our own maker did make it once (its actor went since)
+        std::uint64_t maker_here_us = 0;  // since when that maker stands here, not dying (0: it does not)
         // fix-spawn-grief-0144 (review-0144-bj): made from another game's announce of a placement we lacked (a late
         // encounter, a Gold Skulltula): what its owner's announce cap counts.
         bool announced = false;
@@ -3041,6 +3079,9 @@ private:
                         std::optional<coop::protocol::ObjectSlot>& slot);
     bool child_slots_on_ = true;  // SetChildSlots (LICHII_COOP_CHILD_SLOTS=0 off until phase 2)
     std::map<std::uint64_t, std::uint64_t> slot_bound_;       // our actor in an announced slot -> decided key
+    // fix-boss-life-late-parts-0152: the parts (holder's name hash, kind) our own copy of the maker stood there and did
+    // not make within kSlotWaitUs. Kept over a scene change: it is a fact about the kind, not about one actor.
+    std::set<std::pair<std::uint32_t, std::string>> slot_unfilled_;
     std::map<std::uint64_t, std::uint64_t> slot_first_seen_;  // a copy maker's own fill held -> first seen
     std::set<std::uint64_t> slot_replaced_;  // A336: made by name, replaced by our late maker's own, till it is gone
     std::set<std::uint64_t> word_dead_;  // design-drop-owner-roll P1: told dead by another game's OBJECT_REMOVE dead
@@ -3219,7 +3260,10 @@ private:
     void HoldEncounters(std::uint64_t now_us);
     // fix-gohma-larvae-invisible-0152: ends the kSlotWaitUs wait of the children whose maker cannot fill their slot
     // here any more (Decided::maker_gone).
-    void EndSlotWaits();
+    // fix-boss-life-late-parts-0152: and the others' once their maker had its time (Decided::slot_waited).
+    void EndSlotWaits(std::uint64_t now_us);
+    // How long our own maker has to fill this child's slot before the child is made by name.
+    std::uint64_t SlotWaitUs(const Decided& d, bool dying) const;
     // fix-placed-announce-burst-0151: live copies made here from that player's announces (HoldEncounters' cap).
     std::size_t AnnouncedCopies(std::uint8_t player) const;
     std::map<std::uint64_t, std::uint64_t> bound_;  // actor to director key

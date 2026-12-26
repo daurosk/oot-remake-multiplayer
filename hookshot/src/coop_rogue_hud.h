@@ -5,14 +5,14 @@
 //
 // The pack's CoopRogueHud_00 (tools/puppet_pack/rogue_ui.py) is the game's mini-game timer layout MiniGameTimer_00 (its
 // frame W_Base_01 and the time T_NumLoop_00 in the game's Number font) with three copies of its own text pane T_Good_00
-// under the frame (T_RogueHud_00..02: wave, level, my picks), on a screen of the banner's class UISimpleInfoScreen
+// under the frame (T_RogueHud_00..02: wave and level, a wait's second line, my picks), on a screen of the banner's class UISimpleInfoScreen
 // (reads no pad, fills nothing). It is made with the pick screen when I arrive in the arena and unloaded at my run's
 // end (coop_rogue_levels.cpp, coop_rogue_screens.h Lifetime), opened 'direct' (slot 5 mode 3: up at once) and written
-// each frame on the game's thread: "12:34", "Wave 7", "Level 5   34 / 60", "Bomb Bloom 2, Heart Container 1 +3".
+// each frame on the game's thread: "12:34", "Wave 7   Level 5   34 / 60", "", "Bomb Bloom 2, Heart Container 1 +3".
 // Found by the class's vtable AND our own pane T_RogueHud_00 (no game screen has it); never a screen not ours.
 //
 // P5 (design-rogue-levelup, the party level BAR): the pack puts a part of the game's magic gauge PaMpGauge_00 under the
-// lines (Pa_RogueBar_00, stored hidden). Its fill is the way the game's own status screen drives the magic gauge
+// first line (Pa_RogueBar_00, stored hidden). Its fill is the way the game's own status screen drives the magic gauge
 // (reports/read-rogue-icon-set.md part 2: f_802ee1f0 stops the CODE-made animation FunctionalAnimGaugeRatio at
 // last x (1 - value/last), FULL at frame 0, EMPTY at its last frame; the plain GaugeRatio is only played, never driven).
 // Bar finds FunctionalAnimGaugeRatio (and FunctionalAnimTraceRatio, the drain trail, stopped at the same place) by path
@@ -87,8 +87,8 @@ std::string GatherLine(const Status& status, const Words& words);
 // "Saria is choosing", "Saria, Ruto are choosing" while the line fits, else "3 players are choosing"; no name: "".
 std::string ChoosingLine(const std::vector<std::string>& names);
 
-// What the HUD shows: [time, wave line, level line, my picks line] (pure, tested). A status' line is in place of the
-// wave line; in the gather and while joining there is no level and no pick of mine yet: the second line names who the
+// What the HUD shows: [time, wave and level line, second line, my picks line] (pure, tested). A status' line is in place
+// of the wave; the second line is empty while I play: the level bar stands there (fix-trial-level-bar-0152). In the gather and while joining there is no level and no pick of mine yet: the second line names who the
 // gather waits for (more than one), or says when I join. icons_more (Phase 1 icons): my picks
 // are the HUD's buttons, so the picks line is only "+k" for the rows past them ("" none); none: the names line (Fit).
 std::vector<std::string> TextsFor(const CoopRogue::RunInfo& run, const std::vector<std::string>& picks,
@@ -167,6 +167,7 @@ class Bar {
 public:
     static constexpr std::size_t kNameBytes = 96;
     void Step(CoopNativeUi::Game& game, std::uint64_t layout, std::uint32_t xp, std::uint32_t need);
+    void Hide(CoopNativeUi::Game& game);   // hidden until the next Step on this layout
     bool Shown() const { return shown_; }
     std::vector<std::string> TakeLines() { return std::exchange(lines_, {}); }
 
@@ -233,13 +234,37 @@ private:
     std::vector<std::string> lines_, said_;
 };
 
-// The bar's and the buttons' step beside the HUD's text screen, each frame no load or title is up. wanted: the HUD has
+// ---- the HUD's place (fix-trial-level-bar-0152) ----
+// On a picture narrower than 3:2 Longshot moves the game's HUD layouts, which it knows by name, up to the picture's top;
+// ours is none of them, so all of it stayed in the 16:9 canvas in the middle (1080 x 1896: the bar 45% down). So its
+// root pane goes up by itself, by the game's own hearts as they are drawn (CoopMapPage::HeartsBottom): the HUD's top
+// right under their two rows, since there the hearts reach in over the middle, as soon as that is higher than its own
+// place, never lower. 16:9 and wider: 0, nothing moved.
+inline constexpr const char* kRootPane = "RootPane";
+inline constexpr float kHudTop = 969.0f;   // the timer frame's upper edge (MiniGameTimer_00 W_Base_01; test_rogue_ui)
+// How far up, for the hearts' lower edge on the canvas and our layout's scale as drawn (pure, tested).
+float Rise(std::optional<float> hearts_bottom, float scale);
+
+class Place {
+public:
+    static constexpr std::size_t kNameBytes = 32;
+    void Step(CoopNativeUi::Game& game, std::uint64_t layout, std::optional<float> hearts_bottom);
+    std::vector<std::string> TakeLines() { return std::exchange(lines_, {}); }
+
+private:
+    std::uint64_t block_ = 0, layout_ = 0, root_ = 0;
+    float said_ = -1.0f;
+    std::vector<std::string> lines_;
+};
+
+// The place's, the bar's and the buttons' step beside the HUD's text screen, each frame no load or title is up. bar_on:
+// I play and no text stands on the bar's line. wanted: the HUD has
 // texts; screen: the one CoopRogueScreens::Lifetime found since the last load or title; layout: TextScreen::Layout().
 // kept-screen-close-0153: wanted with no screen yet: `layout` is still the one from before the load, freed by the title,
 // so nothing is looked for on it and both forget, as in a load.
-void StepParts(CoopNativeUi::Game& game, Bar& bar, Icons& icons, bool wanted, std::uint64_t screen,
-               std::uint64_t layout, bool playing, std::uint32_t xp, std::uint32_t need, const SlotList& slots,
-               std::uint64_t now_ms);
+void StepParts(CoopNativeUi::Game& game, Place& place, Bar& bar, Icons& icons, bool wanted, std::uint64_t screen,
+               std::uint64_t layout, std::optional<float> hearts_bottom, bool bar_on, std::uint32_t xp,
+               std::uint32_t need, const SlotList& slots, std::uint64_t now_ms);
 
 // A screen of ours whose panes are found by name and given texts (the game's thread only). Each pane has its own
 // text slots (CoopTextSlots: a text box keeps our pointer, so a slot is never written while it is shown or just was).

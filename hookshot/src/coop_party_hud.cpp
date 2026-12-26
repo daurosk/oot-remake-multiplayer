@@ -54,10 +54,12 @@ std::string LabelPart(std::size_t index) {
                                                      : std::string("Pa_CoopSelf_0");
 }
 
+}  // namespace
+
 // As the game's pane mover (f_8022a3e0, coop_native_tags.cpp MovePane): x, y at +0x6c, then the layout is told.
-bool MovePane(Game& game, std::uint64_t pane, const std::array<float, 2>& at) {
+bool MovePane(CoopNativeUi::Game& game, std::uint64_t pane, const std::array<float, 2>& at) {
     std::uint32_t flags = 0;
-    if (pane == 0 || !ReadValue(game, pane + addr::kPaneFlags, flags)) return false;
+    if (pane == 0 || !game.Read(pane + addr::kPaneFlags, &flags, sizeof flags)) return false;
     if (!game.Write(pane + addr::kPaneXY, at.data(), sizeof(float) * 2)) return false;
     if ((flags & (1u << 20)) == 0) return true;
     std::uint32_t word[2] = {};
@@ -70,8 +72,6 @@ bool MovePane(Game& game, std::uint64_t pane, const std::array<float, 2>& at) {
     }
     return game.Call(game.At(addr::kPaneMarkB), {pane, 0, 0, 0, 0}).has_value();
 }
-
-}  // namespace
 
 Plan PlanHearts(const std::vector<int>& quarters) {
     Plan p;

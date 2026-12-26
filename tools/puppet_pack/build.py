@@ -8,6 +8,7 @@ Writes, under <mod folder>/romfs:
   RSDB/ActorInfo.Product.<v>.rstbl.byml.zs        (game table plus two rows)
   RSDB/GameActorInfo.Product.<v>.rstbl.byml.zs    (game table plus two rows)
   ELink2/elink2.Product.<v>.belnk.zs                (game file plus the weapon-look keys, weapon_looks.py)
+  Effect/EffectFileInfo.Product.<v>.<gfx>.byml.zs   (game file plus the element looks' effect files, always loaded)
   System/Resource/ResourceSizeTable.Product.<v>.<platform>.rsizetable.zs (plus new entries)
 and <mod folder>/coop_puppet.json describing what it made, and <mod folder>/coop_rooms.txt:
 where each dungeon room's placements stand (dungeon_rooms.py; the hook guesses a player's room
@@ -1602,6 +1603,10 @@ ELINK_GLOB = ("ELink2", "elink2.Product.*.belnk.zs")
 STATIC_EFFECT_GLOB = ("Effect", "static.*.vsetb.byml.zs")
 
 
+EFFECT_LIST_GLOB = ("Effect", "EffectFileInfo.Product.*.byml.zs")
+ELEMENT_EFFECT_GLOBS = tuple(("Effect", f"{name}.*.vsetb.byml.zs") for name in weapon_looks.ELEMENT_FILES)
+
+
 def static_effect_sets(romfs, dicts):
     """The set names of the game's always-loaded effect file (Effect/static.*.vsetb.byml: Esets), or None."""
     hits = sorted(glob.glob(os.path.join(romfs, *STATIC_EFFECT_GLOB)))
@@ -1610,11 +1615,52 @@ def static_effect_sets(romfs, dicts):
     return {str(s) for s in byml.loads(dicts.decompress(read(hits[0])))["Esets"]}
 
 
-def weapon_look_elink(romfs, dicts, table, log):
+def element_effect_list(romfs, dicts, table, log, base=None):
+    """(the EffectFileInfo file's path, its new bytes, the added files' set names): the game's list of effect files it
+    loads at its start (StaticEsetb, in the game: just "static") with weapon_looks.ELEMENT_FILES added, and their
+    textures in StaticTexture. The game takes the list as a list (main+0xca2710 registers each name, main+0x3bd07d0
+    looks a set up in the asset's own file and then in each of them), and an actor with the same file shares it.
+    base: another list to add to (a skin's own copy), else the game's. None, with a line, when a file is missing."""
+    hits = sorted(glob.glob(os.path.join(romfs, *EFFECT_LIST_GLOB)))
+    try:
+        if len(hits) != 1:
+            raise ValueError(f"{len(hits)} files for {'/'.join(EFFECT_LIST_GLOB)}")
+        path = hits[0]
+        game = dicts.decompress(read(path))
+        info = byml.loads(dicts.decompress(read(base)) if base else game)
+        files, textures = info["StaticEsetb"], info["StaticTexture"]
+        listed, loaded, sets = {str(f) for f in files}, {str(t) for t in textures}, set()
+        for name, parts in zip(weapon_looks.ELEMENT_FILES, ELEMENT_EFFECT_GLOBS):
+            found = sorted(glob.glob(os.path.join(romfs, *parts)))
+            if len(found) != 1 or name not in info["BinaryDict"]:
+                raise ValueError(f"no single {'/'.join(parts)}")
+            effects = byml.loads(dicts.decompress(read(found[0])))
+            sets |= {str(s) for s in effects["Esets"]}
+            if name not in listed:
+                files.append(name)
+            for t in effects["Textures"]:
+                if str(t["name"]) not in loaded:
+                    loaded.add(str(t["name"]))
+                    textures.append(str(t["name"]))
+        new = byml.dumps(info)
+        key = strip_zs(rel(romfs, path))
+        size = table.get(key)
+        if size is None:
+            raise ValueError(f"the size table has no {key}")
+    except (ValueError, KeyError, IndexError, TypeError, struct.error) as e:
+        log(f"note: the element effect files are not loaded: {e}")
+        return None
+    table.set(key, size + 2 * max(0, len(new) - len(game)) + PACK_SIZE_MARGIN)
+    log(f"{rel(romfs, path)}: {len(files)} effect files loaded at the start (+{len(new) - len(game)} bytes)")
+    return path, new, sets
+
+
+def weapon_look_elink(romfs, dicts, table, log, element_sets=()):
     """(the ELink2 file's path, its new bytes) with the weapon-look keys (weapon_looks.py: Coop_Look_Frost / _Flame /
     _Storm / _Edge / _Powder on each held piece's own ELink user, design-trial-weapon-looks-0144 P1 + P4), its
     size-table entry raised by twice
-    what it grew and the margin; None (the game's own file is used, the weapons show no look) when the file, the
+    what it grew and the margin. element_sets: the sets element_effect_list adds to the always-loaded ones (none:
+    the auras and the powers only). None (the game's own file is used, no look at all) when the file, the
     static effect file or its entry is missing, or the file is one this reader does not give back byte for byte."""
     hits = sorted(glob.glob(os.path.join(romfs, *ELINK_GLOB)))
     if len(hits) != 1:
@@ -1629,7 +1675,9 @@ def weapon_look_elink(romfs, dicts, table, log):
         static = static_effect_sets(romfs, dicts)
         if static is None:
             raise elink.ELinkError("no single " + "/".join(STATIC_EFFECT_GLOB))
-        added = weapon_looks.apply(e, static, log)
+        if not element_sets:   # (no list: said by element_effect_list; the auras and the powers use the static file only)
+            log("note: the weapons show no element look")
+        added = weapon_looks.apply(e, static | set(element_sets), log, weapons=bool(element_sets))
         added += power_looks.apply(e, static, log)   # (Link's own users: the Trial powers' Coop_Power_* keys)
         new = e.write()
         elink.ELink(new).check()
@@ -5065,9 +5113,14 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
                 if kept and cache.get("partial") is not None:   # (row 526: the stopped make's archives are in it now)
                     cache["partial"].discard()
     tag_file = pvp_cursor_tags(romfs, dicts, table, [r["__RowId"] for r in new_ai], log)
-    elink_file = weapon_look_elink(romfs, dicts, table, log)
+    own_list = [p for p in sorted(glob.glob(os.path.join(out_romfs, *EFFECT_LIST_GLOB)))]   # (a skin's: --skin-effects)
+    effect_list = element_effect_list(romfs, dicts, table, log, own_list[0] if own_list else None)
+    elink_file = weapon_look_elink(romfs, dicts, table, log, effect_list[2] if effect_list else ())
+    if elink_file is None:
+        effect_list = None   # (nothing would play them: the game loads its own list)
     for path, new in ((ai_path, ai_new), (gai_path, gai_new), *((tag_file,) if tag_file else ()),
-                      *((elink_file,) if elink_file else ()), (rs_path, table.dumps())):
+                      *((elink_file,) if elink_file else ()),
+                      *((effect_list[:2],) if effect_list else ()), (rs_path, table.dumps())):
         r = rel(romfs, path)
         write(os.path.join(out_romfs, r), recompress(dicts, read(path), new))
         log(f"wrote {r}")
@@ -5135,6 +5188,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
         **({"tag_table": rel(romfs, tag_file[0])} if tag_file else {}),   # (pvp-cursor: the _Pvp rows' enemy cursor)
         # design-trial-weapon-looks-0144 P1: the ELink2 file with the weapon-look keys (None: the game's own is used)
         "elink2": rel(romfs, elink_file[0]) if elink_file else None,
+        "effect_list": rel(romfs, effect_list[0]) if effect_list else None,   # (the element looks' effect files)
         "title_rows": bool(title_rows),  # asked for (--title-rows); title_menu: what was made
         "title_menu": title_files,
         "pause_menu": pause_files,

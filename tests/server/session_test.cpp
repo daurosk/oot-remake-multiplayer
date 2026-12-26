@@ -9340,6 +9340,27 @@ TEST_CASE("fix-scene-relay-order-0143: a flood of Link sounds and effects never 
   CHECK(h.session.stats().rate_limited == 181);
 }
 
+TEST_CASE("ROGUE_WAVE: to the others in the sender's place with the sender's number, never kept") {
+  Harness h;
+  h.join(1, "Zelda");
+  h.join(2, "Link");
+  h.join(3, "Saria");
+  h.receive(1, sample_in("Lost_Woods"), kChannelPlayerSamples);
+  h.receive(2, sample_in("Lost_Woods"), kChannelPlayerSamples);
+  h.receive(3, sample_in("Market"), kChannelPlayerSamples);
+  h.clear();
+  const RogueWave wave{0, kWaveFrost, 9, {1.0f, 2.0f, 3.0f}, {4.0f, 5.0f, 6.0f}};
+  h.receive(1, wave, channel_of(Message{wave}));
+  RogueWave got = wave;
+  got.player_number = 1;
+  CHECK(messages_to<RogueWave>(h, 2) == std::vector<RogueWave>{got});
+  CHECK(messages_to<RogueWave>(h, 1).empty());
+  CHECK(messages_to<RogueWave>(h, 3).empty());
+  h.clear();
+  h.join(4, "Impa");
+  CHECK(messages_to<RogueWave>(h, 4).empty());
+}
+
 namespace {
 
 PlayerSample sample_at(const std::string& scene, Vec3 position) {

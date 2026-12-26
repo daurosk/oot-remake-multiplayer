@@ -944,7 +944,9 @@ TEST_CASE("link effect: a held piece's key (the sword trail) is caught as that s
     SetOurPieceEffectUsers(pieces);
     CHECK(OurPieceEffectUser(0) == kSword);
     CHECK(OurPieceEffectUser(kPieces) == 0);
+    const std::uint32_t swings = OurSwings();
     REQUIRE(OnEmit(kSword, kCell, g.AsRead()));
+    CHECK(OurSwings() == swings + 1);
     CHECK(TakeCaughtEffects() == std::vector<EffectOut>{{"Blur_Default", false, 1}});
     // Still on the sword's list: no end; the Link's own tracker does not end it either.
     TrackOurEffects("Blur_Default", ~std::uint64_t{0}, 1);

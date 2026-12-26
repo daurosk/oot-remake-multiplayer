@@ -2493,6 +2493,15 @@ TEST_CASE("a Link effect has its number, channel and layout, its end flag, and o
 }
 
 TEST_CASE("an emote has its number, channel and layout, and only a known range of ids passes") {
+  CHECK(static_cast<int>(MessageType::rogue_wave) == 503);
+  CHECK(channel_of(MessageType::rogue_wave) == kChannelSession);
+  CHECK_FALSE(ring_lane_of(MessageType::rogue_wave));
+  {
+    Bytes w;
+    CHECK(encode(RogueWave{0, 0, 1, {}, {}}, w) == Error::bad_value);
+    CHECK(encode(RogueWave{0, 1, 1, {kMaxWavePlace * 2, 0, 0}, {}}, w) == Error::bad_value);
+    CHECK(encode(RogueWave{0, 1, 1, {}, {0, std::nanf(""), 0}}, w) == Error::bad_value);
+  }
   CHECK(static_cast<int>(MessageType::emote) == 615);
   CHECK(channel_of(MessageType::emote) == kChannelSession);
   CHECK_FALSE(allowed_on_channel(MessageType::emote, kChannelPlayerSamples));

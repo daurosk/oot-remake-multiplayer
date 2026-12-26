@@ -5792,7 +5792,8 @@ class NupTest(unittest.TestCase):
                          {f"Pack/Actor/{i}.pack.zs" for i in native_copy.GEAR if i not in look_items.ITEMS} |
                          {native_copy.GEAR_SHARED_PACK} |
                          # design-trial-weapon-looks-0144 P1: the effect table the weapon looks go in + the static sets
-                         {"/".join(build.ELINK_GLOB), "/".join(build.STATIC_EFFECT_GLOB)},
+                         {"/".join(build.ELINK_GLOB), "/".join(build.STATIC_EFFECT_GLOB)} |
+                         {"/".join(g) for g in (build.EFFECT_LIST_GLOB, *build.ELEMENT_EFFECT_GLOBS)},
                          set(dumpcheck.OPTIONAL))
         seed = "Pack/Actor/Shootable_DekuSeed.pack.zs"
         nup.write_nup(self.path, [(self.TID, 0, nup.KIND_BASE, dict(self.base, **{seed: (b"seed", nup.CODEC_RAW)}))])

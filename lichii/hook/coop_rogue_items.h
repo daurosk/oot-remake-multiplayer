@@ -177,6 +177,14 @@ bool Acts(const Row& row, Item item, Blow blow);
 std::vector<Owned> Effects(std::span<const Owned> owned, Item item, std::uint32_t weapon = kWeaponNone,
                            std::string_view of = {});
 
+// design-element-fx-0152 phase 3: the element row a sword held as 'weapon' throws (the first owned one with an element
+// and a condition), as its own hit would: the condition, its chance at the owned level. Nothing: no wave.
+struct SwordWave {
+    const Row* row = nullptr;
+    std::uint32_t chance = 0;
+};
+std::optional<SwordWave> WaveOf(std::span<const Owned> owned, std::uint32_t weapon);
+
 // SCALE: the sum after every owned scale row that acts on the blow (each in turn, CoopRogueEffects::Scaled's rounding:
 // a positive sum stays at least 1; a sum of 0 stays 0, design U5). 'said': the rows that changed it.
 // 'carry' (design-trial-hero-kits-0153): the hundredths of a life a kit's bonus row left over, put on its next hit: most

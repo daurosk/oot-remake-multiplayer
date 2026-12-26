@@ -172,6 +172,7 @@
 #include "coop_enemy_forms.h"
 #include "coop_enemy_forms_game.h"
 #include "coop_rogue_effects_game.h"
+#include "coop_rogue_fx_game.h"
 #include "coop_rogue_spawn.h"  // Trial of Courage P0: /rogue make, /rogue clear
 #include "coop_kill_gate.h"  // design-form-unlock-counts 2a: our scene for the hall rule
 #include "coop_enemy_forms_unlock.h"
@@ -1370,6 +1371,10 @@ public:
         CoopPuppet::OnEvent(event);
         if (!left) {
             CoopEmote::OnEvent(event, client);  // a call (/here) is read in the chat too (coop_emote_game.h)
+            if (const auto* wave = std::get_if<coop::protocol::RogueWave>(&event.message);
+                event.kind == coop::net::EventKind::message && wave != nullptr) {
+                CoopRogueFxGame::OnWave(*wave);
+            }
         }
         CoopPose::OnEvent(event, SteadyMs());
         if (!left) {
@@ -3347,6 +3352,11 @@ public:
                                     reading && reading->event_running.value_or(false),
                                     reading && reading->in_menu.value_or(false), 1 + view.others.size(),
                                     report.connected ? report.server_now_us : 0, rogue_magic_most);
+        if (const auto waves = CoopRogueFxGame::TakeWaves(); !waves.empty() && report.connected) {
+            session_->with_client([&](coop::net::Client& c) {   // (our element sword's waves, coop_rogue_fx_game.h)
+                for (const auto& wave : waves) c.send(wave);
+            });
+        }
         // Heroes vs Villains step 3: a Villain in no enemy is a spirit (after the forms: its fairy's SetOurs wins).
         CoopHvSpiritGame::Frame(system, view.game ? base_ : 0, view.scene, view.position, view.age,
                                 view.game && reading && !reading->event_running.value_or(false) &&

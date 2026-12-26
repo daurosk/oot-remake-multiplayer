@@ -214,4 +214,7 @@ TEST_CASE("child slot: a copy maker's own fill is stopped at the create, by the 
     // Gohma's larva: held by both egg kinds.
     CHECK(StopsChildCreate("Enemy_Gohma_Larva", "Enemy_Gohma_Egg", false));
     CHECK(StopsChildCreate("Enemy_Gohma_Larva", "Enemy_DungeonBoss_Gohma_Egg", false));
+    // A boss part every game's own boss makes as she loads: a copy boss makes hers too.
+    CHECK_FALSE(StopsChildCreate("Enemy_DungeonBoss_Barinade_Arm", "Enemy_DungeonBoss_Barinade", false));
+    for (const auto n : CoopChildProbe::kEachGamesOwn) CHECK(IsHolderChild(n));  // (real rows of the table)
 }

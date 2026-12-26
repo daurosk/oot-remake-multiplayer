@@ -61,13 +61,28 @@ inline bool IsHolderChild(std::string_view child) {
     return false;
 }
 
+// Barinade's parts, which each game's own boss makes once as she loads: every game has the same ones, so they take no
+// slot, are never stopped at their create and never made by name. Named by a slot, a copy's own arm waits for the owner's
+// word and is deleted when the owner's game has it under another id (it was seen there before she had an owner).
+inline constexpr std::string_view kEachGamesOwn[] = {
+    "Enemy_DungeonBoss_Barinade_Arm",
+    "Enemy_DungeonBoss_Barinade_Attention",
+    "Enemy_DungeonBoss_Barinade_Jellyfish",
+};
+inline bool IsEachGamesOwn(std::string_view child) {
+    for (const std::string_view n : kEachGamesOwn) {
+        if (n == child) return true;
+    }
+    return false;
+}
+
 // Phase 2: the create wrap's stop rule for a copy maker's own fill. `maker` is the shared thing found in the create's
 // caller frame (CoopDrops::Makers::InFrame) and `maker_ours` whether our game owns it: a child of a holder of that
 // maker's kind made by a copy is stopped before it exists, unless the owner announced a child of that maker we have
 // not bound yet (`awaited`): then the fill is that child, bound by its slot (design 2: "a copy maker's own fill of a
 // slot the owner has not announced is stopped"; an announced one is bound, so the maker's holder keeps its real child).
 inline bool StopsChildCreate(std::string_view child, std::string_view maker, bool maker_ours, bool awaited = false) {
-    if (maker_ours || awaited || maker.empty()) return false;
+    if (maker_ours || awaited || maker.empty() || IsEachGamesOwn(child)) return false;
     for (const Holder& h : kHolders) {
         if (h.child == child && h.maker == maker) return true;
     }

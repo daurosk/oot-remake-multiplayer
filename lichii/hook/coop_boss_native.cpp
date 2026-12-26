@@ -1601,6 +1601,78 @@ void Table::KeepEarly(std::uint64_t bsa, const Request& request, const std::opti
     }
 }
 
+Request ProvokeInstead(const Request& reaction) {
+    using namespace addr;
+    Request r = reaction;
+    std::memcpy(r.data() + kReqVerb, &kVerbProvoke, sizeof kVerbProvoke);
+    r[kReqHasPlug] = 0;
+    const auto flags = static_cast<std::uint16_t>(Get<std::uint16_t>(r, kReqFlags) & ~kReqStartOver);
+    std::memcpy(r.data() + kReqFlags, &flags, sizeof flags);
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    std::memcpy(r.data() + kReqPlaces, &nan, sizeof nan);
+    return r;
+}
+
+Table::Reaction Table::JudgeReaction(Entry& e, const Request& request, bool changed, bool can_swap,
+                                    bool can_repeat) {
+    const std::int32_t verb = Get<std::int32_t>(request, addr::kReqVerb);
+    if (verb != addr::kVerbSmallHit && verb != addr::kVerbMediumHit) {
+        if (Get<std::int32_t>(request, addr::kReqSlot) == 0) {
+            e.reaction_since.reset();
+            e.reaction_swapped = false;
+            if (verb >= addr::kVerbDownFirst && verb <= addr::kVerbDownLast) {
+                if (e.down_verb != verb || changed) {
+                    e.down_asked = steps_;
+                }
+                e.down_verb = verb;
+            } else {
+                e.down_verb = 0;
+            }
+        }
+        return Reaction::runs;
+    }
+    if (e.plain || e.dying || e.event_held || !CoopObjects::ReactionNeverEnds(e.name)) {
+        return Reaction::runs;
+    }
+    if (e.knock_waits && e.restart_action && e.restart_action->slot == Get<std::int32_t>(request, addr::kReqSlot) &&
+        steps_ - e.knock_since <= kKnockAskSteps) {
+        e.reaction_since.reset();
+        e.reaction_swapped = false;
+        return Reaction::runs;  // (not in the game: OnActionVerb holds it for the knock-down we ask this frame)
+    }
+    if (!e.reaction_since || steps_ - e.reaction_last > kDownBeginSteps) {  // (a new one: not asked every frame since)
+        e.reaction_since = steps_;
+        e.reaction_swapped = false;
+    }
+    e.reaction_last = steps_;
+    // Past the down; or let in while the animation still named the down, and asked again ever since: the reaction
+    // plays no animation of its own, so the down's name can stay for good.
+    const bool stuck = steps_ - *e.reaction_since >= kReactionStuckSteps;
+    if (!e.reaction_swapped && !stuck && !CoopObjects::SwordHitHangs(e.name, e.hold_animation)) {
+        return Reaction::runs;
+    }
+    ++counts_.endless_reactions;
+    // Its down was asked a moment ago and its animation is not read yet: nothing may take the slot from it.
+    // The same for a knock-down we asked (KnockDown), until its fall is seen or given up.
+    const bool fall_unseen = e.knock_taken != 0 && !e.knock_fell && steps_ - e.knock_taken <= kKnockNoFallSteps;
+    if (fall_unseen && can_repeat && e.knock_node != 0) {
+        return Reaction::knock_fall;  // (OnActionVerb gives the game the fall's repeat, and notes it)
+    }
+    const bool down_begins = (e.down_verb != 0 && steps_ - e.down_asked <= kDownBeginSteps) || fall_unseen;
+    const bool leave_out = down_begins || !can_swap;
+    const bool first = !e.reaction_swapped;
+    if (changed || (first && !leave_out)) {
+        Note(e.name + ": hit in '" + e.hold_animation + "'" + (stuck ? ", stuck in" : ", past its down:") +
+             " its reaction (verb " + std::to_string(verb) + ") that never ends, " +
+             (leave_out ? "left out" : "its Provoke instead"));
+    }
+    if (leave_out) {
+        return Reaction::left_out;
+    }
+    e.reaction_swapped = true;
+    return first ? Reaction::swapped_first : Reaction::swapped;
+}
+
 bool Table::OnActionVerb(std::uint64_t bsa, const Request& request, bool changed, bool own,
                          std::optional<std::string> plug_name, std::optional<Request>* renamed,
                          std::uint64_t* answer, std::optional<std::int32_t> brain,
@@ -1634,8 +1706,25 @@ bool Table::OnActionVerb(std::uint64_t bsa, const Request& request, bool changed
                                                                     false};
     }
     if (e->role == Role::owner) {
+        // ganondorf-hang-0153: a hit past its down (another player's, whose copy was still down).
+        const Reaction reaction =
+            own ? Reaction::runs : JudgeReaction(*e, request, changed, renamed != nullptr, replaced != nullptr);
+        if (reaction == Reaction::left_out) {
+            ++e->hold_asks;  // (its AI is acting: the stall check, Hold)
+            return true;
+        }
+        Request swapped{};
+        const bool is_swapped = reaction == Reaction::swapped || reaction == Reaction::swapped_first;
+        if (is_swapped) {
+            swapped = ProvokeInstead(request);
+            *renamed = swapped;
+            plug_name.reset();
+            // The first one starts a move, also when the game's own ask was a repeat of the reaction already running.
+            changed = changed || reaction == Reaction::swapped_first;
+        }
+        const Request& ask = is_swapped ? swapped : request;
         if (!own) {
-            NoteGameAsk(*e, request);  // (every ask of its AI here reaches the game)
+            NoteGameAsk(*e, ask);  // (every ask of its AI here reaches the game, as the game reads it)
             if (const auto node = Get<std::uint64_t>(request, addr::kReqNode); node != 0) {
                 e->owner_node = node;  // fix-phantom-ganon-rally-0152: for KnockDown
             }
@@ -1657,7 +1746,7 @@ bool Table::OnActionVerb(std::uint64_t bsa, const Request& request, bool changed
         if (!own && (e->knock_waits || e->knock_taken != 0)) {
             // fix-phantom-return-stall-0152 (Entry::knock_waits): its AI's own ask while a knock-down waits or plays.
             const auto slot = Get<std::int32_t>(request, addr::kReqSlot);
-            const auto verb = Get<std::int32_t>(request, addr::kReqVerb);
+            const auto verb = Get<std::int32_t>(ask, addr::kReqVerb);
             if (e->knock_waits && e->restart_action && slot == e->restart_action->slot) {
                 if (steps_ - e->knock_since <= kKnockAskSteps) {
                     ++counts_.knock_asks_held;
@@ -1683,7 +1772,8 @@ bool Table::OnActionVerb(std::uint64_t bsa, const Request& request, bool changed
                 // where its AI's next ask is the move he gets up into.
                 const bool last = e->knock_fell && (!stun || KnockDownLastAnimation(e->seen_animation));
                 const bool over = last || (!e->knock_fell && played > kKnockNoFallSteps) || played > kKnockPlaySteps;
-                if (!over && !KnockFallPasses(verb, Get<std::uint16_t>(request, addr::kReqFlags))) {
+                if (!over && (reaction == Reaction::knock_fall ||
+                              !KnockFallPasses(verb, Get<std::uint16_t>(request, addr::kReqFlags)))) {
                     // Every ask of its AI for another move, a repeat (changed 0) too: the game puts any other verb in
                     // the slot whatever that argument says (main+0xc0f44 -> 0xc120c), which cut his fall after a frame.
                     // fix-phantom-only-flies-r4-0152 (Entry::knock_node): and with no ask at all his fall's module
@@ -1735,7 +1825,7 @@ bool Table::OnActionVerb(std::uint64_t bsa, const Request& request, bool changed
             return false;  // KnockDown's ask: our game's alone (Entry::restart_unsent)
         }
         bool plug = false;
-        if (auto a = ActionFromRequest(request, &plug)) {
+        if (auto a = ActionFromRequest(ask, &plug)) {
             a->changed = changed;
             Stream(*e, "ours asks slot " + std::to_string(a->slot) + " verb " + std::to_string(a->verb) +
                            " (changed " + std::to_string(changed ? 1 : 0) + (plug ? ", by plug)" : ")"));
@@ -1787,9 +1877,9 @@ bool Table::OnActionVerb(std::uint64_t bsa, const Request& request, bool changed
             if (variant) {
                 BossVariant entry{e->mine.seq, std::move(*variant)};
                 if (!entry.name.empty()) {
-                    entry.places = PlacesOf(request);  // row 222: its places (bsa's action has none for a plug ask)
+                    entry.places = PlacesOf(ask);  // row 222: its places (bsa's action has none for a plug ask)
                 }
-                entry.kind = Get<std::uint32_t>(request, addr::kReqKind3);  // row 222: its places' kind (KindFor)
+                entry.kind = Get<std::uint32_t>(ask, addr::kReqKind3);  // row 222: its places' kind (KindFor)
                 NoteVariation(*e, e->mine.action->verb, entry.name, entry.seq, "sent");
                 e->mine_variants.push_back(entry);
                 e->mine_action_variant = std::move(entry);

@@ -1307,6 +1307,9 @@ class Sync {
 public:
     static constexpr std::uint64_t kPresentEveryUs = 2'000'000;
     static constexpr std::uint64_t kSampleEveryUs = 50'000;     // 20 a second
+    // design-boss-copies-0152: a boss's (or part's) samples, at rest too while another player may see it (P1).
+    static constexpr std::uint64_t kBossSampleEveryUs = kSampleEveryUs;
+    static constexpr std::uint64_t SampleStepUs(bool boss) { return boss ? kBossSampleEveryUs : kSampleEveryUs; }
     static constexpr std::uint64_t kStillEveryUs = 1'000'000;
     // design-boss-zero-life-lasting-0142: a boss (or boss part) copy takes its owner's life 0 as the owner's death only
     // once the owner's samples said 0 for this long by their own stamps (a phase change or a refill reads 0 a moment).

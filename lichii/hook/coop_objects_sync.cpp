@@ -5643,7 +5643,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         }
         // The owner's samples.
         if (known && owner->second.player == self &&
-            (!o.sent_once || now_us - o.sent_at >= kSampleEveryUs)) {
+            (!o.sent_once || now_us - o.sent_at >= SampleStepUs(IsBossOrPart(o.name)))) {
             const std::optional<proto::ObjectLife> life =
                 o.life ? std::optional(proto::ObjectLife{*o.life, o.max}) : std::nullopt;
             const std::optional<proto::Quat> rotation =
@@ -5683,7 +5683,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             // design-boss-copies-0152 P1: a resting boss (or part) another player may see is sampled as a moving one,
             // so its copies' samples have no hole; one asleep, or off our walk, still once a second.
             const bool no_hole = watched && !o.asleep && IsBossOrPart(o.name) && now_seen.contains(address);
-            const std::uint64_t still_every = no_hole ? kSampleEveryUs : kStillEveryUs;
+            const std::uint64_t still_every = no_hole ? kBossSampleEveryUs : kStillEveryUs;
             if (!o.sent_once || changed || now_us - o.sent_at >= still_every) {
                 proto::ObjectSample sample;
                 sample.id = o.id;
@@ -8579,9 +8579,10 @@ void Sync::Poses(std::uint64_t now_us, std::vector<PoseWrite>& out, bool draws) 
         };
         // design-boss-copies-0152 P1: a rests until one send step before b when nothing came between them (its owner
         // had nothing to say). Not a hand-over's stand-in: that one's copy moves on from where it stood.
-        const auto held_from = [&speed_of](const Received& a, const Received& b) {
+        const std::uint64_t send_step = SampleStepUs(IsBossOrPart(o.name));
+        const auto held_from = [&speed_of, send_step](const Received& a, const Received& b) {
             const float v = speed_of(a);
-            return bl::HeldFrom(a.time, b.time, !a.seed && v * v <= kCopyMovingSq, kSampleEveryUs);
+            return bl::HeldFrom(a.time, b.time, !a.seed && v * v <= kCopyMovingSq, send_step);
         };
         // How fast the samples turn it from the one before i to i (JumpBlend::Turn; a stand-in's turn is a jump).
         const auto turn_rate = [&o, &held_from](std::size_t i) {

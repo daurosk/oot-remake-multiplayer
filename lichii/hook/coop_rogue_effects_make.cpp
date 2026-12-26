@@ -37,6 +37,11 @@ std::vector<std::int32_t> EffectCopies::TakeDropped() {
     return std::exchange(dropped_, {});
 }
 
+BlastShield& TheBlastShield() {
+    static BlastShield s;
+    return s;
+}
+
 EffectCopies& TheEffectCopies() {
     static EffectCopies copies;
     return copies;

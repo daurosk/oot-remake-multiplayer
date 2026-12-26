@@ -274,6 +274,9 @@ public:
     // P1b (design N4): the actors here that are live copies of another player's effect actor (its spawn had the
     // effect bit). Their hits on our own Link are dropped (CoopRogueMake, PvP off).
     std::set<std::uint64_t> EffectCopyAddresses() const;
+    // fix-trial-spawns-powers-0152: one of them that explodes is in blast reach of our Link (CoopRogueMake::BlastShield),
+    // from its spawn message until its actor is gone.
+    bool EffectBlastNear() const;
     // Our taken bombs whose fuse ran out this Tick: the director sets their
     // life to 0 (the game's own explosion) if the actor still has `vtable`.
     const std::vector<Doomed>& BlowOwn() const { return blow_own_; }
@@ -505,6 +508,7 @@ private:
         std::string effect;           // ... and, in copy mode, the key its copy plays from then on
         std::string sound;            // ... and its landing sound's key (HitSound)
         bool live = false;            // the director had it on the list
+        bool ended = false;           // ... and has it no more: its actor is gone (EffectBlastNear)
         bool rogue_effect = false;    // Trial of Courage P1b: its spawn had object_spawn::effect
         std::uint8_t look = 0;        // weapon looks P5: its owner's look bits (component 40; 0: none)
         // Issue 169: in the owner's hands (shown as the held stand-in, along

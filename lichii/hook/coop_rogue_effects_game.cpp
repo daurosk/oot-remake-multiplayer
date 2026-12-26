@@ -524,6 +524,21 @@ void Finish(Calc& c, std::uint64_t now_ms) {
     }
 }
 
+// (Calc's lock held) fix-trial-spawns-powers-0152 (CoopRogueMake::BlastShield): a bomb or bombchu of ours, asked for
+// until its actor is gone, in blast reach of our Link: a bombchu where it is now, else where it is made.
+bool OwnBlastNear(const Calc& c, CoopPuppet::Guest& guest, const Vec3& link_at, std::uint64_t now_ms) {
+    return std::any_of(c.bombs.begin(), c.bombs.end(), [&](const Bomb& b) {
+        if (!CoopSpawn::Explodes(b.thing) || b.gone_said || now_ms < b.asked_ms) {
+            return false;
+        }
+        Vec3 at = b.at;
+        if (b.actor != 0 && !guest.Read(b.actor + CoopPuppet::addr::kActorPosition, at.data(), sizeof at)) {
+            at = b.at;
+        }
+        return CoopRogueMake::InBlastReach(link_at, at);
+    });
+}
+
 // (Calc's lock held) What the Life step left to say.
 void SayHits(Calc& c, CoopPuppet::Guest& guest) {
     Hits& h = TheHits();
@@ -808,7 +823,7 @@ void MomentumStep(Calc& c, CoopPuppet::Guest& guest, std::uint64_t main, const r
         f.now_ms = now_ms;
         f.hits = CoopRogueEffectsLinkGame::TakeHits();
         f.off = hold.in_form || (hold.downed && !hold.loading);
-        f.frozen = hold.event || hold.menu || hold.loading || CoopRogue::PartyHeld() || CoopRogueChest::Opening();
+        f.frozen = hold.event || hold.menu || hold.loading || hold.party || CoopRogueChest::Opening();
         std::optional<std::string> command;
         if (!f.off && !f.frozen) {
             command = CoopPuppet::Director::PlayingCommand(guest, c.link);
@@ -923,6 +938,7 @@ std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest, bool after_call, 
     re::Hold hold;
     hold.event = g_event.load(std::memory_order_acquire);
     hold.menu = g_menu.load(std::memory_order_acquire);
+    hold.party = CoopRogue::PartyHeld();
     hold.in_form = CoopEnemyFormsGame::OurFormOn();
     const bool up = CoopDbno::OurLinkState() == CoopDbno::State::up;  // (split-screen seats with no session too)
     hold.downed = re::LinkDowned(up, std::nullopt);
@@ -979,6 +995,7 @@ std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest, bool after_call, 
     }
     Fuses(c, guest, main, now_ms);
     Finish(c, now_ms);
+    CoopRogueMake::TheBlastShield().SetOwn(!hold.loading && OwnBlastNear(c, guest, link_at, now_ms));
     Orbits(c, guest, main, hold.Any(), now_ms);
     SayHits(c, guest);
     if (const std::uint64_t run = g_momentum_run.load(std::memory_order_acquire); run != 0 && hold.downed) {

@@ -467,7 +467,8 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             r.address = it->second;
             copy_addresses_.insert(r.address);
             r.live = true;
-        } else if (r.live && !r.blasted && !r.in_our_round && Explodes(r.actor) &&  // (a stand-in's going is no blast)
+            r.ended = false;
+        } else if (r.ended = r.live; r.live && !r.blasted && !r.in_our_round && Explodes(r.actor) &&  // (a stand-in's going is no blast)
                    (!r.removed || *r.removed == proto::RemoveReason::exploded)) {
             // Our copy bomb went off by itself (its own fuse, or a hit): its
             // blast may hurt this game's enemies. Not one the owner removed
@@ -1883,6 +1884,13 @@ std::set<std::uint64_t> Sync::EffectCopyAddresses() const {
         }
     }
     return out;
+}
+
+bool Sync::EffectBlastNear() const {
+    return link_ && std::any_of(copies_.begin(), copies_.end(), [this](const auto& c) {
+        const Remote& r = c.second;
+        return r.rogue_effect && !r.ended && Explodes(r.actor) && CoopRogueMake::InBlastReach(*link_, r.Position());
+    });
 }
 
 std::map<std::uint64_t, std::uint64_t> Director::Live() const {
@@ -3582,6 +3590,7 @@ public:
             if (active_) {
                 sync_.Reset();
                 CoopRogueMake::TheEffectCopies().Set({});  // Trial of Courage P1b: no copies of effect actors now
+                CoopRogueMake::TheBlastShield().SetOthers(false);
                 CoopShotReflect::TheQueue().Reset();
                 CoopProjectiles::TheLures().Set({});
                 CoopPose::SetSources(CoopPose::SourceKind::shot, {});  // anim-sync-all P2
@@ -3672,6 +3681,7 @@ public:
             CoopWeakPoint::TheShotEnds().Add(end);
         }
         CoopRogueMake::TheEffectCopies().Set(sync_.EffectCopyAddresses());  // P1b (N4): read by the Life step
+        CoopRogueMake::TheBlastShield().SetOthers(sync_.EffectBlastNear());
         for (const std::int32_t dropped : CoopRogueMake::TheEffectCopies().TakeDropped()) {
             LOG_INFO(Core, "coop: rogue: a copy of another player's effect hit our Link: dropped {} (PvP off)", dropped);
         }

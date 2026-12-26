@@ -131,12 +131,31 @@ std::optional<Point> PickSpot(std::span<const Marker> candidates, std::span<cons
     static constexpr Rung kToday{kNearM, false, false};
     static constexpr Rung kRun[] = {{kNearM, true, false}, {kNearLastM, true, true}, {kNearLastM, false, true}};
     const std::span<const Rung> rungs = rules.run ? std::span<const Rung>(kRun) : std::span<const Rung>(&kToday, 1);
-    for (const Rung& rung : rungs) {
-        Refusals refused;
-        const Point* out_best = nullptr;  // outside every cone: nearest player closest to kAimM (nearest first: closest)
+    // The best spot of a rung, for each standing player it is nearest to (SpotRules::each_player; else one for all).
+    struct Best {
+        const Point* out = nullptr;  // outside every cone: nearest player closest to kAimM (nearest first: closest)
         float out_score = 0.0f;
-        const Point* in_best = nullptr;  // in a cone: the farthest from every player
+        const Point* in = nullptr;  // in a cone: the farthest from every player
         float in_score = 0.0f;
+    };
+    const bool each = rules.run && rules.each_player && standing.size() > 1;
+    const auto nearest_to = [&standing](const Point& c) {
+        std::size_t who = 0;
+        for (std::size_t i = 1; i < standing.size(); ++i) {
+            who = Flat(standing[i]->at, c) < Flat(standing[who]->at, c) ? i : who;
+        }
+        return who;
+    };
+    std::vector<std::size_t> has(each ? standing.size() : 1, 0);  // the enemies (and spots taken) nearest to each
+    if (each) {
+        for (const Point& t : apart) {
+            ++has[nearest_to(t)];
+        }
+    }
+    for (const Rung& rung : rungs) {
+        const bool nearest_first = rung.nearest_first || (rules.run && rules.buried);
+        Refusals refused;
+        std::vector<Best> bests(has.size());
         for (std::size_t i = 0; i < candidates.size(); ++i) {
             const Marker& m = candidates[i];
             const Point& c = m.at;
@@ -192,27 +211,34 @@ std::optional<Point> PickSpot(std::span<const Marker> candidates, std::span<cons
                 }
                 continue;
             }
-            if (rung.nearest_first) {
-                if (out_best == nullptr || nearest < out_score) {
-                    out_best = &c;
-                    out_score = nearest;
+            Best& best = bests[each ? nearest_to(c) : 0];
+            if (nearest_first) {
+                if (best.out == nullptr || nearest < best.out_score) {
+                    best.out = &c;
+                    best.out_score = nearest;
                 }
             } else if (!cone) {
                 const float score = std::fabs(nearest - kAimM);
-                if (out_best == nullptr || score < out_score) {
-                    out_best = &c;
-                    out_score = score;
+                if (best.out == nullptr || score < best.out_score) {
+                    best.out = &c;
+                    best.out_score = score;
                 }
-            } else if (in_best == nullptr || nearest > in_score) {
-                in_best = &c;
-                in_score = nearest;
+            } else if (best.in == nullptr || nearest > best.in_score) {
+                best.in = &c;
+                best.in_score = nearest;
             }
         }
-        if (out_best != nullptr) {
-            return *out_best;
+        const Point* pick = nullptr;
+        std::size_t fewest = 0;
+        for (std::size_t i = 0; i < bests.size(); ++i) {
+            const Point* mine = bests[i].out != nullptr ? bests[i].out : bests[i].in;
+            if (mine != nullptr && (pick == nullptr || has[i] < fewest)) {
+                pick = mine;
+                fewest = has[i];
+            }
         }
-        if (in_best != nullptr) {
-            return *in_best;
+        if (pick != nullptr) {
+            return *pick;
         }
         if (why != nullptr) {
             *why = std::move(refused);
@@ -247,7 +273,13 @@ void Spots::Learn(std::string_view scene, const Point& grounded) {
     if (Unplaced(grounded)) {
         return;
     }
-    if (!learned_.empty() && Full(learned_.back(), grounded) < kLearnEveryM) {
+    // fix-trial-spawns-powers-0152: a place learned before is the newest again, never a second time. (Only the newest was
+    // looked at: a still Link beside a moving teammate was learned again after each point of theirs, and half of the
+    // full table was his one place: rc4 "6, 8, 10 ... 64 learned", their own places pushed out.)
+    const auto known = std::find_if(learned_.begin(), learned_.end(),
+                                    [&](const Point& p) { return Full(p, grounded) < kLearnEveryM; });
+    if (known != learned_.end()) {
+        std::rotate(known, known + 1, learned_.end());
         return;
     }
     learned_.push_back(grounded);
@@ -552,7 +584,9 @@ std::size_t Spawner::Pulse(std::uint64_t now_ms, std::span<const Marker> candida
             break;
         }
         Refusals why;
-        const auto spot = PickSpot(candidates, players, apart, b->row->apart_m, rules, &why);
+        SpotRules kind_rules = rules;
+        kind_rules.buried = b->row->buried;
+        const auto spot = PickSpot(candidates, players, apart, b->row->apart_m, kind_rules, &why);
         if (!spot) {
             refusals_ = RefusalText(why, apart_ids);
             break;  // the ask waits for the next pulse

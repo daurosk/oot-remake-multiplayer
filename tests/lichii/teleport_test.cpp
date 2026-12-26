@@ -1876,9 +1876,11 @@ TEST_CASE("teleport: the respawn stays in a fight's no-escape box") {
     for (const CoopQuests::FightBox& box : CoopQuests::FightBoxes()) {
         CAPTURE(box.scene);
         CAPTURE(box.step);
-        const CoopQuests::Quest* quest = CoopQuests::Find(box.quest);
-        REQUIRE(quest);
-        CHECK(CoopQuests::Rank(*quest, coop::host::flag_hash(box.step)));
+        if (box.quest != CoopQuests::kDefeatGanon) {  // (each game's own: no row in Quests())
+            const CoopQuests::Quest* quest = CoopQuests::Find(box.quest);
+            REQUIRE(quest);
+            CHECK(CoopQuests::Rank(*quest, coop::host::flag_hash(box.step)));
+        }
         const auto held = at_step(box.quest, box.step);
         Local in = At(box.scene, box.x, box.y, box.z);
         in.fight_box = CoopQuests::BoxAround(held, box.scene, box.x, box.y, box.z);
@@ -1922,6 +1924,48 @@ TEST_CASE("teleport: the respawn stays in a fight's no-escape box") {
     CHECK(CoopQuests::BoxReport(unread, "HyruleField", 0, 0, 0, unread).empty());
     // Dark Link's step checks no box in the game: the entrance as before.
     CHECK(CoopQuests::BoxAround(at_step(0x560a64afu, "Step07_00"), "WaterTemple", -78, 128, -63) == nullptr);
+}
+
+// Ganondorf and Ganon have no CoopBoss::Room, and their box is entered by their events, not by a Challenge row's setting:
+// the entrance of each scene lies outside it.
+TEST_CASE("teleport: the respawn stays in Ganondorf's and Ganon's no-escape box") {
+    using CoopTeleport::EntranceRespawn;
+    struct Fight {
+        const char* scene;
+        const char* step;
+        float x, y, z;     // in the fight
+        float ex, ey, ez;  // the scene's entrance (coop_start_points.inc)
+    };
+    const Fight fights[] = {
+        {"InsideGanonCastle", "Step05", 0.01f, 171.05f, -11.31f, 0.04f, 110.25f, 91.59f},
+        {"FinalBattleField", "Step08", 11.79f, 100.05f, -1.07f, 28.19f, 99.98f, -0.82f},
+        {"FinalBattleField", "Step09", 11.79f, 100.05f, -1.07f, 28.19f, 99.98f, -0.82f},
+    };
+    CHECK(coop::host::flag_hash("Step05") == CoopQuests::kGanondorfFight);
+    CHECK(coop::host::flag_hash("Defeat_Ganon") == CoopQuests::kDefeatGanonName);
+    const auto unread = [](std::uint32_t) { return std::optional<std::uint32_t>(); };
+    for (const Fight& f : fights) {
+        CAPTURE(f.scene);
+        CAPTURE(f.step);
+        const auto at = [&](std::uint32_t quest, const char* step) {
+            return [=](std::uint32_t h) {
+                return h == quest ? std::optional<std::uint32_t>(coop::host::flag_hash(step)) : std::nullopt;
+            };
+        };
+        const auto saved = at(CoopQuests::kDefeatGanon, f.step);
+        const auto live = at(CoopQuests::kDefeatGanonName, f.step);
+        Local in = At(f.scene, f.x, f.y, f.z);
+        in.fighting = true;
+        CHECK(CoopTeleport::PlanEntranceRespawn(in, nullptr, 2)->kind == EntranceRespawn::Kind::entrance);  // no box on
+        in.fight_box = CoopQuests::BoxAround(saved, f.scene, f.x, f.y, f.z);
+        REQUIRE(in.fight_box);
+        CHECK_FALSE(in.fight_box->Inside(f.ex, f.ey, f.ez));
+        CHECK(CoopQuests::BoxAround(unread, f.scene, f.x, f.y, f.z, live) != nullptr);  // the quest manager's alone
+        CHECK(CoopTeleport::PlanEntranceRespawn(in, nullptr, 2)->kind == EntranceRespawn::Kind::in_place);
+        CHECK(CoopQuests::BoxAround(at(CoopQuests::kDefeatGanon, "Step06"), f.scene, f.x, f.y, f.z) == nullptr);
+        const auto why = CoopQuests::BoxReport(at(CoopQuests::kDefeatGanon, "Step04"), f.scene, f.x, f.y, f.z, live);
+        CHECK(why.find("Defeat_Ganon saved not in a fight, live " + std::string(f.step)) == 0);
+    }
 }
 
 TEST_CASE("teleport: every boss room has its no-escape box") {

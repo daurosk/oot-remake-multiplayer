@@ -291,7 +291,8 @@ std::uint32_t OutOfFight(std::uint32_t quest_hash, std::uint32_t value) {
 // RSDB Challenge (IsMiniGame / IsBossBattle arm a step, by its ReplaceGameSafetySetting or else the quest's own
 // setting), GameSafetySetting (NoEscapeRangeAreaName), the box itself from the scene's Banc (NoEscapeRangeAreaBox).
 // Not here, their setting checks no area: Dark Link's Step07_00, SageOfForest Step06 and Step06_1_1, and the steps under
-// Common_DisableWarp (after a boss: GoToWarpPoint, EscapeDungeon, Step14, SageOfWater Step08 and the like). Defeat_Ganon names no setting.
+// Common_DisableWarp (after a boss: GoToWarpPoint, EscapeDungeon, Step14, SageOfWater Step08 and the like).
+// Defeat_Ganon's steps name no setting: its own events enter the section (EventEnterGameSafetySection, before the step).
 std::span<const FightBox> FightBoxes() {
     static constexpr FightBox kBoxes[] = {
         // Fights with no CoopBoss::Room: Big Octo, the way to Dead Hand and his fight, the ship, before Bongo Bongo.
@@ -318,17 +319,31 @@ std::span<const FightBox> FightBoxes() {
         {0x19189e9du, "Step08", "SpiritTemple", 1.05f, 160.72f, -135.59f, 86.04f, 55.70f, 124.47f},
         {0x19189e9du, "Step09", "SpiritTemple", 1.05f, 160.72f, -135.59f, 86.04f, 55.70f, 124.47f},
         {0x19189e9du, "Step09_01", "SpiritTemple", 1.05f, 160.72f, -135.59f, 86.04f, 55.70f, 124.47f},
+        // Ganondorf, and Ganon's two halves (Defeat_Ganon_InBattle, a quarter turn round: x and z sizes swapped here).
+        {kDefeatGanon, "Step05", "InsideGanonCastle", -0.64f, 177.24f, -22.76f, 45.0f, 44.78f, 47.05f},
+        {kDefeatGanon, "Step08", "FinalBattleField", -5.67f, 104.04f, 0.50f, 65.34f, 100.0f, 85.53f},
+        {kDefeatGanon, "Step09", "FinalBattleField", -5.67f, 104.04f, 0.50f, 65.34f, 100.0f, 85.53f},
     };
     return kBoxes;
 }
+
+namespace {
+
+// The quest manager's step of a box's quest. Defeat_Ganon is each game's own: no row in Quests().
+std::optional<std::uint32_t> LiveOf(std::uint32_t quest, const StepOf& live) {
+    if (!live) return std::nullopt;
+    if (quest == kDefeatGanon) return live(kDefeatGanonName);
+    const Quest* row = Find(quest);
+    return row != nullptr ? live(coop::host::flag_hash(row->name)) : std::nullopt;
+}
+
+} // namespace
 
 const FightBox* BoxAround(const StepOf& value, std::string_view scene, float x, float y, float z, const StepOf& live) {
     for (const FightBox& box : FightBoxes()) {
         if (box.scene != scene || !box.Inside(x, y, z)) continue;
         const std::uint32_t step = coop::host::flag_hash(box.step);
-        const Quest* quest = Find(box.quest);
-        if (value(box.quest) == step ||
-            (live && quest != nullptr && live(coop::host::flag_hash(quest->name)) == step)) {
+        if (value(box.quest) == step || LiveOf(box.quest, live) == step) {
             return &box;
         }
     }
@@ -343,15 +358,21 @@ std::string BoxReport(const StepOf& value, std::string_view scene, float x, floa
         if (box.scene != scene) continue;
         if (box.Inside(x, y, z)) in += (in.empty() ? "" : ", ") + std::string(box.step);
         const Quest* quest = Find(box.quest);
-        if (quest == nullptr || std::find(seen.begin(), seen.end(), box.quest) != seen.end()) continue;
+        if ((quest == nullptr && box.quest != kDefeatGanon) || std::find(seen.begin(), seen.end(), box.quest) != seen.end()) continue;
         seen.push_back(box.quest);
         const auto name = [&](std::optional<std::uint32_t> v) -> std::string {
             if (!v) return "not read";
+            if (quest == nullptr) {  // Defeat_Ganon: its fight steps by name
+                for (const FightBox& b : FightBoxes()) {
+                    if (b.quest == box.quest && coop::host::flag_hash(b.step) == *v) return b.step;
+                }
+                return "not in a fight";
+            }
             const auto rank = Rank(*quest, *v);
             return rank ? quest->steps[static_cast<std::size_t>(*rank)] : "unknown";
         };
-        steps += (steps.empty() ? "" : "; ") + std::string(quest->name) + " saved " + name(value(box.quest)) +
-                 ", live " + name(live ? live(coop::host::flag_hash(quest->name)) : std::nullopt);
+        steps += (steps.empty() ? "" : "; ") + std::string(quest != nullptr ? quest->name : "Defeat_Ganon") + " saved " +
+                 name(value(box.quest)) + ", live " + name(LiveOf(box.quest, live));
     }
     if (steps.empty()) return steps;
     return steps + (in.empty() ? "; in no box" : "; in the box of " + in);

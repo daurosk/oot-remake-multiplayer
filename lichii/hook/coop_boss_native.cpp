@@ -590,6 +590,8 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                 e.plain_runs.clear();  // (NoteVariation: the new owner's first plain move has its own line)
                 e.resumed_at.reset();
                 e.roll_rechoose = false;
+                e.corner_again = false;
+                e.close_after_stun = false;
                 // Row 361 (3-player Phantom Ganon idle in his phase-2 Fly, no light ball): "its own AI asked that same
                 // move" is its LAST ask in that slot as a copy (own_last_verb), not any ask ever learnt (own_asks
                 // keeps every move it asked in any copy time, for its nodes). A copy's other asks are skipped and
@@ -614,10 +616,11 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                 const bool own_ask_other = own_other_verb.has_value();
                 const bool in_ride = RideStartsInOwnGame(b.name, b.animation);
                 const bool in_roll = RollsOnToItsWall(b.name, b.animation);
+                const bool roll_done = RollIsDone(b.name, b.animation, e.owner_animation);
                 const bool in_stun = coop::protocol::anim::IsStun(b.animation);  // (fix-kd-down-stall-0144)
                 const MadeOurs plan = PlanMadeOurs(turns_, b.attacking, actions_on_ && e.put_action.has_value(),
                                                    own_ask_same, e.own_node != 0, own_ask_other, in_ride, in_roll,
-                                                   in_stun);
+                                                   in_stun, roll_done);
                 if (e.role == Role::copy && b.role == Role::owner && e.wanted && !OwnTime(e) && !from_hit &&
                     plan == MadeOurs::roll_on) {
                     // Row 361: its old owner left, loaded or was handed past mid-roll: the roll goes on here to the
@@ -677,7 +680,15 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                     GiveBackPlay(e, b.name, b.actor);
                 } else if (e.role == Role::copy && b.role == Role::owner && e.wanted && !OwnTime(e) && !from_hit) {
                     e.takeover_plan = in_stun ? TakeoverPlan::stun : TakeoverPlan::rechoose;  // (or restart, below)
-                    if (in_stun) {
+                    if (roll_done) {
+                        // fix-king-dodongo-roll-hits-0152: its next corner is chosen already (carried, put in first).
+                        e.rechoose = true;
+                        e.corner_again = true;
+                        ++counts_.made_ours_roll_done;
+                        Note(b.name + ": made ours after its roll ('" + b.animation + "', its old owner's '" +
+                             e.owner_animation + "'): the next corner is its old owner's choice, so its AI chooses "
+                             "again from there, no second corner");
+                    } else if (in_stun) {
                         // fix-kd-down-stall-0144: its old owner's stun (its chance time) ran in that game's AI only.
                         e.rechoose = true;
                         ++counts_.made_ours_mid_stun;
@@ -743,6 +754,15 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                 }
                 if (e.role == Role::copy && b.role == Role::owner && !OwnTime(e)) {
                     QueueLockClear(e, b.name, b.actor);  // (a sister's; build-twinrova-sisters-idle-0144 P1)
+                    if (KingGuardCloses(b.name, b.animation) && !e.dying) {
+                        // (fix-king-dodongo-roll-hits-0152) Made ours by our own hit in his stun (row 169): our own
+                        // interrupt runs its chance time on, so he stays open for it and is closed when it is over.
+                        if (from_hit && KingStunned(b.animation)) {
+                            e.close_after_stun = true;
+                        } else {
+                            board_puts_.push_back({b.actor, true, false});
+                        }
+                    }
                 }
                 EndStartHold(e, "role changed");
                 e.refused_plays.clear();
@@ -1015,6 +1035,22 @@ void Table::Publish(const std::vector<Boss>& bosses) {
             PlanAfterEvent(e, b);  // fix-boss-takeover-edges-0145 (2)
         }
         ThroneWatch(e, b);  // design-boss-softlocks-0144 P3
+        if (e.close_after_stun && (b.role != Role::owner || e.dying)) {
+            e.close_after_stun = false;
+        } else if (e.close_after_stun && !b.animation.empty() && !KingStunned(b.animation)) {
+            e.close_after_stun = false;
+            if (KingGuardCloses(b.name, b.animation)) {
+                board_puts_.push_back({b.actor, true, false});
+            }
+        }
+        if (e.corner_again && (b.role != Role::owner || e.dying)) {
+            e.corner_again = false;
+        } else if (e.corner_again &&
+                   (!RollsOnToItsWall(b.name, b.animation) || b.animation == "Rolling_Start")) {
+            // fix-king-dodongo-roll-hits-0152: his next move plays, so our old roll module has ended (its leg's Leave ran).
+            e.corner_again = false;
+            board_puts_.push_back({b.actor, false, true});
+        }
         if (e.roll_rechoose && (b.role != Role::owner || e.dying || e.plain)) {
             e.roll_rechoose = false;  // (a copy again, or its death: nothing of ours to choose)
         } else if (e.roll_rechoose && !RollsOnToItsWall(b.name, b.animation)) {
@@ -1039,6 +1075,7 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                  " s after it was made ours ('" + b.animation + "'): alive, the take-over watch ends");
         }
         e.seen_animation = b.animation;  // (boss-3p G1: EndSession's made-ours plan)
+        e.owner_animation = b.role == Role::copy ? b.owner_animation : std::string{};
         e.seen_attacking = b.attacking;
         e.seen_position = b.position;
         e.awake = b.role != Role::copy || b.awake;  // build-enemy-copy-asleep-0145 (an owner's: never consulted)
@@ -2669,11 +2706,15 @@ std::vector<std::uint64_t> Table::EndSession() {
                              e.start_hold->verb != e.put_action->verb) ||
                             (own_last != e.own_last_verb.end() && own_last->second != e.put_action->verb);
         }
+        if (KingGuardCloses(e.name, e.seen_animation)) {
+            board_puts_.push_back({e.actor, true, false});  // (fix-king-dodongo-roll-hits-0152, as in Publish)
+        }
         const bool in_ride = RideStartsInOwnGame(e.name, e.seen_animation);
         const bool in_roll = RollsOnToItsWall(e.name, e.seen_animation);
         const MadeOurs plan = PlanMadeOurs(turns_, e.seen_attacking, actions_on_ && e.put_action.has_value(),
                                            own_ask_same, e.own_node != 0, own_ask_other, in_ride, in_roll,
-                                           coop::protocol::anim::IsStun(e.seen_animation));
+                                           coop::protocol::anim::IsStun(e.seen_animation),
+                                           RollIsDone(e.name, e.seen_animation, e.owner_animation));
         std::string what;
         const bool brain_elsewhere =
             e.wanted && PlainBrainElsewhere(e.plain, e.own_brain_want, e.wanted->brain_verb);  // (as Publish's)
@@ -5046,6 +5087,11 @@ void Table::StateChanged(std::uint64_t actor) {
 std::vector<Table::StartPlay> Table::TakeStartPlays() {
     std::lock_guard lock(mutex_);
     return std::exchange(start_plays_, {});
+}
+
+std::vector<Table::BoardPut> Table::TakeBoardPuts() {
+    std::lock_guard lock(mutex_);
+    return std::exchange(board_puts_, {});
 }
 
 std::vector<std::uint64_t> Table::TakeLockClears() {

@@ -267,7 +267,7 @@ TEST_CASE("row 149: keys are named on the wire by the hash of their name, and Ki
         }
     }
     const std::vector<Key> king = KeysOf(kKing);
-    REQUIRE(king.size() == 7);  // (his three, his roll's target place (row 361) and every actor's CCT move state, row 287)
+    REQUIRE(king.size() == 8);  // (his three, his guard, his roll's target place (row 361) and every actor's CCT move state, row 287)
     const auto kind_of = [&king](std::string_view name) -> std::optional<Kind> {
         for (const Key& k : king) {
             if (k.name == name) return k.kind;
@@ -323,7 +323,8 @@ TEST_CASE("design-boss-sync-child P1: Gohma's egg drop, leave and climb end are 
     CHECK(find(barinade, "RemainArmCount") == nullptr);
     CHECK(find(barinade, "IsDisableCounterAt") == nullptr);
     CHECK(find(barinade, "CurrentFormType") != nullptr);
-    CHECK(find(KeysOf("Enemy_DungeonBoss_Dodongo"), "DungeonBossDodongo_IsInvincible") == nullptr);
+    // fix-king-dodongo-roll-hits-0152: set and reset by one interrupt, but a copy misses its opening event: carried.
+    CHECK(find(KeysOf("Enemy_DungeonBoss_Dodongo"), "DungeonBossDodongo_IsInvincible") != nullptr);
     CHECK(find(gohma, "DungeonBossGohma_IsEnabledGuard") == nullptr);
     for (const Key& k : kKeys) {
         CHECK(std::string_view(k.name) != "RemainArmCount");
@@ -1404,6 +1405,81 @@ TEST_CASE("boss-copy-sync: no put-back while the copy runs its own changes, befo
     }
     CHECK(g.S32(kBoard, 2) == 3);
     CHECK(t.GetCounts().copy_back == back);
+}
+
+TEST_CASE("fix-king-dodongo-roll-hits-0152: a copy of King Dodongo opens and closes with its owner's, made ours it is closed") {
+    static constexpr char kGuard[] = "DungeonBossDodongo_IsInvincible";
+    const auto G = [](std::int32_t v) { return BrainValue{KeyId(kGuard), v}; };
+    const auto board = [](FakeGuest& g, bool closed) {
+        g.Blackboard(kDodongo, kBoard, {{kCorner, 0}}, {{kReverse, 0}, {kSpawn, 0}, {kGuard, closed ? 1 : 0}});
+    };
+    const auto frames = [](Table& t, FakeGuest& g) {
+        for (std::uint64_t i = 0; i <= kCopyBackFrames + 1; ++i) {
+            (void)Frame(t, g);
+        }
+    };
+    Table t;
+    FakeGuest g;
+    board(g, true);  // 'BombEat' as a copy: closed, and its own AI misses the event that opens him
+    Publish(t, Theirs());
+    t.Receive(kDodongo, State({C(0), R(0), S(0), G(1)}));
+    frames(t, g);
+    CHECK(g.Bool(kBoard, 2));
+    CHECK(g.sets.empty());
+    // The blast in his owner's game: open there, so open here, for his whole 'Down'.
+    t.Receive(kDodongo, State({C(0), R(0), S(0), G(0)}));
+    frames(t, g);
+    CHECK_FALSE(g.Bool(kBoard, 2));
+    CHECK(g.sets == std::vector<std::string>{kGuard});
+    SUBCASE("the stun's end in his owner's game closes him here") {
+        t.Receive(kDodongo, State({C(0), R(0), S(0), G(1)}));
+        frames(t, g);
+        CHECK(g.Bool(kBoard, 2));
+    }
+    SUBCASE("made ours in his Down (its old owner left): closed, and no re-choice asked for that alone") {
+        Publish(t, Ours());
+        (void)Frame(t, g);
+        CHECK_FALSE(g.Bool(kBoard, 2));  // (never put in by the hand-over: the boss table asks it)
+        CHECK(t.PutAfter(kDodongo, true, false));
+        (void)Frame(t, g);
+        CHECK(g.Bool(kBoard, 2));
+        CHECK(t.TakeChanged().empty());
+        // Our own game's inhale opens him afterwards: never put back.
+        g.SetBool(kBoard, 2, false);
+        frames(t, g);
+        CHECK_FALSE(g.Bool(kBoard, 2));
+    }
+    SUBCASE("the session ends in his Down: the board keeps him for that one write") {
+        CHECK(t.PutAfter(kDodongo, true, false));
+        t.Publish({});
+        (void)Frame(t, g);
+        CHECK(g.Bool(kBoard, 2));
+        g.SetBool(kBoard, 2, false);
+        frames(t, g);
+        CHECK_FALSE(g.Bool(kBoard, 2));
+    }
+    SUBCASE("made ours after his roll: the corner our own module's end chose is undone, once") {
+        Publish(t, Ours());
+        (void)Frame(t, g);
+        g.SetS32(kBoard, 0, 3);
+        frames(t, g);
+        CHECK(g.S32(kBoard, 0) == 3);
+        CHECK(t.PutAfter(kDodongo, false, true));
+        (void)Frame(t, g);
+        CHECK(g.S32(kBoard, 0) == 0);
+        g.SetS32(kBoard, 0, 1);  // (his next roll's own choice)
+        frames(t, g);
+        CHECK(g.S32(kBoard, 0) == 1);
+    }
+    SUBCASE("an owner of an older build sends no guard: ours stays as our game has it") {
+        FakeGuest g2;
+        board(g2, true);
+        Table t2;
+        Publish(t2, Theirs());
+        t2.Receive(kDodongo, State({C(0), R(0), S(0)}));
+        frames(t2, g2);
+        CHECK(g2.sets.empty());
+    }
 }
 
 // design-boss-sync-adult1 Phase 1 (r7-r9, review-r9 CHANGES 1): a copy's put-backs readable from the log.

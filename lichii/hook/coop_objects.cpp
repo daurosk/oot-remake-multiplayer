@@ -4092,6 +4092,9 @@ public:
                             LOG_INFO(Core, "coop: boss: sister {:#x} not on our boss brain list (gone or loading): lock "
                                            "flag not cleared at the session's end", sister);
                         }
+                        for (const auto& p : bosses.TakeBoardPuts()) {  // (fix-king-dodongo-roll-hits-0152)
+                            (void)CoopBrainState::TheTable().PutAfter(p.actor, p.close, p.corner);
+                        }
                         for (auto& p : bosses.TakeStartPlays()) {  // (a resumed boss's refused)
                             TheMover().PlayStart(p.actor, std::move(p.command), p.slot, std::move(p.over), p.given_back);
                         }
@@ -4850,6 +4853,7 @@ public:
                 names.push_back(s.name);
                 places.push_back(s.position);
             }
+            const std::vector<std::pair<std::uint64_t, std::string>> boss_shows = sync_.BossOwnerAnimations();
             for (const Seen& s : seen) {
                 if (s.bsa_component == 0) {
                     continue;
@@ -4877,6 +4881,11 @@ public:
                                            s.animation ? s.animation->name : std::string{}, life,
                                            s.position, s.attacking, s.own_attack};
                     if (*owner != self) {
+                        const auto shows = std::find_if(boss_shows.begin(), boss_shows.end(),
+                                                        [&s](const auto& a) { return a.first == s.address; });
+                        if (shows != boss_shows.end()) {
+                            b.owner_animation = shows->second;  // (fix-king-dodongo-roll-hits-0152: RollIsDone)
+                        }
                         // build-enemy-copy-asleep-0145: whether our game updates the copy (its actor state), and how
                         // far it is from our Link: one asleep is asked nothing until it wakes (Table::StepOne).
                         b.actor_state = r.Get<u32>(s.address + kActorState);
@@ -5032,6 +5041,9 @@ public:
                     LOG_INFO(Core, "coop: boss: sister {:#x} not on our boss brain list (gone or loading): lock flag not cleared",
                              sister);
                 }
+                for (const auto& p : bosses.TakeBoardPuts()) {  // (fix-king-dodongo-roll-hits-0152)
+                    (void)board.PutAfter(p.actor, p.close, p.corner);
+                }
                 // fix-twinrova-hostquit-koume-hangs-0144 F2: a take-over's copied move ended by its own start play.
                 for (auto& p : bosses.TakeStartPlays()) {
                     LOG_INFO(Core, "coop: boss: {:#x} start play '{}' (slot {}) handed to the wake path",
@@ -5172,6 +5184,22 @@ public:
                         target = *t == 0 ? CoopBossAim::TheBoard().Self() : *t;  // (local 0: our Link)
                         if (*target == 0) target.reset();  // (our number not known yet)
                     }
+                    ReaderGuest ball_guest(r);
+                    if (in.over) {  // fix-rally-ball-waits-for-player-0152: our ball waits for that player's word
+                        if (target == in.from) {
+                            ball_wait_.Over(shooter.OverBall(ball_guest, in.address, in.rally));
+                        }
+                        continue;
+                    }
+                    if (target && *target == CoopBossAim::TheBoard().Self() &&
+                        !CoopBossShooter::Table::Flies(ball_guest, in.address, in.rally.key, in.rally.index)) {
+                        // It went at our own Link and ended here, where that is decided: no return, and no fall of his
+                        // for it (rc4 hand test, owner's log 13063: he fell for a ball that had hit our Link).
+                        LOG_INFO(Core, "coop: bosses: rally: P{} returned shot {} (seq {}): it went at our Link and is over "
+                                       "here: not taken", in.from, in.rally.index, in.rally.seq);
+                        sync_.BallNotBack(in.address, in.from);
+                        continue;
+                    }
                     // The final volley: others have yet to send one back, so this ball ends before it reaches him.
                     const bool hold = !boss.empty() && rally.Hold(boss, in.from, SteadyNowMs());
                     const auto verdict =
@@ -5196,7 +5224,11 @@ public:
                     }
                 }
                 for (const CoopBossShooter::Table::Return& out : shooter.TakeReturns()) {
-                    sync_.SendRallyReturn(out.actor, out.rally);
+                    if (const auto name = names_.find(out.ball);
+                        out.over && (name == names_.end() || !CoopEnemyShots::IsRallyBall(name->second.first))) {
+                        continue;  // (another shot of his)
+                    }
+                    sync_.SendRallyReturn(out.actor, out.rally, out.over);
                 }
                 for (const std::string& note : shooter.TakeNotes()) {
                     LOG_INFO(Core, "coop: bosses: {}", note);
@@ -9294,6 +9326,19 @@ private:
             }
             ball_pass_.Balls(shot, SteadyNowMs());
         }
+        // fix-rally-ball-waits-for-player-0152: this walk's balls and their boss, for Place.
+        rally_wait_.clear();
+        rally_wait_boss_ = 0;
+        for (const auto& ball : rally_at) {
+            rally_wait_.push_back(ball.actor);
+        }
+        if (!rally_wait_.empty()) {
+            const auto boss = std::find_if(actors.begin(), actors.end(), [this](u64 a) {
+                const auto name = names_.find(a);
+                return name != names_.end() && CoopBossRally::HasRally(name->second.first);
+            });
+            rally_wait_boss_ = boss != actors.end() ? *boss : 0;
+        }
         for (const auto& lost : return_watch_.See(
                  rally_at,
                  [&](u64 boss) {
@@ -9631,6 +9676,9 @@ private:
     static std::optional<coop::protocol::HitRecord> ReadHitRecord(Reader& r, u64 life) {
         auto rec = r.Get<coop::protocol::HitRecord>(life + kHitRecord);
         if (rec) {
+            // (what the step took, not the waiting record, which the game has often reset by now: TakenRecord)
+            *rec = CoopHitReplay::TakenRecord(
+                *rec, r.Get<CoopHitReplay::TakenCopy>(life + CoopHitReplay::kLifeTakenCopy));
             (*rec)[0] = (*rec)[1] = 0;
             (*rec)[3] = 0;
         }
@@ -12348,6 +12396,66 @@ private:
         }
     }
 
+    // fix-rally-ball-waits-for-player-0152, every frame: a rally ball that goes at another player waits at their figure
+    // for their game's word (CoopBossRally::BallWait). The boss's owner waits for whom the ball goes at. A copy waits only
+    // for a third player's ball: its owner's reflect of it is two trips late against this game's ball, as the ball of the
+    // owner's own Link is not (shot and sent back one trip late, both).
+    void WaitBalls(Reader& r, std::vector<Mover::Pose>& wish) {
+        const auto boss = names_.find(rally_wait_boss_);
+        if (rally_wait_.empty() || boss == names_.end()) {
+            ball_wait_.Forget();
+            return;
+        }
+        const std::string& name = boss->second.first;
+        const u8 self = sync_.Self();
+        const u8 owner = sync_.OwnerAt(rally_wait_boss_);
+        const bool ours = owner != 0 && owner == self;
+        std::optional<u8> player;
+        if (ours) {
+            player = CoopBossRally::TheRally().Target(name, SteadyNowMs());
+        } else if (owner != 0) {
+            player = CoopBossAim::TheBoard().AimedAt(rally_wait_boss_);
+        }
+        if (player && (*player == 0 || *player == self || *player == owner)) {
+            player.reset();
+        }
+        std::vector<CoopBossRally::BallWait::Ball> balls;
+        for (const u64 actor : rally_wait_) {
+            const auto at = r.Get<std::array<float, 3>>(actor + kActorPosition);
+            const u64 parts = r.Get<u64>(actor + CoopShotReflect::addr::kActorComponents).value_or(0);
+            const u64 shootable = parts ? r.Get<u64>(parts + CoopShotReflect::addr::kComponentShootable).value_or(0) : 0;
+            const s32 state =
+                shootable ? r.Get<s32>(shootable + CoopShotReflect::addr::kShootableState).value_or(-1) : -1;
+            if (at) {
+                balls.push_back({actor, *at, state == CoopShotReflect::addr::kRecordStateShot, player});
+            }
+        }
+        const auto figure = [&](u8 n) -> std::optional<std::array<float, 3>> {
+            if (ours && !CoopBossRally::TheRally().StillFit(name, n)) {
+                return std::nullopt;  // down, away or gone (Steer)
+            }
+            const auto& director = CoopPuppet::TheDirector();
+            for (const u64 body : {director.NativeDressedActor(n), director.LivePvpActor(n),
+                                   director.LivePvpParkedActor(n), director.LiveSeenActor(n)}) {
+                if (body != 0 && names_.contains(body)) {
+                    if (const auto at = r.Get<std::array<float, 3>>(body + kActorPosition)) {
+                        return at;
+                    }
+                }
+            }
+            return std::nullopt;
+        };
+        for (const auto& hold : ball_wait_.See(balls, figure, SteadyNowMs())) {
+            Mover::Pose p;
+            p.actor = hold.actor;
+            std::copy(hold.at.begin(), hold.at.end(), p.transform.begin());
+            wish.push_back(p);
+        }
+        for (const std::string& note : ball_wait_.TakeNotes()) {
+            LOG_INFO(Core, "coop: bosses: rally: {}", note);
+        }
+    }
+
     // Every frame: each copy we do not own goes where the owner's enemy was.
     // How far the game moved it since our last write is logged every 5 s: if
     // its AI or physics fight the write, that shows here.
@@ -12768,6 +12876,7 @@ private:
         }
         NpcAnim(memory, r, now_us, removes, wish, plays);
         Aggro(r, now_us);
+        WaitBalls(r, wish);
         const std::size_t placed = wish.size();
         TheMover().Want(main_, std::move(wish), std::move(removes), std::move(plays), sync_.HolderSleeps());
         if (now_us - drift_at_ >= kDriftLogUs) {
@@ -13388,6 +13497,9 @@ private:
     CoopBossRally::OurReturns our_returns_;  // fix-phantom-ganon-rally-0152
     CoopBossRally::BallPass ball_pass_;      // fix-rally-ball-dies-on-copy-0152
     CoopBossRally::ReturnWatch return_watch_;
+    CoopBossRally::BallWait ball_wait_;      // fix-rally-ball-waits-for-player-0152
+    std::vector<u64> rally_wait_;            // the last walk's rally balls, and their boss (0: none)
+    u64 rally_wait_boss_ = 0;
     u64 rally_at_said_ms_ = 0;               // fix/boss-rally-fable-0152
     std::vector<u64> rally_said_;    // rows 177/211: the rally balls sent back by our Link in the last walk (said once)
     u64 share_now_us_ = 0;  // this Share's server time (WriteLife)

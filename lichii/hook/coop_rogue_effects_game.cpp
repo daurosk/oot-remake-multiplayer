@@ -995,7 +995,6 @@ std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest, bool after_call, 
     }
     Fuses(c, guest, main, now_ms);
     Finish(c, now_ms);
-    CoopRogueMake::TheBlastShield().SetOwn(!hold.loading && OwnBlastNear(c, guest, link_at, now_ms));
     Orbits(c, guest, main, hold.Any(), now_ms);
     SayHits(c, guest);
     if (const std::uint64_t run = g_momentum_run.load(std::memory_order_acquire); run != 0 && hold.downed) {
@@ -1181,6 +1180,8 @@ std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest, bool after_call, 
             }
         }
     }
+    // (after the makes above, not before them: the key is asked for in the same frame as its bomb)
+    CoopRogueMake::TheBlastShield().SetOwn(!hold.loading && OwnBlastNear(c, guest, link_at, now_ms));
     if (hold.loading) {
         others.clear();  // (no Link of ours in the world: nobody is shown)
     }

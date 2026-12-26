@@ -44,6 +44,7 @@ if __package__ in (None, ""):
 from . import merge_tables  # noqa: E402
 from . import parts  # noqa: E402  (the make's parts and their store, design-pack-parts-0144)
 from . import elink, weapon_looks  # noqa: E402  (design-trial-weapon-looks-0144 P1)
+from . import power_looks  # noqa: E402  (design-trial-powers-0152 P1a)
 from . import ainb, asb_carry, banner_wide, bfres, byml, coop_models, longpath, native_copy, charsel_ui, coop_chat, coop_menu, coop_talk, dumpcheck, dungeon_rooms, enemy_forms, spirit_fairy, form_icons, form_swap_ui, hud, look_cap, look_items, look_live, look_metal, map_captures, map_icons, msbt, nup, pause_menu, pick_icons, rogue_ui, rstb, sarc, skin, talk_marks, title_menu, tunic, tunic_extra, ui_pack, voice_cache, zs  # noqa: E402
 
 TITLE_ID = "0400486024DEC000"
@@ -1629,6 +1630,7 @@ def weapon_look_elink(romfs, dicts, table, log):
         if static is None:
             raise elink.ELinkError("no single " + "/".join(STATIC_EFFECT_GLOB))
         added = weapon_looks.apply(e, static, log)
+        added += power_looks.apply(e, static, log)   # (Link's own users: the Trial powers' Coop_Power_* keys)
         new = e.write()
         elink.ELink(new).check()
     except (ValueError, KeyError, IndexError, struct.error) as e:   # (ELinkError, BymlError, zstd's: ValueErrors)
@@ -1642,7 +1644,7 @@ def weapon_look_elink(romfs, dicts, table, log):
         log(f"note: the size table has no {key}: the weapons show no element look")
         return None
     table.set(key, size + 2 * max(0, len(new) - len(old)) + PACK_SIZE_MARGIN)
-    log(f"{rel(romfs, path)}: {len(added)} look keys on {len({u for u, _ in added})} users (weapon looks + upgrade aura) "
+    log(f"{rel(romfs, path)}: {len(added)} look keys on {len({u for u, _ in added})} users (weapon looks + upgrade aura + powers) "
         f"(+{len(new) - len(old)} bytes)")
     return path, new
 

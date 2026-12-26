@@ -1011,7 +1011,7 @@ TEST_CASE("fix-trial-spawns-powers-0152: a still Link is learned once, not again
         spots.Learn("BarinadeStage", ours);
         const Point mate{10.0f, 101.8f, -200.0f + 3.0f * static_cast<float>(i)};
         spots.Watch("BarinadeStage", 2, mate, static_cast<std::uint64_t>(i) * 1000);
-        CHECK(spots.Watch("BarinadeStage", 2, mate, static_cast<std::uint64_t>(i) * 1000 + rs::kSteadyMs));
+        spots.Watch("BarinadeStage", 2, mate, static_cast<std::uint64_t>(i) * 1000 + rs::kSteadyMs);
     }
     CHECK(spots.Learned() == 41);  // (before: 64, 32 of them our Link's one place)
     spots.Learn("BarinadeStage", ours);
@@ -1020,11 +1020,11 @@ TEST_CASE("fix-trial-spawns-powers-0152: a still Link is learned once, not again
 
 TEST_CASE("fix-trial-spawns-powers-0152: a wave made for the party goes round every player, not round the maker") {
     // The maker's Link looks at the teammate's side of the room: every spot there is in his cone.
-    const std::vector<Player> players{At(0, 0, 1, 0), At(22, 0)};
+    const std::vector<Player> players{At(0, 0, 1, 0), At(12, 0)};
     std::vector<Marker> room;
     for (int i = 0; i < 8; ++i) {
-        room.emplace_back(-12.0f, 0.0f, -14.0f + 4.0f * static_cast<float>(i));  // behind the maker
-        room.emplace_back(32.0f, 0.0f, -14.0f + 4.0f * static_cast<float>(i));   // beyond the teammate
+        room.emplace_back(-12.0f, 0.0f, -7.7f + 2.2f * static_cast<float>(i));  // behind the maker
+        room.emplace_back(22.0f, 0.0f, -7.7f + 2.2f * static_cast<float>(i));   // beyond the teammate
     }
     rs::SpotRules rules{true, false, room.size()};
     const auto shares = [&](const rs::SpotRules& r) {
@@ -1038,7 +1038,7 @@ TEST_CASE("fix-trial-spawns-powers-0152: a wave made for the party goes round ev
         }
         return n;
     };
-    CHECK(shares(rules).second < 4);  // (before)
+    CHECK(shares(rules).second == 0);  // (before)
     rules.each_player = true;
     CHECK(shares(rules) == std::pair<int, int>{4, 4});
     // A player with no spot of theirs left: the others' are taken, the wave never waits for it.

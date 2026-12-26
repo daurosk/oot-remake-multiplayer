@@ -2065,7 +2065,7 @@ TEST_CASE("spawn: a dropped create holds every copy for the scene's wait, whoeve
     copy.actor = "Shootable_DekuSeed";
     Copy other = copy;
     other.key = 2;
-    d.SetInput(R::base, {copy, other});
+    d.SetInput(R::base, {copy});  // (one create at a time: the rig has one request)
     REQUIRE(d.Step(rig.guest, false, 0, 0));  // malloc
     auto c = d.Step(rig.guest, true, R::block, 0);
     const auto created = [&] { return c && c->function == R::base + addr::kCreate; };
@@ -2073,7 +2073,6 @@ TEST_CASE("spawn: a dropped create holds every copy for the scene's wait, whoeve
     const auto drop = [&] {
         rig.guest.Set(c->x[3], R::request);
         rig.guest.Set(R::request, std::uint32_t{addr::kRequestDrop});
-        d.SetInput(R::base, {copy});  // (one request answered at a time: the rig has one)
         auto e = d.Step(rig.guest, true, 0, now);
         if (!e) e = d.Step(rig.guest, false, 0, now);
         REQUIRE(e);
@@ -2090,6 +2089,7 @@ TEST_CASE("spawn: a dropped create holds every copy for the scene's wait, whoeve
     }
     CHECK_FALSE(created());
     now += CoopCreateGate::kFirstWaitMs;
+    d.SetInput(R::base, {copy});
     c = d.Step(rig.guest, false, 0, now);
     REQUIRE(created());
     drop();

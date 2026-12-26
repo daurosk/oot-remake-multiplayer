@@ -40,13 +40,16 @@ constexpr std::uint64_t kLinkXLink = 0x68;    // [actor + 0x270] + 0x68: the xli
 constexpr std::uint64_t kEffectUser = 0x70;   // ... + 0x70: its ELink user
 // Our own block (the game's malloc, once): the asset cell, the handles, the key's text.
 constexpr std::uint64_t kAssetAt = 0x00;
-constexpr std::uint64_t kHandlesAt = 0x08;    // kHandles handles of 8 bytes: 0 the ward's, the others a ring
+constexpr std::uint64_t kHandlesAt = 0x08;    // kHandles handles of 8 bytes: 0 the ward's, the others the looks'
 constexpr std::size_t kHandles = 8;
 constexpr std::uint64_t kTextAt = 0x50;
 constexpr std::size_t kTextMax = 63;
 constexpr std::uint64_t kWeaponLookAt = 0xa0;   // CoopWeaponLookGame's room (design-trial-weapon-looks-0144 Q)
-constexpr std::size_t kBlockSize = 0x300;   // (P4: the weapon look's 17 looks, two handles each)
-static_assert(kTextAt + kTextMax + 1 <= kWeaponLookAt && kWeaponLookAt + CoopWeaponLookGame::kSize <= kBlockSize);
+constexpr std::uint64_t kSoundHandlesAt = 0x300;  // kSoundHandles handles of 8 bytes (P4: the weapon look's 17 looks,
+constexpr std::size_t kSoundHandles = 8;          // two handles each, are before it)
+constexpr std::size_t kBlockSize = kSoundHandlesAt + 8 * kSoundHandles;
+static_assert(kHandlesAt + 8 * kHandles <= kTextAt && kTextAt + kTextMax + 1 <= kWeaponLookAt &&
+              kWeaponLookAt + CoopWeaponLookGame::kSize <= kSoundHandlesAt);
 constexpr std::size_t kJobsMax = 16;          // looks waiting (more: the oldest go)
 constexpr std::uint64_t kSayEveryHits = 25;   // the Life step's counts said this often
 
@@ -83,12 +86,12 @@ rl::StepGate g_step;
 std::atomic<std::uint32_t> g_hits_taken{0};   // design-trial-momentum-0153: TakeHits
 
 struct Job {
-    enum class Kind : std::uint8_t { look, ward_on, ward_off };
+    enum class Kind : std::uint8_t { look, ward_on, ward_off, sound };
     Kind kind = Kind::look;
     std::string key;
 };
 
-enum class Pending : std::uint8_t { none, malloc, search, emit, kill, nayru_start, nayru_stop, weapon_look };
+enum class Pending : std::uint8_t { none, malloc, search, emit, kill, kill_look, kill_sound, nayru_start, nayru_stop, weapon_look };
 
 struct State {
     std::mutex mutex;
@@ -99,8 +102,10 @@ struct State {
     bool aura_call = false;  // the call in flight is the upgrade looks' (After routes it there)
     std::deque<Job> jobs;
     std::optional<Job> doing;
-    std::uint64_t user = 0;         // the effect user the job's key goes to
-    std::size_t ring = 1;           // the next look's handle (1..kHandles-1)
+    std::uint64_t user = 0;         // the effect (or sound) user the job's key goes to
+    rl::Handles<kHandles - 1> looks_on;  // the looks started, on handles 1..kHandles-1
+    rl::Handles<kSoundHandles> sounds_on;
+    std::size_t slot = 0;           // the handle of the start or kill in flight (its place in the two above)
     bool ward_look = false;         // our ward's look step is done (its key started, or not in the user)
     bool ward_key = false;          // our ward's key is started on handle 0 (killed at its end)
     bool nayru_on = false;          // our start ran on nayru_part
@@ -113,9 +118,13 @@ struct State {
     std::uint64_t magic_link = 0;   // ... found on this actor
     bool momentum_look = false;     // SetMomentumLook
     std::set<std::string> missing;  // keys our user does not have (said once)
+    std::set<std::string> missing_sounds;
     CoopWeaponLook::Wants looks{};  // the weapon look's wanted bits a piece (Step)
     std::uint64_t said_warded = 0, said_fortified = 0, said_mighty = 0, said_frosted = 0;
     std::uint64_t looks_said = 0;  // looks started
+    std::uint64_t sounds_said = 0;
+    // Work left besides the rows': looks or sounds to start, being started, or to be ended on their time.
+    bool Working() const { return !jobs.empty() || doing || looks_on.Any() || sounds_on.Any(); }
 };
 
 State& TheState() {
@@ -128,10 +137,26 @@ std::uint64_t Pointer(CoopPuppet::Guest& guest, std::uint64_t at) {
     return at != 0 && guest.Read(at, &v, sizeof v) ? v : 0;
 }
 
-std::uint64_t EffectUser(CoopPuppet::Guest& guest, std::uint64_t link) {
+// Our Link's ELink user (kEffectUser) or SLink user (CoopPuppetSound::addr::kXLinkSoundUser).
+std::uint64_t LinkUser(CoopPuppet::Guest& guest, std::uint64_t link, std::uint64_t which) {
     const std::uint64_t table = Pointer(guest, link != 0 ? link + bn::addr::kActorComponents : 0);
     const std::uint64_t holder = Pointer(guest, table != 0 ? table + kLinkXLink : 0);
-    return Pointer(guest, holder != 0 ? holder + kEffectUser : 0);
+    return Pointer(guest, holder != 0 ? holder + which : 0);
+}
+
+std::uint64_t HandleAt(const State& s, bool sound, std::size_t slot) {
+    return s.block + (sound ? kSoundHandlesAt + 8 * slot : kHandlesAt + 8 * (slot + 1));
+}
+
+// (lock held) The kill of one look or sound of ours. A handle that ended by itself, or whose Link went, is the game's to
+// refuse (its serial, coop_puppet_sound.h).
+CoopPuppet::Call KillOne(State& s, bool sound, std::size_t slot) {
+    CoopPuppet::Call c;
+    c.function = s.main + CoopPuppetSound::addr::kKill;
+    c.x[0] = HandleAt(s, sound, slot);
+    s.slot = slot;
+    s.pending = sound ? Pending::kill_sound : Pending::kill_look;
+    return c;
 }
 
 // Our Link's two Life words (the addresses of now and the most).
@@ -249,6 +274,14 @@ std::optional<CoopPuppet::Call> AuraStep(State& s, CoopPuppet::Guest& guest, con
 std::optional<CoopPuppet::Call> Work(State& s, CoopPuppet::Guest& guest) {
     while (s.main != 0) {
         if (!s.doing) {
+            if (s.block != 0 && s.link != 0) {  // (design-trial-powers-0152 N1, N5: each ends on its time)
+                if (const auto due = s.looks_on.Due(s.now_ms)) {
+                    return KillOne(s, false, *due);
+                }
+                if (const auto due = s.sounds_on.Due(s.now_ms)) {
+                    return KillOne(s, true, *due);
+                }
+            }
             if (s.jobs.empty()) {
                 return std::nullopt;
             }
@@ -298,8 +331,9 @@ std::optional<CoopPuppet::Call> Work(State& s, CoopPuppet::Guest& guest) {
             s.pending = Pending::nayru_start;
             return c;
         }
-        // A key to start (a look, or the ward's own).
-        if (s.missing.count(job.key) != 0) {
+        // A key to start (a look, a sound, or the ward's own).
+        const bool sound = job.kind == Job::Kind::sound;
+        if ((sound ? s.missing_sounds : s.missing).count(job.key) != 0) {
             if (job.kind == Job::Kind::ward_on) {
                 s.ward_look = true;  // (no look: the timer is still the game's own)
                 continue;
@@ -307,7 +341,13 @@ std::optional<CoopPuppet::Call> Work(State& s, CoopPuppet::Guest& guest) {
             s.doing.reset();
             continue;
         }
-        const std::uint64_t user = EffectUser(guest, s.link);
+        if (job.kind != Job::Kind::ward_on) {
+            s.slot = sound ? s.sounds_on.Pick() : s.looks_on.Pick();
+            if (s.block != 0 && (sound ? s.sounds_on.Alive(s.slot) : s.looks_on.Alive(s.slot))) {
+                return KillOne(s, sound, s.slot);  // (all in use: the one nearest its end makes room, then this again)
+            }
+        }
+        const std::uint64_t user = LinkUser(guest, s.link, sound ? CoopPuppetSound::addr::kXLinkSoundUser : kEffectUser);
         const std::uint64_t resource = Pointer(guest, user != 0 ? user + CoopLinkSound::addr::kUserResource : 0);
         const std::uint64_t accessor =
             Pointer(guest, resource != 0 ? resource + CoopLinkSound::addr::kResourceAccessor : 0);
@@ -316,7 +356,7 @@ std::optional<CoopPuppet::Call> Work(State& s, CoopPuppet::Guest& guest) {
         const std::uint64_t zero = 0;
         if (accessor == 0 || s.block == 0 || !guest.Write(s.block + kTextAt, text.data(), text.size()) ||
             !guest.Write(s.block + kAssetAt, &zero, sizeof zero)) {
-            s.doing.reset();  // (no Link or no effect user now: this look is not shown)
+            s.doing.reset();  // (no Link or no such user now: this one is not started)
             continue;
         }
         s.user = user;
@@ -413,6 +453,13 @@ void Look(std::string_view key) {
     g_busy.store(true, std::memory_order_release);
 }
 
+void Sound(std::string_view key) {
+    State& s = TheState();
+    std::lock_guard lock(s.mutex);
+    Push(s, Job{Job::Kind::sound, std::string(key)});
+    g_busy.store(true, std::memory_order_release);
+}
+
 std::string Show() {
     State& s = TheState();
     std::lock_guard lock(s.mutex);
@@ -435,7 +482,7 @@ void SetBonus(rl::Source source, const rl::Bonus& bonus) {
     s.loadout.SetBonus(source, bonus);
     // A Bonus needs no row: with none owned nothing else tells the Life step (Might, Fortitude) or wakes the Step (hearts).
     PublishMods(s.loadout);
-    if (!s.jobs.empty() || s.doing) {
+    if (s.Working()) {
         g_busy.store(true, std::memory_order_release);
     }
 }
@@ -491,7 +538,7 @@ std::optional<CoopPuppet::Call> Step(CoopPuppet::Guest& guest, const Here& here)
     if (here.rearm) {
         s.loadout.Rearm(here.now_ms);
     }
-    if (!s.loadout.Busy() && s.jobs.empty() && !s.doing) {
+    if (!s.loadout.Busy() && !s.Working()) {
         PublishMods(s.loadout);
         if (auto c = WeaponLook(s, guest)) {  // (no Link-side row: the weapon look, when wanted)
             return c;
@@ -518,6 +565,7 @@ std::optional<CoopPuppet::Call> Step(CoopPuppet::Guest& guest, const Here& here)
     }
     if (g_iron_looks.exchange(0, std::memory_order_acq_rel) != 0) {
         Push(s, Job{Job::Kind::look, std::string(CoopRogueCombos::kIronKey)});  // (P2c iron_hide: one a frame)
+        Push(s, Job{Job::Kind::sound, std::string(CoopRogueCombos::kIronSound)});
     }
     for (const std::string& line : o.lines) {
         LOG_INFO(Core, "coop: rogue: {}", line);
@@ -542,9 +590,12 @@ std::optional<CoopPuppet::Call> Step(CoopPuppet::Guest& guest, const Here& here)
     for (const std::string_view key : o.keys) {
         Push(s, Job{Job::Kind::look, std::string(key)});
     }
+    for (const std::string_view key : o.sounds) {
+        Push(s, Job{Job::Kind::sound, std::string(key)});
+    }
     SayCounts(s);
     PublishMods(s.loadout);
-    g_busy.store(s.loadout.Busy() || !s.jobs.empty() || s.doing.has_value(), std::memory_order_release);
+    g_busy.store(s.loadout.Busy() || s.Working(), std::memory_order_release);
     if (s.main == 0) {
         return std::nullopt;
     }
@@ -592,10 +643,11 @@ std::optional<CoopPuppet::Call> After(CoopPuppet::Guest& guest, std::uint64_t re
         if (!s.doing) {
             break;
         }
+        const bool sound = s.doing->kind == Job::Kind::sound;
         if (asset == 0) {
-            if (s.missing.insert(s.doing->key).second) {
-                LOG_INFO(Core, "coop: rogue: key {} is not in our Link's effect user: the effect works without its look",
-                         s.doing->key);
+            if ((sound ? s.missing_sounds : s.missing).insert(s.doing->key).second) {
+                LOG_INFO(Core, "coop: rogue: key {} is not in our Link's {} user: the effect works without it",
+                         s.doing->key, sound ? "sound" : "effect");
             }
             if (s.doing->kind == Job::Kind::ward_on) {
                 s.ward_look = true;  // (no look: the game's timer next)
@@ -605,28 +657,47 @@ std::optional<CoopPuppet::Call> After(CoopPuppet::Guest& guest, std::uint64_t re
             break;
         }
         const bool ward = s.doing->kind == Job::Kind::ward_on;
+        const std::uint64_t handle = ward ? s.block + kHandlesAt : HandleAt(s, sound, s.slot);
+        // The handle as the game's own node starts one (CoopLinkSound): u8 0xff, u16 0xffff, u32 0.
+        const std::array<std::uint8_t, 8> fresh{0xff, 0, 0xff, 0xff, 0, 0, 0, 0};
+        if (!ward && !guest.Write(handle, fresh.data(), fresh.size())) {
+            s.doing.reset();
+            break;
+        }
         CoopPuppet::Call c;
         c.function = s.main + CoopLinkSound::addr::kEmit;
         c.x[0] = s.user;
         c.x[1] = s.block + kAssetAt;
-        c.x[2] = s.block + kHandlesAt + 8 * (ward ? 0 : s.ring);
-        if (!ward) {
-            s.ring = s.ring + 1 >= kHandles ? 1 : s.ring + 1;
-        }
+        c.x[2] = handle;
         s.pending = Pending::emit;
         return c;
     }
     case Pending::emit:
-        if (s.doing && (++s.looks_said <= 20 || s.looks_said % 20 == 0)) {
-            // fix-trial-effects-show-0152 E3: a run's log shows the looks the game started (the first 20, then every 20th).
-            LOG_INFO(Core, "coop: rogue: look {} started", s.doing->key);
+        if (s.doing) {
+            const bool sound = s.doing->kind == Job::Kind::sound;
+            std::uint64_t& said = sound ? s.sounds_said : s.looks_said;
+            if (++said <= 20 || said % 20 == 0) {
+                // fix-trial-effects-show-0152 E3: a run's log shows what the game started (the first 20, then every 20th).
+                LOG_INFO(Core, "coop: rogue: {} {} started", sound ? "sound" : "look", s.doing->key);
+            }
+            if (s.doing->kind == Job::Kind::ward_on) {
+                s.ward_look = true;  // the timer next (Work)
+                s.ward_key = true;
+                break;
+            }
+            if (sound) {
+                s.sounds_on.Started(s.slot, s.now_ms, rl::SoundLife(s.doing->key));
+            } else {
+                s.looks_on.Started(s.slot, s.now_ms, rl::LookLife(s.doing->key));
+            }
         }
-        if (s.doing && s.doing->kind == Job::Kind::ward_on) {
-            s.ward_look = true;  // the timer next (Work)
-            s.ward_key = true;
-        } else {
-            s.doing.reset();
-        }
+        s.doing.reset();
+        break;
+    case Pending::kill_look:
+        s.looks_on.Killed(s.slot);
+        break;
+    case Pending::kill_sound:
+        s.sounds_on.Killed(s.slot);
         break;
     case Pending::nayru_start: {
         s.nayru_on = true;

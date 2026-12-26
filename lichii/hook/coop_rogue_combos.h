@@ -117,7 +117,8 @@ Saved Embrace(std::int32_t life, std::int32_t took);
 
 // P2c iron_hide: whether the `n`-th (1-based) enemy hit on our Link is dropped.
 bool IronDrops(std::uint64_t n, std::uint32_t every);
-inline constexpr std::string_view kIronKey = "ChargeAttack_Splash";  // appendix A4 (design fact 7)
+inline constexpr std::string_view kIronKey = "Coop_Power_Block";    // the pack's shield spark (design-trial-powers-0152)
+inline constexpr std::string_view kIronSound = "Guard_Player";
 
 // P2c magnet (N5 GUESS): a drop at `drop` within `reach_m` of Link (and further than kMagnetNearM) is put
 // `step_m` nearer him; none: left where it is.

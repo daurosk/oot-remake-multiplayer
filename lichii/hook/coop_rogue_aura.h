@@ -55,7 +55,7 @@ struct Leaf {
 };
 
 // Design 4.5 (CHOICES, tuned on the owner's look: N3); fix-trial-effects-show-0152: every kind but Frost wears a pack
-// key (tools/puppet_pack/weapon_looks.py AURAS, one key on Player and on Player_Adult). The game's own leaves the
+// key (tools/puppet_pack/weapon_looks.py AURAS; Guard: power_looks.py, design-trial-powers-0152 F3; one key on Player and on Player_Adult). The game's own leaves the
 // aura first used show nothing outside Link's state: the forearm fire is '@Blank', the shoulder water emits by the
 // shoulder wet rate (0 when dry), the belt fire pauses outside a burn, the heel steam rides the scorching run row; the
 // pack copies each with fixed values. The ice (Player_Adult only) is the game's. Guard / Life / Magic's game one-shots
@@ -67,7 +67,8 @@ inline constexpr std::array kLeaves{
     Leaf{Kind::arsenal, "Coop_Aura_Arsenal"},  // Chemical_Fire's 腰: a small flame at the belt (a lit fuse)
     Leaf{Kind::frost, "右手氷", true},         // Condition_Frozen > 簡易凍結: ice on the right hand (adult)
     Leaf{Kind::frost, "左手氷", true},         // Condition_Frozen > 簡易凍結: ice on the left hand (adult)
-    Leaf{Kind::guard, "Coop_Aura_Guard"},      // Nayru's Love's ward, at its dissolve's full values
+    Leaf{Kind::guard, "Coop_Power_GuardHands", false, 6000},  // Nayru's glow at both hands, a one-shot. Never the ward's
+                                                              // crystal: that is there only while hits are blocked
     Leaf{Kind::life, "Coop_Aura_Life"},        // the heart refill glow (a one-shot: the Keeper finds it and pulses it)
     Leaf{Kind::magic, "Coop_Aura_Magic"},      // the magic refill glow (the same), at the upper chest
     Leaf{Kind::guard, "NayruTrigger_01_L", false, 6000, true},

@@ -143,14 +143,20 @@ struct Row {
     Levels amount{};
     Levels ward_ms{};
     // P1b (make rows): a key started on our own Link's effect user at each fire (the KEY block, coop_link_sound's emit
-    // wrap sends it to every other screen as LINK_EFFECT). megaton_tremor: ShockWave_Ground (the hammer's ground wave,
-    // Player_Adult's user; a child Link's user has no such key: the tremor hits all the same, the look is logged
-    // missing once); dins_ember: DinTrigger (appendix A2 "MAKE ExpandFireField + KEY DinTrigger").
+    // wrap sends it to every other screen as LINK_EFFECT). dins_ember: DinTrigger (appendix A2 "MAKE ExpandFireField +
+    // KEY DinTrigger"). A user without the key (an older pack): the row works all the same, logged missing once.
+    //   design-trial-powers-0152 P1b: a game key drawn only in water, in a cutscene, on the adult or in a real spin showed
+    //   nothing, so the looks are the pack's Coop_Power_* keys (tools/puppet_pack/power_looks.py, both ages).
+    //   look_big: the same look at levels 4 and 5 and on a combo ({}: one size). sound: a key started on our Link's
+    //   sound user with the look (sent as LINK_SOUND; {}: none). Both only with a look (LookOf).
     std::string_view look{};
+    std::string_view look_big{};
+    std::string_view sound{};
     // P2 (combos, appendix A4, coop_rogue_combos.h; upgrades magnet and swiftness, appendix A3, N5):
     //   on_ward      make: fires (on its own timer) only while our ward is up (goddess_wrath)
     //   on_ward_hit  make: fires when our ward takes a hit or goes down, cooldown_ms the least gap (ward_breaker)
     //   ward_every_ms / ward_ms: the combo's own ward, up ward_ms every ward_every_ms (x Haste), its looks ward_looks
+    //                beside the ward's own start (CoopRogueEffectsLink::kWardStartKey)
     //   every_nth    iron_hide: every nth enemy hit on our Link is dropped
     bool on_ward = false;
     bool on_ward_hit = false;
@@ -185,7 +191,7 @@ struct Row {
     // design-trial-cool-abilities-0152 P2:
     //   moving_only  a fire waits while its centre (our Link, our form) stood still this frame (fire_trail; Link on
     //                Epona moves too), its timer kept ready
-    //   look_gap_ms  the least gap between two of its looks (0: every fire; fire_trail: DinTrigger once a 4 s)
+    //   look_gap_ms  the least gap between two of its looks (0: every fire; fire_trail: the fire at the feet once a 1 s)
     //   touch_dm     a make row's Aim::orbit copies: an enemy within this of one has area_cond started, each enemy at
     //                most once a cooldown_ms (x Haste) (boomerang_orbit; CoopRogueEffects::Touches)
     bool moving_only = false;
@@ -252,13 +258,15 @@ inline constexpr std::array kRows{
         .block = Block::make, .thing = "PlayerShockWave", .cooldown_ms = Levels{4000, 3600, 3200, 2800, 2400},
         .count = Levels{1, 1, 1, 2, 2}, .radius_dm = Levels{0, 0, 0, 0, 0}, .pct = Levels{100, 130, 160, 160, 200},
         .ages = Ages::both, .live = true, .proof = "fact 11, N1 (P0b); live by the area carrier (P1)", .aim = Aim::at_link, .stagger_ms = 400,
-        .look = "ShockWave_Ground",
+        .look = "Coop_Power_Quake", .look_big = "Coop_Power_Quake_Big",
+        .sound = "JumpAttack",
         .caption = CarriedCaption("{n} ground wave{s} from Link every {cd}, {pct} power",
                                    "{n} stunning ring{s} of blasts within {area} of Link every {cd}, {pct} power")},
     Row{.id = "dins_ember", .name = "Din's Ember", .kind = Kind::weapon, .max_level = kMaxLevel, .block = Block::make,
         .thing = "ExpandFireField", .cooldown_ms = Levels{9000, 8000, 7000, 6000, 5500},
         .count = Levels{1, 1, 1, 1, 1}, .radius_dm = Levels{0, 0, 0, 0, 0}, .pct = Levels{67, 83, 100, 117, 133},
         .ages = Ages::both, .live = true, .proof = "facts 12-13, N1 (P0b); live by the area carrier (P1)", .aim = Aim::at_link, .look = "DinTrigger",
+        .sound = "DinFire_Shoot",
         .caption = CarriedCaption("A fire dome around Link every {cd}, {pct} power",
                                    "Sets up to {foes} enemies within {area} of Link alight every {cd}")},
     Row{.id = "nut_burst", .name = "Nut Burst", .kind = Kind::weapon, .max_level = kMaxLevel, .block = Block::make,
@@ -326,18 +334,21 @@ inline constexpr std::array kRows{
     Row{.id = "mountain_roar", .name = "Death Mountain's Roar", .kind = Kind::combo, .max_level = 1,
         .block = Block::make, .thing = "PlayerShockWave", .cooldown_ms = Levels{5000}, .count = Levels{7},
         .pct = Levels{200}, .partner_a = "bomb_bloom", .partner_b = "megaton_tremor", .live = true, .proof = "A4, N1; live by the area carrier (P1)",
-        .aim = Aim::at_link, .look = "ShockWave_Ground",
+        .aim = Aim::at_link, .look = "Coop_Power_Quake", .look_big = "Coop_Power_Quake_Big",
+        .sound = "JumpAttack",
         .caption = CarriedCaption("{n} ground waves every {cd}, {pct} power",
                                    "Stunning blasts every {cd}, {pct} power")},
     Row{.id = "sunburst", .name = "Sunburst", .kind = Kind::combo, .max_level = 1, .block = Block::make,
         .thing = "Item_DekuNut", .cooldown_ms = Levels{6000}, .count = Levels{2}, .pct = Levels{250},
-        .partner_a = "dins_ember", .partner_b = "nut_burst", .live = true, .proof = "A4, N1, N2; live by the area carrier (P1)", .aim = Aim::at_link, .look = "DinTrigger",
+        .partner_a = "dins_ember", .partner_b = "nut_burst", .live = true, .proof = "A4, N1, N2; live by the area carrier (P1)", .aim = Aim::at_link, .look = "Coop_Power_Sun",
+        .sound = "DinFire_Shoot",
         .caption = CarriedCaption("{n} blazing Deku Nuts every {cd}",
                                    "Stuns near enemies, burns others every {cd}")},
     Row{.id = "ward_breaker", .name = "Ward Breaker", .kind = Kind::combo, .max_level = 1, .block = Block::make,
         .thing = "PlayerShockWave", .cooldown_ms = Levels{400}, .count = Levels{1}, .pct = Levels{200},
         .partner_a = "nayrus_ward", .partner_b = "megaton_tremor", .live = true, .proof = "A4, N1; live by the area carrier (P1)", .aim = Aim::at_link,
-        .ward_ms = Levels{3000}, .look = "ShockWave_Ground", .on_ward_hit = true,
+        .ward_ms = Levels{3000}, .look = "Coop_Power_Quake", .look_big = "Coop_Power_Quake_Big",
+        .sound = "JumpAttack", .on_ward_hit = true,
         .ward_every_ms = Levels{12000},
         .caption = CarriedCaption("A {ward} ward every {every}, quakes when hit",
                                    "{ward} ward every {every}, stun blasts if hit")},
@@ -365,8 +376,9 @@ inline constexpr std::array kRows{
     Row{.id = "goddess_wrath", .name = "Wrath of the Three", .kind = Kind::combo, .max_level = 1,
         .block = Block::make, .thing = "ExpandFireField", .cooldown_ms = Levels{1500}, .count = Levels{1},
         .pct = Levels{133}, .partner_a = "dins_ember", .partner_b = "nayrus_ward", .live = true, .proof = "A4, N1; live by the area carrier (P1)",
-        .aim = Aim::at_link, .ward_ms = Levels{3000}, .look = "DinTrigger", .on_ward = true,
-        .ward_every_ms = Levels{12000}, .ward_looks = {"NayruTrigger", "FaroreTrigger"},
+        .aim = Aim::at_link, .ward_ms = Levels{3000}, .look = "DinTrigger",
+        .sound = "DinFire_Shoot", .on_ward = true,
+        .ward_every_ms = Levels{12000}, .ward_looks = {"FaroreTrigger"},
         .caption = CarriedCaption("A {ward} ward every {every} with fire domes",
                                    "A {ward} ward every {every}, burns near foes")},
     Row{.id = "iron_hide", .name = "Iron Knuckle's Hide", .kind = Kind::combo, .max_level = 1, .block = Block::scale,
@@ -389,7 +401,8 @@ inline constexpr std::array kRows{
     Row{.id = "shatter", .name = "Frostbreak", .kind = Kind::combo, .max_level = 1, .block = Block::make,
         .thing = "PlayerShockWave", .cooldown_ms = Levels{2400}, .count = Levels{2}, .pct = Levels{200},
         .partner_a = "megaton_tremor", .partner_b = "ice_arrow", .live = true, .proof = "A4, N1 + the frozen read; live by the area carrier (P1)",
-        .aim = Aim::at_link, .stagger_ms = 400, .look = "ShockWave_Ground", .frozen_pct = 400,
+        .aim = Aim::at_link, .stagger_ms = 400, .look = "Coop_Power_Quake", .look_big = "Coop_Power_Quake_Big",
+        .sound = "JumpAttack", .frozen_pct = 400,
         .caption = CarriedCaption("{n} waves every {cd}; {frozen} to frozen foes",
                                    "{n} blast rings every {cd}; {frozen} to frozen")},
     // design-rogue-item-upgrades-0144 (appendix A2): the item rows, appended last (no id above moves). Every number is
@@ -649,23 +662,27 @@ inline constexpr std::array kRows{
         .cooldown_ms = Levels{6000, 5500, 5000, 4500, 4000}, .count = Levels{2, 3, 4, 5, 6},
         .radius_dm = Levels{40, 45, 50, 55, 60}, .pct = Levels{100, 100, 100, 100, 100}, .ages = Ages::both,
         .live = CondLive(6), .proof = "cool-abilities F6, F7: PROOF COND6", .trial = !CondLive(6),
-        .look = "ChargeAttack_Splash", .caption = "Stuns up to {foes} foes within {area} every {cd}", .area_cond = 6},
+        .look = "Coop_Power_Storm", .look_big = "Coop_Power_Storm_Big",
+        .sound = "Condition_ElectricShock", .caption = "Stuns up to {foes} foes within {area} every {cd}", .area_cond = 6},
     Row{.id = "frost_nova", .name = "Frost Nova", .kind = Kind::weapon, .max_level = kMaxLevel, .block = Block::area,
         .cooldown_ms = Levels{10000, 9500, 9000, 8000, 7000}, .count = Levels{3, 4, 5, 6, 8},
         .radius_dm = Levels{35, 40, 45, 50, 55}, .pct = Levels{100, 100, 100, 100, 100}, .ages = Ages::both,
         .live = CondLive(1), .proof = "cool-abilities F6, F7: PROOF COND1", .trial = !CondLive(1),
-        .look = "NayruTrigger", .caption = "Freezes up to {foes} foes within {area} every {cd}", .area_cond = 1},
+        .look = "Coop_Power_Frost", .look_big = "Coop_Power_Frost_Big",
+        .sound = "Condition_Frozen", .caption = "Freezes up to {foes} foes within {area} every {cd}", .area_cond = 1},
     Row{.id = "fire_trail", .name = "Fire Trail", .kind = Kind::weapon, .max_level = kMaxLevel, .block = Block::area,
         .cooldown_ms = Levels{500, 500, 500, 500, 500}, .count = Levels{2, 2, 3, 3, 4},
         .radius_dm = Levels{25, 25, 30, 30, 35}, .pct = Levels{100, 100, 100, 100, 100}, .ages = Ages::both,
         .live = CondLive(0), .proof = "cool-abilities F6, F7: PROOF COND0", .trial = !CondLive(0),
-        .look = "DinTrigger", .caption = "On the move, sets up to {foes} foes within {area} alight", .area_cond = 0,
-        .moving_only = true, .look_gap_ms = 4000},
+        .look = "Coop_Power_FireFeet", .look_big = "Coop_Power_FireFeet_Big",
+        .caption = "On the move, sets up to {foes} foes within {area} alight", .area_cond = 0,
+        .moving_only = true, .look_gap_ms = 1000},
     Row{.id = "spin_tempest", .name = "Spin Tempest", .kind = Kind::weapon, .max_level = kMaxLevel,
         .block = Block::area, .thing = "Item_Bomb", .set_off = true, .cooldown_ms = Levels{8000, 7500, 7000, 6500, 6000},
         .count = Levels{1, 2, 2, 3, 4}, .radius_dm = Levels{30, 30, 35, 35, 40}, .pct = Levels{250, 150, 200, 150, 150},
         .ages = Ages::both, .live = CondLive(6), .proof = "cool-abilities F5, F6, F7: PROOF COND6",
-        .trial = !CondLive(6), .look = "RotationCut_ChargeFull",
+        .trial = !CondLive(6), .look = "Coop_Power_Spin", .look_big = "Coop_Power_Spin_Big",
+        .sound = "RotationCut_ChargeFull",
         .caption = "Blasts and stuns {n} foe{s} within {area} every {cd}, {pct} power", .area_cond = 6},
     // farores_step: one enemy hit on our Link dropped once a cooldown_ms (x Haste), then a ward_ms ward and the game's
     // FaroreTrigger look (CoopRogueEffectsLink::kStepKey; the Life step drops the hit, as iron_hide's).
@@ -704,21 +721,24 @@ inline constexpr std::array kRows{
         .thing = "Item_Bomb", .set_off = true, .cooldown_ms = Levels{3500}, .count = Levels{8},
         .radius_dm = Levels{55}, .pct = Levels{200}, .partner_a = "frost_nova", .partner_b = "bomb_bloom",
         .live = CondLive(1), .proof = "cool-abilities F5, F6, F7: PROOF COND1", .trial = !CondLive(1),
-        .look = "NayruTrigger", .frozen_pct = 400,
+        .look = "Coop_Power_Frost", .look_big = "Coop_Power_Frost_Big",
+        .sound = "Condition_Frozen", .frozen_pct = 400,
         .caption = "Freezes {foes} foes, {frozen} blasts every {cd}", .area_cond = 1},
     Row{.id = "thunderclap", .name = "Thunderclap", .kind = Kind::combo, .max_level = 1, .block = Block::area,
         .thing = "Item_Bomb", .set_off = true, .cooldown_ms = Levels{2400}, .count = Levels{6},
         .radius_dm = Levels{60}, .pct = Levels{200}, .partner_a = "storm_call", .partner_b = "megaton_tremor",
         .live = CondLive(6), .proof = "cool-abilities F5, F6, F7: PROOF COND6", .trial = !CondLive(6),
-        .look = "ChargeAttack_Splash",
+        .look = "Coop_Power_Storm", .look_big = "Coop_Power_Storm_Big",
+        .sound = "Condition_ElectricShock",
         .caption = "Stuns {foes} foes, {stunned} blasts every {cd}", .area_cond = 6,
         .stunned_pct = 200},
     Row{.id = "blazing_stride", .name = "Blazing Stride", .kind = Kind::combo, .max_level = 1, .block = Block::area,
         .cooldown_ms = Levels{500}, .count = Levels{5}, .radius_dm = Levels{35}, .pct = Levels{100},
         .partner_a = "fire_trail", .partner_b = "haste", .live = CondLive(0),
         .proof = "cool-abilities F6, F7: PROOF COND0", .trial = !CondLive(0), .amount = Levels{650},
-        .look = "DinTrigger", .caption = "Moving burns {foes} foes; effects fire {cut} sooner", .area_cond = 0,
-        .moving_only = true, .look_gap_ms = 4000},
+        .look = "Coop_Power_FireFeet", .look_big = "Coop_Power_FireFeet_Big",
+        .caption = "Moving burns {foes} foes; effects fire {cut} sooner", .area_cond = 0,
+        .moving_only = true, .look_gap_ms = 1000},
     // design-trial-momentum-0153 P2, appended last (coop_rogue_momentum.h; the rows' order: design-trial-six-merge-0153):
     //   goron_tumble: the enemy our Link's roll passes within touch_dm has area_cond started, one enemy once a cooldown_ms
     //                 (x Haste); in a session its owner's game starts it, as every touch.
@@ -769,16 +789,18 @@ inline constexpr std::array kRows{
         .proof = "hero-kits P2 (KitRows)", .amount = Levels{2, 3, 4, 5, 6},
         .caption = "Your kit: {amt}% magic back every {cd}", .kit = 5},
     //   power_*: design-trial-pots-and-drops-0153, what a pot's rare drop sets off once round its place (never timed: the
-    //            cooldown is only the dev command's: CoopRogueEffectsGame::FireOnce). power_flash's look is the nut's own
-    //            flash: a Deku Nut over each enemy it reaches (1 m up, as nut_burst's: it falls and lands), as many as
+    //            cooldown is only the dev command's: CoopRogueEffectsGame::FireOnce). power_flash: storm_call's look on
+    //            our Link, and a Deku Nut over each enemy it reaches (1 m up, as nut_burst's: it falls and lands), as many as
     //            LiveCap has room for.
     Row{.id = "power_flash", .name = "Deku Flash", .kind = Kind::weapon, .max_level = 1, .block = Block::area,
         .thing = "Item_DekuNut", .cooldown_ms = Levels{10000}, .count = Levels{32}, .radius_dm = Levels{250}, .pct = Levels{100},
         .ages = Ages::both, .live = false, .proof = "pots-and-drops P2", .lift_dm = 10, .trial = true,
+        .look = "Coop_Power_Storm", .sound = "Condition_ElectricShock",
         .caption = "Stuns up to {foes} foes within {area}", .area_cond = 6},
     Row{.id = "power_ember", .name = "Din's Flare", .kind = Kind::weapon, .max_level = 1, .block = Block::area,
         .cooldown_ms = Levels{10000}, .count = Levels{16}, .radius_dm = Levels{150}, .pct = Levels{100},
         .ages = Ages::both, .live = false, .proof = "pots-and-drops P2", .trial = true, .look = "DinTrigger",
+        .sound = "DinFire_Shoot",
         .caption = "Sets up to {foes} foes within {area} alight", .area_cond = 0},
 };
 
@@ -786,6 +808,13 @@ inline constexpr std::array kRows{
 // fairy_guardian's heal; P3 blazing_stride's and chu_stampede's timers).
 constexpr bool LinkSideToo(const Row& r) {
     return r.ward_every_ms[0] != 0 || r.id == "fairy_guardian" || r.id == "blazing_stride" || r.id == "chu_stampede";
+}
+
+// design-trial-powers-0152 P1b: a fire's look at `level`: the big one from level 4, and always on a combo (its partners
+// were at their last level).
+inline constexpr int kBigLookLevel = 4;
+constexpr std::string_view LookOf(const Row& r, int level) {
+    return !r.look_big.empty() && (level >= kBigLookLevel || r.kind == Kind::combo) ? r.look_big : r.look;
 }
 
 constexpr const Row* Find(std::string_view id) {
@@ -942,6 +971,9 @@ constexpr bool ItemRowOk(const Row& r) {
 constexpr bool RowOk(const Row& r) {
     if (r.id.empty() || r.name.empty() || r.caption.empty() || r.max_level < 1 || r.max_level > kMaxLevel) {
         return false;
+    }
+    if (r.look.empty() && (!r.look_big.empty() || !r.sound.empty())) {
+        return false;  // (a big look and a sound go with the row's look)
     }
     if ((r.kind == Kind::item) != (r.item != Item::none) || (r.kind != Kind::item && r.on_hit.block != HitBlock::none)) {
         return false;

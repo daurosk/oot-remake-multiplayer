@@ -787,6 +787,12 @@ void TestHitWatch::Forget(std::uint64_t component) {
     std::erase_if(entries_, [&](const TestHitEntry& e) { return e.component == component; });
 }
 
+// The loop learned for an AS slot (0: none yet).
+static float SlotLoop(const std::vector<std::pair<std::uint8_t, CoopNpcAnim::Loop>>& loops, std::uint8_t slot) {
+    const auto it = std::find_if(loops.begin(), loops.end(), [slot](const auto& l) { return l.first == slot; });
+    return it == loops.end() ? 0.0f : it->second.Length();
+}
+
 static bool BossPlaysByFrame() {
     // design-boss-copy-smooth-0151 P1 fallback for one release: LICHII_COOP_BOSS_PLAY_FRAME=0 is the old +0xe8 path.
     static const bool on = [] {
@@ -1992,6 +1998,7 @@ void Sync::Reset() {
     order_.clear();
     owners_.clear();
     ours_standing_.clear();  // scrub-owner-change-0152: actors of the scene before
+    handed_states_.clear();  // design-boss-copies-0152 P2: as above
     lost_ours_.clear();  // fix-527-boss K4
     other_kind_.clear();
     present_sent_.clear();
@@ -2559,7 +2566,7 @@ std::optional<proto::ObjectId> Sync::IdOf(std::uint64_t address) const {
     return it->second.id;
 }
 
-std::vector<std::pair<std::uint64_t, proto::BossBsa>> Sync::BossVerbsIn() const {
+std::vector<std::pair<std::uint64_t, proto::BossBsa>> Sync::BossVerbsIn(std::uint64_t now_us) const {
     std::vector<std::pair<std::uint64_t, proto::BossBsa>> out;
     for (const auto& [address, o] : objects_) {
         if (!o.bsa_in) {
@@ -2567,18 +2574,24 @@ std::vector<std::pair<std::uint64_t, proto::BossBsa>> Sync::BossVerbsIn() const 
         }
         const auto owner = owners_.find(o.id);
         if (owner != owners_.end() && owner->second.player != 0 && owner->second.player != self_) {
-            out.emplace_back(address, *o.bsa_in);
+            const Received* shown = ShownState(o, owner->second.player, now_us);
+            if (const auto& bsa = shown != nullptr ? shown->bsa : o.bsa_in) {
+                out.emplace_back(address, *bsa);
+            }
         }
     }
     return out;
 }
 
-std::optional<proto::BossVariants> Sync::BossVariantsIn(std::uint64_t address) const {
+std::optional<proto::BossVariants> Sync::BossVariantsIn(std::uint64_t address, std::uint64_t now_us) const {
     const auto it = objects_.find(address);
     if (it == objects_.end() || !it->second.bsa_in) {
         return std::nullopt;
     }
-    return it->second.variants_in;
+    const auto owner = owners_.find(it->second.id);
+    const Received* shown =
+        owner != owners_.end() ? ShownState(it->second, owner->second.player, now_us) : nullptr;
+    return shown != nullptr ? shown->variants : it->second.variants_in;
 }
 
 std::vector<std::pair<std::uint64_t, proto::KeyedValues>> Sync::BrainStateIn() const {
@@ -2606,7 +2619,7 @@ std::vector<std::pair<std::uint64_t, proto::BossShots>> Sync::BossShotsIn() cons
     return out;
 }
 
-std::vector<std::pair<std::uint64_t, proto::BossOrders>> Sync::BossOrdersIn() const {
+std::vector<std::pair<std::uint64_t, proto::BossOrders>> Sync::BossOrdersIn(std::uint64_t now_us) const {
     std::vector<std::pair<std::uint64_t, proto::BossOrders>> out;
     for (const auto& [address, o] : objects_) {
         if (!o.orders_in) {
@@ -2614,13 +2627,16 @@ std::vector<std::pair<std::uint64_t, proto::BossOrders>> Sync::BossOrdersIn() co
         }
         const auto owner = owners_.find(o.id);
         if (owner != owners_.end() && owner->second.player != 0 && owner->second.player != self_) {
-            out.emplace_back(address, *o.orders_in);
+            const Received* shown = ShownState(o, owner->second.player, now_us);
+            if (const auto& orders = shown != nullptr ? shown->orders : o.orders_in) {
+                out.emplace_back(address, *orders);
+            }
         }
     }
     return out;
 }
 
-std::vector<std::pair<std::uint64_t, proto::BossPartOrders>> Sync::BossPartOrdersIn() const {
+std::vector<std::pair<std::uint64_t, proto::BossPartOrders>> Sync::BossPartOrdersIn(std::uint64_t now_us) const {
     std::vector<std::pair<std::uint64_t, proto::BossPartOrders>> out;
     for (const auto& [address, o] : objects_) {
         if (!o.part_orders_in) {
@@ -2628,7 +2644,10 @@ std::vector<std::pair<std::uint64_t, proto::BossPartOrders>> Sync::BossPartOrder
         }
         const auto owner = owners_.find(o.id);
         if (owner != owners_.end() && owner->second.player != 0 && owner->second.player != self_) {
-            out.emplace_back(address, *o.part_orders_in);
+            const Received* shown = ShownState(o, owner->second.player, now_us);
+            if (const auto& orders = shown != nullptr ? shown->part_orders : o.part_orders_in) {
+                out.emplace_back(address, *orders);
+            }
         }
     }
     return out;
@@ -2641,14 +2660,84 @@ void Sync::SendRallyReturn(std::uint64_t address, const proto::RallyReturn& rall
     }
 }
 
-std::optional<proto::BossLookIk> Sync::BossLookIn(std::uint64_t address) const {
+std::optional<proto::BossLookIk> Sync::BossLookIn(std::uint64_t address, std::uint64_t now_us) const {
     const auto o = objects_.find(address);
-    if (o == objects_.end() || !o->second.look_ik_in) {
+    if (o == objects_.end()) {
         return std::nullopt;
     }
     const auto owner = owners_.find(o->second.id);
-    return owner != owners_.end() && owner->second.player != 0 && owner->second.player != self_ ? o->second.look_ik_in
-                                                                                             : std::nullopt;
+    if (owner == owners_.end() || owner->second.player == 0 || owner->second.player == self_) {
+        return std::nullopt;
+    }
+    const Received* shown = ShownState(o->second, owner->second.player, now_us);
+    return shown != nullptr ? shown->look_ik : o->second.look_ik_in;
+}
+
+bool Sync::BossShownTimeOn() {
+    static const bool on = [] {
+        const char* v = std::getenv("LICHII_COOP_BOSS_SHOWN_TIME");
+        return v == nullptr || std::string_view(v) != "0";
+    }();
+    return on;
+}
+
+std::uint64_t Sync::ShownTime(const Object& o, std::uint8_t owner, std::uint64_t now_us) const {
+    const std::uint64_t behind = ShownDelayUs(owner);
+    const std::uint64_t t = now_us > behind ? now_us - behind : 0;
+    if (!OnShownTime(o)) {
+        return t;
+    }
+    if (t < o.shown_to && o.shown_to - t <= kLateSampleUs) {
+        return o.shown_to;
+    }
+    return o.shown_to = t;  // (further back: the clock started again)
+}
+
+std::size_t Sync::ShownAt(const Object& o, std::uint64_t t) {
+    std::optional<std::size_t> shown;
+    for (std::size_t i = 0; i < o.received.size(); ++i) {
+        const Received& r = o.received[i];
+        if (r.seed) {
+            continue;
+        }
+        if (shown && r.time > t) {
+            break;
+        }
+        shown = i;  // (the oldest real one, also when it is not reached yet)
+    }
+    return shown.value_or(0);
+}
+
+bool Sync::OnShownTime(const Object& o) const {
+    return boss_shown_time && IsBossOrPart(o.name);
+}
+
+const Sync::Received* Sync::ShownState(const Object& o, std::uint8_t owner, std::uint64_t now_us) const {
+    if (!OnShownTime(o) || o.received.empty()) {
+        return nullptr;
+    }
+    const std::uint64_t t = ShownTime(o, owner, now_us);
+    // The newest sample's own time is reached (it may have had no place, so it is not among `received`), or its owner's
+    // clock was set back (`received` waits for that clock to pass its newest): the newest state.
+    if (o.newest_sample.second <= t || o.newest_sample.second < o.received.back().time) {
+        return nullptr;
+    }
+    const Received& shown = o.received[ShownAt(o, t)];
+    return shown.seed ? nullptr : &shown;
+}
+
+std::string Sync::OwnerAnimationLike(const Object& o, std::uint8_t owner, std::uint64_t now_us,
+                                     const std::function<bool(std::string_view)>& like) const {
+    const std::string newest = OwnerAnimationNow(o);
+    if (o.received.empty() || !OnShownTime(o) || like(newest)) {
+        return newest;
+    }
+    for (std::size_t i = ShownAt(o, ShownTime(o, owner, now_us)); i < o.received.size(); ++i) {
+        if (const auto& a = o.received[i].animation; a && like(a->name)) {
+            return a->name;
+        }
+    }
+    return newest;
 }
 
 bool Sync::SendAreaCond(std::uint64_t address, int type) {
@@ -3584,7 +3673,10 @@ void Sync::MarkOwnDeath(Object& o, std::string_view own, std::uint64_t now_us, s
     }
     const auto owner = owners_.find(o.id);
     const std::string owners =
-        !o.received.empty() && o.received.back().animation ? o.received.back().animation->name : std::string{};
+        owner == owners_.end() ? OwnerAnimationNow(o)
+                               : OwnerAnimationLike(o, owner->second.player, now_us, [](std::string_view a) {
+                                     return IsDeathAnimation(a);
+                                 });
     const bool other = owner != owners_.end() && owner->second.player != 0 && owner->second.player != self;
     if (PictureDeathHere(o.name, o.life.has_value(), other, own, owners)) {
         o.picture_die_at = now_us;  // row 175: its own death runs here; the owner's animation waits
@@ -4245,9 +4337,12 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         bool own_stun = false;
         if (s.animation && IsStunFor(s.name, s.animation->name)) {
             const auto owner = owners_.find(o.id);
-            const std::string owners = !o.received.empty() && o.received.back().animation
-                                           ? o.received.back().animation->name
-                                           : std::string{};
+            // design-boss-copies-0152 P2: a boss copy still shows its owner's stun a little after the owner left it.
+            const std::string owners =
+                owner == owners_.end() ? std::string{}
+                                       : OwnerAnimationLike(o, owner->second.player, now_us, [&s](std::string_view a) {
+                                             return IsStunFor(s.name, a);
+                                         });
             if (owner != owners_.end() && owner->second.player != 0 &&
                 owner->second.player != self && !IsStunFor(s.name, owners)) {
                 // (One rule for both sides: a plain enemy's owner in its own Down or Fall is in no stun, so our
@@ -7187,6 +7282,11 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             if (before != 0 && before != self && (owner->owner == self || owner->owner == 0)) {
                 NoteStanding(*o);  // scrub-owner-change-0152: (nobody's: our own AI runs it too); reads `received`
             }
+            // design-boss-copies-0152 P2: what the old owner did last, shown here or not, goes to the boss tables first.
+            if (before != 0 && before != self && IsBossOrPart(o->name) &&
+                (o->bsa_in || o->orders_in || o->part_orders_in) && handed_states_.size() < 64) {
+                handed_states_.push_back({o->address, o->bsa_in, o->variants_in, o->orders_in, o->part_orders_in});
+            }
             // Another owner: its samples alone place the enemy from now on,
             // none of the old owner's are blended in. Its boss verbs too: the
             // new owner's first state is the one the copy starts from.
@@ -7222,6 +7322,7 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             o->rally_done_in.reset();
             o->shots_in.reset();
             o->newest_sample = {};  // (the new owner, and a forgotten object, start anew)
+            o->shown_to = 0;
             // design-copy-most-life-0142 P0: a difference was with the old owner's most; the new owner's (or ours)
             // starts anew, so a hand-over does not leave it in the count's "never level".
             o->owner_max.reset();
@@ -7418,6 +7519,30 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                             it = o->slot_loops.insert(o->slot_loops.end(), {s.slot, CoopNpcAnim::Loop{}});
                         }
                         it->second.See(s.animation.name, s.animation.frame);
+                    }
+                    if (OnShownTime(*o)) {
+                        Received& r = o->received.back();
+                        r.bsa = o->bsa_in;
+                        r.variants = o->variants_in;
+                        r.orders = o->orders_in;
+                        r.part_orders = o->part_orders_in;
+                        r.look_ik = o->look_ik_in;
+                        r.loop = o->frame_loop.Length();
+                        for (const proto::SlotAnimation& s : r.slots) {
+                            r.slot_loop.push_back(SlotLoop(o->slot_loops, s.slot));
+                        }
+                        // What it teaches of a loop holds for the samples of the same animation still to be shown.
+                        for (auto was = std::next(o->received.rbegin()); was != o->received.rend() && r.animation &&
+                             was->animation && was->animation->name == r.animation->name; ++was) {
+                            was->loop = r.loop;
+                        }
+                        for (std::size_t i = 0; i < r.slots.size(); ++i) {
+                            for (auto was = std::next(o->received.rbegin()); was != o->received.rend() &&
+                                 i < was->slot_loop.size() && was->slots[i].slot == r.slots[i].slot &&
+                                 was->slots[i].animation.name == r.slots[i].animation.name; ++was) {
+                                was->slot_loop[i] = r.slot_loop[i];
+                            }
+                        }
                     }
                 }
             }
@@ -8893,15 +9018,10 @@ void Sync::Looks(std::uint64_t now_us, std::vector<LookWant>& out) const {
         if (copy && !o.received.empty() && now_us >= o.received.back().time &&
             now_us - o.received.back().time <= kPoseStaleUs) {
             // The sample shown now (as late as its pose): the newest at or before that time, else the oldest.
-            const std::uint64_t behind = BehindUs(owner->second.player);
-            const std::uint64_t t = now_us > behind ? now_us - behind : 0;
-            const Received* shown = &o.received.front();
-            for (const Received& r : o.received) {
-                if (r.time <= t) shown = &r;
-            }
+            const Received& shown = o.received[ShownAt(o, ShownTime(o, owner->second.player, now_us))];
             // design-enemy-sync phase 4: the owner's look always (one red flash, the owner's, also for our own hit;
             // before, it was held back kReactHoldUs after our hit for the copy's own flash).
-            w.look = shown->look.value_or(proto::ObjectLook{});
+            w.look = shown.look.value_or(proto::ObjectLook{});
         }
         out.push_back(w);
     }
@@ -8919,14 +9039,8 @@ void Sync::Statuses(std::uint64_t now_us, std::vector<StatusWant>& out) const {
             if (!o.received.empty() && now_us >= o.received.back().time &&
                 now_us - o.received.back().time <= kPoseStaleUs) {
                 // The sample shown now (as late as its pose, as Looks), so the ice breaks with its own break-out.
-                const std::uint64_t behind = BehindUs(owner->second.player);
-                const std::uint64_t t = now_us > behind ? now_us - behind : 0;
-                const Received* shown = &o.received.front();
-                for (const Received& r : o.received) {
-                    if (r.time <= t) shown = &r;
-                }
                 w.from = 0;
-                w.status = shown->status;
+                w.status = o.received[ShownAt(o, ShownTime(o, owner->second.player, now_us))].status;
             }
         }
         out.push_back(std::move(w));
@@ -9103,7 +9217,13 @@ void Sync::Plays(std::uint64_t now_us, std::vector<PlayWish>& out) const {
         if (ActsInOurEvent(o)) {
             continue;
         }
-        const Received& last = o.received.back();
+        // design-boss-copies-0152 P2: a boss's or part's animation is its owner's where its place is shown, not the newest
+        // (put on as it came, a move started ~80 ms before the body did, and the next sample set its frame back).
+        // Plain enemies and townspeople: the newest, run back by the delay.
+        const bool on_time = OnShownTime(o);
+        const std::size_t at = on_time ? ShownAt(o, ShownTime(o, owner->second.player, now_us)) : o.received.size() - 1;
+        const Received& last = o.received[at];
+        const Received* const before = at > 0 ? &o.received[at - 1] : nullptr;
         const auto& wanted = last.animation;
         if (!wanted || wanted->name.empty()) {
             continue;
@@ -9124,9 +9244,13 @@ void Sync::Plays(std::uint64_t now_us, std::vector<PlayWish>& out) const {
         }
         const float rate = std::isfinite(wanted->rate) && wanted->rate > 0.0f ? wanted->rate : 1.0f;
         // Shown as late as the pose (its owner's delay); no further ahead than a pose is.
-        const auto behind = static_cast<std::int64_t>(BehindUs(owner->second.player));
-        const std::int64_t age = std::clamp<std::int64_t>(static_cast<std::int64_t>(now_us - last.time) - behind,
-                                                          -behind, static_cast<std::int64_t>(kExtrapolateUs));
+        const auto behind = static_cast<std::int64_t>(ShownDelayUs(owner->second.player));
+        // (With a later sample here it runs on to the shown time, however far that sample is.)
+        const std::int64_t late = static_cast<std::int64_t>(now_us - last.time) - behind;
+        const std::int64_t age =
+            at + 1 < o.received.size()
+                ? late
+                : std::clamp<std::int64_t>(late, -behind, static_cast<std::int64_t>(kExtrapolateUs));
         out.push_back({address, wanted->name, rate, FrameAfter(wanted->frame, rate, age),
                        last.time, 0, {}});
         if (!last.anim_plays.empty()) {  // design-boss-copy-smooth-0151 S1
@@ -9147,14 +9271,10 @@ void Sync::Plays(std::uint64_t now_us, std::vector<PlayWish>& out) const {
             // to our Link is not lost: our Link's lift plays 'Lifted' in its slot over the alias (the game plays
             // a name the slot does not show), the walk reads it and the carry claim takes it (CoopSensorClaim).
             wish.alias = (o.npc && !o.guard) || o.name.starts_with("Animal_");
-            wish.loop = o.frame_loop.Length();
+            wish.loop = on_time ? last.loop : o.frame_loop.Length();
             wish.run = rate;
-            if (o.received.size() >= 2) {
-                const Received& before = o.received[o.received.size() - 2];
-                if (before.animation && before.animation->name == wanted->name) {
-                    wish.run = CoopNpcAnim::SeenRate(before.animation->frame, before.time,
-                                                     wanted->frame, last.time, rate);
-                }
+            if (before != nullptr && before->animation && before->animation->name == wanted->name) {
+                wish.run = CoopNpcAnim::SeenRate(before->animation->frame, before->time, wanted->frame, last.time, rate);
             }
             wish.frame =
                 CoopNpcAnim::Wrapped(FrameAfter(wanted->frame, wish.run, age), wish.loop);
@@ -9198,15 +9318,15 @@ void Sync::Plays(std::uint64_t now_us, std::vector<PlayWish>& out) const {
                 wish.play_frame = true;
                 wish.boss = true;
                 o.NotePlayStart(last, place_time, wish);
-                const auto loop = std::find_if(o.slot_loops.begin(), o.slot_loops.end(),
-                                               [&s](const auto& l) { return l.first == s.slot; });
-                wish.loop = loop == o.slot_loops.end() ? 0.0f : loop->second.Length();
+                const auto n = static_cast<std::size_t>(&s - last.slots.data());
+                wish.loop = !on_time                    ? SlotLoop(o.slot_loops, s.slot)
+                            : n < last.slot_loop.size() ? last.slot_loop[n]
+                                                        : 0.0f;
                 wish.run = r;
-                if (o.received.size() >= 2) {
-                    const Received& before = o.received[o.received.size() - 2];
-                    for (const proto::SlotAnimation& b : before.slots) {
+                if (before != nullptr) {
+                    for (const proto::SlotAnimation& b : before->slots) {
                         if (b.slot == s.slot && b.animation.name == s.animation.name) {
-                            wish.run = CoopNpcAnim::SeenRate(b.animation.frame, before.time, s.animation.frame,
+                            wish.run = CoopNpcAnim::SeenRate(b.animation.frame, before->time, s.animation.frame,
                                                              last.time, r);
                         }
                     }

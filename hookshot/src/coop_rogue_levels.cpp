@@ -19,6 +19,7 @@
 #include "coop_hook.h"
 #include "coop_i18n.h"
 #include "coop_local_net.h"
+#include "coop_map_page.h"   // HeartsBottom
 #include "coop_mod_data.h"
 #include "coop_pause_tab.h"
 #include "coop_pause_world.h"
@@ -97,6 +98,7 @@ struct Levels {
     // P2: the HUD (made with the pick screen) and the result card (made once both are gone)
     CoopRogueScreens::Lifetime hud_life{CoopRogueHud::kScreen, CoopRogueHud::kOwnPane};
     CoopRogueHud::TextScreen hud{"hud", CoopRogueHud::Panes(), nui::addr::kInfoOpenDirect};
+    CoopRogueHud::Place hud_place;     // the HUD up under the hearts on a narrow picture
     CoopRogueHud::Bar bar;             // P5: the party level bar on the HUD
     CoopRogueHud::Icons icons;         // design-trial-hud-icons-0152: my picks as the HUD's item buttons
     CoopRogueScreens::Lifetime result_life{CoopRogueResult::kScreen, CoopRogueResult::kOwnPane};
@@ -651,11 +653,15 @@ void StepHud(Levels& L, nui::Game& game, const std::optional<CoopRogueModule::Ru
         }
         L.hud.Step(game, L.hud_life.Screen(), texts, now_ms);
         for (auto& l : L.hud.TakeLines()) Log(l);
-        CoopRogueHud::StepParts(game, L.bar, L.icons, texts.has_value(), L.hud_life.Screen(), L.hud.Layout(), playing,
-                                texts ? run->info.xp : 0, texts ? run->info.xp_need : 0, slots, now_ms);
+        const bool bar_on = playing && texts && (*texts)[2].empty();   // (a joiner's "You join at" is on its line)
+        CoopRogueHud::StepParts(game, L.hud_place, L.bar, L.icons, texts.has_value(), L.hud_life.Screen(),
+                                L.hud.Layout(), CoopMapPage::HeartsBottom(), bar_on, texts ? run->info.xp : 0,
+                                texts ? run->info.xp_need : 0, slots, now_ms);
+        for (auto& l : L.hud_place.TakeLines()) Log(l);
         for (auto& l : L.bar.TakeLines()) Log(l);
         for (auto& l : L.icons.TakeLines()) Log(l);
     } else {
+        L.hud_place.Step(game, 0, std::nullopt);
         L.bar.Step(game, 0, 0, 0);   // (a load: what it found is forgotten, no call made)
         L.icons.Drop();              // (a load: written again after it; the picture objects kept on the same layout)
     }

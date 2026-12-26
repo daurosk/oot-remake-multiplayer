@@ -6333,6 +6333,7 @@ public:
     // fix-owner-dodongo-lizalfos-chest-0152 (log only): what was said this visit of each enemy clear's kill actor
     // (CoopEventResult::EnemyClearFoes), by placement hash.
     std::map<u64, CoopEventResult::ClearFoe> clear_said_;
+    std::set<u64> clear_copy_died_;  // fix-lizalfos-room-clear-guest-0152: the ones that died as another player's copy
     std::set<u64> clear_died_;  // fix-lockroom-clear-0152: kill actors of an enemy clear seen dead here, not alive again since
     // The follow keepers (CoopEventResult::FollowKeepers) of `scene` by our game's played flags; none before the game's
     // main is known.
@@ -6375,6 +6376,7 @@ public:
             owned_died_at_.clear();
             clear_said_.clear();
             clear_died_.clear();
+            clear_copy_died_.clear();
         }
         std::unordered_map<u64, u64> hash_at;  // address -> placement hash
         std::unordered_map<u64, u64> life_at;  // address -> its Life component
@@ -6484,7 +6486,9 @@ public:
             std::unordered_map<u64, std::pair<bool, u64>> walk_of;  // placement hash -> (alive, address)
             for (const Seen& s : seen) {
                 if (s.hash == 0 || s.hash == ~u64{0}) continue;
-                const bool up = !s.life || s.life->life > 0;
+                // fix-lizalfos-room-clear-guest-0152: a copy whose owner said it died is dead for the group, also when it
+                // refused the killing hit here or goes without a death (a joiner's): it counted as alive before.
+                const bool up = (!s.life || s.life->life > 0) && !sync_.OwnerSaysDead(s.address);
                 const auto [w, fresh] = walk_of.try_emplace(s.hash, up, s.address);
                 if (!fresh && up && !w->second.first) w->second = {true, s.address};  // a live one of the hash wins
             }
@@ -6500,6 +6504,28 @@ public:
                 if (f.state == CoopEventResult::ClearFoe::alive) clear_died_.erase(f.hash);
             }
             CoopEventResult::SetAllDead(scene, CoopEventResult::ClearsAllDead(foes, clear_died_));
+            // fix-lizalfos-room-clear-guest-0152: the dead of them that were another player's (never ours, nor solo's;
+            // Dark Link's clear reads another output of his), and the ones still standing here (Setter::GivenUp).
+            CoopEventResult::DeadCopies dead_copies;
+            for (const auto& f : foes) {
+                if (f.state == CoopEventResult::ClearFoe::alive) clear_copy_died_.erase(f.hash);
+                if (f.event == CoopEventResult::kFightClear) continue;
+                if (const auto w = walk_of.find(f.hash);
+                    f.state == CoopEventResult::ClearFoe::dead && w != walk_of.end()) {
+                    const std::optional<u8> owner = sync_.OwnerOrDeathOwnerOf(w->second.second);
+                    if (owner && *owner != 0 && *owner != self) clear_copy_died_.insert(f.hash);
+                    const auto s = std::find_if(seen.begin(), seen.end(),
+                                                [&w](const Seen& x) { return x.address == w->second.second; });
+                    if (clear_copy_died_.contains(f.hash) && s != seen.end()) {
+                        dead_copies.standing.push_back({std::string(f.event), f.hash, s->address, std::string(s->name),
+                                                        s->position});
+                    }
+                }
+                if (clear_copy_died_.contains(f.hash) && CoopEventResult::OnlyKills(f.event)) {
+                    dead_copies.copies.emplace(f.event);
+                }
+            }
+            CoopEventResult::SetDeadCopies(scene, std::move(dead_copies));
             for (const auto& f : foes) {
                 const auto said = clear_said_.find(f.hash);
                 const std::optional<CoopEventResult::ClearFoe> before =
@@ -10614,6 +10640,8 @@ private:
         rules.centre_x = arena_row.centre_x;
         rules.centre_z = arena_row.centre_z;
         rules.r_m = arena_row.r_m;
+        // (a circle arena: every game makes its own share round its own Link)
+        rules.each_player = run_on && session && !rules.circle;
         rogue_.SetJointRoom(CoopRogueSpawn::JointRoom(scene, rules, walk.others_joints));
         rogue_.Pulse(now, candidates, players, walk.enemies, rules, walk.enemy_ids);
         if (const auto ring = rogue_.TakeRingFill();
@@ -10815,6 +10843,7 @@ private:
         facts.candidates = CoopRogueSpawn::ArenaSpots(scene).size() + rogue_spots_.Learned();
         facts.refusals = rogue_.LastRefusals();  // (build-trial-spots-0144 fix 6)
         facts.waiting = waiting;
+        facts.held = rogue_.Held();
         facts.counts = counts;
         facts.caps = caps;
         facts.ours_alive = ours_alive + unbound;

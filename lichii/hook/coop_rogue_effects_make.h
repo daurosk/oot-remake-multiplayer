@@ -16,6 +16,7 @@
 // No emulator code: tested in tests/lichii/rogue_effects_make_test.cpp.
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <mutex>
@@ -47,5 +48,29 @@ private:
 };
 
 EffectCopies& TheEffectCopies();
+
+// fix-trial-spawns-powers-0152: the drops above (ours by the attribution, a teammate's by EffectCopies) take the life
+// only: the game has taken the hit by then and plays its reaction, so a Blast Finish threw the Link who made it (rc4:
+// "self hit dropped 2", then P1's DamageInWater and DamageM). While an effect bomb is about to go off, or goes off, in
+// reach of our Link, he holds the game's own no-reaction invincibility key (coop_dbno_body.h "Shield",
+// CoopDbno::Frame's want). Never for a bomb out of reach. PvP on: a rival's blast is a hit, only our own is no hit.
+inline constexpr float kBlastReachM = 3.0f;  // CoopPvpNative::kBlastReachM (tests: the same)
+inline bool InBlastReach(const std::array<float, 3>& link, const std::array<float, 3>& bomb) {
+    const float dx = link[0] - bomb[0], dy = link[1] - bomb[1], dz = link[2] - bomb[2];
+    return dx * dx + dy * dy + dz * dz <= kBlastReachM * kBlastReachM;
+}
+class BlastShield {
+public:
+    void SetOwn(bool near) { own_.store(near, std::memory_order_release); }       // the effect step, each frame it runs
+    void SetOthers(bool near) { others_.store(near, std::memory_order_release); }  // the spawn sync, each walk
+    bool On(bool pvp) const {
+        return own_.load(std::memory_order_acquire) || (!pvp && others_.load(std::memory_order_acquire));
+    }
+
+private:
+    std::atomic<bool> own_{false};
+    std::atomic<bool> others_{false};
+};
+BlastShield& TheBlastShield();
 
 }  // namespace CoopRogueMake

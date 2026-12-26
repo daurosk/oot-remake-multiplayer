@@ -72,6 +72,12 @@ struct SpotRules {
     float centre_x = 0.0f;
     float centre_z = 0.0f;
     float r_m = 0.0f;
+    // fix-trial-spawns-powers-0152. each_player: one game makes the whole wave for a party in one room: a spot is the
+    // standing player's it is nearest to, and the player with the fewest enemies nearest to them gets the next one (the
+    // cone rule alone kept every spot in front of the maker's Link, a teammate's whole side of the room, for last).
+    // buried: the kind waits under the ground (KindRow::buried): the nearest spot of each rung, no cone (nothing shows).
+    bool each_player = false;
+    bool buried = false;
 };
 // Why the last rung tried took no candidate (each counted once, by its first refusal); 'holders' the indices into
 // "apart" that held a candidate.
@@ -103,7 +109,7 @@ struct RogueFieldExit {
 std::vector<RogueFieldExit> FieldExits();
 
 // P0 step 2: where our Link stood on the floor in this scene (fed the game's grounded place, coop_objects.cpp), one
-// point each kLearnEveryM from the newest, the newest kLearnedMost kept; another scene forgets them.
+// point each kLearnEveryM (a place learned before is only the newest again), the newest kLearnedMost kept; another scene forgets them.
 class Spots {
 public:
     // Each walk, before the points are read: another scene's are forgotten, also while nothing is learned yet.

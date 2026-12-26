@@ -256,6 +256,9 @@ std::array<float, 2> BarAt(float top);        // the part's place: under the nam
 float BarRight();                             // the body's right edge
 // Where the fill stops: full at 0, empty at `last`. No hearts known: empty.
 float BarFrame(const std::vector<int>& quarters, std::int32_t last);
+// As the game's pane mover (f_8022a3e0): the pane's own x, y, then its layout is told (also CoopRogueHud::Place).
+bool MovePane(CoopNativeUi::Game& game, std::uint64_t pane, const std::array<float, 2>& at);
+
 // The first block's top from the bottom of the game's own HUD (GameHudBottom: a fraction of the canvas's 2160 down
 // from its 16:9 top), in the parent's frame `frame` as it is now (row 326); kDefaultTop none or not on the picture.
 // `own`: our own line ("You" and our voice state) goes first, so the blocks start one line lower.

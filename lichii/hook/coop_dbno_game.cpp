@@ -48,6 +48,7 @@
 #include "coop_teleport_game.h"
 #include "coop_pad_claims.h"  // design-form-buttons-0143 R3-R5a
 #include "coop_rogue_chest.h" // Opening: our Link opens a run's chest
+#include "coop_rogue_effects_make.h"  // BlastShield
 #include "coop_rogue_run.h"   // design-rogue-core P1c: the run's rules
 #include "coop_mod_data.h"    // audit-trial-run-0144 F8: each player's trial_me
 #include "coop_local_net.h"   // design-trial-seats-0145 S3: our seats' numbers and envelopes
@@ -669,7 +670,8 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
                                                                   CoopEventShield::GateLive().load(std::memory_order_relaxed),
                                                                   held) ||
                                        CoopRogue::TripSafe() || CoopRogueChest::Opening(),
-                                   now_ms);
+                                   now_ms) ||
+                        CoopRogueMake::TheBlastShield().On(CoopPvp::On());  // (an effect bomb at his feet: no tail)
         CoopEventShield::ShieldOn().store(body.shielded, std::memory_order_relaxed);
     }
     body.emitter = g.emitter.load(std::memory_order_acquire);

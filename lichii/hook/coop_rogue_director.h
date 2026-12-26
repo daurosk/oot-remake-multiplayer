@@ -159,6 +159,9 @@ struct WaveFacts {
     std::string own_ids;
     // build-trial-spots-0144 (fix 6): why the last pulse found no spot (CoopRogueSpawn::RefusalText; "" none).
     std::string refusals;
+    // fix-trial-spawns-powers-0152: a pause (a pick, a menu) holds the world, so nothing is asked: no reason is said, and
+    // the wave's kBarrenMs counts from its end (rc4: "no spot" in the middle of a pick).
+    bool held = false;
 };
 struct BarrenWave {
     std::string line;
@@ -268,6 +271,7 @@ private:
     std::uint32_t recycled_ = 0;
     std::uint64_t wave_ms_ = 0;       // when this wave began here (its first Tick)
     unsigned wave_binds_ = 0;         // binds since then, any wave's entries
+    std::uint64_t barren_from_ms_ = 0;  // the last time the world was held (WaveFacts::held)
     std::uint16_t barren_said_ = 0;   // the last wave Barren spoke of
     CoopRogueArena::Share share_{};
     CoopRogueWaves::PlanOptions options_{};  // design-rogue-bosses B1 (SetPlanOptions)

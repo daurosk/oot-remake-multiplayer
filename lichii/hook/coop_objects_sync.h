@@ -1693,6 +1693,9 @@ public:
     // A copy maker's own fill of a slot waits this long for the owner's word (bound to it), then is deleted; an
     // announced slot that our game has not filled by then is made by the director by name.
     static constexpr std::uint64_t kSlotWaitUs = 1'500'000;
+    // fix-boss-life-late-parts-0152: the same wait for a part our copies' makers were seen not to fill: a copy plays its
+    // owner's move BehindUs late, and its own part is made a few frames after that, or not at all.
+    static constexpr std::uint64_t kSlotFramesUs = 150'000;
     // A336: how long after a maker is first seen here its own children pass the create wrap although each stands here
     // made by name already (it fills its slots as it starts).
     static constexpr std::uint64_t kLateMakerFillUs = 5'000'000;
@@ -3009,6 +3012,10 @@ private:
         // fix-gohma-larvae-invisible-0152: its maker is gone here, so nothing of ours fills its slot any more
         // (EndSlotWaits): made by name at once. Kept once set: a copy asked for is not taken off the list again.
         bool maker_gone = false;
+        // fix-boss-life-late-parts-0152: our own maker had its time to fill the slot (EndSlotWaits). Kept once set.
+        bool slot_waited = false;
+        bool slot_filled = false;         // our own maker did make it once (its actor went since)
+        std::uint64_t maker_here_us = 0;  // since when that maker stands here, not dying (0: it does not)
         // fix-spawn-grief-0144 (review-0144-bj): made from another game's announce of a placement we lacked (a late
         // encounter, a Gold Skulltula): what its owner's announce cap counts.
         bool announced = false;
@@ -3023,6 +3030,9 @@ private:
                         std::optional<coop::protocol::ObjectSlot>& slot);
     bool child_slots_on_ = true;  // SetChildSlots (LICHII_COOP_CHILD_SLOTS=0 off until phase 2)
     std::map<std::uint64_t, std::uint64_t> slot_bound_;       // our actor in an announced slot -> decided key
+    // fix-boss-life-late-parts-0152: the parts (holder's name hash, kind) our own copy of the maker stood there and did
+    // not make within kSlotWaitUs. Kept over a scene change: it is a fact about the kind, not about one actor.
+    std::set<std::pair<std::uint32_t, std::string>> slot_unfilled_;
     std::map<std::uint64_t, std::uint64_t> slot_first_seen_;  // a copy maker's own fill held -> first seen
     std::set<std::uint64_t> slot_replaced_;  // A336: made by name, replaced by our late maker's own, till it is gone
     std::set<std::uint64_t> word_dead_;  // design-drop-owner-roll P1: told dead by another game's OBJECT_REMOVE dead
@@ -3201,7 +3211,10 @@ private:
     void HoldEncounters(std::uint64_t now_us);
     // fix-gohma-larvae-invisible-0152: ends the kSlotWaitUs wait of the children whose maker cannot fill their slot
     // here any more (Decided::maker_gone).
-    void EndSlotWaits();
+    // fix-boss-life-late-parts-0152: and the others' once their maker had its time (Decided::slot_waited).
+    void EndSlotWaits(std::uint64_t now_us);
+    // How long our own maker has to fill this child's slot before the child is made by name.
+    std::uint64_t SlotWaitUs(const Decided& d, bool dying) const;
     // fix-placed-announce-burst-0151: live copies made here from that player's announces (HoldEncounters' cap).
     std::size_t AnnouncedCopies(std::uint8_t player) const;
     std::map<std::uint64_t, std::uint64_t> bound_;  // actor to director key

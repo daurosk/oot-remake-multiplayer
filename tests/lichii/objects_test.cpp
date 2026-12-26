@@ -17007,6 +17007,155 @@ TEST_CASE("objects: a child whose maker is deleted here is made at once, and sta
     }
 }
 
+// fix-boss-life-late-parts-0152: the parts of a boss that stands here, late by the full wait in the other games.
+namespace {
+proto::ObjectSpawn BossPartOf(const proto::ObjectId& boss, std::uint64_t n, std::uint32_t holder, const std::string& actor) {
+    proto::ObjectSpawn s;
+    s.player_number = 1;
+    s.id = {proto::ObjectKind::made, 1, n};
+    s.actor = actor;
+    s.state.position = proto::Vec3{1.0f, 0.0f, 0.0f};
+    s.state.slot = proto::ObjectSlot{boss, holder, 8};
+    return s;
+}
+}  // namespace
+
+TEST_CASE("objects: Gohma's egg is made at once beside her copy, which never lays one (fix-boss-life-late-parts-0152)") {
+    const std::vector<Seen> boss{Enemy(0x100, 0x11, 21, 0.0f, "Enemy_DungeonBoss_Gohma")};
+    Sync b;
+    Tick(b, 0, boss, 2, kDeku);
+    const proto::ObjectId id = *b.IdOf(0x100);
+    Own(b, id, 1, 1);
+    Tick(b, 20 * kMs, boss, 2, kDeku);
+    b.Receive(BossPartOf(id, 1, 0xd6849fe7u, kEgg));
+    Tick(b, 40 * kMs, boss, 2, kDeku);
+    REQUIRE(b.Creates().size() == 1);
+    CHECK(b.Creates()[0].name == kEgg);
+    Tick(b, 60 * kMs, boss, 2, kDeku);
+    CHECK(b.Creates().size() == 1);
+}
+
+TEST_CASE("objects: a part our boss copy did not make once is not waited for again (fix-boss-life-late-parts-0152)") {
+    const std::string kPart = "Enemy_DungeonBoss_Dodongo_Attention_RollingCenter";
+    constexpr std::uint32_t kHolder = 0xfeec4a7bu;
+    const std::string kCave = "DodongoCavern";
+    const Seen boss = Enemy(0x100, 0x11, 24, 0.0f, "Enemy_DungeonBoss_Dodongo");
+    const auto own_part = [&](std::uint64_t address) {
+        Seen s = Enemy(address, 0, 1, 1.0f, kPart);
+        s.child_slot = CoopObjects::ChildSlotSeen{0x100, kHolder, 8};
+        return s;
+    };
+    const std::uint64_t kFull = Sync::kSlotWaitUs;
+    const std::uint64_t kShort = Sync::BehindUs(1) + Sync::kSlotFramesUs;
+    REQUIRE(kShort < kFull / 2);
+    Sync b;
+    Tick(b, 0, {boss}, 2, kCave);
+    const proto::ObjectId id = *b.IdOf(0x100);
+    Own(b, id, 1, 1);
+    // The first one: the full wait, our copy may make its own.
+    std::uint64_t t = 100 * kMs;
+    const auto announce = [&](std::uint64_t n) {
+        b.Receive(BossPartOf(id, n, kHolder, kPart));
+        Tick(b, t, {boss}, 2, kCave);
+        CHECK(b.Creates().empty());
+    };
+    const auto gone = [&](std::uint64_t n) {
+        b.Receive(proto::ObjectRemove{1, {proto::ObjectKind::made, 1, n}, 0, proto::RemoveReason::gone, {}});
+        t += 100 * kMs;
+        Tick(b, t, {boss}, 2, kCave);
+    };
+    const auto wanted = [&] {
+        const auto all = b.Creates();
+        return std::count_if(all.begin(), all.end(), [](const auto& c) { return !c.removed; });
+    };
+    announce(1);
+    Tick(b, t + kFull - kMs, {boss}, 2, kCave);
+    CHECK(wanted() == 0);
+    t += kFull;
+    Tick(b, t, {boss}, 2, kCave);
+    CHECK(wanted() == 1);
+    gone(1);
+    // The second: only as long as our copy is behind its owner.
+    b.Receive(BossPartOf(id, 2, kHolder, kPart));
+    Tick(b, t, {boss}, 2, kCave);
+    CHECK(wanted() == 0);
+    SUBCASE("not made here: by name soon") {
+        Tick(b, t + kShort, {boss}, 2, kCave);
+        CHECK(wanted() == 1);
+    }
+    SUBCASE("made here in that time: ours is it, none by name") {
+        Tick(b, t + kShort / 2, {boss, own_part(0x200)}, 2, kCave);
+        CHECK(b.IdOf(0x200) == proto::ObjectId{proto::ObjectKind::made, 1, 2});
+        Tick(b, t + kFull, {boss, own_part(0x200)}, 2, kCave);
+        CHECK(wanted() == 0);
+    }
+    SUBCASE("made here after it: the next one gets the full wait again") {
+        Tick(b, t + kShort, {boss}, 2, kCave);
+        CHECK(wanted() == 1);
+        Tick(b, t + kShort + 100 * kMs, {boss, own_part(0x200)}, 2, kCave);
+        CHECK(b.IdOf(0x200) == proto::ObjectId{proto::ObjectKind::made, 1, 2});
+        t += kShort + 200 * kMs;
+        gone(2);
+        b.Receive(BossPartOf(id, 3, kHolder, kPart));
+        Tick(b, t, {boss}, 2, kCave);
+        Tick(b, t + kShort, {boss}, 2, kCave);
+        CHECK(wanted() == 0);
+        Tick(b, t + kFull, {boss}, 2, kCave);
+        CHECK(wanted() == 1);
+    }
+}
+
+TEST_CASE("objects: a part our boss copy made and lost again keeps the full wait (fix-boss-life-late-parts-0152)") {
+    const std::string kPart = "Enemy_DungeonBoss_Dodongo_Attention";
+    constexpr std::uint32_t kHolder = 0xd31c4905u;
+    const std::string kCave = "DodongoCavern";
+    const Seen boss = Enemy(0x100, 0x11, 24, 0.0f, "Enemy_DungeonBoss_Dodongo");
+    Seen part = Enemy(0x200, 0, 1, 1.0f, kPart);
+    part.child_slot = CoopObjects::ChildSlotSeen{0x100, kHolder, 8};
+    Sync b;
+    Tick(b, 0, {boss}, 2, kCave);
+    const proto::ObjectId id = *b.IdOf(0x100);
+    Own(b, id, 1, 1);
+    b.Receive(BossPartOf(id, 1, kHolder, kPart));
+    Tick(b, 100 * kMs, {boss}, 2, kCave);
+    Tick(b, 200 * kMs, {boss, part}, 2, kCave);
+    REQUIRE(b.IdOf(0x200) == proto::ObjectId{proto::ObjectKind::made, 1, 1});
+    for (std::uint64_t ms = 2000; ms <= 4000; ms += 100) {  // ours went, the owner's lives (its wait starts anew then)
+        Tick(b, ms * kMs, {boss}, 2, kCave);
+    }
+    CHECK(b.Creates().size() == 1);
+    b.Receive(proto::ObjectRemove{1, {proto::ObjectKind::made, 1, 1}, 0, proto::RemoveReason::gone, {}});
+    Tick(b, 4100 * kMs, {boss}, 2, kCave);
+    b.Receive(BossPartOf(id, 2, kHolder, kPart));
+    Tick(b, 4200 * kMs, {boss}, 2, kCave);
+    Tick(b, 4200 * kMs + Sync::BehindUs(1) + Sync::kSlotFramesUs + 50 * kMs, {boss}, 2, kCave);
+    const auto all = b.Creates();
+    CHECK(std::none_of(all.begin(), all.end(), [](const auto& c) { return !c.removed; }));
+}
+
+TEST_CASE("objects: a boss that came a moment before the wait's end teaches nothing (fix-boss-life-late-parts-0152)") {
+    const std::string kPart = "Enemy_DungeonBoss_Dodongo_Attention";
+    const std::string kCave = "DodongoCavern";
+    const Seen boss = Enemy(0x100, 0x11, 24, 0.0f, "Enemy_DungeonBoss_Dodongo");
+    Sync other;  // (the boss's id, as every game has it)
+    Tick(other, 0, {boss}, 1, kCave);
+    const proto::ObjectId id = *other.IdOf(0x100);
+    Sync b;
+    Tick(b, 0, {}, 2, kCave);
+    Own(b, id, 1, 1);
+    b.Receive(BossPartOf(id, 1, 0xd31c4905u, kPart));
+    Tick(b, 20 * kMs, {}, 2, kCave);
+    Tick(b, 1400 * kMs, {boss}, 2, kCave);
+    Tick(b, 20 * kMs + Sync::kSlotWaitUs, {boss}, 2, kCave);
+    CHECK(b.Creates().size() == 1);
+    b.Receive(BossPartOf(id, 2, 0xd31c4905u, kPart));
+    b.Receive(proto::ObjectRemove{1, {proto::ObjectKind::made, 1, 1}, 0, proto::RemoveReason::gone, {}});
+    Tick(b, 1600 * kMs, {boss}, 2, kCave);
+    Tick(b, 2200 * kMs, {boss}, 2, kCave);
+    const auto all = b.Creates();
+    CHECK(std::none_of(all.begin(), all.end(), [](const auto& c) { return !c.removed; }));
+}
+
 // A336 (NEXT2-261): player 1's horse was announced by its slot, and made by name here before our own Phantom Ganon came.
 // He then filled the slot himself, and that horse, the one he holds, was deleted.
 namespace {

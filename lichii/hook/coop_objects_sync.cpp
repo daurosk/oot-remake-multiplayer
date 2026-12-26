@@ -2327,8 +2327,7 @@ std::vector<EnemyCopy> Sync::Creates() const {
             out.push_back({key, d.name, d.position, true, 0, false, false, true});
             continue;
         }
-        if (d.slot && (d.slot_bound || (!d.by_name && !d.maker_gone && d.address == 0 &&
-                                        last_tick_us_ < d.got_us + kSlotWaitUs))) {
+        if (d.slot && (d.slot_bound || (!d.by_name && !d.maker_gone && !d.slot_waited && d.address == 0))) {
             continue;
         }
         if (d.slot && d.dead && d.address == 0) {
@@ -4838,6 +4837,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                 d->second.got_us = now_us - std::min(now_us, kSlotWaitUs);
             }
             d->second.slot_bound = false;
+            d->second.slot_filled = true;
             d->second.replaced = false;
             d->second.address = 0;
         }
@@ -4998,6 +4998,9 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             slot_first_seen_.erase(s->address);
             o.id = d.id;
             o.slot = slot;
+            if (d.slot_waited && now_us < d.got_us + kSlotWaitUs) {
+                slot_unfilled_.erase({slot->holder, d.name});  // (it does make it, only later: the full wait again)
+            }
             notes_.emplace_back("child slot: our maker's own " + s->name + " in item " + std::to_string(slot->item) +
                                 " is player " + std::to_string(d.id.maker) + "'s");
         } else if (slot_call == SlotCall::share) {
@@ -5271,7 +5274,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
     self_ = self;
     HoldEncounters(now_us);
     Apply(self, now_us, send, writes);
-    EndSlotWaits();
+    EndSlotWaits(now_us);
     NoteThrones();  // design-boss-softlocks-0144 P3: an owner's dead remove applied just now
     // Copies their owner saw die that are still here after the grace.
     dead_.clear();
@@ -6434,9 +6437,25 @@ std::size_t Sync::AnnouncedCopies(std::uint8_t player) const {
 // removed or that is deleted here now (dead_now). One that plays its own death here (dead_at alone) may still fill it: a
 // Deku Baba makes its stick as it dies, and a second one made by name would stand beside it. A maker that is not here for another reason may still come (Phantom Ganon after his
 // horse): its child waits as before. A larva whose egg was never here (we came in later) has nothing to wait for.
-void Sync::EndSlotWaits() {
+//
+// fix-boss-life-late-parts-0152: the wait of a child whose maker stands here. The parts only the boss's own game makes
+// (MinionMaker: Gohma's eggs) are never our copy's to make: no wait. A part our copy did not make in the full wait
+// before (King Dodongo's lock-on places: 18 of 20 times) waits only as long as our copy is behind its owner. Any other
+// waits in full: what a boss makes as it loads (Barinade's jellyfish, Bongo Bongo's hands) comes from our own, and what
+// a maker drops as it dies comes when ours has died.
+std::uint64_t Sync::SlotWaitUs(const Decided& d, bool dying) const {
+    if (!MinionMaker(d.name).empty()) {
+        return 0;
+    }
+    if (!dying && slot_unfilled_.contains({d.slot->holder, d.name})) {
+        return std::min(kSlotWaitUs, BehindUs(OwnerOf(d.slot->maker)) + kSlotFramesUs);
+    }
+    return kSlotWaitUs;
+}
+
+void Sync::EndSlotWaits(std::uint64_t now_us) {
     for (auto& [key, d] : decided_) {
-        if (!d.slot || d.maker_gone || d.by_name || d.slot_bound || d.removed || d.address != 0) {
+        if (!d.slot || d.maker_gone || d.slot_waited || d.by_name || d.slot_bound || d.removed || d.address != 0) {
             continue;
         }
         const proto::ObjectId& maker = d.slot->maker;
@@ -6446,6 +6465,22 @@ void Sync::EndSlotWaits() {
             return e.second.id == maker && e.second.removed;
         });
         d.maker_gone = removed || (here != objects_.end() ? here->second.dead_now : IsHatchling(d.name));
+        const bool stands = here != objects_.end() && here->second.dead_at == 0;
+        if (!stands) {
+            d.maker_here_us = 0;
+        } else if (d.maker_here_us == 0) {
+            d.maker_here_us = std::max<std::uint64_t>(now_us, 1);
+        }
+        if (d.maker_gone || now_us < d.got_us + SlotWaitUs(d, here != objects_.end() && !stands)) {
+            continue;
+        }
+        d.slot_waited = true;
+        // (only a maker that stood here all that time says so: one that came a moment ago may still make it)
+        if (stands && !d.slot_filled && now_us >= d.got_us + kSlotWaitUs && d.maker_here_us <= d.got_us + kSlotFramesUs &&
+            slot_unfilled_.emplace(d.slot->holder, d.name).second) {
+            notes_.emplace_back("child slot: our copy maker did not make its " + d.name +
+                                " in the wait: the next ones are made by name sooner");
+        }
     }
 }
 

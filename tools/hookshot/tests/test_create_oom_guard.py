@@ -265,30 +265,11 @@ class GuardCTest(unittest.TestCase):
         self.assertEqual(out[7], "0 7070")
 
 
-class NotOnV4Test(unittest.TestCase):
-    """0094's create memory guard (the effect-user array of an actor the game could not make) has no patches-v4 form yet (hookshot/README.md: "Not on Longshot v4 yet"), so there is no v4 text to read:
-    this is the tripwire. The day a patches-v4 file carries it, this fails and the rule must be proven on that file
-    (v4 site rows + handler) before this file goes. Until Longshot 3's series is removed (phase 3) the v3 tests below still run."""
-
-    def test_no_patches_v4_file_carries_it_yet(self):
-        v4 = os.path.join(REPO, "hookshot", "patches-v4")
-        hits = []
-        for n in sorted(os.listdir(v4)):
-            if not n.endswith(".patch"):
-                continue
-            with open(os.path.join(v4, n), encoding="utf-8") as f:
-                text = f.read()
-            hits += [(n, needle) for needle in ["create_oom","createOom","f_80891a40","f_80891b34","f_8034b6d0"] if needle in text]
-        self.assertEqual(hits, [], "a patches-v4 file now carries this rule: port this test to it")
-
-
 def load_tests(loader, standard_tests, pattern):
-    """With hookshot/patches gone only the tripwire runs; while it is there, the v3 tests as well."""
+    """The v3 tests need hookshot/patches (the v4 guard, patches-v4 0106: test_create_oom_guard_v4.py)."""
     if os.path.isdir(PATCHES):
         return standard_tests
-    suite = unittest.TestSuite()
-    suite.addTests(loader.loadTestsFromTestCase(NotOnV4Test))
-    return suite
+    return unittest.TestSuite()
 
 
 if __name__ == "__main__":

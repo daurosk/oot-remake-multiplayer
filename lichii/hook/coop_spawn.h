@@ -19,6 +19,7 @@
 #include <functional>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -29,6 +30,7 @@
 
 #include "coop/protocol/messages.hpp"
 #include "coop_bomb_share.h"
+#include "coop_create_gate.h"  // fix-create-oom-guard-v4-0152: the scene's one back-off
 #include "coop_enemy_shots.h"
 #include "coop_lift_player.h"
 #include "coop_pose.h"  // anim-sync-all P2: CopyTarget
@@ -891,6 +893,12 @@ public:
         link_told_.store(false, std::memory_order_relaxed);
         our_link_.store(0, std::memory_order_relaxed);
     }
+    // fix-create-oom-guard-v4-0152 (row 2571): the scene's create back-off shared with the puppets' and the fairies'
+    // Directors (CoopCreateGate::Shared()): a create of ours the game drops (state 4: no actor memory) starts the wait,
+    // and no copy is asked for while it lasts, whoever's drop began it. A Director made alone (tests) has its own.
+    void SetCreateGate(std::shared_ptr<CoopCreateGate::Gate> gate) {
+        if (gate) create_gate_ = std::move(gate);
+    }
     // design-copy-giveup-retry-0141 (rule E): the local scene this frame ("" = not known, no scene read). A creating
     // copy asked in one scene and not made before the told scene is another (not empty) one is ended: the load ends
     // the game's request (as CoopPuppet's CreateEndedByLoad), and the copy is asked afresh in the new scene. Present
@@ -1085,6 +1093,7 @@ private:
     std::set<std::uint64_t> lifted_said_;            // the director's own: logged once a hold
     bool OurLifterHolds(CoopPuppet::Guest& guest, const std::optional<CoopLiftPlayer::GameHeld>& held,
                         const Slot& slot, std::set<std::uint64_t>& lifted) const;
+    std::shared_ptr<CoopCreateGate::Gate> create_gate_ = std::make_shared<CoopCreateGate::Gate>();  // SetCreateGate
     std::string scene_;                         // guarded (SetScene)
     std::string scene_now_;                     // the scene told for this frame (the director's own copy)
     std::string last_scene_;                    // the last not-empty scene told (the director's own)

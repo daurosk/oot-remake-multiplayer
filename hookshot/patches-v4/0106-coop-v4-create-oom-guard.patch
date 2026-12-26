@@ -1,0 +1,411 @@
+0106 coop: v4 create memory guard (v3 0094): an actor's effect-user memory its heap cannot give is asked of the heap's parents (coop.create.at*, noBind)
+
+Base: Longshot v4.3.1 + patches-v4 0001-0102. Apply with: git apply hookshot/patches-v4/0106-coop-v4-create-oom-guard.patch
+
+fix-create-oom-guard-v4-0152 (row 2571, v0.15.1: a write at guest 0 in BaseProcCreateAndDeleteThread, guest lr 0x8034b858
+0x80891ae0 0x80891684 0x83bedd7c; four more on v0.14.3): while the game creates an actor, f_808915c0 sets up its effect
+user with 15 tryAllocs of the heap it was given. In a full scene (Castle Town Market with several co-op players) they
+answer 0. v3's 0094 guarded the two property arrays of f_808919c0, where the crashes were; the set-up's next call,
+f_80891c40, asks the same heap for 0x78 bytes and writes through the 0 at once (guest 0x10), and so do six more.
+- coop.create.at<main offset> (15 replace sites, one handler, hos_coop_site_create_alloc): the game's own tryAlloc; for a
+  0 the heap's parents with room, as Longshot's own heap retry does for a model's build (heap.cpuAlloc), then the heap the
+  game uses when given none ([HeapMgr + 8], v3 0094's). The game frees by address or through the actor heap's own free,
+  which does nothing, so a block of a parent is never given to the wrong heap.
+- coop.create.noBind (jump before +0x108 of f_808919c0 to +0x124, its epilogue): a property array that no heap gave is not
+  bound; the entry's 'bound' byte stays as it is.
+An answered call runs as shipped, solo and co-op alike. Log 'coop: create: ...', at most 32 lines a run. Each signature is
+unique in build e0f3ccfa's main. Rebuilds the game.
+
+diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
+index 94fd3c087..1eb6cc1c7 100644
+--- a/builder/crates/sites/tests/site_owners.txt
++++ b/builder/crates/sites/tests/site_owners.txt
+@@ -455,6 +455,22 @@ coop.heapNull	core
+ coop.uiText.itemAsk	core
+ coop.uiText.itemNull	core
+ coop.uiText.tableNull	core
++coop.create.at8a56f0	core
++coop.create.at871814	core
++coop.create.at871a40	core
++coop.create.at871b34	core
++coop.create.at871cbc	core
++coop.create.at871da8	core
++coop.create.at871ebc	core
++coop.create.at872130	core
++coop.create.at87219c	core
++coop.create.at872208	core
++coop.create.at8722a4	core
++coop.create.at872578	core
++coop.create.at872650	core
++coop.create.at872770	core
++coop.create.at872850	core
++coop.create.noBind	core
+ coop.bowGuard	core
+ coop.posePlay	core
+ coop.posePlay2	core
+diff --git a/game/crates/game-core/src/engine.rs b/game/crates/game-core/src/engine.rs
+index 38c4ef2d6..b98c3d993 100644
+--- a/game/crates/game-core/src/engine.rs
++++ b/game/crates/game-core/src/engine.rs
+@@ -223,6 +223,22 @@ pub fn callbacks() -> Vec<EngineCallback> {
+         EngineCallback { site: "coop.uiText.itemAsk", handler: Handler::C(host_sys::sites::ui_text_item_ask()) },
+         EngineCallback { site: "coop.uiText.itemNull", handler: Handler::C(host_sys::sites::ui_text_item_null()) },
+         EngineCallback { site: "coop.uiText.tableNull", handler: Handler::C(host_sys::sites::ui_text_table_null()) },
++        EngineCallback { site: "coop.create.at8a56f0", handler: Handler::C(host_sys::sites::create_alloc()) },
++        EngineCallback { site: "coop.create.at871814", handler: Handler::C(host_sys::sites::create_alloc()) },
++        EngineCallback { site: "coop.create.at871a40", handler: Handler::C(host_sys::sites::create_alloc()) },
++        EngineCallback { site: "coop.create.at871b34", handler: Handler::C(host_sys::sites::create_alloc()) },
++        EngineCallback { site: "coop.create.at871cbc", handler: Handler::C(host_sys::sites::create_alloc()) },
++        EngineCallback { site: "coop.create.at871da8", handler: Handler::C(host_sys::sites::create_alloc()) },
++        EngineCallback { site: "coop.create.at871ebc", handler: Handler::C(host_sys::sites::create_alloc()) },
++        EngineCallback { site: "coop.create.at872130", handler: Handler::C(host_sys::sites::create_alloc()) },
++        EngineCallback { site: "coop.create.at87219c", handler: Handler::C(host_sys::sites::create_alloc()) },
++        EngineCallback { site: "coop.create.at872208", handler: Handler::C(host_sys::sites::create_alloc()) },
++        EngineCallback { site: "coop.create.at8722a4", handler: Handler::C(host_sys::sites::create_alloc()) },
++        EngineCallback { site: "coop.create.at872578", handler: Handler::C(host_sys::sites::create_alloc()) },
++        EngineCallback { site: "coop.create.at872650", handler: Handler::C(host_sys::sites::create_alloc()) },
++        EngineCallback { site: "coop.create.at872770", handler: Handler::C(host_sys::sites::create_alloc()) },
++        EngineCallback { site: "coop.create.at872850", handler: Handler::C(host_sys::sites::create_alloc()) },
++        EngineCallback { site: "coop.create.noBind", handler: Handler::C(host_sys::sites::create_no_bind()) },
+         EngineCallback { site: "coop.bowGuard", handler: Handler::C(host_sys::sites::bow_guard()) },
+         EngineCallback { site: "coop.posePlay", handler: Handler::C(host_sys::sites::pose_play()) },
+         EngineCallback { site: "coop.posePlay2", handler: Handler::C(host_sys::sites::pose_play2()) },
+diff --git a/game/crates/host-sys/src/ffi.rs b/game/crates/host-sys/src/ffi.rs
+index 55af199cc..1dc8c0b80 100644
+--- a/game/crates/host-sys/src/ffi.rs
++++ b/game/crates/host-sys/src/ffi.rs
+@@ -233,6 +233,11 @@ unsafe extern "C" {
+     pub fn hos_coop_site_ui_text_item_null(c: *mut Ctx) -> c_int;
+     /// host/coop_bridge.c: `coop.uiText.tableNull` (patches-v4 0090, the ui2d text guard).
+     pub fn hos_coop_site_ui_text_table_null(c: *mut Ctx) -> c_int;
++    /// host/coop_bridge.c: `coop.create.at*` (patches-v4 0106), an actor's effect-user memory: the heap's tryAlloc, then
++    /// its parents and the game's default heap; 0.
++    pub fn hos_coop_site_create_alloc(c: *mut Ctx) -> c_int;
++    /// host/coop_bridge.c: `coop.create.noBind` (patches-v4 0106), 1 (the epilogue) when an array to bind was not made.
++    pub fn hos_coop_site_create_no_bind(c: *mut Ctx) -> c_int;
+     /// host/coop_bridge.c: `coop.bowGuard`, 1 (the bow's own exit) when the bow's wearer has no Player component.
+     pub fn hos_coop_site_bow_guard(c: *mut Ctx) -> c_int;
+     /// host/coop_bridge.c: `coop.posePlay`, the co-op module's pose play (wrap 32); 1 returns with x0 as the module set it.
+@@ -1203,6 +1208,8 @@ pub(crate) mod stub {
+     pub unsafe extern "C" fn hos_coop_site_ui_text_item_ask(_: *mut Ctx) -> c_int { 0 }
+     pub unsafe extern "C" fn hos_coop_site_ui_text_item_null(_: *mut Ctx) -> c_int { 0 }
+     pub unsafe extern "C" fn hos_coop_site_ui_text_table_null(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_create_alloc(_: *mut Ctx) -> c_int { 0 }
++    pub unsafe extern "C" fn hos_coop_site_create_no_bind(_: *mut Ctx) -> c_int { 0 }
+     pub unsafe extern "C" fn hos_coop_site_null_b8_x0_23(_: *mut Ctx) -> c_int { 0 }
+     pub unsafe extern "C" fn hos_coop_site_null_b8_x0_2c(_: *mut Ctx) -> c_int { 0 }
+     pub unsafe extern "C" fn hos_coop_site_null_b8_x0_2e(_: *mut Ctx) -> c_int { 0 }
+diff --git a/game/crates/host-sys/src/sites.rs b/game/crates/host-sys/src/sites.rs
+index 25e97f367..ab3d7247a 100644
+--- a/game/crates/host-sys/src/sites.rs
++++ b/game/crates/host-sys/src/sites.rs
+@@ -100,6 +100,10 @@ site_fns! {
+     ui_text_item_null => hos_coop_site_ui_text_item_null;
+     /// `coop.uiText.tableNull`: the ui2d text guard (host/coop_bridge.c, patches-v4 0090).
+     ui_text_table_null => hos_coop_site_ui_text_table_null;
++    /// `coop.create.at*`: an actor's effect-user memory, asked again elsewhere when its heap is full (host/coop_bridge.c).
++    create_alloc => hos_coop_site_create_alloc;
++    /// `coop.create.noBind`: an effect-user array that was not made is not bound (host/coop_bridge.c).
++    create_no_bind => hos_coop_site_create_no_bind;
+     /// `coop.bowGuard`: a co-op puppet's bow or slingshot takes the bow's own exit (host/coop_bridge.c).
+     bow_guard => hos_coop_site_bow_guard;
+     /// `coop.posePlay`: a downed Link held lying stays lying (host/coop_bridge.c).
+diff --git a/game/sites/sites.toml b/game/sites/sites.toml
+index 965e26a8e..57f4fc3fb 100644
+--- a/game/sites/sites.toml
++++ b/game/sites/sites.toml
+@@ -5753,6 +5753,208 @@ to = 0x410
+ at = "jump"
+ builds.e0f3ccfa = { fn = "f_81514300" }
+ 
++# Co-op create memory guard (oot-remake-multiplayer patches-v4 0106, v3 patch 0094's; fix-create-oom-guard-v4-0152,
++# rows 2571 and four of v0.14.3): while the game creates an actor (BaseProcCreateAndDeleteThread), f_808915c0 sets up its
++# effect user: 15 tryAllocs (blr x8: x0 the heap, x1 the size, x2 the alignment) of the heap it was given, most of them
++# never checked. With that heap full (Castle Town Market with several co-op players) the game wrote at guest 0 (crash lr
++# 0x8034b858). Each call is the host's: the game's tryAlloc and, for a null, the heap's parents, then the game's default
++# heap (host/coop_bridge.c), as heap.cpuAlloc does for a model's build. coop.create.noBind: the arrays' binder is not run
++# when an array it would write was still not made. Each signature is unique in build e0f3ccfa's main.
++[[site]]
++name = "coop.create.at8a56f0"
++engine = "hos_coop_site_create_alloc"
++doc = "A heap's tryAlloc for an actor's effect user, the 0x28-byte entry (written at once, unchecked): the callback calls it, and for a null the heap's parents and the default heap"
++at = "replace"
++shape = "data"
++thread = "worker"
++args = ["x0:ptr:heap", "x1:u64:size", "x2:u64:align"]
++signature_offset = 0x54
++signature = "52800501 52800102 f9401908 d63f0100 f9400bf3 b900001f"
++builds.e0f3ccfa = { fn = "f_808c5690", offset = 0x60 }
++
++[[site]]
++name = "coop.create.at871814"
++engine = "hos_coop_site_create_alloc"
++doc = "A heap's tryAlloc for an actor's effect user, its list of per-property words (cleared at once, unchecked): the callback calls it, and for a null the heap's parents and the default heap"
++at = "replace"
++shape = "data"
++thread = "worker"
++args = ["x0:ptr:heap", "x1:u64:size", "x2:u64:align"]
++signature_offset = 0x254
++signature = "d63f0100 aa0003f5 aa1503e0 2a1f03e1 aa1603e2"
++builds.e0f3ccfa = { fn = "f_808915c0", offset = 0x254 }
++
++[[site]]
++name = "coop.create.at871a40"
++engine = "hos_coop_site_create_alloc"
++doc = "A heap's tryAlloc for an actor's effect user, the first property array (0: not stored, the binder still writes into it): the callback calls it, and for a null the heap's parents and the default heap"
++at = "replace"
++shape = "data"
++thread = "worker"
++args = ["x0:ptr:heap", "x1:u64:size", "x2:u64:align"]
++signature_offset = 0x80
++signature = "d63f0100 b40003a0 f90007f9"
++builds.e0f3ccfa = { fn = "f_808919c0", offset = 0x80 }
++
++[[site]]
++name = "coop.create.at871b34"
++engine = "hos_coop_site_create_alloc"
++doc = "A heap's tryAlloc for an actor's effect user, the second property array (0: not stored, the binder still runs): the callback calls it, and for a null the heap's parents and the default heap"
++at = "replace"
++shape = "data"
++thread = "worker"
++args = ["x0:ptr:heap", "x1:u64:size", "x2:u64:align"]
++signature_offset = 0x174
++signature = "d63f0100 b4fffc80 aa1603e8"
++builds.e0f3ccfa = { fn = "f_808919c0", offset = 0x174 }
++
++[[site]]
++name = "coop.create.at871cbc"
++engine = "hos_coop_site_create_alloc"
++doc = "A heap's tryAlloc for an actor's effect user, the 0x78-byte container set (written at once, unchecked): the callback calls it, and for a null the heap's parents and the default heap"
++at = "replace"
++shape = "data"
++thread = "worker"
++args = ["x0:ptr:heap", "x1:u64:size", "x2:u64:align"]
++signature_offset = 0x7c
++signature = "d63f0100 aa0003f3 aa1303e8 b8010d1f"
++builds.e0f3ccfa = { fn = "f_80891c40", offset = 0x7c }
++
++[[site]]
++name = "coop.create.at871da8"
++engine = "hos_coop_site_create_alloc"
++doc = "A heap's tryAlloc for an actor's effect user, the set's slot list (+0x38): the callback calls it, and for a null the heap's parents and the default heap"
++at = "replace"
++shape = "data"
++thread = "worker"
++args = ["x0:ptr:heap", "x1:u64:size", "x2:u64:align"]
++signature_offset = 0x168
++signature = "d63f0100 b40010e0 b9003275"
++builds.e0f3ccfa = { fn = "f_80891c40", offset = 0x168 }
++
++[[site]]
++name = "coop.create.at871ebc"
++engine = "hos_coop_site_create_alloc"
++doc = "A heap's tryAlloc for an actor's effect user, a slot's 0x40-byte object (written at once, unchecked): the callback calls it, and for a null the heap's parents and the default heap"
++at = "replace"
++shape = "data"
++thread = "worker"
++args = ["x0:ptr:heap", "x1:u64:size", "x2:u64:align"]
++signature_offset = 0x27c
++signature = "d63f0100 f9401fe9 f9400fe8"
++builds.e0f3ccfa = { fn = "f_80891c40", offset = 0x27c }
++
++[[site]]
++name = "coop.create.at872130"
++engine = "hos_coop_site_create_alloc"
++doc = "A heap's tryAlloc for an actor's effect user, a slot's 0x40-byte object, the other way (written at once, unchecked): the callback calls it, and for a null the heap's parents and the default heap"
++at = "replace"
++shape = "data"
++thread = "worker"
++args = ["x0:ptr:heap", "x1:u64:size", "x2:u64:align"]
++signature_offset = 0x4f0
++signature = "d63f0100 f9401fe8 f900181f"
++builds.e0f3ccfa = { fn = "f_80891c40", offset = 0x4f0 }
++
++[[site]]
++name = "coop.create.at87219c"
++engine = "hos_coop_site_create_alloc"
++doc = "A heap's tryAlloc for an actor's effect user, the set's list at +0x48: the callback calls it, and for a null the heap's parents and the default heap"
++at = "replace"
++shape = "data"
++thread = "worker"
++args = ["x0:ptr:heap", "x1:u64:size", "x2:u64:align"]
++signature_offset = 0x55c
++signature = "d63f0100 b4001620 b9004276"
++builds.e0f3ccfa = { fn = "f_80891c40", offset = 0x55c }
++
++[[site]]
++name = "coop.create.at872208"
++engine = "hos_coop_site_create_alloc"
++doc = "A heap's tryAlloc for an actor's effect user, the set's list at +0x58: the callback calls it, and for a null the heap's parents and the default heap"
++at = "replace"
++shape = "data"
++thread = "worker"
++args = ["x0:ptr:heap", "x1:u64:size", "x2:u64:align"]
++signature_offset = 0x5c8
++signature = "d63f0100 b40010a0 b9005275"
++builds.e0f3ccfa = { fn = "f_80891c40", offset = 0x5c8 }
++
++[[site]]
++name = "coop.create.at8722a4"
++engine = "hos_coop_site_create_alloc"
++doc = "A heap's tryAlloc for an actor's effect user, the set's list at +0x70: the callback calls it, and for a null the heap's parents and the default heap"
++at = "replace"
++shape = "data"
++thread = "worker"
++args = ["x0:ptr:heap", "x1:u64:size", "x2:u64:align"]
++signature_offset = 0x664
++signature = "d63f0100 b4000060 f9003a60"
++builds.e0f3ccfa = { fn = "f_80891c40", offset = 0x664 }
++
++[[site]]
++name = "coop.create.at872578"
++engine = "hos_coop_site_create_alloc"
++doc = "A heap's tryAlloc for an actor's effect user, a local property's 0x30-byte object (constructed unchecked): the callback calls it, and for a null the heap's parents and the default heap"
++at = "replace"
++shape = "data"
++thread = "worker"
++args = ["x0:ptr:heap", "x1:u64:size", "x2:u64:align"]
++signature_offset = 0x938
++signature = "d63f0100 f9401fe1 f9400be2 f94013e5 aa0003fc"
++builds.e0f3ccfa = { fn = "f_80891c40", offset = 0x938 }
++
++[[site]]
++name = "coop.create.at872650"
++engine = "hos_coop_site_create_alloc"
++doc = "A heap's tryAlloc for an actor's effect user, its 0x20-byte object (written at once, unchecked): the callback calls it, and for a null the heap's parents and the default heap"
++at = "replace"
++shape = "data"
++thread = "worker"
++args = ["x0:ptr:heap", "x1:u64:size", "x2:u64:align"]
++signature_offset = 0xa10
++signature = "d63f0100 f94007e8 f9000808"
++builds.e0f3ccfa = { fn = "f_80891c40", offset = 0xa10 }
++
++[[site]]
++name = "coop.create.at872770"
++engine = "hos_coop_site_create_alloc"
++doc = "A heap's tryAlloc for an actor's effect user, a global property's 0x30-byte object (constructed unchecked): the callback calls it, and for a null the heap's parents and the default heap"
++at = "replace"
++shape = "data"
++thread = "worker"
++args = ["x0:ptr:heap", "x1:u64:size", "x2:u64:align"]
++signature_offset = 0xb30
++signature = "d63f0100 f9401fe1 f9400be2 f94013e5 52800024"
++builds.e0f3ccfa = { fn = "f_80891c40", offset = 0xb30 }
++
++[[site]]
++name = "coop.create.at872850"
++engine = "hos_coop_site_create_alloc"
++doc = "A heap's tryAlloc for an actor's effect user, a 32-byte-entry array (f_80892800): the callback calls it, and for a null the heap's parents and the default heap"
++at = "replace"
++shape = "data"
++thread = "worker"
++args = ["x0:ptr:heap", "x1:u64:size", "x2:u64:align"]
++signature_offset = 0x48
++signature = "52800082 f9401908 d63f0100 b4000340"
++builds.e0f3ccfa = { fn = "f_80892800", offset = 0x50 }
++
++[[site]]
++name = "coop.create.noBind"
++engine = "hos_coop_site_create_no_bind"
++doc = "f_808919c0 is about to run the binder on the effect user's two arrays (x27 their entry, w24 and w22 the counts asked); one still not made takes the function's epilogue, w8 = the entry's own 'bound' byte"
++at = "jump"
++shape = "data"
++thread = "worker"
++args = ["x27:ptr:entry", "w24:u32:first", "w22:u32:second"]
++signature_offset = 0x100
++signature = "7a411ac8 5400028a f94002a8"   # (ccmp w22, #1, #8, ne; b.ge; ldr x8, [x21])
++guards = [{ offset = 0x11c, signature = "d63f0100 52800028 a9464ff4 a94557f6 39008368" }]   # (blr x8; mov w8, #1; ldp x20, x19; ldp x22, x21; strb w8, [x27, #0x20])
++offset = 0x108
++to = 0x124
++builds.e0f3ccfa = { fn = "f_808919c0" }
++
+ 
+ # Co-op bow guard (oot-remake-multiplayer patch 0038): the bow's component update f_82deee60 (BowRef; Weapon_Range_Bow,
+ # Weapon_Range_SlingShot and their MiniGame_HitTarget copies) reads its wearer's Player component +0x7d8 unchecked; a co-op
+diff --git a/host/coop_bridge.c b/host/coop_bridge.c
+index 2ae9269f5..6c5eca7b7 100644
+--- a/host/coop_bridge.c
++++ b/host/coop_bridge.c
+@@ -1106,6 +1106,68 @@ int hos_coop_site_ui_text_table_null(Ctx *c) {
+     return 1;
+ }
+ 
++/* coop.create.* (patches-v4 0106, v3 patch 0094's; oot-remake-multiplayer fix-create-oom-guard-v4-0152, row 2571: a write
++   at guest 0 in BaseProcCreateAndDeleteThread, lr 0x8034b858 0x80891ae0 0x80891684 0x83bedd7c). While an actor is created
++   f_808915c0 sets up its effect user with 15 tryAllocs of the heap it was given (the actor's own: a heap that only moves
++   forward and asks its parent for more), most never checked. In a full scene the heap has no room, and the game wrote
++   through the 0: into the first property array (the crash), and with that alone guarded into the very next allocation
++   (f_80891c40's 0x78-byte set, guest 0x10). So every one of them is asked here: the game's own call, and for a 0 the
++   heap's parents with room (the core's heap retry's rule, game_core::fixes::heap_retry: at most 8 up, 0x2000 to spare),
++   then the heap the game uses when given none ([HeapMgr + 8]; f_808919c0's main+0x871b74). Freed as before: the game
++   frees them by address (f_805034e0's walk of the heap tree with no heap named) or, naming the actor's heap, through a
++   free that does nothing. A call that is answered runs as shipped, solo and co-op alike.
++   coop.create.noBind (jump before +0x108 of f_808919c0, its binder's first instruction, to +0x124, its epilogue): an array
++   with a count that no heap gave is not bound. The epilogue stores w8 as the entry's 'bound' byte, so w8 is that byte.
++   At most 32 lines a run. */
++#define COOP_HEAP_MGR_PTR (0x80020000ull + 0x4e7f498ull)
++static volatile long coop_create_lines;
++/* The heap's method at a vtable slot run on it (x0 the heap): its answer, or 0 when there is none. */
++static uint64_t coop_create_heap(Ctx *c, uint64_t heap, uint32_t slot, uint64_t size, uint64_t align) {
++    const uint64_t vt = coop_ui_u64(heap), fn = vt ? coop_ui_u64(vt + slot) : 0;
++    if (!fn) return 0;
++    c->x[0] = heap, c->x[1] = size, c->x[2] = align, c->x[8] = fn;
++    return game_run(c, fn) ? c->x[0] : 0;
++}
++int hos_coop_site_create_alloc(Ctx *c) {
++    const uint64_t heap = c->x[0], size = c->x[1], align = c->x[2], lr = c->x[30];
++    if (!game_run(c, c->x[8])) c->x[0] = 0;
++    if (c->x[0]) return 0;
++    uint64_t got = 0, from = 0, h = heap;
++    for (int i = 0; i < 8 && !got; i++) {
++        const uint64_t up = coop_ui_u64(h + 0x38);
++        if (!up || up == h) break;
++        h = up;
++        if (coop_create_heap(c, h, 0x80, 0, 0) >= size + 0x2000) got = coop_create_heap(c, h, 0x30, size, align), from = h;
++    }
++    if (!got) {
++        const uint64_t mgr = coop_ui_u64(COOP_HEAP_MGR_PTR), root = mgr ? coop_ui_u64(mgr + 8) : 0;
++        if (root && root != heap) got = coop_create_heap(c, root, 0x30, size, align), from = root;
++    }
++    if (__atomic_fetch_add(&coop_create_lines, 1, __ATOMIC_RELAXED) < 32) {
++        const uint64_t f = c->x[29], up = f ? coop_ui_u64(f) : 0;
++        hos_log("coop: create: an actor's effect-user memory (%llu bytes) not made in heap %#llx (class main+%#llx, lr %#llx, "
++                "callers %#llx, %#llx): %s %#llx (patches-v4 0106)", (unsigned long long)size, (unsigned long long)heap,
++                (unsigned long long)(coop_ui_u64(heap) - 0x80020000ull), (unsigned long long)lr,
++                (unsigned long long)((f ? coop_ui_u64(f + 8) : 0) & 0xffffffffffull),
++                (unsigned long long)((up ? coop_ui_u64(up + 8) : 0) & 0xffffffffffull),
++                got ? "made in heap" : "no heap had room, last asked", (unsigned long long)from);
++    }
++    c->x[0] = got;
++    c->x[30] = lr;
++    return 0;
++}
++int hos_coop_site_create_no_bind(Ctx *c) {
++    const uint64_t entry = c->x[27];
++    const int first = (int32_t)(uint32_t)c->x[24] >= 1 && !coop_ui_u64(entry + 8);
++    const int second = (int32_t)(uint32_t)c->x[22] >= 1 && !coop_ui_u64(entry + 0x18);
++    if (!first && !second) return 0;
++    if (__atomic_fetch_add(&coop_create_lines, 1, __ATOMIC_RELAXED) < 32)
++        hos_log("coop: create: an actor's effect-user array (%s) was not made: its bind is skipped (patches-v4 0106)",
++                first ? "the first" : "the second");
++    c->x[8] = coop_ui_u64(entry + 0x20) & 0xff;
++    return 1;
++}
++
+ /* coop.bowGuard (v3 patch 0038): before f_82deee60's Player component call (x0 = the bow's wearer, not 0): the wearer's
+    Player component as main+0x82acc0 reads it ([[x0+0x270]+0x358]); none (a co-op puppet) -> the bow's own exit, as for a
+    wearer with no bow request, instead of the aiming branch on a 0 read through null. Link runs as shipped. */
+diff --git a/host/game_host.h b/host/game_host.h
+index 98cfb7397..adcfd9857 100644
+--- a/host/game_host.h
++++ b/host/game_host.h
+@@ -275,6 +275,8 @@ int hos_coop_site_heap_null(Ctx *c);
+ int hos_coop_site_ui_text_item_ask(Ctx *c);
+ int hos_coop_site_ui_text_item_null(Ctx *c);
+ int hos_coop_site_ui_text_table_null(Ctx *c);
++int hos_coop_site_create_alloc(Ctx *c);        /* (coop.create.at*: an actor's effect-user memory, its heap full: its parents; 0) */
++int hos_coop_site_create_no_bind(Ctx *c);      /* (coop.create.noBind: 1 when an effect-user array was not made) */
+ int hos_coop_site_bow_guard(Ctx *c);
+ int hos_coop_site_pose_play(Ctx *c);
+ int hos_coop_site_pose_play2(Ctx *c);

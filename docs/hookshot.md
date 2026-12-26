@@ -582,11 +582,23 @@ class answer which heap runs out (the RCA's open point). Build e0f3ccfa only; ev
 checked, or it is left out. Test: `tools/hookshot/tests/test_create_oom_guard.py` (words decoded, and the C in a
 harness where a C compiler is found).
 
+On Longshot v4: `patches-v4/0106-coop-v4-create-oom-guard.patch`, which guards the whole set-up and not the two arrays
+alone. main+0x8715c0 makes 15 allocations of the actor's heap for its effect user (main+0x8a56f0, +0x871814, +0x871a40,
++0x871b34, ten in main+0x871c40, +0x872850); most are never checked, and the next one after the arrays
+(main+0x871cbc, 0x78 bytes) is written through at once, so with the arrays alone guarded a full heap crashed there, at
+guest 0x10. Each is a `replace` site `coop.create.at<main offset>` with one handler: the game's own call, and for a 0 the
+heap's parents with room (Longshot's own rule for a model's build, `heap.cpuAlloc`), then the default heap above. The
+actor's heap frees nothing by itself and the game frees by address, so a parent's block goes back to the parent.
+`coop.create.noBind` is the bind left out when no heap gave an array. Log: `coop: create: an actor's effect-user memory (N
+bytes) not made in heap H (class main+V, lr ..., callers ..., ...): made in heap P | no heap had room, last asked P` (at
+most 32 lines a run). Test: `tools/hookshot/tests/test_create_oom_guard_v4.py`.
+
 This is the last line of defence. The module keeps the game from being asked again and again in such a scene: the
 Directors' shared create gate (`lichii/hook/coop_create_gate.h`): after a state-4 drop every create in the scene waits
 (5 s, then 10 s at most; a new scene, a create the game made or a body of ours deleted starts again), never two heavy
 creates (puppet or real Player copies, Navi look copies) wait for the game's answer at once, players' bodies before
-Navi look copies, and a player's look donor is asked after that player's own body. The room each body needs in the
+Navi look copies, and a player's look donor is asked after that player's own body. The copies of shots, enemies and drops
+(`lichii/hook/coop_spawn.cpp`) wait with them and start the same wait when the game drops one; our own form does not wait. The room each body needs in the
 game's effect heap, and who comes first when it is nearly full: [native-player.md](native-player.md), "look donor".
 
 ## Loading screen kept

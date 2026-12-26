@@ -13,6 +13,8 @@
 //   unchecked path (no write at guest 0), so the wait only spaces the tries; one heavy create in flight and 5-10 s
 //   between drops is still far below v0.14.3's every slot every 1-5 s, and a player's body is never held out longer
 //   than one 10 s wait plus its own create.
+//   fix-create-oom-guard-v4-0152 (row 2571): the copies' Director (coop_spawn.cpp: shots, enemies, drops) shares it too;
+//   Longshot 4's guard of the game's path is patches-v4 0106.
 // - One heavy create in flight: a Player-effect body (a puppet copy or a real Player copy) or a Navi look copy is
 //   asked only while no other heavy create is waiting for the game's answer (any Director sharing the gate). Players'
 //   bodies first: a Navi look copy does not take the claim while a player's body wants one (WantPlayerBody).

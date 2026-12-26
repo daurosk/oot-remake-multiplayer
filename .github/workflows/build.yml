@@ -515,6 +515,8 @@ jobs:
         run: python tools/hookshot/tests/test_heap_null_guard.py -v
       - name: Create memory guard (Longshot patch 0094, fix-create-oom-crash-0144) tests
         run: python tools/hookshot/tests/test_create_oom_guard.py -v
+      - name: Create memory guard (Longshot 4 patch 0106, row 2571) tests
+        run: python tools/hookshot/tests/test_create_oom_guard_v4.py -v
       - name: Stance answer (Longshot patch 0097, design-battle-stance-per-player-0142 P1) tests
         run: python tools/hookshot/tests/test_stance_answer.py -v
       - name: Far-skip ask (Longshot patch 0101, patches-v4 0087, design-enemy-copy-awake-0145 phase 2) tests

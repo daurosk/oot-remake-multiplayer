@@ -2093,14 +2093,26 @@ std::optional<CoopPuppet::Call> Director::Step(CoopPuppet::Guest& guest, bool af
                 if (on_made_) {
                     on_made_(slot.key);  // (issue 337: the CrawlAnchor live; SetOnMade)
                 }
+                // fix-create-oom-guard-v4-0152: made after the wait: the next drop's wait is the first again. (One asked
+                // before the drop and made during the wait, a small shot, says nothing of the room for a body.)
+                if (create_gate_->WaitLeft(scene_now_, now_ms) == 0) {
+                    create_gate_->Room(scene_now_);
+                }
             }
             slot.request = 0;
             break;
-        case Pending::drop:
+        case Pending::drop: {
             WriteValue(guest, handle, std::uint64_t{0});
             slot.request = 0;
-            Ended(slot, "the game dropped the request", slot.actor + ": request dropped", false);
+            // fix-create-oom-guard-v4-0152 (row 2571): the game has no actor memory here, and each create into a full
+            // heap is another try at its unchecked effect-user path (a write at guest 0): every create waits.
+            const auto gate = create_gate_->Dropped(scene_now_, now_ms);
+            Ended(slot, "the game dropped the request",
+                  slot.actor + ": request dropped; every create in '" + scene_now_ + "' waits " +
+                      std::to_string(gate.wait_ms / 1000) + " s (drop " + std::to_string(gate.drops) + " here)",
+                  false);
             break;
+        }
         case Pending::search:
             // (the game's search answers a bool: the key is in the user's table)
             emit_found_ = (result & 1) != 0;
@@ -3244,9 +3256,12 @@ std::optional<CoopPuppet::Call> Director::Next(CoopPuppet::Guest& guest, std::ui
         }
     }
     std::uint64_t manager = 0, create_default = 0;
+    // fix-create-oom-guard-v4-0152: a create was dropped here a moment ago (ours, a body's or a Navi's): no copy is asked
+    // for until the wait is over. Our own form or spirit fairy is asked once a press and never again: it does not wait.
+    const bool full = create_gate_->WaitLeft(scene_now_, now_ms) != 0;
     // design-copy-giveup-retry-0141: a slot whose create ended without an actor, its wait over, is asked again.
-    const auto retry = std::find_if(slots_.begin(), slots_.end(), [this](const Slot& s) {
-        return s.key != 0 && s.phase == Phase::waiting && s.retry_played_ms >= s.retry_after_ms &&
+    const auto retry = std::find_if(slots_.begin(), slots_.end(), [this, full](const Slot& s) {
+        return !full && s.key != 0 && s.phase == Phase::waiting && s.retry_played_ms >= s.retry_after_ms &&
                Wanted(s.key) != nullptr;
     });
     // Row 622: no create while our Link is not in the world (a load, the title): asked once he is.
@@ -3272,7 +3287,7 @@ std::optional<CoopPuppet::Call> Director::Next(CoopPuppet::Guest& guest, std::ui
         return CreateIn(guest, *Wanted(retry->key), i, manager, create_default, now_ms, retry->tries + 1);
     }
     for (const Copy& copy : copies_) {
-        if (!Due(copy, now_ms)) {
+        if (!Due(copy, now_ms) || (full && (copy.key & kFormKeyBit) == 0)) {
             continue;
         }
         if (CoopProjectiles::IsImpact(copy.actor) || copy.actor == CastFieldStandIn("DinFire") ||
@@ -4166,6 +4181,7 @@ Director& TheDirector() {
                 CoopDbno::Body::AnchorLive(static_cast<std::uint32_t>(key - CoopDbno::Body::kAnchorKey));
             }
         });
+        director.SetCreateGate(CoopCreateGate::Shared());  // fix-create-oom-guard-v4-0152: one gate with the bodies
         return true;
     }();
     (void)wired;

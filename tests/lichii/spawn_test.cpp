@@ -1426,6 +1426,8 @@ TEST_CASE("spawn: a failed stand-in is tried again, then the game's own actor is
             REQUIRE(c->function == R::base + addr::kDropCreate);
             d.Step(rig.guest, true, 0, now);
             now += 16;
+            CHECK_FALSE(d.Step(rig.guest, false, 0, now));  // (the scene's create gate: fix-create-oom-guard-v4-0152)
+            now += CoopCreateGate::kFirstWaitMs;
             c = d.Step(rig.guest, false, 0, now);
         } else {
             rig.guest.Set(handle, R::request);
@@ -2039,12 +2041,72 @@ TEST_CASE("spawn: an impact actor the game keeps dropping is not asked for again
         d.Step(rig.guest, true, 0, now);
         now += 16;
         d.Step(rig.guest, false, 0, now);  // the slot is let go and counted
-        now += 16;
+        now += CoopCreateGate::kMaxWaitMs;  // (the scene's create gate: fix-create-oom-guard-v4-0152)
     }
     CHECK(created == 3);
     CHECK(std::any_of(said.begin(), said.end(), [](const std::string& s) {
         return s.find("CoopHit_SeedSpark: could not be made 3 times in a row; no more of it") != std::string::npos;
     }));
+}
+
+// Row 2571 (fix-create-oom-guard-v4-0152): shot copies the game dropped (no actor memory) were asked again at once, each
+// another try at the game's unchecked effect-user path. A drop now starts the scene's one wait, shared with the bodies.
+TEST_CASE("spawn: a dropped create holds every copy for the scene's wait, whoever's drop it was") {
+    using R = StandInRig;
+    namespace addr = CoopPuppet::addr;
+    StandInRig rig;
+    const auto gate = std::make_shared<CoopCreateGate::Gate>();
+    CoopSpawn::Director d([](const std::string&) {});
+    d.SetCreateGate(gate);
+    d.SetScene("Market");
+    d.SetStandIns({"CoopShot_Seed", "CoopForm_Stalfos"});
+    Copy copy;
+    copy.key = 1;
+    copy.actor = "Shootable_DekuSeed";
+    Copy other = copy;
+    other.key = 2;
+    d.SetInput(R::base, {copy, other});
+    REQUIRE(d.Step(rig.guest, false, 0, 0));  // malloc
+    auto c = d.Step(rig.guest, true, R::block, 0);
+    const auto created = [&] { return c && c->function == R::base + addr::kCreate; };
+    std::uint64_t now = 100;
+    const auto drop = [&] {
+        rig.guest.Set(c->x[3], R::request);
+        rig.guest.Set(R::request, std::uint32_t{addr::kRequestDrop});
+        d.SetInput(R::base, {copy});  // (one request answered at a time: the rig has one)
+        auto e = d.Step(rig.guest, true, 0, now);
+        if (!e) e = d.Step(rig.guest, false, 0, now);
+        REQUIRE(e);
+        REQUIRE(e->function == R::base + addr::kDropCreate);
+        c = d.Step(rig.guest, true, 0, now);
+    };
+    REQUIRE(created());
+    drop();
+    CHECK(gate->DropsHere() == 1);
+    d.SetInput(R::base, {copy, other});
+    for (const std::uint64_t at : {now, now + 16, now + CoopCreateGate::kFirstWaitMs - 1}) {
+        CHECK_FALSE(created());
+        c = d.Step(rig.guest, false, 0, at);
+    }
+    CHECK_FALSE(created());
+    now += CoopCreateGate::kFirstWaitMs;
+    c = d.Step(rig.guest, false, 0, now);
+    REQUIRE(created());
+    drop();
+    CHECK(gate->WaitLeft("Market", now) == CoopCreateGate::kMaxWaitMs);  // (twice in a row: the longer wait)
+    now += CoopCreateGate::kMaxWaitMs;
+    gate->Dropped("Market", now);  // another player's body, its own Director
+    d.SetInput(R::base, {copy, other});
+    c = d.Step(rig.guest, false, 0, now + 16);
+    CHECK_FALSE(created());
+    // Our own form is asked once a press: it does not wait.
+    Copy form;
+    form.key = CoopSpawn::Director::kFormKeyBit | 1;
+    form.actor = "CoopForm_Stalfos";
+    d.SetInput(R::base, {copy, form});
+    c = d.Step(rig.guest, false, 0, now + 32);
+    REQUIRE(created());
+    CHECK(rig.Name(*c) == "CoopForm_Stalfos");
 }
 
 TEST_CASE("spawn: our cast lure's place is known for the fish rules") {

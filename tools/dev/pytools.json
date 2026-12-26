@@ -114,6 +114,7 @@
   {"name": "Puppet bow guard (Longshot patch 0038) tests", "area": "hookshot", "run": ["python", "tools/hookshot/tests/test_puppet_bow_guard.py", "-v"], "cost": 1.4},
   {"name": "Pool heap guard (Longshot patch 0076, rows 448 and 500) tests", "area": "hookshot", "run": ["python", "tools/hookshot/tests/test_heap_null_guard.py", "-v"], "cost": 1.2},
   {"name": "Create memory guard (Longshot patch 0094, fix-create-oom-crash-0144) tests", "area": "hookshot", "run": ["python", "tools/hookshot/tests/test_create_oom_guard.py", "-v"], "cost": 1.2},
+  {"name": "Create memory guard (Longshot 4 patch 0106, row 2571) tests", "area": "hookshot", "run": ["python", "tools/hookshot/tests/test_create_oom_guard_v4.py", "-v"], "cost": 2.2},
   {"name": "Stance answer (Longshot patch 0097, design-battle-stance-per-player-0142 P1) tests", "area": "hookshot", "run": ["python", "tools/hookshot/tests/test_stance_answer.py", "-v"], "cost": 1.0},
   {"name": "Far-skip ask (Longshot patch 0101, patches-v4 0087, design-enemy-copy-awake-0145 phase 2) tests", "area": "hookshot", "run": ["python", "tools/hookshot/tests/test_far_skip.py", "-v"], "cost": 1.0},
   {"name": "ui2d text allocation guard (patches-v4 0090, fix-keyitems-ui-alloc-null-0144) tests", "area": "hookshot", "run": ["python", "tools/hookshot/tests/test_ui_text_alloc_guard.py", "-v"], "cost": 1.0},

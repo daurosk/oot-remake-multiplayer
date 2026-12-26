@@ -5083,10 +5083,6 @@ void Session::ledger_close(std::uint64_t now_us) {
       says[c.number] = c.status;
       if ((c.status & status::in_cutscene) != 0) m->second.scene_seen = true;
     }
-    if (now_us < l.close_at) {
-      ++it;
-      continue;
-    }
     // bsc-scenes-fix-close-0144: with a room, only the players in the fight at its death are judged (Mark::away).
     const auto in_fight = [&l](const BossLedger::Mark& m) { return !l.room || m.outro || (m.room && !m.away); };
     std::size_t players = 0;
@@ -5098,8 +5094,11 @@ void Session::ledger_close(std::uint64_t now_us) {
     }
     // fix-deku-tree-missing-outro-0152: one player skips the death scene (8 s), another watches it (47 s): the 30 s
     // after the first end were over before the second end could come, and the line called it missing.
-    if (players >= 2 && still_plays && now_us < l.death_at + kLedgerSceneMaxUs) {
-      l.close_at = now_us + kLedgerSettleUs;
+    // While it runs, the close is always the settle time away, so its end's messages have that long after it.
+    if (players >= 2 && still_plays) {
+      l.close_at = std::max(l.close_at, std::min(now_us + kLedgerSettleUs, l.death_at + kLedgerSceneMaxUs));
+    }
+    if (now_us < l.close_at) {
       ++it;
       continue;
     }

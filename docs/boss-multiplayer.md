@@ -101,9 +101,11 @@ except the split shots below.
   "missing". A `missing ... from player N` line names a player who was in the fight and whose game did not say that
   scene. The line waits while such a player is still in a cutscene (one player skips the death scene, another watches
   all of it, about 47 s for Queen Gohma), at most 5 minutes after the death. A missing outro says what that game did
-  show: `(no cutscene there since the death)` = that player probably got no ending; `(a cutscene ran there after the
-  death, its end was not said)` = the scene ran, the message is what is missing; `(still in a cutscene)` = it hangs or
-  is very long. `, dead` and `, loading` are added when that player was so at that moment.
+  show: `(no cutscene there since the death)` = that player probably got no ending; `(in a cutscene or a talk for N s
+  after the death, no end said)` = any event that holds Link counts (a talk, an item get, the warp), so a short N proves
+  no death scene, while a long one (about 47 s) is most likely the scene with only its message missing; `(still in a
+  cutscene, N s)` = it hangs or is very long. `, dead` and `, loading` are added when that player was so at that
+  moment. `, who left now` = that player left while the fight was kept open for its scene.
 - **0.15.0 removes three false alarms** of the 0.14.1/0.14.2 reports (892, 896, 898, 959, 973, 999): a game that heard
   another game's defeat first never said its own fight was over ("missing beaten"); a player who had left the room was
   judged ("missing intro, outro, beaten"); a boss let go as its death began was logged "end left". No intro or death

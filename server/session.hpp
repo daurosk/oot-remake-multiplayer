@@ -2309,7 +2309,7 @@ class Session {
   // fight closes kLedgerAfterEndUs after the first outro_end (at most kLedgerOutroMaxUs after the death) with one
   // "boss end:" line and a "missing" line per player that lacks one, when 2+ players were in it. Intro and beaten are
   // judged only where a BOSS_ROOM of it came (Ganondorf and Ganon have no room: their death alone). A player who
-  // leaves is dropped from it. Closed bosses take nothing more until the host loads a save or the session empties.
+  // leaves is dropped from it (ledger_left: with its "missing" line when the fight was only kept open for its scene). Closed bosses take nothing more until the host loads a save or the session empties.
   // bsc-scenes-fix-close-0144: in a fight with a room, a player is judged only when in the fight at its death: its
   // last BOSS_ROOM before the death was not "left" (it walked out, died out of it, or never came past the dungeon's
   // other rooms), or its game ran the death (outro). The others are counted "away" on the end line, no missing line
@@ -2319,12 +2319,13 @@ class Session {
       bool intro = false, outro = false, beaten = false;
       bool room = false;  // a BOSS_ROOM of it came from this player
       bool away = false;  // its last BOSS_ROOM before the death was "left", or its first came after the death
-      bool scene_seen = false;  // its game said it was in a cutscene since the death
+      std::uint64_t scene_us = 0;  // its longest in_cutscene since the death (a talk or an item get sets it too)
     };
     std::string scene;          // BOSS_ROOM's dungeon, else BOSS_SCENE's scene
     bool room = false;          // a BOSS_ROOM of it came
     std::uint64_t close_at = 0;  // 0: no proven death yet
     std::uint64_t death_at = 0;  // the first outro_start (or outro_end) heard
+    std::uint64_t wait_until = 0;  // not closed before this either: a player's scene still runs
     std::map<std::uint8_t, Mark> players;  // by player number
   };
   static constexpr std::uint64_t kLedgerAfterEndUs = 30'000'000;
@@ -2339,6 +2340,10 @@ class Session {
   void ledger_take(const Connection& c, const protocol::Message& message, std::uint64_t now_us);
   void ledger_close(std::uint64_t now_us);
   void ledger_forget();
+  void ledger_left(const Connection& c, std::uint64_t now_us);
+  static bool ledger_in_fight(const BossLedger& l, const BossLedger::Mark& m);
+  void ledger_missing(std::uint8_t boss, const BossLedger& l, std::uint8_t number, const BossLedger::Mark& m,
+                      std::uint8_t says, bool left);
   std::map<std::uint8_t, BossLedger> boss_ledger_;
   std::set<std::uint8_t> boss_ledger_closed_;
   // Difficulty (protocol/difficulty.hpp): the lobby's (SessionConfig::difficulty, automatic by default) until the

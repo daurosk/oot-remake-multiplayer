@@ -11619,14 +11619,40 @@ TEST_CASE("fix-deku-tree-missing-outro-0152: a player who still watches the deat
     h.run(6 * 1'000'000);
     REQUIRE(ends().size() == 2);
     CHECK(ends()[1] == "boss end: ForestTemple (boss 3): missing outro, beaten from player 1 "
-                       "(a cutscene ran there after the death, its end was not said)");
+                       "(in a cutscene or a talk for 47 s after the death, no end said)");
   }
   SUBCASE("a scene that never ends is not waited for without end") {
     h.run(280 * 1'000'000);
     CHECK(ends().empty());
     h.run(20 * 1'000'000);
     REQUIRE(ends().size() == 2);
-    CHECK(ends()[1] == "boss end: ForestTemple (boss 3): missing outro, beaten from player 1 (still in a cutscene)");
+    CHECK(ends()[1] == "boss end: ForestTemple (boss 3): missing outro, beaten from player 1 (still in a cutscene, 300 s)");
+  }
+  SUBCASE("a talk or an item get is not called the death scene: the line says how long it was") {
+    h.receive(1, PlayerStatus{0, 0}, kChannelSession);
+    h.run(31 * 1'000'000);
+    REQUIRE(ends().size() == 2);
+    CHECK(ends()[1] == "boss end: ForestTemple (boss 3): missing outro, beaten from player 1 "
+                       "(in a cutscene or a talk for 8 s after the death, no end said)");
+  }
+  SUBCASE("it leaves a scene that hangs, after the time the fight would have closed: its line is not lost") {
+    h.run(100 * 1'000'000);
+    CHECK(ends().empty());
+    h.session.disconnected(1, h.now);
+    REQUIRE(ends().size() == 1);
+    CHECK(ends()[0] == "boss end: ForestTemple (boss 3): missing outro, beaten from player 1 "
+                       "(still in a cutscene, 108 s), who left now");
+    h.run(300 * 1'000'000);
+    CHECK(ends().size() == 1);
+  }
+  SUBCASE("a player back after the death whose own fight is still on is judged") {
+    h.receive(3, BossRoom{0, "ForestTemple", 3, BossState::intro_end}, kChannelSession);
+    h.receive(1, BossScene{0, "ForestTemple", 3, BossSceneKind::outro_end, {}}, kChannelSession);
+    h.receive(1, BossRoom{0, "ForestTemple", 3, BossState::defeated}, kChannelSession);
+    h.run(31 * 1'000'000);
+    REQUIRE(ends().size() == 2);
+    CHECK(ends()[1] == "boss end: ForestTemple (boss 3): missing outro, beaten from player 3 "
+                       "(no cutscene there since the death)");
   }
   SUBCASE("it leaves while its scene runs: no one is waited for") {
     h.session.disconnected(1, h.now);

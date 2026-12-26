@@ -278,6 +278,62 @@ try {
     Check ($r.State -eq 'restarted' -and $script:launched) "restart v4: a builder letting go after the game's close is waited for ($($r.State): $($r.Why))"
     try { $holder.WaitForExit(10000) | Out-Null } catch { }
 
+    # --- fix-local-coop-builder-held-0152: after the game ended its builder's state decides, not a time. The builder is made
+    # up ($bw: Alive polls until it ends, Titles its windows, New a game it starts again); the games are ping.exe.
+    & {
+        $bw = @{ Alive = 0; Titles = @(); Class = 'Window Class'; New = 0; Polls = 0 }
+        function Get-CimInstance {
+            [CmdletBinding()]param([Parameter(Position = 0)]$ClassName, $Filter)
+            if ($Filter -like 'ProcessId = *') { return [pscustomobject]@{ ParentProcessId = 999001 } }
+            if ($Filter -like 'ParentProcessId = 999001 *') {
+                # (the ended game still listed, and a shader preparation: neither is a new game)
+                [pscustomobject]@{ ProcessId = $script:bwOld; ExecutablePath = 'C:\b\longshot-game.exe'; CommandLine = 'longshot-game.exe' }
+                [pscustomobject]@{ ProcessId = 999002; ExecutablePath = 'C:\w\prepare\longshot-game.exe'; CommandLine = 'x' }
+                if ($bw.New) { [pscustomobject]@{ ProcessId = $bw.New; ExecutablePath = 'C:\b\longshot-game.exe'; CommandLine = 'longshot-game.exe' } }
+            }
+        }
+        function Get-Process {
+            [CmdletBinding()]param([int]$Id)
+            if ($Id -ne 999001) { return (Microsoft.PowerShell.Management\Get-Process -Id $Id) }
+            $o = [pscustomobject]@{ Id = 999001; ProcessName = 'Longshot' }
+            $o | Add-Member ScriptProperty HasExited { $bw.Polls++; $bw.Polls -gt $bw.Alive }
+            return $o
+        }
+        function Get-KitV4BuilderWindows([int]$Id) { foreach ($x in $bw.Titles) { [pscustomobject]@{ Class = $bw.Class; Title = $x } } }
+        function Write-KitLocalPlayer { }
+        function Try-Seat([int]$Player, [int]$Limit) {
+            $bw.Polls = 0; $script:bwLaunched = 0; $script:bwSaid = @()
+            $g = Start-Process -FilePath $ping -ArgumentList '-n', '60', '127.0.0.1' -WindowStyle Hidden -PassThru
+            $script:bwOld = $g.Id
+            $a = @{ CloseSeconds = 5; Close = { param($x) $x.Kill(); $true }; Launch = { $script:bwLaunched++; 'new game' }; LetGoSeconds = $Limit; Say = { param($l) $script:bwSaid += $l } }
+            if ($Player -eq 1) { return (Restart-KitLocalHostV4 $lr $g.Id 50123 'pw' 30 @{} @a) }
+            return (Restart-KitLocalSeatV4 $lr $Player $g.Id 50123 'pw' 30 @{} @a)
+        }
+        foreach ($p in 1, 2) {
+            $bw.Alive = 100000; $bw.Titles = @('Longshot closed unexpectedly', 'C:\Users\someone\x'); $bw.New = 0
+            $t0 = Get-Date
+            $r = Try-Seat $p 60
+            Check ($r.State -eq 'lost' -and -not $script:bwLaunched -and ((Get-Date) - $t0).TotalSeconds -lt 30) "builder, game $($p): its window is said at once, nothing started"
+            Check ($r.Why -match 'process 999001\) still holds its profile' -and $r.Why -match 'Close its window' -and $r.Why -match 'waited \d+ s, game exit code -?\d+, windows: "Longshot closed unexpectedly", "<path>"\)$' -and $r.Why -notmatch 'someone') "builder, game $($p): the line has windows, seconds, exit code, no path ($($r.Why))"
+            $bw.Alive = 24; $bw.Titles = @()
+            $r = Try-Seat $p 60
+            Check ($r.State -eq 'restarted' -and $script:bwLaunched -eq 1) "builder, game $($p): no window, ends later: started again once ($($r.State): $($r.Why))"
+            Check ($script:bwSaid.Count -ge 1 -and $script:bwSaid[0] -match "^Game $p is closing \(\d+ s\)\.\.\.$" -and $script:bwSaid[0].Length -le 46) "builder, game $($p): the wait is shown ($($script:bwSaid -join '|'))"
+            $bw.Alive = 100000; $bw.Titles = @('Longshot')
+            $r = Try-Seat $p 1
+            Check ($r.State -eq 'lost' -and -not $script:bwLaunched -and $r.Why -match 'is still closing' -and $r.Why -match 'Try again in a moment' -and $r.Why -notmatch 'Close its window') "builder, game $($p): the limit reached asks for no window's close ($($r.Why))"
+            $bw.Class = '#32770'
+            $r = Try-Seat $p 60
+            Check ($r.State -eq 'lost' -and $r.Why -match 'Close its window') "builder, game $($p): a message box titled Longshot waits for the player"
+            $bw.Class = 'Window Class'; $bw.Titles = @(); $bw.New = $PID
+            $r = Try-Seat $p 60
+            Check ($r.State -eq 'restarted' -and $r.Game.Id -eq $PID -and $r.Since -and -not $script:bwLaunched) "builder, game $($p): a game it started again itself is taken, no second start ($($r.State): $($r.Why))"
+        }
+    }
+    Check (@(Get-KitV4BuilderWindows $PID | Where-Object { $_.Class -eq 'ConsoleWindowClass' }).Count -eq 0) 'builder windows: the real list, no console'
+    $titles = ConvertTo-KitLocalTitleText @('a "b" Ann', '\\pc\share\x') 'Ann'
+    Check ($titles -eq '"a  b  <user>", "<path>"') "builder titles: user name and paths left out ($titles)"
+
     # (a process just started: for a moment Windows PowerShell's Path names the first module loaded, ntdll.dll, not its
     # program (Build 51062914822). The program is not known yet then and its name decides: the game is never "another
     # program", on v3 and v4; another .exe, or another name with no .exe known, still is one and is not asked to close.)

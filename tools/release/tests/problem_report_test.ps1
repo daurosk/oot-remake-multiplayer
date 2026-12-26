@@ -157,6 +157,9 @@ foreach ($l in @(
     '[hos host] coop: pvp native: the client refused to send message type 12 (1 so far)')) { Check (Test-ProblemLine $l) "still a problem: $l" }
 # 0.14.1 filter-6: the frame-time lines end with a part name that can hold a problem word
 foreach ($l in @('[hos sead::MainThread] coop: frame: 1 of 290 calls of our frame work took over 25 ms in 5.0 s (the slowest 28.6 ms, site 1, part pick-guard-and-stuck-load 23.4 ms)', '[hos sead::MainThread] coop: boss kill frame: 40.1 ms ours=28.6 ms top=pick-guard-and-stuck-load 23.4 ms')) { Check (-not (Test-ProblemLine $l)) "routine: $l" }
+# fix-local-coop-builder-held-0152: the launcher's line with the builder's facts at its end is kept whole
+$lcLine = '[hos sead::MainThread] coop: multiplayer tab: local co-op: launcher: 0 started, 1 ran already, 0 did not start; restart asked [], restarted [], lost [2], not refit [1]: Game 2 is still closing: its builder (Longshot.exe, process 10952) still holds its profile, so game 2 was not started again. Try again in a moment. (waited 120 s, game exit code 0, no window)'
+Check ((Test-ProblemLine $lcLine) -and $lcLine.Length -gt 300 -and $lcLine.Length -lt (Get-ProblemLineCut $lcLine)) 'the local co-op lost line is a problem and not cut'
 Check (Test-ProblemLine '[hos host] coop: stuck load: a scene load Kokiri Forest has run 120 s and not ended') 'the stuck load warning stays a problem'
 Check (Test-ProblemLine '[hos host] coop: net: lost the link, no packets from the server for 10 s') 'a problem line beside a frame line stays'
 Check (-not (Test-ProblemLine '[hos host] coop: scene: Lost Woods, entrance 3')) 'a scene named Lost Woods is not a problem'

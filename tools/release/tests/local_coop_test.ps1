@@ -1231,7 +1231,7 @@ try {
     Check ($said -match '(?m)^started=2,3\r?$' -and $said -notmatch 'working=') 'rows 557/562: Add-KitLocalCoop: the answer replaces the working line'
     $lcWork = Read-File (Join-Path $scripts 'local-coop.ps1')
     $v4Body = [regex]::Match($lcWork, 'function Add-KitLocalCoopV4[\s\S]*?\n}').Value
-    Check (([regex]::Matches($v4Body, 'Write-KitLocalWorking \$Result')).Count -eq 5 -and $v4Body.IndexOf('Write-KitLocalWorking') -lt $v4Body.LastIndexOf('WriteAllText($Result')) 'rows 557/562: Add-KitLocalCoopV4: a working line before game 1''s restart, each seat''s restart, profile, start and the placing, all before the answer'
+    Check (([regex]::Matches($v4Body, 'Write-KitLocalWorking \$Result')).Count -eq 6 -and $v4Body.IndexOf('Write-KitLocalWorking') -lt $v4Body.LastIndexOf('WriteAllText($Result')) 'rows 557/562: Add-KitLocalCoopV4: a working line before game 1''s restart, each seat''s restart, the wait for a closed game, profile, start and the placing, all before the answer'
     # (a restarted game 1 that closes during its wait: nothing more is started, the player is told)
     $global:told508 = @()
     $script:KitLocalNotify = { param($t) $global:told508 += $t }

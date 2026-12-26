@@ -4,6 +4,7 @@
 #include "coop_rogue_fx.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <utility>
@@ -60,18 +61,32 @@ std::uint64_t ManagerAt(CoopPuppet::Guest& guest, std::uint64_t main) {
 std::optional<Command> ParseCommand(std::string_view text) {
     if (Word(text) != "/rogue" || Word(text) != "fx") return std::nullopt;
     const std::string_view name = Word(text);
+    if (name == "burst") {
+        const std::string_view look = Word(text), number = Word(text);
+        const auto row = std::find_if(kBursts.begin(), kBursts.end(), [&](const auto& b) { return b.name == look; });
+        std::size_t count = 1;
+        const auto end = number.data() + number.size();
+        const bool whole = number.empty() || std::from_chars(number.data(), end, count).ptr == end;
+        if (row != kBursts.end() && whole && count >= 1 && count <= kBurstsAll && Word(text).empty()) {
+            return Command{false, Element::storm, static_cast<BurstId>(row - kBursts.begin()), count};
+        }
+        return Command{true};
+    }
     if (Word(text).empty()) {
         for (std::size_t i = 0; i < kLooks.size(); ++i) {
-            if (kLooks[i].name == name) return Command{false, static_cast<Element>(i)};
+            if (kLooks[i].name == name) return Command{false, static_cast<Element>(i), std::nullopt, 1};
         }
     }
-    return Command{true, Element::storm};
+    return Command{true};
 }
 
 std::string Usage() {
     std::string names;
     for (const Look& l : kLooks) names += (names.empty() ? "" : "|") + std::string(l.name);
-    return "rogue (dev): /rogue fx " + names + ": then lock a foe with your sword drawn";
+    std::string bursts;
+    for (const auto& b : kBursts) bursts += (bursts.empty() ? "" : "|") + std::string(b.name);
+    return "rogue (dev): /rogue fx " + names + ": then lock a foe with your sword drawn; /rogue fx burst " + bursts +
+           " [1 to " + std::to_string(kBurstsAll) + "]";
 }
 
 float Distance(const Vec3& a, const Vec3& b) { return Length({a[0] - b[0], a[1] - b[1], a[2] - b[2]}); }
@@ -92,6 +107,16 @@ std::optional<Flight> Plan(const Blade& blade, const Vec3& foe, float speed) {
     const Vec3 along = Unit(blade.along, {0.0f, 0.0f, 1.0f});
     const float d = blade.length * 0.5f;
     return Between({blade.at[0] + along[0] * d, blade.at[1] + along[1] * d, blade.at[2] + along[2] * d}, foe, speed);
+}
+
+std::optional<Flight> Ahead(const Blade& blade, const Vec3& facing, float speed) {
+    const float flat = std::hypot(facing[0], facing[2]);
+    if (!std::isfinite(flat) || flat < 1e-4f) return std::nullopt;
+    const Vec3 along = Unit(blade.along, {0.0f, 0.0f, 1.0f});
+    const float d = blade.length * 0.5f;
+    const Vec3 from{blade.at[0] + along[0] * d, blade.at[1] + along[1] * d, blade.at[2] + along[2] * d};
+    return Between(from, {from[0] + kAheadMetres * facing[0] / flat, from[1], from[2] + kAheadMetres * facing[2] / flat},
+                   speed);
 }
 
 Vec3 AnchorAt(const Flight& f, std::size_t anchor, float flown) {
@@ -158,6 +183,18 @@ void Bands::Throw(std::uint8_t who, Element e, const Flight& flight) {
     if (thrown_.size() < kBandsAll) thrown_.push_back({who, e, flight});
 }
 
+void Bands::Burst(BurstId id, const Vec3& at, float scale) {
+    const bool place = std::all_of(at.begin(), at.end(), [](float v) { return std::isfinite(v); });
+    if (static_cast<std::size_t>(id) >= kBursts.size() || !place || !std::isfinite(scale) || scale <= 0.0f) return;
+    std::lock_guard lock(mutex_);
+    if (asked_.size() < kBurstsAll) asked_.push_back({id, at, scale, {}, 0.0f, false});
+}
+
+std::size_t Bands::BurstCount() const {
+    std::lock_guard lock(mutex_);
+    return shots_.size();
+}
+
 bool Bands::Bad() const {
     std::lock_guard lock(mutex_);
     return bad_ >= kBadMax;
@@ -167,11 +204,13 @@ void Bands::Forget() {
     std::lock_guard lock(mutex_);
     forget_ = true;
     bad_ = 0;
+    bursts_bad_ = 0;
+    asked_.clear();
 }
 
 bool Bands::Busy() const {
     std::lock_guard lock(mutex_);
-    return ask_ || start_ || !thrown_.empty() || !bands_.empty() || locked_ != 0 || pending_ != Pending::none;
+    return ask_ || start_ || !thrown_.empty() || !bands_.empty() || !asked_.empty() || !shots_.empty() || locked_ != 0 || pending_ != Pending::none;
 }
 
 bool Bands::Asked() const {
@@ -242,6 +281,7 @@ bool Bands::Open(CoopPuppet::Guest& guest, const In& in, const Say& say, Element
 // A new frame: the bands move on, those that must not go on end, a throw or an ask that can be met starts.
 void Bands::Begin(CoopPuppet::Guest& guest, const In& in, const Say& say) {
     start_.reset();  // (a start whose call never came back: the frame ended there)
+    making_.reset();
     at_ = 0;
     const std::uint64_t step = last_ms_ == 0 || in.now_ms < last_ms_ ? 0 : std::min(in.now_ms - last_ms_, kMaxStepMs);
     last_ms_ = in.now_ms;
@@ -253,6 +293,7 @@ void Bands::Begin(CoopPuppet::Guest& guest, const In& in, const Say& say) {
                 say("fx: " + std::to_string(bands_.size()) + " band(s) forgotten (another effect manager)");
             }
             bands_.clear();
+            shots_.clear();
             manager_ = manager;
         }
     }
@@ -266,9 +307,16 @@ void Bands::Begin(CoopPuppet::Guest& guest, const In& in, const Say& say) {
         }
         b.over = b.over || edge || in.held || b.flown >= b.flight.seconds + kHoldSeconds;
     }
+    std::erase_if(shots_, [&](Shot& s) {
+        s.age += static_cast<float>(step) / 1000.0f;
+        s.over = s.over || edge || in.held || s.age >= BurstOf(s.id).life;
+        return in.main != 0 && !Alive(guest, s.set);  // (ended by itself: no call)
+    });
     if (in.main == 0 || in.link == 0 || in.held) {
         thrown_.clear();
+        asked_.clear();
     }
+    if (!asked_.empty() && locked_ == 0) OpenBursts(guest, in, say);
     while (!thrown_.empty()) {
         const Thrown t = thrown_.front();
         thrown_.erase(thrown_.begin());
@@ -300,6 +348,10 @@ void Bands::Took(CoopPuppet::Guest& guest, std::uint64_t result, const In& in, c
         locked_ = 0;
         return;
     }
+    if (making_) {
+        TookBurst(guest, was, result, in, say);
+        return;
+    }
     if (!start_) return;
     Start& s = *start_;
     switch (was) {
@@ -311,9 +363,7 @@ void Bands::Took(CoopPuppet::Guest& guest, std::uint64_t result, const In& in, c
         }
         break;
     case Pending::find:
-        if ((result & 1) == 0 || !Read(guest, block_ + kFile, s.file) || !Read(guest, block_ + kSet, s.set) ||
-            s.file < 0 || s.set < 0) {
-            s.file = s.set = -1;
+        if (!FoundSet(guest, result, s.file, s.set)) {
             if (!s.band.spare) {
                 s.band.spare = true;  // (asked for next)
                 break;
@@ -345,6 +395,184 @@ void Bands::Took(CoopPuppet::Guest& guest, std::uint64_t result, const In& in, c
     }
 }
 
+// The search for a loaded set of this name (nothing: our memory could not be written).
+std::optional<CoopPuppet::Call> Bands::Find(CoopPuppet::Guest& guest, const In& in, std::uint64_t manager,
+                                            std::string_view set) {
+    std::array<char, kNameMax> text{};
+    std::copy_n(set.begin(), std::min(set.size(), text.size() - 1), text.begin());
+    const std::array<std::int32_t, 2> none{-1, -1};
+    if (!guest.Write(block_ + kName, text.data(), text.size()) || !guest.Write(block_ + kFile, none.data(), sizeof none)) {
+        return std::nullopt;
+    }
+    CoopPuppet::Call c = Make(Pending::find, in.main + addr::kFindSet);
+    c.x[1] = manager;
+    c.x[2] = block_ + kName;
+    c.x[3] = block_ + kFile;
+    c.x[4] = block_ + kSet;
+    return c;
+}
+
+// Its answer; false: no loaded file has the set (both numbers are -1 then).
+bool Bands::FoundSet(CoopPuppet::Guest& guest, std::uint64_t result, std::int32_t& file, std::int32_t& set) const {
+    if ((result & 1) != 0 && Read(guest, block_ + kFile, file) && Read(guest, block_ + kSet, set) && file >= 0 && set >= 0) {
+        return true;
+    }
+    file = set = -1;
+    return false;
+}
+
+void Bands::NoBursts(const Say& say, const std::string& why) {
+    say("fx: burst: not made: " + why);
+    if (++bursts_bad_ == kBadMax) say("fx: " + std::to_string(kBadMax) + " times no burst made: no more in this scene");
+}
+
+// The bursts asked since the last frame become this frame's, as far as there is room.
+void Bands::OpenBursts(CoopPuppet::Guest& guest, const In& in, const Say& say) {
+    std::vector<Shot> shots = std::exchange(asked_, {});
+    if (bursts_bad_ >= kBadMax) return;
+    // (one that ends this frame still counts: its set is alive until its kill, after these are made)
+    const std::size_t room = kBurstsAll - std::min(kBurstsAll, shots_.size());
+    if (shots.size() > room) shots.resize(room);
+    if (shots.empty()) return;
+    std::uint8_t barred = 1;
+    if (in.result == 0) {
+        NoBursts(say, "this runtime gives no place for the make's result (Longshot only)");
+    } else if (manager_ == 0 || !Read(guest, manager_ + addr::kNoMake, barred)) {
+        NoBursts(say, "no effect manager");
+    } else if ((barred & 1) != 0) {
+        NoBursts(say, "the effect manager makes nothing now");
+    } else {
+        making_.emplace();
+        making_->shots = std::move(shots);
+        making_->manager = manager_;
+    }
+}
+
+void Bands::TookBurst(CoopPuppet::Guest& guest, Pending was, std::uint64_t result, const In& in, const Say& say) {
+    Making& m = *making_;
+    switch (was) {
+    case Pending::malloc:
+        block_ = result;
+        if (block_ == 0) {
+            NoBursts(say, "no memory");
+            making_.reset();
+        }
+        break;
+    case Pending::find: {
+        const BurstId id = m.shots[m.next].id;
+        Found& f = m.found[static_cast<std::size_t>(id)];
+        if (!FoundSet(guest, result, f.file, f.set)) {
+            f.missing = std::exchange(f.spare, true);  // (the spare is asked for next)
+            if (f.missing) {
+                say("fx: burst " + std::string(BurstOf(id).name) + ": no loaded effect file has " +
+                    std::string(BurstOf(id).set) + " or " + std::string(BurstOf(id).spare));
+            }
+        }
+        break;
+    }
+    case Pending::lock:
+        locked_ = m.manager + addr::kMakeMutex;
+        break;
+    case Pending::make: {
+        Shot s = m.shots[m.next++];
+        if (Read(guest, in.result, s.set.set) && Read(guest, in.result + 8, s.set.serial) && Alive(guest, s.set)) {
+            const auto& row = BurstOf(s.id);
+            const std::array<float, 4> colour{row.colour[0], row.colour[1], row.colour[2], row.opacity};
+            guest.Write(s.set.set + addr::kColour, colour.data(), sizeof colour);  // (not written: its own colours)
+            shots_.push_back(s);
+            ++m.made;
+            m.placed = false;
+        }
+        break;
+    }
+    case Pending::place:
+        m.placed = true;
+        break;
+    default:
+        break;
+    }
+}
+
+// Every look searched first, then all of them made and placed under one hold of the mutex.
+std::optional<CoopPuppet::Call> Bands::MakeBursts(CoopPuppet::Guest& guest, const In& in, const Say& say) {
+    Making& m = *making_;
+    if (block_ == 0) {
+        CoopPuppet::Call c = Make(Pending::malloc, in.main + CoopPuppet::addr::kMalloc);
+        c.x[0] = kBlockSize;
+        return c;
+    }
+    const auto found = [&]() -> Found& { return m.found[static_cast<std::size_t>(m.shots[m.next].id)]; };
+    if (locked_ == 0 && m.made == 0) {
+        for (m.next = 0; m.next < m.shots.size(); ++m.next) {
+            const Found& f = found();
+            if (f.missing || f.file >= 0) continue;
+            const auto& row = BurstOf(m.shots[m.next].id);
+            if (auto c = Find(guest, in, m.manager, f.spare ? row.spare : row.set)) return c;
+            NoBursts(say, "our memory could not be written");
+            making_.reset();
+            return std::nullopt;
+        }
+        m.next = 0;
+        std::erase_if(m.shots, [&](const Shot& s) { return m.found[static_cast<std::size_t>(s.id)].missing; });
+        if (m.shots.empty()) {
+            NoBursts(say, "none of their sets is loaded");
+            making_.reset();
+            return std::nullopt;
+        }
+        CoopPuppet::Call c = Make(Pending::lock, in.main + addr::kLockMutex);
+        c.x[0] = m.manager + addr::kMakeMutex;
+        return c;
+    }
+    if (!m.placed) {
+        const Shot& s = shots_.back();
+        const auto& row = BurstOf(s.id);
+        const Matrix at = UprightMatrix({s.at[0], s.at[1] + row.height * s.scale, s.at[2]}, row.size * s.scale, 1.0f);
+        if (guest.Write(block_ + kMatrix, at.data(), sizeof at)) {
+            CoopPuppet::Call c = Make(Pending::place, in.main + addr::kPlace);
+            c.x[0] = s.set.set;
+            c.x[1] = block_ + kMatrix;
+            return c;
+        }
+        shots_.back().over = true;  // (no place: killed below, not left at the world's middle)
+        m.placed = true;
+    }
+    if (m.next < m.shots.size()) {
+        const Found& f = found();
+        CoopPuppet::Call c = Make(Pending::make, in.main + addr::kMake);
+        c.x[0] = m.manager;
+        c.x[1] = static_cast<std::uint32_t>(f.file);
+        c.x[2] = static_cast<std::uint32_t>(f.set);
+        c.x[3] = kGroup;
+        return c;
+    }
+    const std::size_t made = m.made, asked = m.shots.size();
+    const std::string_view name = BurstOf(m.shots.front().id).name;
+    making_.reset();
+    if (made == 0) {
+        NoBursts(say, "the manager gave no set");
+    } else {
+        bursts_bad_ = 0;
+        say("fx: burst " + std::string(name) + (asked > 1 ? " and more" : "") + ": " + std::to_string(made) + " of " +
+            std::to_string(asked) + " made, " + std::to_string(shots_.size()) + " alive");
+    }
+    CoopPuppet::Call c = Make(Pending::unlock, in.main + addr::kUnlockMutex);
+    c.x[0] = locked_;
+    return c;
+}
+
+std::optional<CoopPuppet::Call> Bands::EndBursts(CoopPuppet::Guest& guest, const In& in) {
+    while (true) {
+        const auto s = std::find_if(shots_.begin(), shots_.end(), [](const Shot& x) { return x.over; });
+        if (s == shots_.end()) return std::nullopt;
+        const Handle h = s->set;
+        shots_.erase(s);
+        if (!Alive(guest, h)) continue;
+        CoopPuppet::Call c = Make(Pending::kill, in.main + addr::kKill);
+        c.x[0] = h.set;
+        return c;
+    }
+}
+
 std::optional<CoopPuppet::Call> Bands::StartStep(CoopPuppet::Guest& guest, const In& in, const Say& say) {
     Start& s = *start_;
     const std::string_view set = SetOf(s.band);
@@ -359,18 +587,8 @@ std::optional<CoopPuppet::Call> Bands::StartStep(CoopPuppet::Guest& guest, const
         return std::nullopt;
     };
     if (s.file < 0) {
-        std::array<char, kNameMax> text{};
-        std::copy_n(set.begin(), std::min(set.size(), text.size() - 1), text.begin());
-        const std::array<std::int32_t, 2> none{-1, -1};
-        if (!guest.Write(block_ + kName, text.data(), text.size()) || !guest.Write(block_ + kFile, none.data(), sizeof none)) {
-            return lost();
-        }
-        CoopPuppet::Call c = Make(Pending::find, in.main + addr::kFindSet);
-        c.x[1] = s.manager;
-        c.x[2] = block_ + kName;
-        c.x[3] = block_ + kFile;
-        c.x[4] = block_ + kSet;
-        return c;
+        if (auto c = Find(guest, in, s.manager, set)) return c;
+        return lost();
     }
     if (locked_ == 0 && s.anchor == 0) {
         CoopPuppet::Call c = Make(Pending::lock, in.main + addr::kLockMutex);
@@ -465,6 +683,10 @@ std::optional<CoopPuppet::Call> Bands::Next(CoopPuppet::Guest& guest, bool after
         }
     }
     if (in.main == 0) return std::nullopt;
+    if (making_) {
+        if (auto c = MakeBursts(guest, in, say)) return c;
+    }
+    if (auto c = EndBursts(guest, in)) return c;
     if (start_) {
         if (auto c = StartStep(guest, in, say)) return c;
     }

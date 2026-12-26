@@ -27,6 +27,13 @@
 // faded, each only while the game's manager is the one that made it and the handle is still ours (Alive). Another manager:
 // forgotten with no call (its sets went with it).
 //
+// Bursts (design-trial-powers-0152 P2a; the table is coop_rogue_bursts.h): one set each, made where asked, never moved, and
+// killed at the end of its life. The bursts asked since the last frame are made together in the next one: a search a look,
+// then under one hold of the mutex a make and a place each. Their colour and opacity are four floats of the set (kColour;
+// the game's own setters main+0x1087a0 and main+0x108d60 only store them), written between the make and the place, so no
+// frame shows them white. The end is kKill (set, 0), the game's own (main+0x1173d0). A scene change and all the other edges
+// above kill every burst; one asked in a menu, an event or a load is dropped, so nothing old shows later.
+//
 // No emulator or Longshot code here: coop_rogue_fx_game.cpp reads the sword and the foe and gives the frames.
 #pragma once
 
@@ -39,6 +46,8 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include "coop_rogue_bursts.h"
 
 namespace CoopPuppet {
 class Guest;
@@ -61,6 +70,8 @@ inline constexpr std::uint64_t kUnlockMutex = 0x3c42470;  // main+: nn::os::Unlo
 inline constexpr std::uint64_t kMake = 0x10f400;        // main+: (manager, file, set, group), x8 -> the handle, 20 bytes
 inline constexpr std::uint64_t kPlace = 0x10ba70;       // main+: (set, &matrix)
 inline constexpr std::uint64_t kFade = 0x10f6e0;        // main+: (set, 0)
+inline constexpr std::uint64_t kKill = 0x117380;        // main+: (set, 0): it is gone at once
+inline constexpr std::uint64_t kColour = 0x320;         // set: 4 x f32, red, green, blue, opacity (times its own)
 inline constexpr std::uint64_t kSetOn = 0x18;           // set: u8, 1 while it runs
 inline constexpr std::uint64_t kSetKilled = 0x1a;       // set: u8, not 0 once killed
 inline constexpr std::uint64_t kSetSerial = 0x58;       // set: u32, new at each make
@@ -92,11 +103,16 @@ inline constexpr std::uint64_t kAskMs = 10'000;  // an ask waits this long for a
 inline constexpr std::uint64_t kMaxStepMs = 100;  // a stalled frame moves a band no further than this
 inline constexpr std::uint32_t kGroup = 1;        // the manager's group an effect user starts from (main+0x10db10)
 inline constexpr unsigned kBadMax = 3;            // so many throws in a row that made nothing: no more waves (Bad)
+inline constexpr float kAheadMetres = 8.0f;       // a swing with no lock throws this far
+inline constexpr std::size_t kBurstsAll = 16;     // a screen's bursts; one more is not shown
 
-// "/rogue fx <element>": its element; nothing: not this command. bad: "/rogue fx" with no known element.
+// "/rogue fx <element>": its element; "/rogue fx burst <name> [1 to 16]": that burst, so many at once. Nothing: not this
+// command. bad: "/rogue fx" with anything else.
 struct Command {
     bool bad = false;
     Element element = Element::storm;
+    std::optional<BurstId> burst = std::nullopt;
+    std::size_t count = 1;
 };
 std::optional<Command> ParseCommand(std::string_view text);
 std::string Usage();
@@ -118,6 +134,8 @@ float FlightSeconds(float metres, float speed);
 // Nothing: out of range (or a place is not a number).
 std::optional<Flight> Between(const Vec3& from, const Vec3& to, float speed);
 std::optional<Flight> Plan(const Blade& blade, const Vec3& foe, float speed);
+// With no lock: level, kAheadMetres along `facing` (Link's +Z axis). Nothing: he faces nowhere.
+std::optional<Flight> Ahead(const Blade& blade, const Vec3& facing, float speed);
 // The band opens in the first fifth of the way: a bow across it, its ends trailing and tilted, over a low arc.
 Vec3 AnchorAt(const Flight& f, std::size_t anchor, float flown);
 // The size of the element's set after `seconds`: storm flickers, the others breathe.
@@ -166,11 +184,15 @@ public:
     void Ask(Element e, std::uint64_t now_ms);
     // One band of player `who` (0: ours), begun at the next frame; dropped over the caps or when nothing may be thrown.
     void Throw(std::uint8_t who, Element e, const Flight& flight);
+    // One burst of the table at `at` (a foe's or Link's feet), `scale` times its size (a foe's), begun at the next frame.
+    // A picture only. Over kBurstsAll, or when nothing may be shown, it is dropped.
+    void Burst(BurstId id, const Vec3& at, float scale = 1.0f);
+    std::size_t BurstCount() const;
     // kBadMax throws in a row made nothing: this game cannot show them, throw no more (Forget: tried again).
     bool Bad() const;
-    // Every band ends at the next frame's start.
+    // Every band and burst ends at the next frame's start; bursts asked before this are dropped.
     void Forget();
-    // Anything to do: an ask, a band, or a call under way.
+    // Anything to do: an ask, a band, a burst, or a call under way.
     bool Busy() const;
     // An ask waits for a sword and a foe.
     bool Asked() const;
@@ -183,7 +205,7 @@ public:
     bool Room(std::uint8_t who) const;
 
 private:
-    enum class Pending : std::uint8_t { none, malloc, find, lock, make, place, unlock, move, fade };
+    enum class Pending : std::uint8_t { none, malloc, find, lock, make, place, unlock, move, fade, kill };
     struct Band {
         std::uint8_t who = 0;
         Element element = Element::storm;
@@ -213,6 +235,27 @@ private:
         Flight flight{};
     };
 
+    struct Shot {  // a burst asked for, or alive
+        BurstId id = BurstId::stun;
+        Vec3 at{};
+        float scale = 1.0f;
+        Handle set{};
+        float age = 0.0f;
+        bool over = false;
+    };
+    struct Found {  // this frame's answer for one row of the table
+        bool spare = false, missing = false;
+        std::int32_t file = -1, set = -1;
+    };
+    struct Making {  // this frame's new bursts
+        std::vector<Shot> shots{};
+        std::array<Found, kBursts.size()> found{};
+        std::uint64_t manager = 0;
+        std::size_t next = 0;   // the next one to make
+        std::size_t made = 0;
+        bool placed = true;     // the last one made (shots_.back()) has its place
+    };
+
     static std::string_view SetOf(const Band& b) { return b.spare ? LookOf(b.element).spare : LookOf(b.element).set; }
     static Matrix MatrixOf(const Band& b, std::size_t anchor);
     void NotMade(const Say& say, Element e, const std::string& why);
@@ -220,6 +263,13 @@ private:
     bool RoomLocked(std::uint8_t who) const;
     void Begin(CoopPuppet::Guest& guest, const In& in, const Say& say);
     void Took(CoopPuppet::Guest& guest, std::uint64_t result, const In& in, const Say& say);
+    void OpenBursts(CoopPuppet::Guest& guest, const In& in, const Say& say);
+    void NoBursts(const Say& say, const std::string& why);
+    void TookBurst(CoopPuppet::Guest& guest, Pending was, std::uint64_t result, const In& in, const Say& say);
+    std::optional<CoopPuppet::Call> MakeBursts(CoopPuppet::Guest& guest, const In& in, const Say& say);
+    std::optional<CoopPuppet::Call> EndBursts(CoopPuppet::Guest& guest, const In& in);
+    std::optional<CoopPuppet::Call> Find(CoopPuppet::Guest& guest, const In& in, std::uint64_t manager, std::string_view set);
+    bool FoundSet(CoopPuppet::Guest& guest, std::uint64_t result, std::int32_t& file, std::int32_t& set) const;
     std::optional<CoopPuppet::Call> StartStep(CoopPuppet::Guest& guest, const In& in, const Say& say);
     std::optional<CoopPuppet::Call> BandStep(CoopPuppet::Guest& guest, const In& in, const Say& say);
     CoopPuppet::Call Make(Pending p, std::uint64_t function);
@@ -237,6 +287,9 @@ private:
     std::optional<Start> start_;
     std::vector<Band> bands_;
     std::size_t at_ = 0;          // this frame's next (band, anchor)
+    std::vector<Shot> asked_, shots_;  // bursts for the next frame; alive
+    std::optional<Making> making_;
+    unsigned bursts_bad_ = 0;     // frames in a row that made none of theirs
 };
 
 // The block's layout.

@@ -114,6 +114,14 @@ OPTIONAL = (
     #    weapons show no element look').
     "ELink2/elink2.Product.*.belnk.zs",
     "Effect/static.*.vsetb.byml.zs",
+    #  - build.EFFECT_LIST_GLOB + ELEMENT_EFFECT_GLOBS: the game's list of always-loaded effect files and the files with
+    #    the element looks' sets (weapon_looks.ELEMENT_FILES) that go on it.
+    "Effect/EffectFileInfo.Product.*.byml.zs",
+    "Effect/Enemy_Bari.*.vsetb.byml.zs",
+    "Effect/Item_DinFire.*.vsetb.byml.zs",
+    "Effect/Item_Arrow_Ice.*.vsetb.byml.zs",
+    "Effect/Item_Arrow_Light.*.vsetb.byml.zs",
+    "Effect/FaroreWindWarpPoint.*.vsetb.byml.zs",
 )
 
 REDUMP = ("Delete the folder {romfs} and dump again: Join.bat, right-click the game, "

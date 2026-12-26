@@ -6251,10 +6251,11 @@ public:
     struct SlotReadState {
         std::optional<ChildSlotSeen> slot;
         int tries = 0;
+        bool pending = false;  // a slot of its maker still waits for the actor it asked for
     };
     static constexpr int kSlotTries = 3;  // walks a fresh child is looked for in its makers (its handle may come late)
+    static constexpr int kSlotPendingTries = 30;  // ... while such a slot is seen: about a second of walks
     std::unordered_map<u64, SlotReadState> slot_reads_;                 // child actor -> its slot read
-    std::map<std::string, std::vector<std::uint64_t>> slot_learned_;   // "maker/holder" -> the holder block's path
     std::set<std::string> slot_said_;                                  // kinds said once: no slot found
     std::vector<CoopLiftRide::Lift> ride_lifts_;  // jabu-lifts (#65): this walk's lifts
     std::vector<CoopPlatformCarry::MotorLift> motor_lifts_;  // this walk's motor lifts (coop_platform_carry.h Solids)
@@ -12838,12 +12839,10 @@ private:
     }
 
     // design-child-ids-0142 phase 1 (coop_child_probe.h FindSlot): each made actor of a holder child kind (no placement
-    // hash) is looked for in the live makers of its kind in this walk, nearest first; where it sits (the holder's
-    // block, the item) is its slot (Seen::child_slot), read once per child life. The first path found for a maker kind
-    // and holder is learned (one block read for its later children) and said once as a guess.
+    // hash) is looked for in the holders of the live makers of its kind in this walk, nearest first; the place in the
+    // holder's own list is its slot (Seen::child_slot), read once per child life.
     void ChildSlots(Reader& r, std::vector<Seen>& seen) {
         const auto read = [&r](u64 at, void* out, std::size_t size) { return r.Read(at, out, size); };
-        const CoopChildProbe::Limits limits = CoopChildProbe::SlotLimits();
         std::unordered_set<u64> now;
         for (Seen& s : seen) {
             now.insert(s.address);
@@ -12851,8 +12850,9 @@ private:
             const auto rows = CoopChildProbe::MakersOf(s.name);
             if (rows.empty()) continue;
             SlotReadState& st = slot_reads_[s.address];
-            if (!st.slot && st.tries < kSlotTries) {
+            if (!st.slot && st.tries < (st.pending ? kSlotPendingTries : kSlotTries)) {
                 ++st.tries;
+                st.pending = false;
                 std::vector<std::pair<float, const Seen*>> makers;
                 for (const Seen& m : seen) {
                     if (m.address == s.address) continue;
@@ -12871,35 +12871,25 @@ private:
                 for (const auto& [d2, m] : makers) {
                     for (const CoopChildProbe::Holder* h : rows) {
                         if (h->maker != m->name) continue;
-                        const std::string key = std::string(h->maker) + "/" + std::string(h->holder);
-                        const auto learned = slot_learned_.find(key);
-                        const auto got = CoopChildProbe::FindSlot(
-                            read, m->address, s.address, learned != slot_learned_.end() ? &learned->second : nullptr,
-                            limits);
-                        if (!got) continue;
-                        st.slot = ChildSlotSeen{m->address, h->hash, got->item};
-                        if (learned == slot_learned_.end() || learned->second != got->prefix) {
-                            std::string path;
-                            for (const u64 off : got->prefix) path += CoopChildProbe::Hex(off) + ">";
-                            LOG_INFO(Core,
-                                     "coop: child-slot guess: {} of {} holder {} sits at {}[item {}] (the holder's slot "
-                                     "block; confirm: the 'coop: child-probe: child' item paths agree on both games; "
-                                     "overturn: they differ, or 'in no live maker's memory'; switch "
-                                     "LICHII_COOP_CHILD_SLOTS=0)",
-                                     s.name, m->name, h->holder, path.empty() ? std::string("the maker") : path,
-                                     got->item);
-                            slot_learned_[key] = got->prefix;
+                        const auto got = CoopChildProbe::FindSlot(read, m->address, s.address, h->hash);
+                        st.pending = st.pending || got.pending;
+                        if (!got.item) continue;
+                        st.slot = ChildSlotSeen{m->address, h->hash, *got.item};
+                        if (slot_said_.insert(s.name + "/" + std::string(h->holder)).second) {
+                            LOG_INFO(Core, "coop: child-slot: {} of {} sits in its holder {} item {}", s.name, m->name,
+                                     h->holder, *got.item);
                         }
                         break;
                     }
                     if (st.slot) break;
                 }
-                if (!st.slot && st.tries == kSlotTries && slot_said_.insert(s.name).second) {
+                if (!st.slot && !st.pending && st.tries >= kSlotTries && slot_said_.insert(s.name).second) {
                     LOG_INFO(Core, "coop: child-slot: {} found in no live maker's holder ({} walks): today's rule for it",
                              s.name, kSlotTries);
                 }
             }
             if (st.slot) s.child_slot = st.slot;
+            s.child_slot_pending = !st.slot && st.pending && st.tries < kSlotPendingTries;
         }
         for (auto it = slot_reads_.begin(); it != slot_reads_.end();) {
             it = now.contains(it->first) ? std::next(it) : slot_reads_.erase(it);

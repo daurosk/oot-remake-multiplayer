@@ -24,6 +24,15 @@ constexpr std::array<Box, 2> kBoxes{{
     {51.07f, 62.07f, 116.17f, 132.17f, -54.39f, -11.39f},    // east, centre x 56.57
 }};
 
+// All that turns: the corridor's model is the hallway and the chamber at its far end (west: the Boss Key's chest), one
+// body round the axis x -56.5 / 56.5, y 126. Its bounds (ActorInfo ModelAabb: 11.18 at most from the axis, 18.63 behind
+// its place at z -50.25) grown by 0.5; the near end is the trigger box's. The game's trigger box leaves the chamber out:
+// in solo nobody is in there when the eye is shot.
+constexpr std::array<Box, 2> kTurning{{
+    {-68.18f, -44.82f, 114.32f, 137.68f, -69.38f, -11.39f},  // west
+    {44.82f, 68.18f, 114.32f, 137.68f, -69.38f, -11.39f},    // east
+}};
+
 bool Inside(const Box& b, const Vec& p) {
     return std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]) && p[0] >= b.x0 && p[0] <= b.x1 &&
            p[1] >= b.y0 && p[1] <= b.y1 && p[2] >= b.z0 && p[2] <= b.z1;
@@ -113,7 +122,7 @@ bool TurnWaits(int hallway, const Here& here) {
     if (here.scene != kScene) {
         return false;
     }
-    return here.in_event || !here.at || HallwayAt(here.scene, *here.at) == hallway;
+    return here.in_event || !here.at || Inside(kTurning.at(static_cast<std::size_t>(hallway)), *here.at);
 }
 
 std::optional<int> HallwayOfTurn(std::string_view event) {

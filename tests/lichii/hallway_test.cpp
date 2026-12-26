@@ -124,6 +124,15 @@ TEST_CASE("hallway: another player's turn waits only under our Link or in our ev
     CHECK(CoopHallway::TurnWaits(0, Here{"ForestTemple", kWestInside, false}));     // never round our Link
     CHECK_FALSE(CoopHallway::TurnWaits(1, Here{"ForestTemple", kWestInside, false}));  // the other hallway may turn
     CHECK(CoopHallway::TurnWaits(1, Here{"ForestTemple", kEastInside, false}));
+    // The chamber at the far end turns with the hallway: beside the Boss Key's chest (west), and its twin (east).
+    const Vec west_chest{-50.5f, 124.5f, -62.5f}, east_end{62.0f, 124.5f, -59.5f};
+    CHECK_FALSE(CoopHallway::HallwayAt("ForestTemple", west_chest).has_value());
+    CHECK(CoopHallway::TurnWaits(0, Here{"ForestTemple", west_chest, false}));
+    CHECK_FALSE(CoopHallway::TurnWaits(1, Here{"ForestTemple", west_chest, false}));
+    CHECK(CoopHallway::TurnWaits(1, Here{"ForestTemple", east_end, false}));
+    CHECK_FALSE(CoopHallway::TurnWaits(0, Here{"ForestTemple", Vec{-43.0f, 124.5f, -59.5f}, false}));  // out by its door
+    CHECK_FALSE(CoopHallway::TurnWaits(1, Here{"ForestTemple", Vec{43.0f, 124.5f, -59.5f}, false}));
+    CHECK_FALSE(CoopHallway::TurnWaits(0, Here{"ForestTemple", Vec{-56.5f, 107.0f, -59.5f}, false}));  // the room below
     CHECK(CoopHallway::TurnWaits(0, Here{"ForestTemple", std::nullopt, false}));  // our place not read
     CHECK(CoopHallway::TurnWaits(0, Here{"ForestTemple", kWestEye, true}));
     CHECK_FALSE(CoopHallway::TurnWaits(0, Here{"KokiriForest", kWestInside, false}));

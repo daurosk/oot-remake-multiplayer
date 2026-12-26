@@ -94,7 +94,8 @@ struct Here {
     bool in_event = false;  // an event our own Link is in
 };
 
-// Whether another player's turn of `hallway` waits in our game now.
+// Whether another player's turn of `hallway` waits in our game now: our Link is in the hallway or in the chamber at its
+// far end, which turns with it (more than HallwayAt's trigger box), or in an event, or is not read.
 bool TurnWaits(int hallway, const Here& here);
 
 // The eye's answer to another player's turn is not run (A368, runs NEXT2-279 and NEXT2-291). The eye switch

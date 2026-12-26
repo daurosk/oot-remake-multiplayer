@@ -335,7 +335,8 @@ their own event, dead: the down-but-not-out code's `UnseenWhy`, the same set ene
   `ForestTemple_SageOfForest_TwistedCorridor_A_02` (its flow also writes `_A_03` and `_A_04`), east `_A_01`: the flags'
   numbers are not the actors'. Before, these flags waited until the player left the temple, so a friend's hallway stayed
   twisted. Now another player's turn is written at once (`CoopHallway::TurnWaits`), except while our Link is inside that
-  hallway (it lands when they step out), while an event of ours runs (our own turn reads the flag and writes its
+  hallway or the chamber at its far end (it lands when they step out; the chamber, in the west with the Boss Key's
+  chest, is one body with the hallway and turns with it, and the trigger box above leaves it out), while an event of ours runs (our own turn reads the flag and writes its
   opposite) or while our Link's place is not read. The flag is the state; a late joiner or a
   player loading the room gets it with the load. `IsReverse` only asks for an autosave in the west room, and each
   game's hallway makes its own `IsConstraint` (the door beside it): both still wait for the load.
@@ -369,7 +370,7 @@ their own event, dead: the down-but-not-out code's `UnseenWhy`, the same set ene
   `BootUp` whose outputs lead to an event request): these two eyes are the only toggles among them
   (`ActorLogicEyeSwitchSilver`); the others are of the first-on, force-control and step kinds, whose flags are set once,
   and their events are covered by the event rules above. The Water Temple's crystals of rooms 4 and 10
-  (`Obj_SwitchHit_A_06`) toggle too, but lead to no event. Not yet run in a game.
+  (`Obj_SwitchHit_A_06`) toggle too, but lead to no event.
 - Log, in both games: `coop: hallway: our turn of the west hallway (turn flag now 1): the others take it over` and
   `coop: hallway: the west hallway's turn taken over from another player (turn flag now 1)`.
 - Other room turns: only these two flows turn a room (`kRoomStory`). The Shadow Temple's `Obj_ShadowTemple_RotateFloor`

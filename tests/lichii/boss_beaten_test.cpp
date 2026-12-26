@@ -1774,6 +1774,9 @@ TEST_CASE("boss beaten: A256: the manager is asked out once, and Try Again is pu
         CHECK(f.v[kStoneForest] == h("MeetBoss"));
         mend.Loaded(true);
         CHECK(mend.List(io, live).empty());
+    }
+}
+
 TEST_CASE("boss beaten: Boss Shuffle, a moved boss's death never ends its home dungeon") {
     for (std::uint8_t room = 0; room < 8; ++room) {
         const BeatenSet* set = CoopBossBeaten::ForRoom(room);

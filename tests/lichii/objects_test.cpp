@@ -3996,6 +3996,45 @@ TEST_CASE("objects: a boss copy in step with its owner gets no frame set, a drif
     CHECK(old_sets == 15);
 }
 
+TEST_CASE("objects: a copy's loop 40 frames off is in step after one set, though the set leaves its timer (boss-copies P3)") {
+    // King Dodongo's 'Rolling_Loop' (rc4 logs: "its frame sets do not take (39.0 frames off)"). The slot's timer runs
+    // on by itself and no set moves it; the animation itself is where the set put it.
+    CoopObjects::PlayWish p;
+    p.address = 0x200;
+    p.name = "Rolling_Loop";
+    p.play_frame = true;
+    p.boss = true;
+    p.loop = 90.0f;
+    p.run = 1.0f;
+    const auto run = [&p](bool set_takes) {
+        CoopNpcAnim::Resync resync;
+        int sets = 0;
+        int gave_up = 0;
+        float moved = 0.0f;  // what the sets really moved the animation by
+        float worst_after = 0.0f;
+        for (int i = 0; i < 80; ++i) {  // 5 s of samples
+            const std::uint64_t now_ms = 1000 + static_cast<std::uint64_t>(i) * 66;
+            const float ran = static_cast<float>(i) * 1.98f;
+            const float want = CoopNpcAnim::Wrapped(ran + 50.0f, p.loop);
+            const float timer = set_takes ? 10.0f + ran : 10.0f;  // (false: a slot that stands: no set helps it)
+            const auto check = CoopObjects::CheckCopyFrame(p, 0x200, want, timer, now_ms, resync);
+            if (check.set) {
+                ++sets;
+                moved = *check.set - timer;
+            } else if (sets > 0) {
+                worst_after = std::max(worst_after, CoopNpcAnim::CopyGap(timer + moved + p.loop, want, p.loop));
+            }
+            gave_up += check.gave_up ? 1 : 0;
+        }
+        return std::make_tuple(sets, gave_up, worst_after);
+    };
+    const auto [sets, gave_up, worst] = run(true);
+    CHECK(sets == 1);       // before: 2
+    CHECK(gave_up == 0);    // before: 1
+    CHECK(worst < 1.0f);
+    CHECK(std::get<1>(run(false)) == 1);  // a slot whose animation does not run is still given up
+}
+
 TEST_CASE("objects: an enemy copy plays its owner's hide animation too (enemy-sync phase 3, was issue 35's exception)") {
     CHECK(CoopObjects::IsHideAnimation("Upside_Visible_Off_Spine4"));
     CHECK(CoopObjects::IsHideAnimation("DownSide_Visible_Off_Withered_Spine6"));

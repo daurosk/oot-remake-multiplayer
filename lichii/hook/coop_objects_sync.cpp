@@ -838,12 +838,18 @@ CopyFrameCheck CheckCopyFrame(const PlayWish& p, std::uint64_t key, float frame,
     if (!to_set) {
         return out;
     }
-    out.gap = copy_frame ? CoopNpcAnim::CopyGap(*copy_frame, *to_set, p.loop) : std::numeric_limits<float>::infinity();
+    // design-boss-copies-0152 P3: the slot's timer plus what our last set moved its animation by (a set leaves the timer).
+    const float run = p.run < 0.0f ? p.rate : p.run;
+    out.gap = copy_frame ? CoopNpcAnim::CopyGap(resync.Place(key, p.name, *copy_frame, now_ms, run), *to_set, p.loop)
+                         : std::numeric_limits<float>::infinity();
     // jitter-b: at most once a second per copy and slot, and not again while sets do not take.
     const auto verdict = resync.Check(key, p.name, out.gap, now_ms);
     out.gave_up = verdict == CoopNpcAnim::Resync::Verdict::give_up;
     if (verdict == CoopNpcAnim::Resync::Verdict::set) {
         out.set = to_set;
+        if (copy_frame) {
+            resync.NoteSet(key, *to_set, *copy_frame, now_ms, run);
+        }
     }
     return out;
 }

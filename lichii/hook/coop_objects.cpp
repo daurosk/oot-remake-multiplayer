@@ -1977,6 +1977,9 @@ public:
             } else {
                 frame_after_.reset();  // row 413: from its start (the play request's own)
             }
+            if (p.play_frame) {  // design-boss-copies-0152 P3: the set after this play leaves the timer at 0 too
+                resync_.Played(key, p.name, to_set.value_or(0.0f), now_ms, p.run < 0.0f ? p.rate : p.run);
+            }
             if (p.alias && slot_name_at != 0 && !slot_name.empty()) {
                 alias_after_ = std::make_tuple(p.address, slot_name_at, slot_name, p.name);
             }

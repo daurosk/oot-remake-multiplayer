@@ -1457,7 +1457,7 @@ bool Active() {
 
 void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, bool event, bool menu, std::size_t players,
            std::uint64_t shared_us, std::optional<std::int32_t> magic_most) {
-    CoopRogueFxGame::Frame(main_base, scene, event, menu);
+    CoopRogueFxGame::Frame(main_base, scene, event, menu, players);
     const bool circling = OthersFrame(main_base, shared_us);
     // design-trial-momentum-0153: a base rule, so the calc step runs through a run's waves, a pick owned or not.
     std::uint64_t run = 0;

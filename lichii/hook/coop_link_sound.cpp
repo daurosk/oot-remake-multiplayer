@@ -348,6 +348,11 @@ void SetOurPieceEffectUsers(const std::array<std::uint64_t, kPieces>& users) {
     }
 }
 
+namespace {
+std::atomic<std::uint32_t> g_swings{0};
+}  // namespace
+std::uint32_t OurSwings() { return g_swings.load(std::memory_order_acquire); }
+
 std::uint64_t OurPieceEffectUser(std::size_t slot) {
     return slot < kPieces ? g_our_piece_users[slot].load(std::memory_order_relaxed) : 0;
 }
@@ -896,6 +901,7 @@ bool OnEmit(std::uint64_t user, std::uint64_t asset_cell, const Read& read) {
     if ((user == our_effects || piece != 0) && user != ours) {
         // Our Link's effect (row 310), or one of a piece it holds (the sword trail): sent as LINK_EFFECT, and
         // watched for its end on that user.
+        if (piece != 0 && piece != kNaviPiece && name == kSwingTrail) g_swings.fetch_add(1, std::memory_order_acq_rel);
         if (name.empty() || CaughtEffects().size() >= kCaughtMax) {
             return false;
         }

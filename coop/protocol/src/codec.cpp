@@ -3512,6 +3512,36 @@ Error decode_body(Reader& r, EnemySound& m) {
   return Error::none;
 }
 
+// ROGUE_WAVE: u8 player, u8 element (not 0), u8 serial, start and end 3 x f32 each (finite, within kMaxWavePlace).
+Error check_rogue_wave(const RogueWave& m) {
+  const auto ok = [](float v) { return std::isfinite(v) && std::abs(v) <= kMaxWavePlace; };
+  if (!valid_player_or_self(m.player_number) || m.element == 0 || !std::all_of(m.start.begin(), m.start.end(), ok) ||
+      !std::all_of(m.end.begin(), m.end.end(), ok)) {
+    return Error::bad_value;
+  }
+  return Error::none;
+}
+
+Error encode_body(const RogueWave& m, Writer& w) {
+  COOP_TRY(check_rogue_wave(m));
+  w.u8(m.player_number);
+  w.u8(m.element);
+  w.u8(m.serial);
+  for (const float v : m.start) w.f32(v);
+  for (const float v : m.end) w.f32(v);
+  return Error::none;
+}
+
+Error decode_body(Reader& r, RogueWave& m) {
+  m = RogueWave{};
+  COOP_READ(r.u8(m.player_number));
+  COOP_READ(r.u8(m.element));
+  COOP_READ(r.u8(m.serial));
+  for (float& v : m.start) COOP_READ(r.f32(v));
+  for (float& v : m.end) COOP_READ(r.f32(v));
+  return check_rogue_wave(m);
+}
+
 Error check_link_effect(const LinkEffect& m) {
   if (!valid_player_or_self(m.player_number) || (m.flags & ~kLinkEffectFlags) != 0 ||
       !valid_link_sound_name(m.name) || m.piece > kLinkEffectNavi) {
@@ -6029,7 +6059,7 @@ std::size_t save_part_size(std::uint32_t total_size, std::uint16_t index) {
 }
 
 MessageType type_of(const Message& message) {
-  static constexpr MessageType kTypes[] = {
+  static constexpr MessageType kTypes[] = {  // in the order of Message's alternatives
       MessageType::hello,         MessageType::welcome,     MessageType::refused,
       MessageType::player_joined, MessageType::player_left, MessageType::ping,
       MessageType::pong,          MessageType::player_status, MessageType::chat,
@@ -6103,6 +6133,7 @@ MessageType type_of(const Message& message) {
       MessageType::malice_state, MessageType::raise_ask,
       MessageType::save_offer, MessageType::save_offer_answer, MessageType::kill_owed,
       MessageType::report_offer,
+      MessageType::rogue_wave,
   };
   static_assert(std::size(kTypes) == std::variant_size_v<Message>);
   return kTypes[message.index()];
@@ -6202,6 +6233,7 @@ std::string type_name(std::uint16_t type) {
     case MessageType::link_sound: return "LINK_SOUND";
     case MessageType::link_effect: return "LINK_EFFECT";
     case MessageType::enemy_sound: return "ENEMY_SOUND";
+    case MessageType::rogue_wave: return "ROGUE_WAVE";
     case MessageType::boss_scene: return "BOSS_SCENE";
     case MessageType::boss_heart: return "BOSS_HEART";
     case MessageType::boss_alive: return "BOSS_ALIVE";
@@ -6420,6 +6452,7 @@ bool allowed_on_channel(MessageType type, std::uint8_t channel) {
     case MessageType::link_sound:
     case MessageType::link_effect:
     case MessageType::enemy_sound:
+    case MessageType::rogue_wave:
     case MessageType::emote:
     case MessageType::player_form:
     case MessageType::kill_credit:
@@ -6635,6 +6668,7 @@ bool may_send(Sender from, MessageType type) {
     case MessageType::link_sound:
     case MessageType::link_effect:
     case MessageType::enemy_sound:
+    case MessageType::rogue_wave:
     case MessageType::boss_scene:
     case MessageType::boss_heart:
     case MessageType::boss_alive:
@@ -6701,6 +6735,7 @@ auto* player_field(M& message) {
                       std::is_same_v<T, ModList> || std::is_same_v<T, ModSettings> ||
                       std::is_same_v<T, ModData> ||
                       std::is_same_v<T, LinkSound> || std::is_same_v<T, LinkEffect> || std::is_same_v<T, EnemySound> ||
+                      std::is_same_v<T, RogueWave> ||
                       std::is_same_v<T, BossScene> || std::is_same_v<T, BossHeart> ||
                       std::is_same_v<T, BossAlive> || std::is_same_v<T, Emote> || std::is_same_v<T, PlayerLook> || std::is_same_v<T, LiftAsk> ||
                       std::is_same_v<T, LiftAnswer> || std::is_same_v<T, LiftPlace> ||
@@ -6842,6 +6877,7 @@ Error decode(std::span<const std::uint8_t> bytes, Message& out) {
     case MessageType::link_sound: return decode_as<LinkSound>(body, out);
     case MessageType::link_effect: return decode_as<LinkEffect>(body, out);
     case MessageType::enemy_sound: return decode_as<EnemySound>(body, out);
+    case MessageType::rogue_wave: return decode_as<RogueWave>(body, out);
     case MessageType::player_look: return decode_as<PlayerLook>(body, out);
     case MessageType::save_ask: return decode_as<SaveAsk>(body, out);
     case MessageType::save_part: return decode_as<SavePart>(body, out);

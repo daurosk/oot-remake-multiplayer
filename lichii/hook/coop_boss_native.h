@@ -756,13 +756,25 @@ constexpr bool PlainBrainElsewhere(bool plain, std::optional<std::int32_t> own_b
 // owner's Link leaves the room: that wait comes with the hand-over, and the new owner's boss has our Link in its slot 0
 // already: no new target, 'Wait' for good, also when that verb is set again (jv-2304 B 22169-23054, A 33467-33929).
 // The value here is what that module sets. If no Link is in its territory the boss's own brain goes back to its wait.
-// None: Gohma and Barinade (their brains have no such wait), the mid-bosses but Big Octo.
+// None: Gohma and Barinade (their brains have no such wait), Meg (her own rules: kMegFightVerb), Iron Knuckle, Dark Link.
+// fix-flare-lizalfos-takeover-wait-0152: the mid-bosses with that wait too. Lizalfos, Dead Hand and the Gerudo thieves:
+// Bokoblin.brain.wait.module, its verb 'BrainVerb' (the Lizalfos' 56: a sequence that ends in 12 or, for the half whose
+// partner fights, 20), in 1 and in 18, where one stands that did not get home. Flare Dancer: 1 is only his wait before the
+// fight; the search there asks 12 once (its one-shot setter), so a copy whose ask was skipped never asks it again.
 inline constexpr std::int32_t kWaitBrainVerb = 1;
+// The mid-bosses the objects walk takes for bosses: no boss room tells whether their fight has begun (SetNotBegun).
+constexpr bool IsMidBoss(std::string_view name) {
+    return name.starts_with("Enemy_MiddleBoss_") || name == "Enemy_DeadHand";
+}
 constexpr std::optional<std::int32_t> FightBrainOf(std::string_view name) {
     if (name == "Enemy_DungeonBoss_Ganondorf") {
         return 14;
     }
-    if (name == "Enemy_DungeonBoss_Dodongo" || name == "Enemy_DungeonBoss_PhantomGanon" ||
+    if (name == "Enemy_MiddleBoss_Lizalfos") {
+        return 56;
+    }
+    if (name == "Enemy_MiddleBoss_FlareDancer" || name == "Enemy_DeadHand" ||
+        name.starts_with("Enemy_MiddleBoss_GerudoThief") || name == "Enemy_DungeonBoss_Dodongo" || name == "Enemy_DungeonBoss_PhantomGanon" ||
         name == "Enemy_DungeonBoss_Volvagia" || name == "Enemy_DungeonBoss_Morpha" ||
         name.starts_with("Enemy_DungeonBoss_BongoBongo") || name == "Enemy_DungeonBoss_Kotake" ||
         name == "Enemy_DungeonBoss_Koume" || name == "Enemy_DungeonBoss_Twinrova" ||
@@ -790,6 +802,18 @@ inline constexpr std::int32_t kBrainLandBattle = 12;
 // 1 and 18 are one child), with the same way out. A Stalfos in it was handed over three times with no wake.
 inline constexpr std::int32_t kBrainWander = 18;
 constexpr bool IsWaitBrain(std::int32_t verb) { return verb == kBrainWait || verb == kBrainWander; }
+// fix-flare-lizalfos-takeover-wait-0152: a boss in the wait only a new target ends (FightBrainOf).
+constexpr bool WaitsForTarget(std::string_view name, std::int32_t brain) {
+    return FightBrainOf(name).has_value() && (brain == kWaitBrainVerb || (brain == kBrainWander && IsMidBoss(name)));
+}
+// A mid-boss's other two fight phases: 20 (a Lizalfos whose partner fights, the Flare Dancer on foot) and 44 (its target
+// cannot be reached: EnemyCommon.checkchangebraintoinaccessibletotarget).
+inline constexpr std::int32_t kBrainStandby = 20;
+inline constexpr std::int32_t kBrainInaccessible = 44;
+// Its fight runs, or its own search just asked it.
+constexpr bool IsBegunBrain(std::string_view name, std::int32_t verb) {
+    return IsFightBrain(verb) || (verb != 0 && FightBrainOf(name) == verb) || (IsMidBoss(name) && verb == kBrainStandby);
+}
 // Kinds whose 18 is where they rest, not a standstill (their brain.root: the fight's LostSightOfEnemyBrainVerb is 18, or
 // 18 is their own wander or guard phase). They go there from the fight without the walk home (16) that clears the
 // targets, and a Poe keeps a player outside its territory in slot 0 there: OldTargetWatch would wake them on and on.
@@ -2032,7 +2056,7 @@ private:
     // fix-pr-511-handover-r3-0152: a boss whose fight runs, its brain (`brain`) in the wait for a new target.
     static bool LostFight(const Entry& e, std::optional<std::int32_t> brain, std::string_view animation);
     void OldTargetWatch(CoopPuppet::Guest& guest, Entry& e, std::int32_t brain);  // fix-stalfos-stops-for-good-0152
-    void StillWatch(Entry& e, const Boss& b, bool member_waits);  // P1c: the take-over and idle stuck watch (Publish)
+    void StillWatch(Entry& e, const Boss& b, bool member_waits, bool standby);  // P1c: the take-over and idle stuck watch (Publish)
     // design-boss-takeover-stuck-0153 P0: "; plan <name>, <n> late, ..." inside the stuck line's brackets (the reports'
     // tally leaves it out, problem_report.py fingerprint; short: a report keeps 300 characters of a line).
     std::string TakeoverProof(const Entry& e, const Boss& b, std::uint64_t held_since) const;

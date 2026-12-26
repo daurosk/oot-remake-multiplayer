@@ -111,6 +111,7 @@ struct Blade {
 struct Flight {
     Vec3 from{}, to{};     // the blade's middle, the foe
     float seconds = 0.0f;  // the whole flight
+    std::uint8_t lean = 0;  // ROGUE_WAVE's: 1 to 255 for -90 to 90 degrees; 0: the usual tilt
 };
 float Distance(const Vec3& a, const Vec3& b);
 bool InRange(float metres);
@@ -118,6 +119,8 @@ float FlightSeconds(float metres, float speed);
 // Nothing: out of range (or a place is not a number).
 std::optional<Flight> Between(const Vec3& from, const Vec3& to, float speed);
 std::optional<Flight> Plan(const Blade& blade, const Vec3& foe, float speed);
+// How the blade lies across the flight, as Flight::lean. 0: it points along the flight (or nowhere), so it says nothing.
+std::uint8_t LeanOf(const Blade& blade, const Flight& f);
 // The band opens in the first fifth of the way: a bow across it, its ends trailing and tilted, over a low arc.
 Vec3 AnchorAt(const Flight& f, std::size_t anchor, float flown);
 // The size of the element's set after `seconds`: storm flickers, the others breathe.

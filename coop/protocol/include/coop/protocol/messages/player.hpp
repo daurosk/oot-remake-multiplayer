@@ -630,6 +630,7 @@ struct RogueWave {
   std::uint8_t serial = 0;                   // the sender's count of its waves
   Vec3 start{};
   Vec3 end{};
+  std::uint8_t lean = 0;  // how the band leans, as the blade did: 1 to 255 for -90 to 90 degrees; 0: not known
   bool operator==(const RogueWave&) const = default;
 };
 

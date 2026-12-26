@@ -2503,9 +2503,12 @@ TEST_CASE("an emote has its number, channel and layout, and only a known range o
   CHECK_FALSE(ring_lane_of(MessageType::rogue_wave));
   {
     Bytes w;
-    CHECK(encode(RogueWave{0, 0, 1, {}, {}}, w) == Error::bad_value);
-    CHECK(encode(RogueWave{0, 1, 1, {kMaxWavePlace * 2, 0, 0}, {}}, w) == Error::bad_value);
-    CHECK(encode(RogueWave{0, 1, 1, {}, {0, std::nanf(""), 0}}, w) == Error::bad_value);
+    CHECK(encode(RogueWave{0, 0, 1, {}, {}, 0}, w) == Error::bad_value);
+    CHECK(encode(RogueWave{0, 1, 1, {kMaxWavePlace * 2, 0, 0}, {}, 0}, w) == Error::bad_value);
+    CHECK(encode(RogueWave{0, 1, 1, {}, {0, std::nanf(""), 0}, 0}, w) == Error::bad_value);
+    const Bytes wave = must_encode(RogueWave{0, 1, 1, {}, {}, 200});
+    CHECK(wave.size() == kHeaderSize + 3 + 24 + 1);
+    CHECK(wave.back() == 200);  // the lean, last; every value is one
   }
   CHECK(static_cast<int>(MessageType::emote) == 615);
   CHECK(channel_of(MessageType::emote) == kChannelSession);

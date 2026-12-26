@@ -9349,7 +9349,7 @@ TEST_CASE("ROGUE_WAVE: to the others in the sender's place with the sender's num
   h.receive(2, sample_in("Lost_Woods"), kChannelPlayerSamples);
   h.receive(3, sample_in("Market"), kChannelPlayerSamples);
   h.clear();
-  const RogueWave wave{0, kWaveFrost, 9, {1.0f, 2.0f, 3.0f}, {4.0f, 5.0f, 6.0f}};
+  const RogueWave wave{0, kWaveFrost, 9, {1.0f, 2.0f, 3.0f}, {4.0f, 5.0f, 6.0f}, 77};
   h.receive(1, wave, channel_of(Message{wave}));
   RogueWave got = wave;
   got.player_number = 1;

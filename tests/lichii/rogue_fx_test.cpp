@@ -178,6 +178,37 @@ TEST_CASE("element band: range, time and the five places") {
     CHECK_FALSE(Between({0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 90.0f}, 20.0f));  // (another game's wave is judged the same)
 }
 
+TEST_CASE("element band: it leans as the blade lay across the flight") {
+    auto f = *Between({0.0f, 1.0f, 0.0f}, {0.0f, 1.0f, 6.0f}, 20.0f);
+    const auto lean = [&](Vec3 along) { return LeanOf({{}, along, 1.0f}, f); };
+    CHECK(lean({1.0f, 0.0f, 0.0f}) == 128);  // level
+    CHECK(lean({-1.0f, 0.0f, 0.0f}) == 128);  // (a line: either end)
+    CHECK(lean({0.0f, 1.0f, 0.0f}) == 255);
+    CHECK(lean({1.0f, 1.0f, 0.0f}) == lean({-1.0f, -1.0f, 0.0f}));
+    CHECK(std::abs(lean({1.0f, -1.0f, 0.0f}) - 64) <= 1);  // (45 degrees down: between two steps)
+    CHECK(lean({0.1f, 0.1f, 1.0f}) == 0);  // along the flight: not known
+    CHECK(lean({}) == 0);
+    CHECK(lean({std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f}) == 0);
+    // The band's end follows it, as long as before; 0 keeps the usual tilt.
+    const float half = std::hypot(0.81f, 0.32f);
+    CHECK(AnchorAt(f, 4, 9.0f)[1] == doctest::Approx(1.32f).epsilon(0.001));
+    f.lean = 128;
+    CHECK(AnchorAt(f, 4, 9.0f)[0] == doctest::Approx(half));
+    CHECK(AnchorAt(f, 4, 9.0f)[1] == doctest::Approx(1.0f).epsilon(0.001));
+    f.lean = 255;
+    CHECK(AnchorAt(f, 4, 9.0f)[0] == doctest::Approx(0.0f));
+    CHECK(AnchorAt(f, 4, 9.0f)[1] == doctest::Approx(1.0f + half).epsilon(0.001));
+    // The blade's own line, on every heading: the ends lie along it.
+    const auto g0 = Between({2.0f, 1.0f, 3.0f}, {-4.0f, 1.0f, 1.0f}, 20.0f);
+    REQUIRE(g0);
+    Flight g = *g0;
+    const float n = std::hypot(-6.0f, -2.0f), c = std::cos(0.6f), s = std::sin(0.6f);
+    const Vec3 blade{c * -2.0f / n, s, c * 6.0f / n};
+    g.lean = LeanOf({{}, blade, 1.0f}, g);
+    const Vec3 a = AnchorAt(g, 0, 9.0f), b = AnchorAt(g, 4, 9.0f);
+    for (std::size_t k = 0; k < 3; ++k) CHECK((b[k] - a[k]) / Distance(a, b) == doctest::Approx(blade[k]).epsilon(0.02));
+}
+
 TEST_CASE("element band: sizes") {
     for (int i = 0; i < 200; ++i) {
         const float t = static_cast<float>(i) * 0.01f;

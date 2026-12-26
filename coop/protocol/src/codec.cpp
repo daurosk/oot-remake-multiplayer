@@ -3587,7 +3587,8 @@ Error decode_body(Reader& r, EnemySound& m) {
   return Error::none;
 }
 
-// ROGUE_WAVE: u8 player, u8 element (not 0), u8 serial, start and end 3 x f32 each (finite, within kMaxWavePlace).
+// ROGUE_WAVE: u8 player, u8 element (not 0), u8 serial, start and end 3 x f32 each (finite, within kMaxWavePlace),
+// u8 lean (any).
 Error check_rogue_wave(const RogueWave& m) {
   const auto ok = [](float v) { return std::isfinite(v) && std::abs(v) <= kMaxWavePlace; };
   if (!valid_player_or_self(m.player_number) || m.element == 0 || !std::all_of(m.start.begin(), m.start.end(), ok) ||
@@ -3604,6 +3605,7 @@ Error encode_body(const RogueWave& m, Writer& w) {
   w.u8(m.serial);
   for (const float v : m.start) w.f32(v);
   for (const float v : m.end) w.f32(v);
+  w.u8(m.lean);
   return Error::none;
 }
 
@@ -3614,6 +3616,7 @@ Error decode_body(Reader& r, RogueWave& m) {
   COOP_READ(r.u8(m.serial));
   for (float& v : m.start) COOP_READ(r.f32(v));
   for (float& v : m.end) COOP_READ(r.f32(v));
+  COOP_READ(r.u8(m.lean));
   return check_rogue_wave(m);
 }
 

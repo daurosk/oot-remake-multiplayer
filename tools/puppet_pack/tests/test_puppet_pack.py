@@ -5136,8 +5136,17 @@ class FullBuildTest(unittest.TestCase):
         game_rows = rows(self.romfs)
         mod = os.path.join(mods, "pack")
         said = []
-        m = build.build(self.romfs, mod, log=said.append, tunics=["red"], look_copies=0,
-                        characters=build.find_characters(mod, log=lambda *_: None))
+        native = {}   # (this made-up romfs has no death table, so no real Player copy: what the copies are asked with)
+
+        def native_copies(*_a, **kw):
+            native.update(kw)
+            return [{"actor": "CoopNative_Adult", "sound_list": kw["sound_lists"]["Adult"]}] + [
+                {"actor": f"CoopNative_{v}_C{c['file']:03d}", "sound_list": c["sound_list"]}
+                for v, cs_ in kw["characters"].items() for c in cs_]
+
+        with mock.patch.object(build.native_copy, "add_native_copies", native_copies):
+            m = build.build(self.romfs, mod, log=said.append, tunics=["red"], look_copies=0,
+                            characters=build.find_characters(mod, log=lambda *_: None))
         out = byml.loads(d.decompress(build.read(os.path.join(mod, "romfs", rel_list))))["BarslistTable"]
         for k, v in theirs["BarslistTable"].items():
             if "_V" not in k:
@@ -5160,7 +5169,12 @@ class FullBuildTest(unittest.TestCase):
             self.assertEqual(ai[f"Player_{v}"].get("SLinkUserName"), game_rows[f"Player_{v}"].get("SLinkUserName"))
         self.assertEqual(m["sound_lists"]["CoopPuppet_Adult_C005"], "Player_Adult_V07")
         self.assertEqual(m["sound_lists"]["CoopPuppet_Child_Red"], "CoopPuppet_Child")
-        self.assertEqual(set(m["sound_lists"]), {a["actor"] for a in m["actors"]})
+        self.assertEqual(set(m["sound_lists"]), {a["actor"] for a in m["actors"]} | set(m["native_copies"]))
+        # fix-puppet-voices-0152: the real Player copies too (each names its puppet's list, never the player's own name).
+        self.assertEqual(native["sound_lists"], {"Child": "CoopPuppet_Child", "Adult": "CoopPuppet_Adult"})
+        self.assertEqual({a: m["sound_lists"][a] for a in m["native_copies"]},
+                         {"CoopNative_Adult": "CoopPuppet_Adult", "CoopNative_Adult_C005": "Player_Adult_V07",
+                          "CoopNative_Child_C009": "CoopPuppet_Child"})
         with open(mod_file, "rb") as f:
             sha = hashlib.sha256(f.read()).hexdigest()
         # (row 489: voices_made says whether the voice step made them; without numpy it did not, by design;
@@ -5191,7 +5205,7 @@ class FullBuildTest(unittest.TestCase):
             self.assertNotIn("sound_lists", m)
             for actor, row in rows(os.path.join(pack, "romfs")).items():
                 for v in build.VARIANTS:
-                    if actor.startswith(f"CoopPuppet_{v}"):
+                    if actor.startswith((f"CoopPuppet_{v}", f"CoopNative_{v}")):
                         self.assertEqual(row.get("SLinkUserName"), game_rows[f"Player_{v}"].get("SLinkUserName"),
                                          actor)
 
@@ -5778,7 +5792,8 @@ class NupTest(unittest.TestCase):
                          {f"Pack/Actor/{i}.pack.zs" for i in native_copy.GEAR if i not in look_items.ITEMS} |
                          {native_copy.GEAR_SHARED_PACK} |
                          # design-trial-weapon-looks-0144 P1: the effect table the weapon looks go in + the static sets
-                         {"/".join(build.ELINK_GLOB), "/".join(build.STATIC_EFFECT_GLOB)},
+                         {"/".join(build.ELINK_GLOB), "/".join(build.STATIC_EFFECT_GLOB)} |
+                         {"/".join(g) for g in (build.EFFECT_LIST_GLOB, *build.ELEMENT_EFFECT_GLOBS)},
                          set(dumpcheck.OPTIONAL))
         seed = "Pack/Actor/Shootable_DekuSeed.pack.zs"
         nup.write_nup(self.path, [(self.TID, 0, nup.KIND_BASE, dict(self.base, **{seed: (b"seed", nup.CODEC_RAW)}))])

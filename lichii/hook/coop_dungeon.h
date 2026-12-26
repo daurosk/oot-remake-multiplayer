@@ -156,7 +156,8 @@ std::span<const LockDoor> LocksOfDoorFlag(std::uint32_t flag);
 // flags are held while our Link is in that dungeon and written when we are
 // out of it or loading (the room then loads with them). Meanwhile our own
 // switch still plays the event. Also the Forest Temple corridor's state
-// flags (its twist must never turn under a player). Returns the dungeon
+// flags (its twist must never turn under a player; its turn flags wait less:
+// coop_hallway.h TurnWaits, asked first in coop_hook.cpp). Returns the dungeon
 // scene the flag belongs to ("" for a gimmick event of no one dungeon: held
 // in any dungeon), or nothing for a flag that is not held.
 std::optional<std::string_view> HeldIn(std::uint32_t hash);

@@ -228,6 +228,12 @@ inline constexpr std::array kKeys{
     MakeKey("Enemy_DungeonBoss_Dodongo", "DungeonBossDodongo_CurrentTargetCornerNum", Kind::s32),
     MakeKey("Enemy_DungeonBoss_Dodongo", "DungeonBossDodongo_IsReverse", Kind::boolean),
     MakeKey("Enemy_DungeonBoss_Dodongo", "DungeonBossDodongo_IsAfterRollingSpawn", Kind::boolean),
+    // fix-king-dodongo-roll-hits-0152: his guard (his utility root holds ExecuteInvincible while it is true). His inhale
+    // opens it (basicattack [41]/[42]), and in a bomb's stun one animation event of 'BombEat' does (interruptweakpointhit
+    // [6] -> [3], ASTriggerEvent 22, at the blast). A copy starts that interrupt only from its owner's hit, after the
+    // blast: the event is past, so it lay 'Down' closed and refused every hit of its player (owner rc-0152-4: "only the
+    // player who owns him could hit him"; 4 of 4 stuns in the log). A copy shows its owner's; made ours: HandedOver.
+    MakeKey("Enemy_DungeonBoss_Dodongo", "DungeonBossDodongo_IsInvincible", Kind::boolean),
     // Row 361: the place his roll goes to (RollTargetSlot), so a game made his owner mid-roll rolls on to it.
     MakeKey("Enemy_DungeonBoss_Dodongo", "Coop_RollTargetPosX", Kind::target_x),
     MakeKey("Enemy_DungeonBoss_Dodongo", "Coop_RollTargetPosY", Kind::target_y),
@@ -644,6 +650,13 @@ struct Counts {
     std::map<std::uint32_t, KeyCounts> per_key;
 };
 
+// fix-king-dodongo-roll-hits-0152: a key a copy shows its owner's value of, but never put in at a hand-over: only the
+// action that opened it closes it (its Leave), and a game made his owner in his 'Down' never ran that action, so he would
+// walk and roll open. That game closes him itself instead (Table::PutAfter, CoopBossNative::Table::TakeBoardPuts).
+inline constexpr std::uint32_t kKingGuard = KeyId("DungeonBossDodongo_IsInvincible");
+inline constexpr std::uint32_t kKingCorner = KeyId("DungeonBossDodongo_CurrentTargetCornerNum");
+constexpr bool HandedOver(std::uint32_t key) { return key != kKingGuard; }
+
 // boss-copy-sync (rows 222, 286, 287): what a COPY puts back. Its own AI runs the owner's moves (the boss table puts
 // them in) but reads and writes its own blackboard: a value of a carried s32 or bool key that differs from the
 // owner's newest is the copy's own write, and is put back to the owner's once it has differed kCopyBackFrames frames
@@ -768,6 +781,11 @@ public:
     // table's caller sets her brain verb (kBrainState < kBossTable). Already false, or no such key: no call, one note.
     // False: not listed, or an actor with no lock key.
     bool ClearLock(std::uint64_t actor);
+    // fix-king-dodongo-roll-hits-0152: values put in at the next Step for King Dodongo just made ours, besides a
+    // hand-over's plan: `close`: his guard shut (HandedOver); `corner`: his old owner's next corner and its target place
+    // once more, after our own roll module ended (its leg's Leave chooses a corner too). A session's end keeps the entry
+    // for it, as for a lock clear. False: not listed, or nothing to put.
+    bool PutAfter(std::uint64_t actor, bool close, bool corner);
     // Test only: OUR listed boss `name` has its key held at `value` for `frames` Step frames (1 to kTestVarMaxFrames),
     // written through the game's own setter whenever it differs, at most once a frame. Its notes start "test bossvar".
     // Returns why not ("": taken). A second one for the same boss replaces the first.
@@ -822,6 +840,7 @@ private:
         // fix-boss-takeover-edges-0145 (1): no longer listed (the session ended: Publish({})) with clear_lock still to
         // make: kept for that write only (Step does nothing else for it), then forgotten. Listed again: a new entry.
         bool lock_only = false;
+        std::vector<BrainValue> after = {};  // fix-king-dodongo-roll-hits-0152: PutAfter's, front first (lock_only too)
         std::optional<bool> lock_last;   // ... the flag as last read
         std::vector<Slot> states;        // build-twinrova-idle-2-0144 B2: her state keys (SisterStateKeysOf), found as `slots`
         std::vector<std::optional<bool>> state_last;  // ... as last read (LockOf), one per key
@@ -922,7 +941,7 @@ private:
     std::uint64_t block_ = 0;
     bool allocating_ = false;
     bool malloc_failed_ = false;
-    enum class Pending : std::uint8_t { none, malloc, set, ask, merge, lock, var } pending_ = Pending::none;  // ask: ForceAsk's
+    enum class Pending : std::uint8_t { none, malloc, set, ask, merge, lock, var, after } pending_ = Pending::none;  // ask: ForceAsk's
     std::uint64_t pending_actor_ = 0;
     std::uint64_t frame_ = 0;  // Step's frames (a call of Step with after_call false), for CopyPlan
     // boss-copy-sync: the game's setter call for one s32 or bool value (the block written first). Nothing: no slot of

@@ -601,17 +601,22 @@ def native_pvp_attention(members, comps, actor, files, clients):
     return made
 
 
-def native_info_row(player_row, age, drop=("ActorName",), project=None, pvp=False, file=None, heaps=None, skin=None):
+def native_info_row(player_row, age, drop=("ActorName",), project=None, pvp=False, file=None, heaps=None, skin=None,
+                    sound_list=None):
     """The copy's ActorInfo row: the player's (same heap and class), with its own row id (`pvp`: the PvP twin's);
     `project`: the model project it names instead of the player's (build.link_project, R1; a character's, G4).
     G4: `file`, a character's copy; `heaps` ({field: bytes}, characters.json actor_heaps): each at least that big,
-    as the character's puppet row."""
+    as the character's puppet row.
+    `sound_list` (fix-puppet-voices-0152): the sound list the copy asks for (build.puppet_sound_list_for, its puppet's).
+    With the player's own name Player_<Age> the Character Select mod's hook gave the copy the VIEWER's voice."""
     from .build import _num
     from . import byml as _byml
     row = {k: v for k, v in player_row.items() if k not in drop}
     row["__RowId"] = native_name(age, file, pvp=pvp, skin=skin)
     if project:
         row["ModelProjectName"] = project
+    if sound_list:
+        row["SLinkUserName"] = sound_list
     for key, size in (heaps or {}).items():
         old = row.get(key)
         size = max(int(size), int(_num(old or 0)))
@@ -632,7 +637,7 @@ def _entry(table, members, src_paths, data, margin):
 
 def add_native_copies(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, log=print, projects=None,
                       pvp_clients=None, client_chains=None, characters=None, attention_members=None,
-                      own_steps=False, skins=None):
+                      own_steps=False, skins=None, sound_lists=None):
     """Writes `Pack/Actor/CoopNative_<Age>.pack.zs` for each age the romfs has, with its ActorInfo / GameActorInfo
     rows and size-table entries (as the stand-ins: build.py). `pvp_clients` (build.attention_clients, a
     `--puppet-pvp` pack): also each age's PvP twin `CoopNative_<Age>_Pvp`, its attention files sized by
@@ -649,6 +654,8 @@ def add_native_copies(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, 
     a player in that model is lifted, carried and thrown by the game's own lift as a Link is.
     `own_steps` (row 707 phase 2): each copy gets its own footstep param (build_native_copy `footstep`); False
     (--player-footsteps, --no-sound) keeps the player's file on every copy, as before.
+    `sound_lists` ({age: list}, fix-puppet-voices-0152; None: no voice lists, the player's row as before): the sound list
+    each Link copy's (and skin's) row names; a character's copy names its own (`characters`' "sound_list").
     Returns the manifest's "native_copies" list
     [{"actor", "from", "pack", "pack_bytes", "changed"}]; an age whose player pack lacks a piece is left out
     with a log line (the module then keeps that age's copies on the puppet)."""
@@ -679,7 +686,8 @@ def add_native_copies(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, 
         members = b.sarc.read(dicts.decompress(b.read(src)))
         made = _add_native_pair(members, age, pvp_clients, client_chains, dicts, out_romfs, table, ai_rows, new_ai,
                                 new_gai, log, (projects or {}).get(age),
-                                attention_members=attention_members, own_steps=own_steps)
+                                attention_members=attention_members, own_steps=own_steps,
+                                sound_list=(sound_lists or {}).get(age))
         if not made:
             continue  # (no Link copy of this age: no character copy either)
         out.extend(made)
@@ -687,24 +695,27 @@ def add_native_copies(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, 
             out.extend(_add_native_pair({**members, **(c.get("params") or {})}, age, pvp_clients, client_chains,
                                         dicts, out_romfs, table, ai_rows, new_ai, new_gai, log, c["project"],
                                         file=c["file"], cloth_path=c.get("cloth_path"), heaps=c.get("heaps"),
-                                        attention_members=attention_members, own_steps=own_steps))
+                                        attention_members=attention_members, own_steps=own_steps,
+                                        sound_list=c.get("sound_list") or (sound_lists or {}).get(age)))
         for s in (skins or {}).get(age, ()):
             out.extend(_add_native_pair(members, age, pvp_clients, client_chains, dicts, out_romfs, table, ai_rows,
                                         new_ai, new_gai, log, s["project"], skin=s["skin"],
-                                        attention_members=attention_members, own_steps=own_steps))
+                                        attention_members=attention_members, own_steps=own_steps,
+                                        sound_list=(sound_lists or {}).get(age)))
     return out
 
 
 def _add_native_pair(members, age, pvp_clients, client_chains, dicts, out_romfs, table, ai_rows, new_ai, new_gai,
                      log, project, file=None, cloth_path=None, heaps=None, attention_members=None, own_steps=False,
-                     skin=None):
+                     skin=None, sound_list=None):
     """One copy (Link's or a character's, G4) and, in a `--puppet-pvp` pack, its PvP twin: their manifest entries
     ([] when the plain copy is left out; no twin without it)."""
     out = []
     for pvp in (False, True) if pvp_clients is not None else (False,):
         made = _add_native_copy(members, age, pvp, pvp_clients, client_chains or {}, dicts, out_romfs, table,
                                 ai_rows, new_ai, new_gai, log, project, file, cloth_path, heaps,
-                                attention_members=attention_members, own_steps=own_steps, skin=skin)
+                                attention_members=attention_members, own_steps=own_steps, skin=skin,
+                                sound_list=sound_list)
         if made is None:
             break  # (no plain copy: no twin either)
         out.append(made)
@@ -713,7 +724,7 @@ def _add_native_pair(members, age, pvp_clients, client_chains, dicts, out_romfs,
 
 def _add_native_copy(members, age, pvp, pvp_clients, client_chains, dicts, out_romfs, table, ai_rows,
                      new_ai, new_gai, log, project, file=None, cloth_path=None, heaps=None, attention_members=None,
-                     own_steps=False, skin=None):
+                     own_steps=False, skin=None, sound_list=None):
     """One copy of add_native_copies: its pack, rows and size-table entries; its manifest entry, or None (left out)."""
     import os
     from . import build as b
@@ -749,7 +760,8 @@ def _add_native_copy(members, age, pvp, pvp_clients, client_chains, dicts, out_r
     pack = b.sarc.write(files)
     dst_rel = f"Pack/Actor/{name}.pack.zs"
     b.write(os.path.join(out_romfs, dst_rel), dicts.compress(pack, b.PACK_DICT))
-    new_ai.append(native_info_row(ai_rows[player], age, project=project, pvp=pvp, file=file, heaps=heaps, skin=skin))
+    new_ai.append(native_info_row(ai_rows[player], age, project=project, pvp=pvp, file=file, heaps=heaps, skin=skin,
+                                  sound_list=sound_list))
     new_gai.append({"__RowId": name})
     table.add_new(b.strip_zs(dst_rel), ((len(pack) + 0x1F) & ~0x1F) + b.PACK_SIZE_MARGIN)
     chain = [p for p, _ in b.actor_param_chain(members, player)]
@@ -777,7 +789,7 @@ def _add_native_copy(members, age, pvp, pvp_clients, client_chains, dicts, out_r
         + (f"; the installed model {project}" if skin is not None else "")
         + ("; PvP twin: the Tgt sensor and collection, damage rates, LockOn/AutoAim" if pvp else "") + ")")
     return {"actor": name, "from": player, "pack": dst_rel, "pack_bytes": len(pack), "changed": changed,
-            **({"footstep": footstep} if footstep else {})}
+            **({"footstep": footstep} if footstep else {}), **({"sound_list": sound_list} if sound_list else {})}
 
 
 # U2 (design-native-copies-uses-0144, read-native-copies-uses-0144 N-U2/N-U3): the copy's gear twins. A sword's hit lives

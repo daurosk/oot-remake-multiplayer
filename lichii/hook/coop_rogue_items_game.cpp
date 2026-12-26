@@ -584,6 +584,13 @@ std::size_t AreaCond(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t
     return started + asked;
 }
 
+std::optional<ri::SwordWave> WaveOf(std::uint32_t weapon) {
+    if (!g_armed.load(std::memory_order_acquire)) return std::nullopt;
+    State& s = TheState();
+    std::lock_guard lock(s.mutex);
+    return ri::WaveOf(s.loadout.All(), weapon);
+}
+
 std::uint32_t OfPct(std::string_view of) {
     if (!g_armed.load(std::memory_order_acquire)) return 100;
     State& s = TheState();

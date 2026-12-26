@@ -1206,6 +1206,25 @@ Error check_shooter_bodies(const BossShooterBodies& b) {
   return bytes <= kMaxShooterBodyBytes ? Error::none : Error::bad_value;
 }
 
+// Component 51 (fix-twinrova-field).
+Error check_shot_fields(const ShotFields& f) {
+  if (f.recent.size() > kMaxShotFields) return Error::bad_value;
+  std::uint32_t before = 0;
+  std::size_t bytes = 0;
+  for (const ShotField& o : f.recent) {
+    if (o.seq <= before || o.seq > f.seq || !ValidShotField(o)) return Error::bad_value;
+    before = o.seq;
+    bytes += ShooterBodyBytes(o.shoot);
+  }
+  if (f.live.size() > kMaxLiveShotFields) return Error::bad_value;
+  std::uint32_t live_before = 0;
+  for (const std::uint32_t seq : f.live) {
+    if (seq <= live_before || seq > f.seq) return Error::bad_value;
+    live_before = seq;
+  }
+  return bytes <= kMaxShooterBodyBytes ? Error::none : Error::bad_value;
+}
+
 Error check_object_state(const ObjectState& s) {
   if (s.position && !all_finite(*s.position)) return Error::bad_value;
   if (s.velocity && !all_finite(*s.velocity)) return Error::bad_value;
@@ -1278,6 +1297,7 @@ Error check_object_state(const ObjectState& s) {
     }
   }
   if (s.shooter_body) COOP_TRY(check_shooter_bodies(*s.shooter_body));  // design-ganon-copy-shots-0144
+  if (s.shot_fields) COOP_TRY(check_shot_fields(*s.shot_fields));      // fix-twinrova-field
   if (s.look_ik) COOP_TRY(check_look_ik(*s.look_ik));                  // fix-twinrova-beam
   if (s.shot_look && *s.shot_look > 0x0f) return Error::bad_value;    // design-trial-weapon-looks-0144 P5
   if (s.actor && *s.actor == 0) return Error::bad_value;              // fix-brain-root-null-c9a58-0152
@@ -1359,6 +1379,21 @@ void write_bsa(const BossBsa& b, Writer& w) {
       w.u8(1);
       write_boss_action(std::get<BossAction>(c.what), w);
     }
+  }
+}
+
+// One body of components 39 and 51.
+void write_shooter_body(Writer& w, const BossShooterBody& o) {
+  w.u32(o.seq);
+  w.u8(static_cast<std::uint8_t>(o.kind));
+  w.u8(o.cls);
+  w.str(o.name);
+  w.bytes(o.plain.data(), o.plain.size());  // (its size: the class's)
+  w.u8(static_cast<std::uint8_t>(o.list.size()));
+  for (const ShooterValue& v : o.list) {
+    w.u8(static_cast<std::uint8_t>(v.type));
+    w.str(v.name);
+    w.bytes(v.value.data(), ShooterValueBytes(v.type));
   }
 }
 
@@ -1542,18 +1577,22 @@ void write_object_state(const ObjectState& s, Writer& w) {
     component(ObjectComponent::shooter_body, [&] {  // design-ganon-copy-shots-0144
       w.u8(static_cast<std::uint8_t>(s.shooter_body->recent.size()));
       for (const BossShooterBody& o : s.shooter_body->recent) {
-        w.u32(o.seq);
-        w.u8(static_cast<std::uint8_t>(o.kind));
-        w.u8(o.cls);
-        w.str(o.name);
-        w.bytes(o.plain.data(), o.plain.size());  // (its size: the class's)
-        w.u8(static_cast<std::uint8_t>(o.list.size()));
-        for (const ShooterValue& v : o.list) {
-          w.u8(static_cast<std::uint8_t>(v.type));
-          w.str(v.name);
-          w.bytes(v.value.data(), ShooterValueBytes(v.type));
-        }
+        write_shooter_body(w, o);
       }
+    });
+  }
+  if (s.shot_fields) {
+    component(ObjectComponent::shot_fields, [&] {  // fix-twinrova-field
+      w.u32(s.shot_fields->seq);
+      w.u8(static_cast<std::uint8_t>(s.shot_fields->recent.size()));
+      for (const ShotField& f : s.shot_fields->recent) {
+        w.u32(f.shot_key);
+        w.u32(static_cast<std::uint32_t>(f.shot_index));
+        w.bytes(f.tail.data(), f.tail.size());
+        write_shooter_body(w, f.shoot);  // (its seq is the field's)
+      }
+      w.u8(static_cast<std::uint8_t>(s.shot_fields->live.size()));
+      for (const std::uint32_t seq : s.shot_fields->live) w.u32(seq);
     });
   }
   if (s.status) component(ObjectComponent::status, [&] { write_status(w, *s.status); });  // design-enemy-status-looks P1
@@ -1617,6 +1656,16 @@ bool ValidShooterBody(const BossShooterBody& b) {
     }
   }
   return true;
+}
+
+bool ValidShotField(const ShotField& f) {
+  if (f.shot_key == 0 || f.shot_index < 0 || f.seq != f.shoot.seq || f.shoot.kind != BossShooterKind::shoot ||
+      f.shoot.cls != 2 || !ValidShooterBody(f.shoot)) {
+    return false;
+  }
+  std::array<float, 3> at{};
+  std::memcpy(at.data(), f.shoot.plain.data() + kShotFieldPlace, sizeof at);
+  return std::all_of(at.begin(), at.end(), [](float v) { return std::isfinite(v); });
 }
 
 std::size_t ShooterBodyBytes(const BossShooterBody& b) {
@@ -2740,6 +2789,32 @@ Error read_keyed(Reader& c, KeyedValues& k) {
   return Error::none;
 }
 
+Error read_shooter_body(Reader& c, BossShooterBody& o) {
+  std::uint8_t kind = 0;
+  std::uint8_t values = 0;
+  COOP_READ(c.u32(o.seq));
+  COOP_READ(c.u8(kind));
+  COOP_READ(c.u8(o.cls));
+  o.kind = static_cast<BossShooterKind>(kind);
+  const std::optional<std::size_t> plain = ShooterPlainBytes(o.kind, o.cls);
+  if (!plain) return Error::bad_value;
+  COOP_TRY(c.str(o.name, kMaxShooterBodyName));
+  o.plain.resize(*plain);
+  for (std::uint8_t& v : o.plain) COOP_READ(c.u8(v));
+  COOP_READ(c.u8(values));
+  if (values > kMaxShooterBodyValues) return Error::bad_value;
+  for (std::uint8_t k = 0; k < values; ++k) {
+    ShooterValue& v = o.list.emplace_back();
+    std::uint8_t type = 0;
+    COOP_READ(c.u8(type));
+    if (type < 2 || type > 5) return Error::bad_value;
+    v.type = static_cast<ShooterValueType>(type);
+    COOP_TRY(c.str(v.name, kMaxShooterBodyValueName));
+    for (std::size_t n = 0; n < ShooterValueBytes(v.type); ++n) COOP_READ(c.u8(v.value[n]));
+  }
+  return Error::none;
+}
+
 Error decode_component(ObjectComponent id, Reader& c, ObjectState& s, bool& known) {
   known = true;
   switch (id) {
@@ -2951,30 +3026,30 @@ Error decode_component(ObjectComponent id, Reader& c, ObjectState& s, bool& know
       if (count > kMaxBossShooterCalls) return Error::bad_value;
       for (std::uint8_t i = 0; i < count; ++i) {
         BossShooterBody& o = b.recent.emplace_back();
-        std::uint8_t kind = 0;
-        std::uint8_t values = 0;
-        COOP_READ(c.u32(o.seq));
-        COOP_READ(c.u8(kind));
-        COOP_READ(c.u8(o.cls));
-        o.kind = static_cast<BossShooterKind>(kind);
-        const std::optional<std::size_t> plain = ShooterPlainBytes(o.kind, o.cls);
-        if (!plain) return Error::bad_value;
-        COOP_TRY(c.str(o.name, kMaxShooterBodyName));
-        o.plain.resize(*plain);
-        for (std::uint8_t& v : o.plain) COOP_READ(c.u8(v));
-        COOP_READ(c.u8(values));
-        if (values > kMaxShooterBodyValues) return Error::bad_value;
-        for (std::uint8_t k = 0; k < values; ++k) {
-          ShooterValue& v = o.list.emplace_back();
-          std::uint8_t type = 0;
-          COOP_READ(c.u8(type));
-          if (type < 2 || type > 5) return Error::bad_value;
-          v.type = static_cast<ShooterValueType>(type);
-          COOP_TRY(c.str(v.name, kMaxShooterBodyValueName));
-          for (std::size_t n = 0; n < ShooterValueBytes(v.type); ++n) COOP_READ(c.u8(v.value[n]));
-        }
+        COOP_TRY(read_shooter_body(c, o));
       }
       return check_shooter_bodies(b);
+    }
+    case ObjectComponent::shot_fields: {  // fix-twinrova-field
+      ShotFields& b = s.shot_fields.emplace();
+      std::uint8_t count = 0;
+      COOP_READ(c.u32(b.seq));
+      COOP_READ(c.u8(count));
+      if (count > kMaxShotFields) return Error::bad_value;
+      for (std::uint8_t i = 0; i < count; ++i) {
+        ShotField& f = b.recent.emplace_back();
+        std::uint32_t index = 0;
+        COOP_READ(c.u32(f.shot_key));
+        COOP_READ(c.u32(index));
+        f.shot_index = static_cast<std::int32_t>(index);
+        for (std::uint8_t& v : f.tail) COOP_READ(c.u8(v));
+        COOP_TRY(read_shooter_body(c, f.shoot));
+        f.seq = f.shoot.seq;
+      }
+      COOP_READ(c.u8(count));
+      if (count > kMaxLiveShotFields) return Error::bad_value;
+      for (std::uint8_t i = 0; i < count; ++i) COOP_READ(c.u32(b.live.emplace_back()));
+      return check_shot_fields(b);
     }
     case ObjectComponent::shots: {
       BossShots& b = s.shots.emplace();
@@ -3535,6 +3610,36 @@ Error decode_body(Reader& r, EnemySound& m) {
   COOP_TRY(r.str(m.name, kMaxLinkSoundChars));
   if (!valid_player_or_self(m.player_number) || !valid_link_sound_name(m.name)) return Error::bad_value;
   return Error::none;
+}
+
+// ROGUE_WAVE: u8 player, u8 element (not 0), u8 serial, start and end 3 x f32 each (finite, within kMaxWavePlace).
+Error check_rogue_wave(const RogueWave& m) {
+  const auto ok = [](float v) { return std::isfinite(v) && std::abs(v) <= kMaxWavePlace; };
+  if (!valid_player_or_self(m.player_number) || m.element == 0 || !std::all_of(m.start.begin(), m.start.end(), ok) ||
+      !std::all_of(m.end.begin(), m.end.end(), ok)) {
+    return Error::bad_value;
+  }
+  return Error::none;
+}
+
+Error encode_body(const RogueWave& m, Writer& w) {
+  COOP_TRY(check_rogue_wave(m));
+  w.u8(m.player_number);
+  w.u8(m.element);
+  w.u8(m.serial);
+  for (const float v : m.start) w.f32(v);
+  for (const float v : m.end) w.f32(v);
+  return Error::none;
+}
+
+Error decode_body(Reader& r, RogueWave& m) {
+  m = RogueWave{};
+  COOP_READ(r.u8(m.player_number));
+  COOP_READ(r.u8(m.element));
+  COOP_READ(r.u8(m.serial));
+  for (float& v : m.start) COOP_READ(r.f32(v));
+  for (float& v : m.end) COOP_READ(r.f32(v));
+  return check_rogue_wave(m);
 }
 
 Error check_link_effect(const LinkEffect& m) {
@@ -6073,7 +6178,7 @@ std::size_t save_part_size(std::uint32_t total_size, std::uint16_t index) {
 }
 
 MessageType type_of(const Message& message) {
-  static constexpr MessageType kTypes[] = {
+  static constexpr MessageType kTypes[] = {  // in the order of Message's alternatives
       MessageType::hello,         MessageType::welcome,     MessageType::refused,
       MessageType::player_joined, MessageType::player_left, MessageType::ping,
       MessageType::pong,          MessageType::player_status, MessageType::chat,
@@ -6146,7 +6251,8 @@ MessageType type_of(const Message& message) {
       MessageType::lobby_bans, MessageType::lobby_ban_edit,
       MessageType::malice_state, MessageType::raise_ask,
       MessageType::save_offer, MessageType::save_offer_answer, MessageType::kill_owed,
-      MessageType::report_offer, MessageType::object_pose,
+      MessageType::report_offer,
+      MessageType::rogue_wave, MessageType::object_pose,
   };
   static_assert(std::size(kTypes) == std::variant_size_v<Message>);
   return kTypes[message.index()];
@@ -6247,6 +6353,7 @@ std::string type_name(std::uint16_t type) {
     case MessageType::link_sound: return "LINK_SOUND";
     case MessageType::link_effect: return "LINK_EFFECT";
     case MessageType::enemy_sound: return "ENEMY_SOUND";
+    case MessageType::rogue_wave: return "ROGUE_WAVE";
     case MessageType::boss_scene: return "BOSS_SCENE";
     case MessageType::boss_heart: return "BOSS_HEART";
     case MessageType::boss_alive: return "BOSS_ALIVE";
@@ -6466,6 +6573,7 @@ bool allowed_on_channel(MessageType type, std::uint8_t channel) {
     case MessageType::link_sound:
     case MessageType::link_effect:
     case MessageType::enemy_sound:
+    case MessageType::rogue_wave:
     case MessageType::emote:
     case MessageType::player_form:
     case MessageType::kill_credit:
@@ -6683,6 +6791,7 @@ bool may_send(Sender from, MessageType type) {
     case MessageType::link_sound:
     case MessageType::link_effect:
     case MessageType::enemy_sound:
+    case MessageType::rogue_wave:
     case MessageType::boss_scene:
     case MessageType::boss_heart:
     case MessageType::boss_alive:
@@ -6749,6 +6858,7 @@ auto* player_field(M& message) {
                       std::is_same_v<T, ModList> || std::is_same_v<T, ModSettings> ||
                       std::is_same_v<T, ModData> ||
                       std::is_same_v<T, LinkSound> || std::is_same_v<T, LinkEffect> || std::is_same_v<T, EnemySound> ||
+                      std::is_same_v<T, RogueWave> ||
                       std::is_same_v<T, BossScene> || std::is_same_v<T, BossHeart> ||
                       std::is_same_v<T, BossAlive> || std::is_same_v<T, Emote> || std::is_same_v<T, PlayerLook> || std::is_same_v<T, LiftAsk> ||
                       std::is_same_v<T, LiftAnswer> || std::is_same_v<T, LiftPlace> ||
@@ -6890,6 +7000,7 @@ Error decode(std::span<const std::uint8_t> bytes, Message& out) {
     case MessageType::link_sound: return decode_as<LinkSound>(body, out);
     case MessageType::link_effect: return decode_as<LinkEffect>(body, out);
     case MessageType::enemy_sound: return decode_as<EnemySound>(body, out);
+    case MessageType::rogue_wave: return decode_as<RogueWave>(body, out);
     case MessageType::player_look: return decode_as<PlayerLook>(body, out);
     case MessageType::save_ask: return decode_as<SaveAsk>(body, out);
     case MessageType::save_part: return decode_as<SavePart>(body, out);

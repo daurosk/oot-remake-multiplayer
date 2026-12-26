@@ -1624,7 +1624,7 @@ std::optional<CoopPuppet::Call> Crawl::Next(CoopPuppet::Guest& guest, bool after
                 ++(was == Pending::shield ? counts_.shield_on : counts_.unseen_on);
             }
             Note(std::string(was == Pending::shield ? "the game's invincibility (no reaction)" : "the game's perception emitter") +
-                 (pending_on_ ? (was == Pending::shield ? (want_.lying ? " on for our downed Link" : " on: an event holds our Link while the world runs")
+                 (pending_on_ ? (was == Pending::shield ? (want_.lying ? " on for our downed Link" : " on: an event holds our Link while the world runs, or an effect bomb is near him")
                                                          : " off for our downed Link")
                               : (was == Pending::shield ? " off: our Link is up" : " on again: our Link is up")));
             break;

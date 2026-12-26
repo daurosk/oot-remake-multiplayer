@@ -513,6 +513,29 @@ TEST_CASE("hit replay: a hit reusing its attack id (contact damage) is a new tak
     CHECK_FALSE(m.replay);
 }
 
+TEST_CASE("hit replay (fix-king-dodongo-roll-hits-0152): a taken hit's record is what the step took, not the reset waiting one") {
+    // Phantom Ganon, owner rc-0152-4, game A lines 10228 and 10230: the arrow our game took, then the waiting record the
+    // game had reset a moment later. Read from there, his owner's game replayed a plain slash.
+    using namespace CoopHitReplay;
+    Record arrow = kHitTemplate;
+    arrow[kRecKind] = 0;
+    arrow[kRecKind + 1] = 0;
+    arrow[kRecStrength] = 0x03010106u;
+    const TakenCopy taken = CopyOf(arrow);
+    Record reset = arrow;
+    reset[kRecStrength] = 0x03010000u;
+    reset[kRecHandleId] = kNoHandleId;
+    CHECK(WithHitKind(reset)[kRecStrength] == 0x03010102u);  // (a plain slash: what went wrong)
+
+    const Record read = TakenRecord(reset, taken);
+    CHECK(read[kRecStrength] == 0x03010106u);
+    CHECK(WithHitKind(read)[kRecStrength] == 0x03010106u);
+    CHECK(CopyOf(read) == taken);
+    CHECK(read[kRecHandleId] == kNoHandleId);  // (its attacker words are not in the step's copy: left as they are)
+    CHECK(TakenRecord(arrow, taken) == arrow);
+    CHECK(TakenRecord(reset, std::nullopt) == reset);  // (not readable: as before)
+}
+
 TEST_CASE("hit replay (pvp-knockdown): a replay carries the attack's strength, a finisher or a spin is not a plain slash") {
     using CoopHitReplay::ReplayStrength;
     const std::uint32_t plain = CoopHitReplay::kHitTemplate[CoopHitReplay::kRecStrength];

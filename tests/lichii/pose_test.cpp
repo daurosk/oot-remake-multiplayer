@@ -2846,6 +2846,13 @@ TEST_CASE("character pose: a body of over 512 bones sends its pose, and the same
     CoopPose::NoteBodies(g, {{2, other}}, t0 + 60 + CoopPose::kFreshMs / 2);
     CHECK_FALSE(CoopPose::Fits(2, t0 + 40 + CoopPose::kFreshMs));
     CHECK(lines.back().find("does not take its player's poses") != std::string::npos);
+
+    // Another model at a freed one's address (the kept hash is not taken for it).
+    CoopPose::NoteBodies(g, bodies, t0 + 600);
+    CHECK(lines.back().find("does not take") == std::string::npos);
+    MakeCharacter(g, body, kZelda, 0.2f);
+    CoopPose::NoteBodies(g, bodies, t0 + 620);
+    CHECK(lines.back().find("does not take its player's poses") != std::string::npos);
 }
 
 TEST_CASE("character pose: without the world build's wrap no character fits (its animation commands, as before)") {

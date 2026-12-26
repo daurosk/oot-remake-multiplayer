@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// design-element-fx-0152 phase 2 (dev only, LICHII_COOP_ROGUE_DEV=1): `/rogue fx storm|frost|flame` throws a band of the
-// element from our drawn sword to the foe we lock on. A picture only, and the proof that the game's effect manager shows
-// an effect at a free, moving place when we ask it to. Nothing is hit, written to a foe, or sent.
+// design-element-fx-0152 phases 2 and 3: a band of an element (storm, frost, flame) flies from a sword to the foe it is
+// locked on. Phase 3: thrown by a swing with an element sword power in a Trial, ours and the other players' (ROGUE_WAVE);
+// phase 2 (dev only, LICHII_COOP_ROGUE_DEV=1): `/rogue fx storm|frost|flame` throws one. A picture only, by the game's
+// own effect manager: nothing is hit or written to a foe here.
+//
+// The band's look (which set, its size and flicker, the five places' curve, speeds, range and gap) is from
+// theprojectnavi's element effects kit (GPL-3.0-or-later, 2026-12), used with permission; the calls are ours.
 //
 // How the game does it itself (all read in main e0f3ccfaf50065ae):
 // - the manager is [[main+kFxSystem]+kFxManager] (main+0x3b35d24 loads it so and asks main+0x6c2250 for a file);
@@ -18,9 +22,10 @@
 // - kFade (set, 0) stops the emission and lets what is out end, as the game's own (main+0x10f65c).
 // x8 is only ours to read on Longshot (CoopCallers::ResultPlace); elsewhere the command says so and makes nothing.
 //
-// Lifetime: a band flies at most kMaxSeconds, then every set of it still alive is faded. On a scene change, a load or
-// another Link the handles are forgotten with no game call: the sets asked for are the arrows' short shot bursts, never a
-// "Loop" one. Whether each really ends by itself is not proven from the game's data: the line at a band's end says it.
+// Lifetime: a band flies at most kMaxSeconds + kHoldSeconds, then every set of it still alive is faded. These sets never
+// end by themselves, so a scene change, a load, another Link, a menu or an event ends every band at once: its sets are
+// faded, each only while the game's manager is the one that made it and the handle is still ours (Alive). Another manager:
+// forgotten with no call (its sets went with it).
 //
 // No emulator or Longshot code here: coop_rogue_fx_game.cpp reads the sword and the foe and gives the frames.
 #pragma once
@@ -64,26 +69,29 @@ inline constexpr std::uint64_t kSetSerial = 0x58;       // set: u32, new at each
 enum class Element : std::uint8_t { storm, frost, flame };
 
 struct Look {
-    std::string_view name;  // the command's word
-    std::string_view set;   // always-loaded file (Effect/static)
-    float speed;            // metres a second
+    std::string_view name;   // the command's word
+    std::string_view set;    // in a file the pack adds to the always-loaded ones (weapon_looks.py ELEMENT_FILES)
+    std::string_view spare;  // always-loaded file (Effect/static): an older pack, or another mod's list
+    float speed;             // metres a second
+    float size, tall;        // the set's scale; its height on top of that
 };
-// CHOICE: the light, ice and fire arrows' own shot bursts; one speed for all three until the owner has seen them.
 inline constexpr std::array<Look, 3> kLooks{{
-    {"storm", "Wpn_Item_Arrow_Light_Shoot_01", 24.0f},
-    {"frost", "Wpn_Item_Arrow_Ice_Shoot_01", 24.0f},
-    {"flame", "Wpn_ItemArrowFire_Shoot_00", 24.0f},
+    {"storm", "Enm_Bari_Electric_Wear_01", "Wpn_Item_Arrow_Light_Shoot_01", 30.0f, 0.32f, 1.0f},
+    {"frost", "Obj_Magic_Item_Arrow_Ice_Core_00", "Wpn_Item_Arrow_Ice_Shoot_01", 23.0f, 0.48f, 1.0f},
+    {"flame", "Obj_DinFire_Burn_Core_01", "Wpn_ItemArrowFire_Shoot_00", 20.0f, 0.48f, 1.85f},
 }};
 constexpr const Look& LookOf(Element e) { return kLooks[static_cast<std::size_t>(e)]; }
 
-inline constexpr std::size_t kAnchors = 3;                                // a band's sets, along the blade
-inline constexpr std::array<float, kAnchors> kShares{0.25f, 0.6f, 0.95f};  // where, in blade lengths
-inline constexpr float kMinRange = 2.0f, kMaxRange = 15.0f;               // CHOICE: metres, sword to foe
-inline constexpr float kMaxSeconds = 1.5f;                                // a band's longest flight
-inline constexpr std::size_t kBandsEach = 2, kBandsAll = 8;               // a player's bands, a screen's (four players')
+inline constexpr std::size_t kAnchors = 5;                   // a band's sets, side by side
+inline constexpr float kMinRange = 2.4f, kMaxRange = 14.0f;  // metres, sword to foe
+inline constexpr float kMinSeconds = 0.16f, kMaxSeconds = 1.5f;  // a band's flight
+inline constexpr float kHoldSeconds = 0.08f;                 // it stands at the foe this long
+inline constexpr std::uint64_t kGapMs = 340;                 // between two waves of one player
+inline constexpr std::size_t kBandsEach = 2, kBandsAll = 8;  // a player's bands, a screen's (four players')
 inline constexpr std::uint64_t kAskMs = 10'000;  // an ask waits this long for a drawn sword and a locked foe in range
 inline constexpr std::uint64_t kMaxStepMs = 100;  // a stalled frame moves a band no further than this
 inline constexpr std::uint32_t kGroup = 1;        // the manager's group an effect user starts from (main+0x10db10)
+inline constexpr unsigned kBadMax = 3;            // so many throws in a row that made nothing: no more waves (Bad)
 
 // "/rogue fx <element>": its element; nothing: not this command. bad: "/rogue fx" with no known element.
 struct Command {
@@ -99,20 +107,39 @@ struct Blade {
     float length = 0.0f;
 };
 
-// A band in the air: every anchor flies the same way for the same time.
+// A band in the air.
 struct Flight {
-    std::array<Vec3, kAnchors> from{};
-    Vec3 travel{};         // the blade's middle to the foe
+    Vec3 from{}, to{};     // the blade's middle, the foe
     float seconds = 0.0f;  // the whole flight
 };
 float Distance(const Vec3& a, const Vec3& b);
 bool InRange(float metres);
 float FlightSeconds(float metres, float speed);
-// Nothing: the foe is out of range (or a place is not a number).
+// Nothing: out of range (or a place is not a number).
+std::optional<Flight> Between(const Vec3& from, const Vec3& to, float speed);
 std::optional<Flight> Plan(const Blade& blade, const Vec3& foe, float speed);
+// The band opens in the first fifth of the way: a bow across it, its ends trailing and tilted, over a low arc.
 Vec3 AnchorAt(const Flight& f, std::size_t anchor, float flown);
+// The size of the element's set after `seconds`: storm flickers, the others breathe.
+float SizeAt(Element e, float seconds);
 // The set's matrix at `at`, its +Z along `way`.
 Matrix PlaceMatrix(const Vec3& at, const Vec3& way);
+// Upright at `at`, `size` in each axis and `tall` times that in height.
+Matrix UprightMatrix(const Vec3& at, float size, float tall);
+
+// When a swing throws a wave.
+class Caster {
+public:
+    // Is `swings` (CoopLinkSound::OurSwings) a new swing? The first look only learns the count.
+    bool NewSwing(std::uint32_t swings);
+    // A wave now: its serial. Nothing: less than kGapMs since the last.
+    std::optional<std::uint8_t> Cast(std::uint64_t now_ms);
+
+private:
+    std::optional<std::uint32_t> seen_;
+    std::optional<std::uint64_t> last_ms_;
+    std::uint8_t serial_ = 0;
+};
 
 struct Handle {
     std::uint64_t set = 0;
@@ -126,7 +153,7 @@ struct In {
     std::uint64_t link = 0;    // our Link's actor; 0: a load
     std::uint64_t result = 0;  // CoopCallers::ResultPlace
     std::uint64_t now_ms = 0;
-    bool held = false;         // a menu or an event: bands stand, nothing is thrown
+    bool held = false;         // a menu or an event: bands end, nothing is thrown
     std::optional<Blade> blade;  // our drawn sword
     std::optional<Vec3> foe;     // the locked foe
 };
@@ -137,7 +164,11 @@ public:
     using Say = std::function<void(const std::string&)>;
 
     void Ask(Element e, std::uint64_t now_ms);
-    // Every handle dropped with no game call, at the next frame's start.
+    // One band of player `who` (0: ours), begun at the next frame; dropped over the caps or when nothing may be thrown.
+    void Throw(std::uint8_t who, Element e, const Flight& flight);
+    // kBadMax throws in a row made nothing: this game cannot show them, throw no more (Forget: tried again).
+    bool Bad() const;
+    // Every band ends at the next frame's start.
     void Forget();
     // Anything to do: an ask, a band, or a call under way.
     bool Busy() const;
@@ -160,6 +191,7 @@ private:
         float flown = 0.0f;
         std::array<Handle, kAnchors> sets{};
         std::array<bool, kAnchors> ended{};  // seen to have ended by itself in flight
+        bool spare = false;                  // the look's spare set: at its own size, along the way
         bool over = false;                   // the flight is done: its sets are being faded
     };
     struct Wish {
@@ -175,6 +207,16 @@ private:
         float metres = 0.0f;
     };
 
+    struct Thrown {
+        std::uint8_t who = 0;
+        Element element = Element::storm;
+        Flight flight{};
+    };
+
+    static std::string_view SetOf(const Band& b) { return b.spare ? LookOf(b.element).spare : LookOf(b.element).set; }
+    static Matrix MatrixOf(const Band& b, std::size_t anchor);
+    void NotMade(const Say& say, Element e, const std::string& why);
+    bool Open(CoopPuppet::Guest& guest, const In& in, const Say& say, Element e, std::uint8_t who, const Flight& flight);
     bool RoomLocked(std::uint8_t who) const;
     void Begin(CoopPuppet::Guest& guest, const In& in, const Say& say);
     void Took(CoopPuppet::Guest& guest, std::uint64_t result, const In& in, const Say& say);
@@ -184,6 +226,8 @@ private:
 
     mutable std::mutex mutex_;
     std::optional<Wish> ask_;
+    std::vector<Thrown> thrown_;
+    unsigned bad_ = 0;            // throws in a row that made nothing
     bool forget_ = false;
     Pending pending_ = Pending::none;
     std::uint64_t block_ = 0;     // our memory in the game: the name, the search's answers, a matrix

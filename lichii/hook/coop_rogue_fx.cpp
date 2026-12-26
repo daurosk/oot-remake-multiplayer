@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// The element band (coop_rogue_fx.h; design-element-fx-0152 phase 2).
+// The element band (coop_rogue_fx.h; design-element-fx-0152 phases 2 and 3).
 #include "coop_rogue_fx.h"
 
 #include <algorithm>
@@ -78,28 +78,44 @@ float Distance(const Vec3& a, const Vec3& b) { return Length({a[0] - b[0], a[1] 
 
 bool InRange(float metres) { return metres >= kMinRange && metres <= kMaxRange; }
 
-float FlightSeconds(float metres, float speed) { return speed > 0.0f ? std::min(metres / speed, kMaxSeconds) : 0.0f; }
+float FlightSeconds(float metres, float speed) {
+    return speed > 0.0f ? std::clamp(metres / speed, kMinSeconds, kMaxSeconds) : 0.0f;
+}
+
+std::optional<Flight> Between(const Vec3& from, const Vec3& to, float speed) {
+    const float metres = Distance(from, to);
+    if (!InRange(metres) || speed <= 0.0f) return std::nullopt;  // (a NaN is in no range)
+    return Flight{from, to, FlightSeconds(metres, speed)};
+}
 
 std::optional<Flight> Plan(const Blade& blade, const Vec3& foe, float speed) {
     const Vec3 along = Unit(blade.along, {0.0f, 0.0f, 1.0f});
-    const auto on = [&](float share) {
-        const float d = blade.length * share;
-        return Vec3{blade.at[0] + along[0] * d, blade.at[1] + along[1] * d, blade.at[2] + along[2] * d};
-    };
-    const Vec3 middle = on(0.5f);
-    const float metres = Distance(middle, foe);
-    if (!InRange(metres) || speed <= 0.0f) return std::nullopt;  // (a NaN is in no range)
-    Flight f;
-    for (std::size_t i = 0; i < kAnchors; ++i) f.from[i] = on(kShares[i]);
-    f.travel = {foe[0] - middle[0], foe[1] - middle[1], foe[2] - middle[2]};
-    f.seconds = FlightSeconds(metres, speed);
-    return f;
+    const float d = blade.length * 0.5f;
+    return Between({blade.at[0] + along[0] * d, blade.at[1] + along[1] * d, blade.at[2] + along[2] * d}, foe, speed);
 }
 
 Vec3 AnchorAt(const Flight& f, std::size_t anchor, float flown) {
     const float t = f.seconds > 0.0f ? std::clamp(flown / f.seconds, 0.0f, 1.0f) : 1.0f;
-    const Vec3& a = f.from[anchor];
-    return {a[0] + f.travel[0] * t, a[1] + f.travel[1] * t, a[2] + f.travel[2] * t};
+    const float flat = std::max(0.01f, std::hypot(f.to[0] - f.from[0], f.to[2] - f.from[2]));
+    const float dx = (f.to[0] - f.from[0]) / flat, dz = (f.to[2] - f.from[2]) / flat;
+    const float u = (2.0f * static_cast<float>(anchor) / static_cast<float>(kAnchors - 1) - 1.0f) *
+                    (0.46f + 0.54f * std::min(1.0f, 5.0f * t));
+    Vec3 at{};
+    for (std::size_t k = 0; k < 3; ++k) at[k] = f.from[k] + t * (f.to[k] - f.from[k]);
+    at[0] += 0.81f * u * dz - 0.43f * u * u * dx;
+    at[1] += 0.32f * u + 0.12f * std::sin(3.14159f * t);
+    at[2] -= 0.81f * u * dx + 0.43f * u * u * dz;
+    return at;
+}
+
+float SizeAt(Element e, float seconds) {
+    float pulse = 1.0f;
+    switch (e) {
+    case Element::storm: pulse = std::sin(seconds * 41.0f) + std::sin(seconds * 73.0f) > 0.65f ? 1.6f : 0.55f; break;
+    case Element::frost: pulse = 1.0f + 0.16f * std::sin(5.0f * seconds); break;
+    case Element::flame: pulse = 1.0f + 0.23f * std::sin(23.0f * seconds); break;
+    }
+    return LookOf(e).size * (0.9f + 0.1f * pulse);
 }
 
 Matrix PlaceMatrix(const Vec3& at, const Vec3& way) {
@@ -107,6 +123,21 @@ Matrix PlaceMatrix(const Vec3& at, const Vec3& way) {
     const Vec3 x = Unit(Cross({0.0f, 1.0f, 0.0f}, z), {1.0f, 0.0f, 0.0f});  // (straight up or down: any side)
     const Vec3 y = Cross(z, x);
     return {x[0], x[1], x[2], 0.0f, y[0], y[1], y[2], 0.0f, z[0], z[1], z[2], 0.0f, at[0], at[1], at[2], 1.0f};
+}
+
+Matrix UprightMatrix(const Vec3& at, float size, float tall) {
+    return {size, 0.0f, 0.0f, 0.0f, 0.0f, size * tall, 0.0f, 0.0f, 0.0f, 0.0f, size, 0.0f, at[0], at[1], at[2], 1.0f};
+}
+
+bool Caster::NewSwing(std::uint32_t swings) {
+    const auto was = std::exchange(seen_, swings);
+    return was && *was != swings;
+}
+
+std::optional<std::uint8_t> Caster::Cast(std::uint64_t now_ms) {
+    if (last_ms_ && now_ms - *last_ms_ < kGapMs) return std::nullopt;
+    last_ms_ = now_ms;
+    return ++serial_;
 }
 
 bool Alive(CoopPuppet::Guest& guest, const Handle& h) {
@@ -122,14 +153,25 @@ void Bands::Ask(Element e, std::uint64_t now_ms) {
     ask_ = Wish{e, now_ms + kAskMs};
 }
 
+void Bands::Throw(std::uint8_t who, Element e, const Flight& flight) {
+    std::lock_guard lock(mutex_);
+    if (thrown_.size() < kBandsAll) thrown_.push_back({who, e, flight});
+}
+
+bool Bands::Bad() const {
+    std::lock_guard lock(mutex_);
+    return bad_ >= kBadMax;
+}
+
 void Bands::Forget() {
     std::lock_guard lock(mutex_);
     forget_ = true;
+    bad_ = 0;
 }
 
 bool Bands::Busy() const {
     std::lock_guard lock(mutex_);
-    return ask_ || start_ || !bands_.empty() || locked_ != 0 || pending_ != Pending::none;
+    return ask_ || start_ || !thrown_.empty() || !bands_.empty() || locked_ != 0 || pending_ != Pending::none;
 }
 
 bool Bands::Asked() const {
@@ -159,23 +201,61 @@ CoopPuppet::Call Bands::Make(Pending p, std::uint64_t function) {
     return c;
 }
 
-// A new frame: what is no longer ours is forgotten, the bands move on, an ask that can be met starts.
+Matrix Bands::MatrixOf(const Band& b, std::size_t anchor) {
+    const Vec3 at = AnchorAt(b.flight, anchor, b.flown);
+    if (!b.spare) return UprightMatrix(at, SizeAt(b.element, b.flown), LookOf(b.element).tall);
+    const Vec3 &p = b.flight.from, &q = b.flight.to;
+    return PlaceMatrix(at, {q[0] - p[0], q[1] - p[1], q[2] - p[2]});
+}
+
+void Bands::NotMade(const Say& say, Element e, const std::string& why) {
+    say("fx: " + std::string(LookOf(e).name) + ": not made: " + why);
+    if (++bad_ == kBadMax) say("fx: " + std::to_string(kBadMax) + " in a row not made: no more waves in this scene");
+}
+
+// A band's making begins (false: not now, and why is said).
+bool Bands::Open(CoopPuppet::Guest& guest, const In& in, const Say& say, Element e, std::uint8_t who,
+                 const Flight& flight) {
+    std::uint8_t barred = 1;
+    if (in.result == 0) {
+        NotMade(say, e, "this runtime gives no place for the make's result (Longshot only)");
+        return false;
+    }
+    if (manager_ == 0 || !Read(guest, manager_ + addr::kNoMake, barred)) {
+        NotMade(say, e, "no effect manager");
+        return false;
+    }
+    if ((barred & 1) != 0) {
+        NotMade(say, e, "the effect manager makes nothing now");
+        return false;
+    }
+    Start s;
+    s.band.who = who;
+    s.band.element = e;
+    s.band.flight = flight;
+    s.manager = manager_;
+    s.metres = Distance(flight.from, flight.to);
+    start_ = s;
+    return true;
+}
+
+// A new frame: the bands move on, those that must not go on end, a throw or an ask that can be met starts.
 void Bands::Begin(CoopPuppet::Guest& guest, const In& in, const Say& say) {
     start_.reset();  // (a start whose call never came back: the frame ended there)
     at_ = 0;
-    const std::uint64_t manager = ManagerAt(guest, in.main);
-    if (std::exchange(forget_, false) || in.link == 0 || in.link != link_ || manager != manager_) {
-        if (!bands_.empty()) {
-            say("fx: " + std::to_string(bands_.size()) + " band(s) forgotten (a scene change, a load or another Link)");
-        }
-        bands_.clear();
-        link_ = in.link;
-        manager_ = manager;
-    }
-    const std::uint64_t step = in.held || last_ms_ == 0 || in.now_ms < last_ms_
-                                   ? 0
-                                   : std::min(in.now_ms - last_ms_, kMaxStepMs);
+    const std::uint64_t step = last_ms_ == 0 || in.now_ms < last_ms_ ? 0 : std::min(in.now_ms - last_ms_, kMaxStepMs);
     last_ms_ = in.now_ms;
+    const bool edge = std::exchange(forget_, false) || in.main == 0 || in.link == 0 || in.link != link_;
+    link_ = in.link;
+    if (in.main != 0) {
+        if (const std::uint64_t manager = ManagerAt(guest, in.main); manager != manager_) {
+            if (!bands_.empty()) {
+                say("fx: " + std::to_string(bands_.size()) + " band(s) forgotten (another effect manager)");
+            }
+            bands_.clear();
+            manager_ = manager;
+        }
+    }
     for (Band& b : bands_) {
         b.flown += static_cast<float>(step) / 1000.0f;
         for (std::size_t i = 0; i < kAnchors; ++i) {
@@ -184,38 +264,32 @@ void Bands::Begin(CoopPuppet::Guest& guest, const In& in, const Say& say) {
                 b.sets[i] = {};
             }
         }
-        b.over = b.over || b.flown >= b.flight.seconds;
+        b.over = b.over || edge || in.held || b.flown >= b.flight.seconds + kHoldSeconds;
+    }
+    if (in.main == 0 || in.link == 0 || in.held) {
+        thrown_.clear();
+    }
+    while (!thrown_.empty()) {
+        const Thrown t = thrown_.front();
+        thrown_.erase(thrown_.begin());
+        if (RoomLocked(t.who) && bad_ < kBadMax && Open(guest, in, say, t.element, t.who, t.flight)) return;
     }
     if (!ask_) return;
     const Element e = ask_->element;
-    const std::string name(LookOf(e).name);
-    const auto refuse = [&](const std::string& why) {
-        say("fx: " + name + ": not made: " + why);
-        ask_.reset();
-    };
-    if (in.main != 0 && in.link != 0 && in.result == 0) {
-        return refuse("this runtime gives no place for the make's result (Longshot only)");
-    }
     const auto flight = in.blade && in.foe ? Plan(*in.blade, *in.foe, LookOf(e).speed) : std::nullopt;
-    if (in.held || in.link == 0 || !flight || !RoomLocked(0)) {
+    if (in.held || in.main == 0 || in.link == 0 || !flight || !RoomLocked(0)) {
         if (in.now_ms >= ask_->until_ms) {
-            refuse(in.link == 0 || in.held ? "a load, a menu or an event"
-                   : !in.blade             ? "no drawn sword"
-                   : !in.foe               ? "no locked foe"
-                   : !flight ? "the foe is not " + Short(kMinRange) + " to " + Short(kMaxRange) + " m from the sword"
-                             : "too many bands");
+            say("fx: " + std::string(LookOf(e).name) + ": not made: " +
+                (in.main == 0 || in.link == 0 || in.held ? "a load, a menu or an event"
+                 : !in.blade                             ? "no drawn sword"
+                 : !in.foe                               ? "no locked foe"
+                 : !flight ? "the foe is not " + Short(kMinRange) + " to " + Short(kMaxRange) + " m from the sword"
+                           : std::string("too many bands")));
+            ask_.reset();
         }
         return;  // (waits: the player locks a foe after typing)
     }
-    std::uint8_t barred = 1;
-    if (manager == 0 || !Read(guest, manager + addr::kNoMake, barred)) return refuse("no effect manager");
-    if ((barred & 1) != 0) return refuse("the effect manager makes nothing now");
-    Start s;
-    s.band.element = e;
-    s.band.flight = *flight;
-    s.manager = manager;
-    s.metres = Length(flight->travel);
-    start_ = s;
+    Open(guest, in, say, e, 0, *flight);
     ask_.reset();
 }
 
@@ -228,19 +302,24 @@ void Bands::Took(CoopPuppet::Guest& guest, std::uint64_t result, const In& in, c
     }
     if (!start_) return;
     Start& s = *start_;
-    const std::string name(LookOf(s.band.element).name);
     switch (was) {
     case Pending::malloc:
         block_ = result;
         if (block_ == 0) {
-            say("fx: " + name + ": not made: no memory");
+            NotMade(say, s.band.element, "no memory");
             start_.reset();
         }
         break;
     case Pending::find:
         if ((result & 1) == 0 || !Read(guest, block_ + kFile, s.file) || !Read(guest, block_ + kSet, s.set) ||
             s.file < 0 || s.set < 0) {
-            say("fx: " + name + ": not made: no loaded effect file has " + std::string(LookOf(s.band.element).set));
+            s.file = s.set = -1;
+            if (!s.band.spare) {
+                s.band.spare = true;  // (asked for next)
+                break;
+            }
+            NotMade(say, s.band.element, "no loaded effect file has " + std::string(LookOf(s.band.element).set) + " or " +
+                                             std::string(LookOf(s.band.element).spare));
             start_.reset();
         }
         break;
@@ -268,14 +347,14 @@ void Bands::Took(CoopPuppet::Guest& guest, std::uint64_t result, const In& in, c
 
 std::optional<CoopPuppet::Call> Bands::StartStep(CoopPuppet::Guest& guest, const In& in, const Say& say) {
     Start& s = *start_;
-    const std::string_view set = LookOf(s.band.element).set;
+    const std::string_view set = SetOf(s.band);
     if (block_ == 0) {
         CoopPuppet::Call c = Make(Pending::malloc, in.main + CoopPuppet::addr::kMalloc);
         c.x[0] = kBlockSize;
         return c;
     }
     const auto lost = [&]() -> std::optional<CoopPuppet::Call> {
-        say("fx: " + std::string(LookOf(s.band.element).name) + ": not made: our memory could not be written");
+        NotMade(say, s.band.element, "our memory could not be written");
         start_.reset();
         return std::nullopt;
     };
@@ -299,7 +378,7 @@ std::optional<CoopPuppet::Call> Bands::StartStep(CoopPuppet::Guest& guest, const
         return c;
     }
     if (locked_ != 0 && !s.placed) {
-        const Matrix m = PlaceMatrix(s.band.flight.from[s.anchor], s.band.flight.travel);
+        const Matrix m = MatrixOf(s.band, s.anchor);
         if (guest.Write(block_ + kMatrix, m.data(), sizeof m)) {
             CoopPuppet::Call c = Make(Pending::place, in.main + addr::kPlace);
             c.x[0] = s.band.sets[s.anchor].set;
@@ -326,8 +405,15 @@ std::optional<CoopPuppet::Call> Bands::StartStep(CoopPuppet::Guest& guest, const
     say("fx: " + std::string(LookOf(s.band.element).name) + ": " + std::to_string(made) + " of " +
         std::to_string(kAnchors) + " made (" + std::string(set) + ", file " + std::to_string(s.file) + " set " +
         std::to_string(s.set) + "), " + Short(s.metres) + " m in " + Ms(s.band.flight.seconds));
-    if (made != 0) bands_.push_back(s.band);
-    start_.reset();
+    if (made != 0) {
+        bad_ = 0;
+        bands_.push_back(s.band);
+        start_.reset();
+    } else {
+        const Element e = s.band.element;
+        start_.reset();
+        NotMade(say, e, "the manager gave no set");
+    }
     return std::nullopt;
 }
 
@@ -342,8 +428,8 @@ std::optional<CoopPuppet::Call> Bands::BandStep(CoopPuppet::Guest& guest, const 
             ++at_;
             return c;
         }
-        const Matrix m = PlaceMatrix(AnchorAt(b.flight, i, b.flown), b.flight.travel);
-        if (in.held || !guest.Write(block_ + kMatrix, m.data(), sizeof m)) continue;
+        const Matrix m = MatrixOf(b, i);
+        if (!guest.Write(block_ + kMatrix, m.data(), sizeof m)) continue;
         CoopPuppet::Call c = Make(Pending::move, in.main + addr::kPlace);
         c.x[0] = b.sets[i].set;
         c.x[1] = block_ + kMatrix;

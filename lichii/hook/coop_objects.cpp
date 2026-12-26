@@ -80,6 +80,7 @@
 #include "coop_actor_events.h"
 #include "coop_boss_native.h"
 #include "coop_boss_guard.h"
+#include "coop_boss_fields.h"
 #include "coop_weak_point_log.h"  // build-boss-weak-points-p0-0152: log lines only
 #include "coop_boss_look.h"
 #include "coop_burn_look_game.h"
@@ -231,6 +232,7 @@
 #include "coop_world_snapshot.h"
 #include "coop_core_switches.h"
 #include "coop_copy_awake.h"  // design-enemy-copy-awake-0145 phase 1: the hold rule (log only)
+#include "coop_xlink_feed.h"  // fix-king-dodongo-inhale-fx-0152: a copy's own animation effects and sounds
 #include "coop_copy_look.h"   // rca-copy-hidden-torchslug-0144: the look line of a held copy
 #include "coop_cct_gate.h"
 #include "coop_copy_gate.h"
@@ -1566,6 +1568,18 @@ public:
             }
         }
         if (!after_call) {
+            feed_after_.Drop();  // its play's frame ended before we were asked again
+        } else if (auto c = feed_after_.Take(guest, main_)) {
+            // fix-king-dodongo-inhale-fx-0152: the play just made (at its frame) is told to the copy's effect and sound
+            // users with the game's own call, or its next frame forgets it was made and they never start.
+            if (const u64 fed = feed_after_.Fed(); fed == 1 || fed % 500 == 0) {
+                LOG_INFO(Core, "coop: objects: {} plays on copies told to their own effects and sounds, {} the game does "
+                               "not feed now",
+                         fed, feed_after_.NotFed());
+            }
+            return c;
+        }
+        if (!after_call) {
             still_after_.reset();  // (its teleport's after-call never came)
             alias_after_.reset();  // its play's frame ended before we were asked again
             node_after_.reset();   // (its after-call never came: nothing to check)
@@ -1777,6 +1791,7 @@ public:
             ++woken_;
             LOG_INFO(Core, "coop: objects: {:#x} became ours: plays its own AI's '{}' again (slot {}, issue 157)",
                      actor, name, index);
+            feed_after_.Played(actor, false);
             CoopPuppet::Call c;
             c.function = main_ + kPlayAs;
             c.x[0] = block_ + kBlockRequest;
@@ -2006,6 +2021,7 @@ public:
             if (p.alias && slot_name_at != 0 && !slot_name.empty()) {
                 alias_after_ = std::make_tuple(p.address, slot_name_at, slot_name, p.name);
             }
+            feed_after_.Played(p.address, alias_after_.has_value());
             CoopPuppet::Call c;
             c.function = main_ + kPlayAs;
             c.x[0] = block_ + kBlockRequest;
@@ -2709,6 +2725,7 @@ private:
     std::size_t framed_ = 0;  // frames set on a copy already showing the name
     u64 want_ms_ = 0;
     std::optional<std::tuple<u64, std::int32_t, float>> frame_after_;  // actor, slot, frame: set after the play
+    CoopXlinkFeed::AfterPlay feed_after_;  // the play just made, not yet told to the copy's effect and sound users
     std::optional<u64> still_after_;      // row 385: a held copy just teleported: its speed is cleared next
     std::unordered_set<u64> still_said_;  // row 385: controller classes (vtables) said once as not proven
     u64 stilled_ = 0;                     // row 385: speed clears made (the stats line)
@@ -4077,6 +4094,9 @@ public:
                             LOG_INFO(Core, "coop: boss: sister {:#x} not on our boss brain list (gone or loading): lock "
                                            "flag not cleared at the session's end", sister);
                         }
+                        for (const auto& p : bosses.TakeBoardPuts()) {  // (fix-king-dodongo-roll-hits-0152)
+                            (void)CoopBrainState::TheTable().PutAfter(p.actor, p.close, p.corner);
+                        }
                         for (auto& p : bosses.TakeStartPlays()) {  // (a resumed boss's refused)
                             TheMover().PlayStart(p.actor, std::move(p.command), p.slot, std::move(p.over), p.given_back);
                         }
@@ -4112,6 +4132,7 @@ public:
                 }
                 CoopBossOrders::TheTable().Publish({});  // row 222: no owner or copy: our managers decide again
                 CoopBossShooter::TheTable().Publish({});  // rows 222, 286: our bosses' AI shoots again
+                CoopBossFields::TheTable().Publish({});   // fix-twinrova-field: every shot leaves its own field again
                 if (!scene || scene->empty() || !Ready(system)) {
                     CoopBossLook::TheTable().Set({}, SteadyNowMs());  // fix-twinrova-beam: no scene: its bosses are gone
                 }
@@ -4368,6 +4389,27 @@ public:
                                       std::uint64_t result, std::uint64_t now_ms) {
                                        return CoopBossShooter::TheTable().Step(guest, after_call, result,
                                                                                TheBossMain().load(), now_ms);
+                                   });
+                // fix-twinrova-field: the fields the owners' shots left, by our copies' shots (coop_boss_fields.h).
+                CoopSvc::AddCaller(CoopBossFields::Table::kCallerOrder,
+                                   [](CoopPuppet::Guest& guest, bool after_call,
+                                      std::uint64_t result, std::uint64_t now_ms) {
+                                       return CoopBossFields::TheTable().Step(
+                                           guest, after_call, result, TheBossMain().load(), now_ms,
+                                           [](std::uint64_t part, std::uint32_t key, std::int32_t index) {
+                                               return CoopBossShooter::TheTable().LocalRecord(part, key, index);
+                                           },
+                                           // Alive()'s reads; asleep too: a shot that hit may sleep with its
+                                           // field still on the floor.
+                                           [&guest](std::uint64_t a) {
+                                               u32 state = 0;
+                                               u64 owner = 0, vtable = 0;
+                                               return a != 0 && guest.Read(a + kActorState, &state, 4) &&
+                                                      (state == kStateAlive || state == kStateAsleep) &&
+                                                      guest.Read(a + kActorNode + kNodeOwner, &owner, 8) &&
+                                                      owner == a && guest.Read(a, &vtable, 8) &&
+                                                      vtable == TheBossMain().load() + kActorVtable;
+                                           });
                                    });
                 // design-boss-owner-model-0144 P2: boss copies held unhittable with their owner's (coop_boss_guard.h).
                 CoopSvc::AddCaller(CoopBossGuard::Table::kCallerOrder,
@@ -4815,6 +4857,7 @@ public:
                 names.push_back(s.name);
                 places.push_back(s.position);
             }
+            const std::vector<std::pair<std::uint64_t, std::string>> boss_shows = sync_.BossOwnerAnimations();
             for (const Seen& s : seen) {
                 if (s.bsa_component == 0) {
                     continue;
@@ -4842,6 +4885,11 @@ public:
                                            s.animation ? s.animation->name : std::string{}, life,
                                            s.position, s.attacking, s.own_attack};
                     if (*owner != self) {
+                        const auto shows = std::find_if(boss_shows.begin(), boss_shows.end(),
+                                                        [&s](const auto& a) { return a.first == s.address; });
+                        if (shows != boss_shows.end()) {
+                            b.owner_animation = shows->second;  // (fix-king-dodongo-roll-hits-0152: RollIsDone)
+                        }
                         // build-enemy-copy-asleep-0145: whether our game updates the copy (its actor state), and how
                         // far it is from our Link: one asleep is asked nothing until it wakes (Table::StepOne).
                         b.actor_state = r.Get<u32>(s.address + kActorState);
@@ -4997,6 +5045,9 @@ public:
                     LOG_INFO(Core, "coop: boss: sister {:#x} not on our boss brain list (gone or loading): lock flag not cleared",
                              sister);
                 }
+                for (const auto& p : bosses.TakeBoardPuts()) {  // (fix-king-dodongo-roll-hits-0152)
+                    (void)board.PutAfter(p.actor, p.close, p.corner);
+                }
                 // fix-twinrova-hostquit-koume-hangs-0144 F2: a take-over's copied move ended by its own start play.
                 for (auto& p : bosses.TakeStartPlays()) {
                     LOG_INFO(Core, "coop: boss: {:#x} start play '{}' (slot {}) handed to the wake path",
@@ -5099,6 +5150,15 @@ public:
                     if (const auto* bodies = sync_.BossShooterBodiesIn(address)) {
                         shooter.ReceiveBodies(address, *bodies);  // component 39
                     }
+                }
+                // fix-twinrova-field (coop_boss_fields.h): the same parts, then what the owners' shots left.
+                CoopBossFields::Table& fields = CoopBossFields::TheTable();
+                fields.Publish(members);
+                for (const auto& [address, state] : sync_.ShotFieldsIn()) {
+                    fields.Receive(address, state, SteadyNowMs());
+                }
+                for (const std::string& note : fields.TakeNotes()) {
+                    LOG_INFO(Core, "coop: boss fields: {}", note);
                 }
                 // P-A: other games' rally returns on our bosses (the table decides: one per shot, near the aimed
                 // player), and our own Link's returns on our copies, to their owners.
@@ -6255,10 +6315,11 @@ public:
     struct SlotReadState {
         std::optional<ChildSlotSeen> slot;
         int tries = 0;
+        bool pending = false;  // a slot of its maker still waits for the actor it asked for
     };
     static constexpr int kSlotTries = 3;  // walks a fresh child is looked for in its makers (its handle may come late)
+    static constexpr int kSlotPendingTries = 30;  // ... while such a slot is seen: about a second of walks
     std::unordered_map<u64, SlotReadState> slot_reads_;                 // child actor -> its slot read
-    std::map<std::string, std::vector<std::uint64_t>> slot_learned_;   // "maker/holder" -> the holder block's path
     std::set<std::string> slot_said_;                                  // kinds said once: no slot found
     std::vector<CoopLiftRide::Lift> ride_lifts_;  // jabu-lifts (#65): this walk's lifts
     std::vector<CoopPlatformCarry::MotorLift> motor_lifts_;  // this walk's motor lifts (coop_platform_carry.h Solids)
@@ -6337,6 +6398,7 @@ public:
     // fix-owner-dodongo-lizalfos-chest-0152 (log only): what was said this visit of each enemy clear's kill actor
     // (CoopEventResult::EnemyClearFoes), by placement hash.
     std::map<u64, CoopEventResult::ClearFoe> clear_said_;
+    std::set<u64> clear_copy_died_;  // fix-lizalfos-room-clear-guest-0152: the ones that died as another player's copy
     std::set<u64> clear_died_;  // fix-lockroom-clear-0152: kill actors of an enemy clear seen dead here, not alive again since
     // The follow keepers (CoopEventResult::FollowKeepers) of `scene` by our game's played flags; none before the game's
     // main is known.
@@ -6379,6 +6441,7 @@ public:
             owned_died_at_.clear();
             clear_said_.clear();
             clear_died_.clear();
+            clear_copy_died_.clear();
         }
         std::unordered_map<u64, u64> hash_at;  // address -> placement hash
         std::unordered_map<u64, u64> life_at;  // address -> its Life component
@@ -6488,7 +6551,9 @@ public:
             std::unordered_map<u64, std::pair<bool, u64>> walk_of;  // placement hash -> (alive, address)
             for (const Seen& s : seen) {
                 if (s.hash == 0 || s.hash == ~u64{0}) continue;
-                const bool up = !s.life || s.life->life > 0;
+                // fix-lizalfos-room-clear-guest-0152: a copy whose owner said it died is dead for the group, also when it
+                // refused the killing hit here or goes without a death (a joiner's): it counted as alive before.
+                const bool up = (!s.life || s.life->life > 0) && !sync_.OwnerSaysDead(s.address);
                 const auto [w, fresh] = walk_of.try_emplace(s.hash, up, s.address);
                 if (!fresh && up && !w->second.first) w->second = {true, s.address};  // a live one of the hash wins
             }
@@ -6504,6 +6569,28 @@ public:
                 if (f.state == CoopEventResult::ClearFoe::alive) clear_died_.erase(f.hash);
             }
             CoopEventResult::SetAllDead(scene, CoopEventResult::ClearsAllDead(foes, clear_died_));
+            // fix-lizalfos-room-clear-guest-0152: the dead of them that were another player's (never ours, nor solo's;
+            // Dark Link's clear reads another output of his), and the ones still standing here (Setter::GivenUp).
+            CoopEventResult::DeadCopies dead_copies;
+            for (const auto& f : foes) {
+                if (f.state == CoopEventResult::ClearFoe::alive) clear_copy_died_.erase(f.hash);
+                if (f.event == CoopEventResult::kFightClear) continue;
+                if (const auto w = walk_of.find(f.hash);
+                    f.state == CoopEventResult::ClearFoe::dead && w != walk_of.end()) {
+                    const std::optional<u8> owner = sync_.OwnerOrDeathOwnerOf(w->second.second);
+                    if (owner && *owner != 0 && *owner != self) clear_copy_died_.insert(f.hash);
+                    const auto s = std::find_if(seen.begin(), seen.end(),
+                                                [&w](const Seen& x) { return x.address == w->second.second; });
+                    if (clear_copy_died_.contains(f.hash) && s != seen.end()) {
+                        dead_copies.standing.push_back({std::string(f.event), f.hash, s->address, std::string(s->name),
+                                                        s->position});
+                    }
+                }
+                if (clear_copy_died_.contains(f.hash) && CoopEventResult::OnlyKills(f.event)) {
+                    dead_copies.copies.emplace(f.event);
+                }
+            }
+            CoopEventResult::SetDeadCopies(scene, std::move(dead_copies));
             for (const auto& f : foes) {
                 const auto said = clear_said_.find(f.hash);
                 const std::optional<CoopEventResult::ClearFoe> before =
@@ -6804,6 +6891,7 @@ private:
             CoopProjectiles::TheOwnShots().Reset();
             CoopBossOrders::TheTable().Reset();  // row 222: its block and nodes were the old game's
             CoopBossShooter::TheTable().Reset();  // rows 222, 286: its block, templates and records too
+            CoopBossFields::TheTable().Reset();   // fix-twinrova-field: its block too
             CoopBossLook::TheTable().Reset();     // fix-twinrova-beam: its block too
             CoopBrainState::TheTable().Reset();   // row 149: its block and blackboards too
             CoopShooterProbe::TheProbe().Reset();
@@ -9073,6 +9161,7 @@ private:
                     s.part_orders = CoopBossOrders::TheTable().RootOrders(a);  // S4: a root's orders per part, ours
                     s.shooter = CoopBossShooter::TheTable().OwnerShots(a, SteadyNowMs());  // rows 222, 286: ours
                     s.shooter_body = CoopBossShooter::TheTable().OwnerBodies(a, SteadyNowMs());  // (component 39)
+                    s.shot_fields = CoopBossFields::TheTable().OwnerFields(a, SteadyNowMs());  // (component 51)
                     if (CoopBossLook::TheTable().On() && CoopBossLook::SendsLook(s.name)) {
                         ReaderGuest look_guest(r);
                         s.look_ik = CoopBossLook::ReadSlots(look_guest, a);  // fix-twinrova-beam (component 45)
@@ -9563,6 +9652,9 @@ private:
     static std::optional<coop::protocol::HitRecord> ReadHitRecord(Reader& r, u64 life) {
         auto rec = r.Get<coop::protocol::HitRecord>(life + kHitRecord);
         if (rec) {
+            // (what the step took, not the waiting record, which the game has often reset by now: TakenRecord)
+            *rec = CoopHitReplay::TakenRecord(
+                *rec, r.Get<CoopHitReplay::TakenCopy>(life + CoopHitReplay::kLifeTakenCopy));
             (*rec)[0] = (*rec)[1] = 0;
             (*rec)[3] = 0;
         }
@@ -10617,6 +10709,8 @@ private:
         rules.centre_x = arena_row.centre_x;
         rules.centre_z = arena_row.centre_z;
         rules.r_m = arena_row.r_m;
+        // (a circle arena: every game makes its own share round its own Link)
+        rules.each_player = run_on && session && !rules.circle;
         rogue_.SetJointRoom(CoopRogueSpawn::JointRoom(scene, rules, walk.others_joints));
         rogue_.Pulse(now, candidates, players, walk.enemies, rules, walk.enemy_ids);
         if (const auto ring = rogue_.TakeRingFill();
@@ -10818,6 +10912,7 @@ private:
         facts.candidates = CoopRogueSpawn::ArenaSpots(scene).size() + rogue_spots_.Learned();
         facts.refusals = rogue_.LastRefusals();  // (build-trial-spots-0144 fix 6)
         facts.waiting = waiting;
+        facts.held = rogue_.Held();
         facts.counts = counts;
         facts.caps = caps;
         facts.ours_alive = ours_alive + unbound;
@@ -11624,6 +11719,7 @@ private:
         ask.replay_on = replay_;
         ask.has_player = player != 0;
         ask.hurt = w.hurt;
+        ask.again = w.again;
         ask.life = w.life;
         ask.old = old;
         ask.heal = w.heal;
@@ -11689,7 +11785,7 @@ private:
             life = table ? r.Ptr(*table + kComponentLife) : std::nullopt;
             ask.has_component = life.has_value();
             if (life) {
-                ask.replay_seen = ReplaySeen(r, *life);
+                ask.replay_seen = w.replay_over || ReplaySeen(r, *life);
                 // fix-copy-asleep-hit-doubled-0144: a change kept for its Life step waits (its steps do not run).
                 ask.kept = std::any_of(life_given_.begin(), life_given_.end(), [&](const LifeGiven& g) {
                     return g.component == *life && g.address == w.address && g.kept;
@@ -11777,7 +11873,8 @@ private:
             // the Life step drops it if the replay lands first and withdraws the replay if it takes the fall.
             const u32 tied_to = routed.tied ? TheMover().ReplayedId(*life) : CoopActorEvents::kNoHitId;
             CoopActorEvents::GiveRefused why = CoopActorEvents::GiveRefused::none;
-            const bool given = steps.Give(*life, routed.amount, (w.hurt <= 0 && !w.heal) || w.test_kill, tied_to, &why);
+            const bool given = steps.Give(*life, routed.amount, (w.hurt <= 0 && !w.heal) || w.test_kill, tied_to, &why,
+                                          w.owner_life);
             if (w.direct) {
                 // fix-owner-hit-not-taken-0144: a test hook's hurt, watched until its Life step takes it (log only).
                 if (given) {
@@ -12911,12 +13008,10 @@ private:
     }
 
     // design-child-ids-0142 phase 1 (coop_child_probe.h FindSlot): each made actor of a holder child kind (no placement
-    // hash) is looked for in the live makers of its kind in this walk, nearest first; where it sits (the holder's
-    // block, the item) is its slot (Seen::child_slot), read once per child life. The first path found for a maker kind
-    // and holder is learned (one block read for its later children) and said once as a guess.
+    // hash) is looked for in the holders of the live makers of its kind in this walk, nearest first; the place in the
+    // holder's own list is its slot (Seen::child_slot), read once per child life.
     void ChildSlots(Reader& r, std::vector<Seen>& seen) {
         const auto read = [&r](u64 at, void* out, std::size_t size) { return r.Read(at, out, size); };
-        const CoopChildProbe::Limits limits = CoopChildProbe::SlotLimits();
         std::unordered_set<u64> now;
         for (Seen& s : seen) {
             now.insert(s.address);
@@ -12924,8 +13019,9 @@ private:
             const auto rows = CoopChildProbe::MakersOf(s.name);
             if (rows.empty()) continue;
             SlotReadState& st = slot_reads_[s.address];
-            if (!st.slot && st.tries < kSlotTries) {
+            if (!st.slot && st.tries < (st.pending ? kSlotPendingTries : kSlotTries)) {
                 ++st.tries;
+                st.pending = false;
                 std::vector<std::pair<float, const Seen*>> makers;
                 for (const Seen& m : seen) {
                     if (m.address == s.address) continue;
@@ -12944,35 +13040,25 @@ private:
                 for (const auto& [d2, m] : makers) {
                     for (const CoopChildProbe::Holder* h : rows) {
                         if (h->maker != m->name) continue;
-                        const std::string key = std::string(h->maker) + "/" + std::string(h->holder);
-                        const auto learned = slot_learned_.find(key);
-                        const auto got = CoopChildProbe::FindSlot(
-                            read, m->address, s.address, learned != slot_learned_.end() ? &learned->second : nullptr,
-                            limits);
-                        if (!got) continue;
-                        st.slot = ChildSlotSeen{m->address, h->hash, got->item};
-                        if (learned == slot_learned_.end() || learned->second != got->prefix) {
-                            std::string path;
-                            for (const u64 off : got->prefix) path += CoopChildProbe::Hex(off) + ">";
-                            LOG_INFO(Core,
-                                     "coop: child-slot guess: {} of {} holder {} sits at {}[item {}] (the holder's slot "
-                                     "block; confirm: the 'coop: child-probe: child' item paths agree on both games; "
-                                     "overturn: they differ, or 'in no live maker's memory'; switch "
-                                     "LICHII_COOP_CHILD_SLOTS=0)",
-                                     s.name, m->name, h->holder, path.empty() ? std::string("the maker") : path,
-                                     got->item);
-                            slot_learned_[key] = got->prefix;
+                        const auto got = CoopChildProbe::FindSlot(read, m->address, s.address, h->hash);
+                        st.pending = st.pending || got.pending;
+                        if (!got.item) continue;
+                        st.slot = ChildSlotSeen{m->address, h->hash, *got.item};
+                        if (slot_said_.insert(s.name + "/" + std::string(h->holder)).second) {
+                            LOG_INFO(Core, "coop: child-slot: {} of {} sits in its holder {} item {}", s.name, m->name,
+                                     h->holder, *got.item);
                         }
                         break;
                     }
                     if (st.slot) break;
                 }
-                if (!st.slot && st.tries == kSlotTries && slot_said_.insert(s.name).second) {
+                if (!st.slot && !st.pending && st.tries >= kSlotTries && slot_said_.insert(s.name).second) {
                     LOG_INFO(Core, "coop: child-slot: {} found in no live maker's holder ({} walks): today's rule for it",
                              s.name, kSlotTries);
                 }
             }
             if (st.slot) s.child_slot = st.slot;
+            s.child_slot_pending = !st.slot && st.pending && st.tries < kSlotPendingTries;
         }
         for (auto it = slot_reads_.begin(); it != slot_reads_.end();) {
             it = now.contains(it->first) ? std::next(it) : slot_reads_.erase(it);

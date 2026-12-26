@@ -576,6 +576,26 @@ std::optional<double> GameHudBottom() {
     return hold.Update(now);
 }
 
+std::optional<float> HeartsBottom() {
+    static std::mutex mutex;
+    static std::optional<float> last;
+    std::optional<float> now;
+    const auto menu = MenuState();
+    const std::uint64_t screen = g_status_screen.load();
+    if (menu && screen != 0 && menu->Runs(screen)) {
+        const std::uint64_t pane = g_status_hearts.from.load() == screen ? g_status_hearts.pane.load() : 0;
+        float m[12] = {}, alpha = 0.0f;
+        if (pane != 0 && CoopRuntime::Read(pane + kPaneMatrix, m, sizeof m) &&
+            CoopRuntime::Read(pane + kPaneAlpha, &alpha, sizeof alpha) && alpha > 0.5f && std::isfinite(m[4]) &&
+            m[4] > 0.0f && std::isfinite(m[10])) {
+            now = m[10] - m[4] * kHeartsH / 2.0f;
+        }
+    }
+    std::lock_guard lock(mutex);
+    if (now) last = now;
+    return last;
+}
+
 namespace {
 // fix-owner8-minimap-6, fix-minimap-save-0140: on co-op with "World never pauses", a Continue load never shows the
 // HUD minimap: N_InOut_00 stays at its own alpha 0 because the game never plays the minimap's MapIn (UIMapMenuScreen

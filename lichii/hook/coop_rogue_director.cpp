@@ -437,9 +437,13 @@ void Director::End() {
 }
 
 std::optional<BarrenWave> Director::Barren(std::uint64_t now_ms, const WaveFacts& facts) {
+    if (facts.held) {
+        barren_from_ms_ = now_ms;
+        return std::nullopt;
+    }
     const auto wave = waves_.find(wave_);
     if (!running_ || wave_ == 0 || barren_said_ == wave_ || wave_binds_ != 0 || wave == waves_.end() ||
-        wave->second.planned == 0 || wave->second.made != 0 || now_ms < wave_ms_ + kBarrenMs) {
+        wave->second.planned == 0 || wave->second.made != 0 || now_ms < std::max(wave_ms_, barren_from_ms_) + kBarrenMs) {
         return std::nullopt;
     }
     barren_said_ = wave_;

@@ -89,6 +89,7 @@
 #include "coop_actor_events.h"
 #include "coop_boss_native.h"
 #include "coop_boss_guard.h"
+#include "coop_boss_fields.h"
 #include "coop_boss_look.h"
 #include "coop_boss_orders.h"
 #include "coop_boss_shield.h"
@@ -4417,6 +4418,8 @@ thread_local std::uint64_t t_shooter = 0;
 constexpr std::uint64_t kShootCreateReturn = 0xc17300;  // (after the bl at main+0xc172fc)
 // (LIFE_STEP's verdict for its component until that step's LIFE_STOPS: past its own life stops)
 thread_local std::uint64_t t_life_pass = 0;
+// (that pass is a death's: only then LIFE_STOPS keeps the revive away)
+thread_local bool t_life_pass_dies = false;
 // (LIFE_STOPS passed for this component: that step's death keeps no revive, LIFE_REVIVE)
 thread_local std::uint64_t t_life_dead = 0;
 
@@ -5028,6 +5031,7 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
         t_life_pass = 0;
         t_life_dead = 0;
         bool judged = false;
+        bool owners = false;  // (its owner's life for this copy: fix-boss-life-late-parts-0152)
         // enemy-late-kill: a fall given in place of our replayed hit is dropped once the component's step took the
         // replay (this frame or before: the Replayer's TakenId, after ReplayStepRan above); read only while
         // something waits. (Before, +0x1b18 was read as a hit id: it is the attacker's link id, B #214.)
@@ -5037,7 +5041,8 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
             last_id = CoopObjects::ReplayTakenId(a);
         }
         std::uint32_t withdraw = CoopActorEvents::kNoHitId;
-        *sum = CoopActorEvents::Step(CoopActorEvents::TheRing(), table, a, own, &judged, last_id, &withdraw);
+        *sum = CoopActorEvents::Step(CoopActorEvents::TheRing(), table, a, own, &judged, last_id, &withdraw,
+                                     &owners);
         if (withdraw != CoopActorEvents::kNoHitId) {
             // The fall was taken in the replay's place: a replay still waiting is withdrawn (its present word
             // cleared), so its damage step cannot deal the same fall again later. Said (LICHII_COOP_HIT_PROBE).
@@ -5197,9 +5202,11 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
             }
         }
         // The owner's death goes past the copy's own life stops (CoopActorEvents::PassStops; LIFE_STOPS below).
-        if (*sum > 0 && (judged || finishing)) {
-            if (const auto life = life_now(); life && CoopActorEvents::PassStops(*sum, *life, judged, finishing)) {
+        if (*sum > 0 && (judged || finishing || owners)) {
+            if (const auto life = life_now();
+                life && CoopActorEvents::PassStops(*sum, *life, judged, finishing, owners)) {
                 t_life_pass = a;
+                t_life_pass_dies = CoopActorEvents::PassStops(*sum, *life, judged, finishing);
             }
         }
         return 1;
@@ -5212,8 +5219,18 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
         }
         if (pass != nullptr && a != 0 && std::exchange(t_life_pass, 0) == a) {
             *pass = 1;
-            t_life_dead = a;  // (its death, if the step reaches 0, keeps no revive either)
-            CoopActorEvents::StopsPassed().fetch_add(1, std::memory_order_relaxed);
+            if (t_life_pass_dies) {
+                t_life_dead = a;  // (its death, if the step reaches 0, keeps no revive either)
+                CoopActorEvents::StopsPassed().fetch_add(1, std::memory_order_relaxed);
+            } else {
+                static std::atomic<std::uint32_t> said{0};
+                std::uint32_t stops = 0;
+                if (CoopRuntime::Read(a + 0x70, &stops, sizeof stops) && stops != 0 &&
+                    said.fetch_add(1, std::memory_order_relaxed) < 40) {
+                    LOG_INFO(Core, "coop: actors: a copy's Life step takes its owner's life past its own {} life "
+                                   "stop(s) (component {:#x})", stops, a);
+                }
+            }
         }
         return 1;
     }
@@ -5772,7 +5789,8 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
             }
             // The Forest Temple's twisting hallway never turns under another player standing in it
             // (coop_hallway.h): the eye's turn is not run, and the lines say who is in the way.
-            if (named && CoopHallway::RefuseAsk(name)) {
+            BridgeGuest hallway_guest;
+            if (named && CoopHallway::RefuseAsk(name, hallway_guest, CoopRuntime::MainBase())) {
                 x[0] = 0;
                 return 1;
             }
@@ -6533,6 +6551,8 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
         // owner's game took; `seen` pairs the same way. A skipped call gets no phase 1: its entries end here.
         thread_local std::vector<std::pair<std::uint32_t, CoopShooterProbe::Call>> calls;
         thread_local std::vector<std::pair<std::uint32_t, CoopBossShooter::Seen>> seen;
+        // fix-twinrova-field (coop_boss_fields.h): the same for a boss shot's own Shooter.
+        thread_local std::vector<std::pair<std::uint32_t, CoopBossFields::Seen>> fields;
         CoopShooterProbe::Probe& probe = CoopShooterProbe::TheProbe();
         CoopBossShooter::Table& table = CoopBossShooter::TheTable();
         const CoopShooterProbe::Reader read = [](std::uint64_t a, void* out, std::size_t n) {
@@ -6551,6 +6571,7 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
             if (table.On()) {
                 if (seen.size() >= 8) {  // (a call that never ended)
                     seen.clear();
+                    fields.clear();
                 }
                 const CoopBossShooter::Kind kind = id == HOS_COOP_WRAP_SHOOTER_PREPARE ? CoopBossShooter::Kind::prepare
                                                    : id == HOS_COOP_WRAP_SHOOTER_SHOOT ? CoopBossShooter::Kind::shoot
@@ -6559,8 +6580,13 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
                 const CoopBossShooter::Writer write = [](std::uint64_t at, const void* in, std::size_t n) {
                     return CoopRuntime::Write(at, in, n);
                 };
-                const CoopBossShooter::Answer a = table.OnCall(read, kind, x[0], x[1], x[2], t_own_call, &s, write,
-                                                              CoopRuntime::MainBase());
+                CoopBossShooter::Answer a = table.OnCall(read, kind, x[0], x[1], x[2], t_own_call, &s, write,
+                                                        CoopRuntime::MainBase());
+                CoopBossFields::Seen f{};
+                if (!a.skip && !s.valid) {
+                    a = CoopBossFields::TheTable().OnCall(read, kind, x[0], x[1], t_own_call, CoopRuntime::MainBase(),
+                                                          &f);
+                }
                 if (a.skip) {
                     if (probe.On() && !calls.empty() && calls.back().first == id) {
                         const CoopShooterProbe::Call call = std::move(calls.back().second);
@@ -6571,6 +6597,7 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
                     return 1;
                 }
                 seen.emplace_back(id, s);
+                fields.emplace_back(id, std::move(f));
             }
             return 0;
         }
@@ -6583,6 +6610,11 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
             const CoopBossShooter::Seen s = seen.back().second;
             seen.pop_back();
             table.OnDone(s, x[0], SteadyMs());
+        }
+        if (!fields.empty() && fields.back().first == id) {
+            const CoopBossFields::Seen f = std::move(fields.back().second);
+            fields.pop_back();
+            CoopBossFields::TheTable().OnDone(f, x[0], SteadyMs());
         }
         return 0;
     }
@@ -6750,9 +6782,9 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
             if (renamed) {
                 // Row 222: a copy's own ask of the owner's move, run with the owner's variation: its plug and
                 // has-plug set before the game reads the request (0x38..0x40).
-                CoopRuntime::Write(x[1] + CoopBossNative::addr::kReqPlug,
-                                   renamed->data() + CoopBossNative::addr::kReqPlug,
-                                   CoopBossNative::addr::kReqHasPlug + 1 - CoopBossNative::addr::kReqPlug);
+                // ganondorf-hang-0153: or our own boss's endless hit reaction, now its Provoke (verb, places and flags
+                // too): the whole request, the rest of it as read above.
+                CoopRuntime::Write(x[1], renamed->data(), renamed->size());
             }
             return 0;
         }

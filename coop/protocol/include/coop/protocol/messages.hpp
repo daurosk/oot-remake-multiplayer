@@ -122,6 +122,7 @@ enum class MessageType : std::uint16_t {
   link_sound = 500,  // 500 to 509: the other Links' sounds (docs/protocol.md, "Link sounds")
   link_effect = 501,  // the other Links' effects (row 310; docs/protocol.md, "Link effects")
   enemy_sound = 502,  // build-sync-net-lanes-0144: a shared enemy's sound, by its owner (docs/protocol.md, "Enemy sounds")
+  rogue_wave = 503,  // an element sword's wave (docs/protocol.md, "Sword waves"; 504 to 509 kept)
   boss_scene = 520,  // 520 to 524: boss intro and death cutscenes (docs/protocol.md, "Boss cutscenes")
   boss_heart = 521,
   boss_alive = 522,
@@ -201,7 +202,7 @@ using Message = std::variant<Hello, Welcome, Refused, PlayerJoined, PlayerLeft,
                              HvReady, HvPreflight, HvSetup, GrabState, EventRing, EnemySound,
                              PeerOffer, PeerLink, PeerEnd, SteamHere, SteamPath, MirrorBody,
                              LobbyBans, LobbyBanEdit, MaliceState, RaiseAsk, SaveOffer, SaveOfferAnswer, KillOwed,
-                             ReportOffer, ObjectPose>;
+                             ReportOffer, RogueWave, ObjectPose>;
 
 MessageType type_of(const Message& message);
 // A message type's name as docs/protocol.md writes it (PLAYER_POSE); "type N" for a number this build does not name.

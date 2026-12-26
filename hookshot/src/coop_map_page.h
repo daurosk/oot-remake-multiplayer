@@ -239,6 +239,11 @@ inline constexpr float kAgonySize = 200.0f;
 // thread.
 std::optional<double> GameHudBottom();
 
+// The lower edge of the game's own two rows of hearts, in the layouts' canvas units (y up from the middle; 790 at 16:9,
+// more on a picture narrower than 3:2, where Longshot moves the HUD up to the picture's top). While the hearts cannot be
+// read (hidden, their screen stopped behind a menu) the last one read; none before the first. Any thread.
+std::optional<float> HeartsBottom();
+
 // The game's own HUD pieces as drawn now, for the name tags and labels to keep out of (NEXT2-202: a tag at the right
 // edge lay partly under the item box): the item box, the sub item buttons, hearts, magic, the d-pad's slots, the Stone
 // of Agony, the counters under the rupees too, the horse's carrots and the mini-game timer. Each only while its screen

@@ -279,6 +279,69 @@ TEST_CASE("fix-boom-sound-again-0144: a parked copy's landing once put back is a
           }) == 1);  // said once
 }
 
+TEST_CASE("fix-puppet-voices-0152: Link's voice keys, and the cloth and steps that are none") {
+    for (const char* name : {"SwordAttack_S_03", "Damage_B_01", "lifting_02", "Throw_03", "Wait_02", "Wait_31_00", "Flail00",
+                             "HorseSpurs_B01", "TreasureBox_B1_02", "BackFlip_02", "DinsFire_01_Charge", "OpenBox_Voice"}) {
+        CAPTURE(name);
+        CHECK(VoiceKey(name));
+    }
+    for (const char* name : {"", "BackFlip", "Climb", "JumpAttack", "SideStep", "FootStep", "EquipmentNoise_FootStep",
+                             "Rolling", "Wait_TapFloor_L", "Wait_Stretch", "FallDamage", "SwordCharge_Level1",
+                             "Ocarina_Putaway_01", "SleepParalysis_Mashing", "_01", "12", "SwordAttack_S"}) {
+        CAPTURE(name);
+        CHECK_FALSE(VoiceKey(name));
+    }
+}
+
+TEST_CASE("fix-puppet-voices-0152: a body's own voice is answered while their game sends their voice") {
+    Clean clean;
+    FakeGuest g;
+    SetOurUser(kOurUser);
+    constexpr std::uint64_t kBody = 0x50000, kHidden = 0x51000, kEnemy = 0x52000, kBlock = 0x900000;
+    PutAsset(g, "SwordAttack_S_03");
+    CHECK_FALSE(AnswerBoomEmit(kBody, kCell, g.AsRead(), 1000));  // Solo, co-op idle: nothing noted
+    // Their game sent no sound (one without the sound wrap): their body speaks by itself, as before.
+    CHECK_FALSE(VoiceRelayed(2));
+    NoteBodyVoice(kBody, VoiceRelayed(2), kBlock, 1000);
+    CHECK_FALSE(AnswerBoomEmit(kBody, kCell, g.AsRead(), 1000));
+    NoteVoiceRelayed(2);
+    CHECK(VoiceRelayed(2));
+    CHECK_FALSE(VoiceRelayed(1));
+    NoteBodyVoice(kBody, VoiceRelayed(2), kBlock, 1100);
+    NoteBodyVoice(kHidden, VoiceRelayed(2), 0, 1100);  // a hidden or parked body of theirs, no block yet
+    NoteBodyUser(kBody, 1150);                          // the boom key's note keeps it
+    NoteParkFall(kHidden, 1150);
+    CHECK(AnswerBoomEmit(kBody, kCell, g.AsRead(), 1200));
+    CHECK(AnswerBoomEmit(kHidden, kCell, g.AsRead(), 1200));
+    CHECK_FALSE(AnswerBoomEmit(kOurUser, kCell, g.AsRead(), 1200));  // our own Link's voice runs
+    CHECK_FALSE(AnswerBoomEmit(kEnemy, kCell, g.AsRead(), 1200));
+    CHECK(VoiceEmitsAnswered() == 2);
+    CHECK(BoomEmitsAnswered() == 0);
+    // Our relayed start of the same key on that body (its asset cell is in the body's block): played, and not "its own".
+    TakeProbeLines();
+    const std::uint64_t relayed = kBlock + block::kSoundAsset;
+    g.Put<std::uint64_t>(relayed, kAsset);
+    PutAsset(g, "SwordAttack_S_05");
+    CHECK_FALSE(AnswerBoomEmit(kBody, relayed, g.AsRead(), 1200));
+    CHECK(TakeProbeLines().empty());
+    CHECK(AnswerBoomEmit(kBody, kCell, g.AsRead(), 1200));  // its own of that key: answered
+    const auto lines = TakeProbeLines();
+    CHECK(std::any_of(lines.begin(), lines.end(), [](const std::string& l) {
+        return l.find("own voice 'SwordAttack_S_05' answered") != std::string::npos;
+    }));
+    // Its steps, cloth and weapon run.
+    for (const char* name : {"FootStep", "BackFlip", "Rolling"}) {
+        PutAsset(g, name);
+        CHECK_FALSE(AnswerBoomEmit(kBody, kCell, g.AsRead(), 1200));
+    }
+    // They left: the next player of that number starts with their body's own voice.
+    PutAsset(g, "Damage_S_01");
+    ForgetPlayer(2);
+    CHECK_FALSE(VoiceRelayed(2));
+    NoteBodyVoice(kBody, VoiceRelayed(2), kBlock, 1300);
+    CHECK_FALSE(AnswerBoomEmit(kBody, kCell, g.AsRead(), 1300));
+}
+
 TEST_CASE("fix-boom-sound-again-0144: the boom key on our Link is answered only in a co-op lift") {
     Clean clean;
     FakeGuest g;
@@ -430,6 +493,18 @@ TEST_CASE("link sound: the sender drops a quick repeat and keeps to kSendPerSeco
     CHECK(sent == kSendPerSecond);
     CHECK_FALSE(r.Allow("late", 5999));
     CHECK(r.Allow("later", 6000));  // the first of that second has gone
+}
+
+TEST_CASE("fix-puppet-voices-0152: a voice key is not held back behind a second full of steps") {
+    Limiter l;
+    for (std::uint32_t i = 0; i < kSendPerSecond; ++i) CHECK(l.Allow("FootStep" + std::string(i + 1, 'x'), 5000 + i));
+    CHECK_FALSE(l.Allow("FootStep", 5100));
+    CHECK(l.Allow("Damage_B_01", 5100));
+    CHECK_FALSE(l.Allow("Damage_B_01", 5100 + kRepeatMs - 1));  // a quick repeat: still not sent
+    std::uint32_t voices = 1;
+    for (int i = 10; i < 60; ++i) voices += l.Allow("SwordAttack_S_" + std::to_string(i), 5200) ? 1 : 0;
+    CHECK(voices == kSendVoicePerSecond);
+    CHECK_FALSE(l.Allow("FootStep", 5200));
 }
 
 TEST_CASE("link sound: heard only near our Link") {
@@ -869,7 +944,9 @@ TEST_CASE("link effect: a held piece's key (the sword trail) is caught as that s
     SetOurPieceEffectUsers(pieces);
     CHECK(OurPieceEffectUser(0) == kSword);
     CHECK(OurPieceEffectUser(kPieces) == 0);
+    const std::uint32_t swings = OurSwings();
     REQUIRE(OnEmit(kSword, kCell, g.AsRead()));
+    CHECK(OurSwings() == swings + 1);
     CHECK(TakeCaughtEffects() == std::vector<EffectOut>{{"Blur_Default", false, 1}});
     // Still on the sword's list: no end; the Link's own tracker does not end it either.
     TrackOurEffects("Blur_Default", ~std::uint64_t{0}, 1);

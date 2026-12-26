@@ -1230,6 +1230,16 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
         }
         t.sounds.clear();
     }
+    // fix-puppet-voices-0152: every live body of another player, shown or not (a hidden donor, a parked real Player and a
+    // spare run their animation events too): its own voice keys are answered while their game sends their voice.
+    for (auto& slot : slots_) {
+        if (slot.phase != Phase::live || slot.actor == 0 || CoopStandIn::IsStandIn(slot.actor_name)) continue;
+        const std::uint8_t player =
+            PlayerOf(slot.number >= kFreshBase ? static_cast<std::uint8_t>(slot.number - kFreshBase) : slot.number);
+        if (player < 1 || player > coop::protocol::kMaxPlayers) continue;  // (a local co-op player's: its own voice)
+        CoopLinkSound::NoteBodyVoice(CoopPuppetSound::SoundUser(guest, slot.actor), CoopLinkSound::VoiceRelayed(player),
+                                     slot.block, now_ms);
+    }
     // design-nayru-puppet: every frame, each heard player's held Link effects (Nayru's Love) on the body shown now
     // (the real Player, or their donor standing in: the rule above), also on the frame the body swaps.
     for (const auto& t : input_.targets) {
@@ -4740,7 +4750,9 @@ void Director::LiveSounds(Slot& slot, Guest& guest, std::uint64_t user, std::uin
                 std::size_t end = playing.find(", ", at);
                 if (end == std::string::npos) end = playing.size();
                 const std::string name = playing.substr(at, end - at);
+                // (fix-puppet-voices-0152: a voice listed here is the relayed one: its own is answered)
                 if (!name.empty() && name != "none" && slot.live_sounds.size() < 64 &&
+                    !(CoopLinkSound::VoiceRelayed(player) && CoopLinkSound::VoiceKey(name)) &&
                     std::find(slot.live_sounds.begin(), slot.live_sounds.end(), name) == slot.live_sounds.end()) {
                     slot.live_sounds.push_back(name);
                 }
@@ -11638,6 +11650,8 @@ void OnEvent(const coop::net::Event& event) {
             std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now().time_since_epoch())
                 .count());
+        // fix-puppet-voices-0152: their game sends their Link's sounds: their bodies here say no voice of their own.
+        if (sound->piece == 0) CoopLinkSound::NoteVoiceRelayed(sound->player_number);
         QueueSound(sound->player_number, CoopLinkSound::Sound{sound->name, now_ms, false, false, sound->piece});
     } else if (const auto* effect = std::get_if<coop::protocol::LinkEffect>(&event.message);
                event.kind == EventKind::message && effect != nullptr) {

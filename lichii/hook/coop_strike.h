@@ -12,6 +12,8 @@
 #include <string_view>
 #include <vector>
 
+#include "coop_objects_sync.h"  // SwordHitHangs
+
 namespace CoopStrike {
 
 // An actor the walk knows by name and place but does not share (enemy shots, the Scrub Brothers, extras the director
@@ -89,9 +91,9 @@ inline bool OwnGameMob(std::string_view name, bool gold_not_shared) {
 inline constexpr std::string_view kOutOfReach = "out of reach";
 
 // Why this boss cannot be hit now, with what to wait for; empty: it can. `move` is the boss's own animation (without
-// its LOD suffix), `takes_no_hit` its game's guard (CoopBossNative::HitGuard). The guard alone does not refuse in the
-// two moves named here: Phantom Ganon reacted to scripted hits given in 'Run', and Volvagia's guard read open in
-// 'InGroundWait'.
+// its LOD suffix), `takes_no_hit` its game's guard (CoopBossNative::HitGuard). The guard alone does not refuse a
+// boss whose small hit reaction never ends (CoopObjects::SwordHitHangs), nor in the two moves named here: Phantom
+// Ganon reacted to scripted hits given in 'Run', and Volvagia's guard read open in 'InGroundWait'.
 inline std::string OutOfReachWhy(std::string_view name, std::string_view move, bool takes_no_hit) {
     if (name == "Enemy_DungeonBoss_PhantomGanon" && move == "Run") {
         return "he rides inside a painting ('Run'): wait for him to come out ('Appear')";
@@ -99,6 +101,11 @@ inline std::string OutOfReachWhy(std::string_view name, std::string_view move, b
     if (name == "Enemy_DungeonBoss_Volvagia" && move == "InGroundWait") {
         return "he is down a hole ('InGroundWait'): wait for him to be out ('GroundAttackLoop' or "
                "'ChanceTimeDamageLoop')";
+    }
+    if (CoopObjects::SwordHitHangs(name, move)) {
+        // (the guard reads open there; the hit's reaction would never end: ganondorf-hang-0153)
+        return "no sword reaches this boss in '" + std::string(move) + "': bring it down first (Ganondorf: send his "
+               "ball back, then a light arrow; Twinrova: her own beams), then hit while it is down";
     }
     if (!takes_no_hit) {
         return {};

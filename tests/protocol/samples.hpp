@@ -135,6 +135,8 @@ inline std::vector<Message> object_messages() {
   all.push_back(LinkEffect{2, 0, "RotationCut_ChargeFull"});
   all.push_back(LinkEffect{3, 0, "Blur_Default", 1});  // a held piece's key: slot 0's sword
   all.push_back(LinkEffect{0, kLinkEffectEnd, "DinFire"});
+  all.push_back(RogueWave{2, kWaveFrost, 7, {1.0f, 2.0f, 3.0f}, {4.0f, 5.0f, -6.0f}});
+  all.push_back(RogueWave{0, 200, 0, {}, {}});  // (an element of a later build)
   all.push_back(Emote{2, 5});
   all.push_back(Emote{0, 1});
   all.push_back(PlayerName{2, "Zelda"});

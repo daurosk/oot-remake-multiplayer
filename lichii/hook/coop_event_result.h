@@ -343,6 +343,24 @@ std::optional<std::string> ClearFoeLine(const ClearFoeSeen& now, std::optional<C
 std::set<std::string> ClearsAllDead(const std::vector<ClearFoeSeen>& foes, const std::set<std::uint64_t>& died_here);
 void SetAllDead(const std::string& scene, std::set<std::string> events);
 std::set<std::string> AllDead(const std::string& scene);
+// fix-lizalfos-room-clear-guest-0152: what the walk knows besides about the deaths of another player's enemies (a copy
+// here) of an enemy clear. `standing`: the ones dead for the group whose body still stands in our walk. `copies`: the
+// clears (every trigger of which is a kill) with such a death: their clear may never come from the game that made it.
+struct StandingDead {
+    std::string event;
+    std::uint64_t hash = 0;
+    std::uint64_t actor = 0;
+    std::string name;
+    std::array<float, 3> at{};
+};
+struct DeadCopies {
+    std::vector<StandingDead> standing;
+    std::set<std::string> copies;
+};
+void SetDeadCopies(const std::string& scene, DeadCopies dead);
+DeadCopies DeadCopiesOf(const std::string& scene);
+// Whether every trigger of `event` is a kill (pure): all of them dead is all the room waits for.
+bool OnlyKills(std::string_view event);
 // How long every enemy of a held enemy clear must stay dead in our walk, with no clear of our room's own and our Link
 // in no event, before our asker's result is set (our own clear, when its kills landed, starts well within it: the
 // death, then its camera).
@@ -385,6 +403,18 @@ std::set<std::uint64_t> FollowKeepers(std::string_view scene, const std::functio
 // fix-deku-blocks-0152 (3.1): the step switch each follow keeper of `scene` may rest on, by keeper, from the event's
 // switch line (coop_eye_switch.h). A keeper not here (a hammer switch, a pillar, a switch with no line) is held whole.
 std::map<std::uint64_t, std::array<float, 3>> FollowSpots(std::string_view scene);
+
+// fix-lizalfos-room-clear-guest-0152 (player log 12-23, the second Lizalfos room: the owner's killing hit was refused by
+// the copy, its life was given to its own Life step, and the body stood dead for over 8 s: its Dead never rose, so our
+// room never asked its clear). kClearReplayMs after the last death a dead copy's body still standing gets its own Dead
+// output set (the plug the room's trigger reads), so our room asks and plays its own clear: camera, chest, doors. Only
+// when that did not start it within kCountedMs is our asker's result set.
+inline constexpr std::uint64_t kCountedMs = 3000;
+inline constexpr float kStandingDeadM = 5.0f;  // the actor is looked for again this near its place in the last walk
+// The same log's room and the Forest Temple's room 4: EventFinish raises the clear flag, which deletes our asker, and a
+// lock whose asker went some frames after its EventBool stayed shut. In the event's own flow seconds lie between them,
+// so a lock room's EventFinish waits this long while its other outputs are kept at 1.
+inline constexpr std::uint64_t kFinishHoldMs = 2000;
 
 // Frames an output must read back 1 (after our set, or already) to count as set; and how long one event is tried.
 inline constexpr int kApplyFrames = 3;
@@ -433,13 +463,18 @@ public:
     // Row 336 (pure but for the clock): the lock-only events (IsLockOnly) of this visit whose set is given up: ended
     // without a set, or `held` (their played flag waits here: another player played them) for kLockFallbackMs from the
     // first frame seen held without a set. Each is noted once ("its flags land as a class-live event's").
-    // An enemy clear (IsEnemyClear) waits kClearFallbackMs instead, its clock started again while `in_event`.
+    // An enemy clear (IsEnemyClear) waits kClearFallbackMs instead, its clock stopped while `in_event` (not started
+    // again: every short talk or item scene of our Link's gave a shut room 30 s more).
     // fix-lockroom-clear-0152: an enemy clear is not given up at once then: our asker's result is set (the room clear
     // replays here: door, chest), kClearReplayMs after every one of its enemies is dead in our walk (`all_dead`,
     // AllDead) or at the kClearFallbackMs fallback; only a set that ends without landing gives it up (its flags land).
+    // fix-lizalfos-room-clear-guest-0152: `copies` (DeadCopiesOf): a dead copy still standing then is counted first
+    // (kCountedMs); and a clear with a copy's death that no player's played flag came for (its owner left or dropped)
+    // replays kClearFallbackMs after the last death.
     std::set<std::string> GivenUp(const std::vector<std::string>& held, std::uint64_t now_ms, bool in_event = false,
                                   const std::set<std::string>& all_dead = {},
-                                  std::optional<std::array<float, 3>> link = std::nullopt);
+                                  std::optional<std::array<float, 3>> link = std::nullopt,
+                                  const DeadCopies& copies = {});
     // The events waiting to be set or being set now (Want, Repulse, GivenUp's clear replays), front first.
     std::vector<std::string> Wanted();
     // The calc thread (CoopSvc caller contract).
@@ -467,6 +502,7 @@ private:
         int zero_sets = 0;           // repulse: our set-bools of 0 on this output
         int tries = 0;               // fix-owner-deku-blocks-resync-0152: tries that ended unset (kSetTries)
         std::uint64_t retry_at_ms = 0;  // the next try waits until then (0: none waiting)
+        std::uint64_t finish_from_ms = 0;  // a lock room's EventFinish waits since then (kFinishHoldMs; 0: not yet)
         bool left = false;           // Leave: ends with the old visit, counted nowhere
     };
     // Row 335: one performer to swap for its end actor once its AS is done.
@@ -485,6 +521,15 @@ private:
                                              std::uint64_t now_ms);
     void SwapStep(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t now_ms);
     std::optional<CoopPuppet::Call> Frame(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t now_ms);
+    // One dead copy to count (its Dead output set, kClearReplayMs after its room's last death).
+    struct Count {
+        StandingDead foe;
+        std::uint64_t until_ms = 0;  // 0: not begun
+        int ones = 0;
+        int sets = 0;
+    };
+    std::optional<CoopPuppet::Call> CountStep(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t now_ms);
+    void ForgetCounts();
     void End(const std::string& why, bool applied);
     static bool EventRunning(CoopPuppet::Guest& guest, std::uint64_t main);
 
@@ -509,6 +554,9 @@ private:
     // one has been dead in our walk.
     std::set<std::string> clear_replayed_;
     std::map<std::string, std::uint64_t> all_dead_since_;
+    std::deque<Count> counts_;                         // fix-lizalfos-room-clear-guest-0152: front: being set
+    std::map<std::string, std::uint64_t> counted_at_;  // this visit: the clears whose standing dead were counted
+    std::uint64_t given_last_ms_ = 0;                  // GivenUp's last call (its clock stops in our Link's event)
     std::uint64_t block_ = 0;
     enum class Next { none, malloc, execute, play };
     Next next_ = Next::none;

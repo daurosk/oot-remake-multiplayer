@@ -99,7 +99,8 @@ std::vector<std::string_view> RequestNames();
 //   Forest Temple's twisted corridor Dm_ForestTemple_0005/_0007 toggles its
 //   flags and turns round the player, row 173): a game that joined it would
 //   turn its corridor once more, under its own player; the corridor's state
-//   comes by its held flags (coop_dungeon.cpp) at that game's next load.
+//   comes by its turn flag, which the loaded corridor follows live
+//   (coop_hallway.h TurnWaits).
 std::string_view NotShared(std::string_view name);
 // NotShared(name) is "".
 bool Askable(std::string_view name);

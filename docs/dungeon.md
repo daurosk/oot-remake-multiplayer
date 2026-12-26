@@ -207,7 +207,7 @@ A player test: in the Deku Tree slingshot room A shot the eye switch and A's lad
 - Meanwhile our own switch still works: shooting B's eye plays B's own ladder event. Its flag then goes out as B's change, and the held value is dropped (the game set it itself).
 - The room's own flags (`…_RoomC_Cleared`, switches, doors, the water level Int, small keys) stay live. The pillar in the slingshot room followed them live in the 2026-11-10 player test.
 - The log says `coop: dungeon: room gimmick flags from another player held until we leave this dungeon or load` and `no room gimmick flags held`.
-- The corridor (docs/sync-coverage.md): its state is shared, but never applied under a player who is in the Forest Temple; it is applied on their next load or entry.
+- The corridor (docs/sync-coverage.md): `IsReverse` and the two `IsConstraint` flags wait like that. The turn flags `TwistedCorridor_A_01` to `_04` do not: they wait only while our Link is in that hallway or in an event ("Twisting hallways", below).
 - **Held by more than the scene** (`CoopDungeon::HoldsHere`). The Forest Temple's Poe Sisters scene (`Dm_ForestTemple_0010`) is asked by the door from room 1 to the hall while it is not played, so it waits only for a player in rooms 0 to 2 (or in a room not known); past the hall it lands, because room 16's ghost picture reads it live (`IsGhostAppear`) and stayed empty without it. Ruto's meeting in the Water Temple (`Dm_WaterTemple_0015` deletes its area, `Npc_Zora_Ruto_Adult_FastTouch` deletes her) waits as a pair, so each player can meet her; FastTouch, now shared, lands once our own game has played 0015. Before, a player who got only the played flag found Ruto standing in room 17 for good.
 - **Not held** (row 98(2)): an event of class live (every room result by a shared flag the room graph reads live; `CoopEventResult::IsLive`, generated from the room graphs). The Deku Tree basement water (`…_Gimmick_RoomG_WaterLevelDrop`) and the torch room (`…_Gimmick_RoomH_CandleStick`), which came live in a player test, are two of them; the hand-made list they were on is gone.
 - **A load never undoes a held value for the group.** A held flag written while there was no Link (the join snapshot, a save load), which the save then loads over with 0 while our Link is in the dungeon, is kept to write later. Its 0 is ours alone and is never sent (review of 08fad87).
@@ -328,8 +328,52 @@ their own event, dead: the down-but-not-out code's `UnseenWhy`, the same set ene
   shooter's side of the temple (the eyes are at x -56.5 and 56.5).
 - Where the other players are is the last frame's map view (`CoopHook::CurrentMapView`: every player's scene and
   place, as the map's markers).
-- The corridor's own state flags stay as they are (shared, held until the next load in a game whose player is in
-  the temple, "Held until the room loads").
+- **A turn made elsewhere (2026-12-24).** The loaded hallway follows its turn flag live. The room graph
+  (`Room_23_Prefab_da46` west, `Room_26_Prefab_2a87` east) gives the flag every update to the corridor's `Twist`, to the
+  eye's relief (`IsOn`, the flag or the turn event's own bool, not both), to the eye switch and to the air walls; the corridor's AI
+  runs its own turn whenever `Twist` differs from the state it is in, with no event. West follows
+  `ForestTemple_SageOfForest_TwistedCorridor_A_02` (its flow also writes `_A_03` and `_A_04`), east `_A_01`: the flags'
+  numbers are not the actors'. Before, these flags waited until the player left the temple, so a friend's hallway stayed
+  twisted. Now another player's turn is written at once (`CoopHallway::TurnWaits`), except while our Link is inside that
+  hallway (it lands when they step out), while an event of ours runs (our own turn reads the flag and writes its
+  opposite) or while our Link's place is not read. The flag is the state; a late joiner or a
+  player loading the room gets it with the load. `IsReverse` only asks for an autosave in the west room, and each
+  game's hallway makes its own `IsConstraint` (the door beside it): both still wait for the load.
+- **Our eye answers another player's turn (A368, run NEXT2-279, 2026-12-24).** The eye switch above the door
+  (`Obj_EyeSwitch_A_01` west, `_A_07` east; one AI, `Obj_EyeSwitch_A_01.root`) gets the turn flag on its plug `BootUp`,
+  and its AI takes a `BootUp` that is not its own state (an exclusive OR) as it takes an arrow: it raises `isHit`, the
+  trigger of the room's turn event. So the other player's flag made our game play the turn too, and that turn wrote the
+  opposite flag for everyone: both hallways ended as they began. An eye that is asleep, not loaded or under ice at the
+  write does this when it wakes, minutes later (run NEXT2-291 row 9), so no time limit tells it from an arrow. The
+  order does. Following the flag, the AI changes its state first (plug `OnState`, written by
+  `SwitchControlState.module`) and raises `isHit` a step later; hit by an arrow, it raises `isHit` first and changes its
+  state a frame later, away from `BootUp`. So a run of asks is an arrow's only if the state left `BootUp` since the
+  run's first ask. The state at the ask alone does not tell (run NEXT2-325): a far eye is live for two frames at a
+  turn, changes its state and sleeps again; it asks when a second turn wakes it, its state then the opposite of
+  `BootUp` as after an arrow, and a far player's game turned the hallway back. Only the asks of the two settings are
+  judged this way (`HallwayOfEyeAsk`), never the twist flows `Dm_ForestTemple_0005/_0007` an accepted setting plays:
+  one asked long after the arrow would be refused. `CoopHallway::RefuseAsk` reads both plugs of that hallway's eye at
+  each ask (`ReadEye`; the live tree lists an output plug under its name's hash xor 7, an input such as `BootUp` under the plain hash) and refuses the followed flag with no notice (`Answers`); once the game has had a session: before that every ask runs, and
+  after one a far eye may still owe its answer to a friend's turn. Compare with `BootUp`,
+  never with the flag: the west room gives its eye the flag's opposite (the AND node's `False` output), the east room the
+  flag itself. A `BootUp` that changes under the asks (a
+  second turn made elsewhere meanwhile) is no arrow either. An eye made anew (a load, a join) takes `BootUp` as its state
+  and asks nothing; after two turns it has the right state already. An eye that cannot be read lets the turn run. Known
+  limit: an arrow that hits in the very moment a waking eye still has the old state counts as the follow, so it takes a
+  second arrow; the eye itself takes no arrow in the 2 s or so of its answer. Log: `coop: hallway: our west eye only
+  followed the turn flag (N asks): not run`, or `... answered an earlier turn late (N asks): not run`. The test tool's `flag`
+  write is followed in the same way now. In a game (run NEXT2-339, two players, west hallway): without
+  this change A's turns were held in B's game while B was in the temple (A's hallway straight, B's twisted); with it each
+  shot turned it once in both games, B's far eye turned nothing back, and B's own shot turned it for A. East, a player
+  inside the hallway and a session ending in the middle were not run. Related cases (a search of all the game's logic graphs for an actor with a wired
+  `BootUp` whose outputs lead to an event request): these two eyes are the only toggles among them
+  (`ActorLogicEyeSwitchSilver`); the others are of the first-on, force-control and step kinds, whose flags are set once,
+  and their events are covered by the event rules above. The Water Temple's crystals of rooms 4 and 10
+  (`Obj_SwitchHit_A_06`) toggle too, but lead to no event. Not yet run in a game.
+- Log, in both games: `coop: hallway: our turn of the west hallway (turn flag now 1): the others take it over` and
+  `coop: hallway: the west hallway's turn taken over from another player (turn flag now 1)`.
+- Other room turns: only these two flows turn a room (`kRoomStory`). The Shadow Temple's `Obj_ShadowTemple_RotateFloor`
+  turns from its skull pot's break (`IsOn`), which is shared as a breakable, not by a held flag: not this fault.
 - Tests: `tests/lichii/hallway_test.cpp`. In a game: `hs-ft-twist-173` with B inside: A's eye does nothing, both lines.
 - The eye keeps still: it is an on/off animation object (`Obj_Base_OnOffAnim`, its `Twist` and `Twist_Keep` named in
   its `ASCommand_OnOff`) with no AI of its own, an event member: the turn event plays its twist, so a refused turn

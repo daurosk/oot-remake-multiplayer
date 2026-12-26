@@ -16732,7 +16732,7 @@ TEST_CASE("objects: Morpha's own tentacle goes back to sleep, not deleted: she c
         CHECK(b.HolderSleeps().empty());
     }
     SUBCASE("a part that does not sleep: deleted as before") {
-        part = "Enemy_DungeonBoss_Barinade_Jellyfish";
+        part = "Enemy_DungeonBoss_Morpha_Attention";  // her own holder's child too, one that never sleeps
         Tick(b, 100 * kMs, {boss, woken()}, 2, kScene);
         Tick(b, 100 * kMs + Sync::kSlotWaitUs, {boss, woken()}, 2, kScene);
         CHECK(has(b.Removes()));
@@ -16748,12 +16748,12 @@ TEST_CASE("objects: Morpha's own tentacle goes back to sleep, not deleted: she c
     CHECK(CoopCopyGate::HowRemoved(0x300, {0x200}, true) == RemoveBy::none);
 }
 
-TEST_CASE("objects: Barinade's jellyfish in his slots, their maker leaves and comes back: bound, not deleted (larvae-return)") {
-    // NEXT2-181: player 2 shared three jellyfish by their slots, left, player 1 took them over. Back in, the replayed
-    // words were dropped (player 2 is their maker), and the ones its own Barinade made waited and were deleted.
-    const std::string kBoss = "Enemy_DungeonBoss_Barinade";
-    const std::string kJelly = "Enemy_DungeonBoss_Barinade_Jellyfish";
-    const std::string kJabu = "InsideJabuJabuBelly";
+TEST_CASE("objects: a Big Leever's Leevers in its slots, their maker leaves and comes back: bound, not deleted (larvae-return)") {
+    // NEXT2-181 (seen with Barinade's jellyfish, which take no slot any more): player 2 shared three by their slots, left, player 1 took them over. Back in, the replayed
+    // words were dropped (player 2 is their maker), and the ones its own maker made waited and were deleted.
+    const std::string kBoss = "Enemy_Leever_Big";
+    const std::string kJelly = "Enemy_Leever";
+    const std::string kJabu = "HauntedWasteland";
     const auto walk = [&](std::uint64_t at) {
         std::vector<Seen> out{Enemy(0x100, 0x11, 15, 0.0f, kBoss)};
         for (std::uint8_t i = 0; i < 3; ++i) {
@@ -16795,6 +16795,51 @@ TEST_CASE("objects: Barinade's jellyfish in his slots, their maker leaves and co
     }
     CHECK(b.Removes().empty());
     CHECK(b.Creates().empty());
+}
+
+TEST_CASE("objects: Barinade's own arms are never taken for slot children nobody announced (fix-phantom-ganon-nonowner-0152)") {
+    const std::string kScene = "InsideJabuJabuBelly";
+    const Seen body = Enemy(0x100, 0x11, 20, 0.0f, "Enemy_DungeonBoss_Barinade");
+    const auto walk = [&](std::uint64_t at) {
+        std::vector<Seen> out{body};
+        for (std::uint8_t i = 0; i < 3; ++i) {
+            Seen s = Enemy(at + i, 0, 2, 1.0f + i, "Enemy_DungeonBoss_Barinade_Arm");
+            s.child_slot = CoopObjects::ChildSlotSeen{0x100, 0xb0aee05fu, i};
+            out.push_back(s);
+        }
+        return out;
+    };
+    // The owner's game saw them while nobody owned her yet (her intro).
+    Sync owner;
+    Tick(owner, 0, {body}, 1, kScene);
+    Tick(owner, 100 * kMs, walk(0x200), 1, kScene);
+    Tick(owner, 200 * kMs + Sync::kSlotWaitUs, walk(0x200), 1, kScene);
+    const proto::ObjectId boss = *owner.IdOf(0x100);
+    Own(owner, boss, 1);
+    // The other player comes in later: hers is a copy from the start.
+    Sync late;
+    Tick(late, 0, {body}, 2, kScene);
+    Own(late, boss, 1);
+    Tick(late, 100 * kMs, walk(0x300), 2, kScene);
+    Tick(late, 200 * kMs + Sync::kSlotWaitUs, walk(0x300), 2, kScene);
+    CHECK(late.Removes().empty());
+    for (std::uint8_t i = 0; i < 3; ++i) {
+        REQUIRE(owner.IdOf(0x200 + i));
+        REQUIRE(late.IdOf(0x300 + i));
+        CHECK(*late.IdOf(0x300 + i) == *owner.IdOf(0x200 + i));
+    }
+    // An older build's word for one in a slot: no fourth arm.
+    proto::ObjectSpawn old;
+    old.player_number = 1;
+    old.id = {proto::ObjectKind::made, 1, 1};
+    old.actor = "Enemy_DungeonBoss_Barinade_Arm";
+    old.state.position = proto::Vec3{1.0f, 0.0f, 0.0f};
+    old.state.slot = proto::ObjectSlot{boss, 0xb0aee05fu, 0};
+    late.Receive(old);
+    Tick(late, 300 * kMs + Sync::kSlotWaitUs, walk(0x300), 2, kScene);
+    Tick(late, 400 * kMs + 2 * Sync::kSlotWaitUs, walk(0x300), 2, kScene);
+    CHECK(late.Creates().empty());
+    CHECK(late.Removes().empty());
 }
 
 TEST_CASE("objects: an announced slot our maker never fills is made by name (design-child-ids-0142 P1)") {
@@ -16968,6 +17013,25 @@ TEST_CASE("objects: a maker that comes after its child was made by name keeps it
     Tick(sync, 5000 * kMs, {Phantom(), HorseAt(0x200, true)});
     const auto removes = sync.Removes();
     CHECK(std::find(removes.begin(), removes.end(), 0x200) != removes.end());
+}
+
+// fix-phantom-ganon-nonowner-0152: his own horse is listed a moment before his holder's slot is linked to it. Taken for
+// a stranger then, it never became the horse he shares.
+TEST_CASE("objects: a maker's own child waits while its holder still fills the slot, then is that child") {
+    const proto::ObjectId horse{proto::ObjectKind::made, 2, 7};
+    Sync sync;
+    HorseByName(sync, horse);
+    Tick(sync, 3000 * kMs, {Phantom(), HorseAt(0x900, false)});
+    Own(sync, *sync.IdOf(0x100), 2, 1);
+    Seen early = HorseAt(0x200, false);
+    early.child_slot_pending = true;
+    CHECK(All<proto::ObjectSpawn>(Tick(sync, 3010 * kMs, {Phantom(), HorseAt(0x900, false), early})).empty());
+    CHECK_FALSE(sync.IdOf(0x200));
+    CHECK(sync.Removes().empty());
+    Tick(sync, 3040 * kMs, {Phantom(), HorseAt(0x900, false), HorseAt(0x200, true)});
+    REQUIRE(sync.IdOf(0x200));
+    CHECK(*sync.IdOf(0x200) == horse);
+    CHECK_FALSE(sync.IdOf(0x900));
 }
 
 TEST_CASE("objects: a late maker that is ours by then takes the child that stands, with its life (A336)") {

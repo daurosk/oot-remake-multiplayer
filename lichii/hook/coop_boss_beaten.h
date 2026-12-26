@@ -56,6 +56,20 @@ struct BeatenSet {
 std::span<const BeatenSet> Sets();
 const BeatenSet* ForRoom(std::uint8_t room);
 
+// A randomizer seed with Boss Shuffle (OOTRR after v0.9.1, boss_shuffle/arena.rs): a boss that moved behind another
+// dungeon's door is still fought in its own room, but that room reads and writes four Bools of its own
+// (OOTRR_Boss<name>_Entered, _Met, _Dead, _Done) instead of its home dungeon's quest and flags. The dungeon whose door
+// led there is the one its blue warp ends (that quest is shared as ever). So a moved boss's beaten set is its _Dead
+// and its room's own Bools, without the home quest and flags: those would finish the wrong dungeon. The Bools exist only for a moved boss: with none readable
+// (`read` gives nothing: the plain game, every other seed) this gives nothing and the generated set is used.
+struct MovedBoss {
+    const char* dead_name;
+    std::uint32_t dead_hash;
+    const char* done_name;  // its blue warp ran
+    std::uint32_t done_hash;
+};
+const MovedBoss* Moved(std::uint8_t room, const std::function<std::optional<std::uint32_t>(std::uint32_t)>& read);
+
 // The scene the boss dies in (BOSS_SCENE's scene of its proven death): a room's dungeon scene for 0 to 7,
 // InsideGanonCastle for Ganondorf, FinalBattleField for Ganon. Nothing for another index.
 std::optional<std::string_view> DeathScene(std::uint8_t room);
@@ -360,6 +374,7 @@ private:
     std::vector<std::uint16_t> noted_;
     std::vector<std::uint8_t> reverts_;  // HostReset's rooms not yet checked
     std::vector<std::uint8_t> rewinds_;  // HostAlive's rooms not yet checked (row 159)
+    std::vector<std::uint8_t> moved_only_;  // those of rewinds_ only for a moved boss (their quest is shared)
     std::optional<std::string> scene_;
     std::vector<std::uint8_t> loaded_;   // the record's rooms when this scene was first seen: the only ones given here
     std::vector<std::uint8_t> checked_;  // rooms done since this scene load

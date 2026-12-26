@@ -220,12 +220,13 @@ struct StepFloor {
     std::uint32_t floor;  // the step that scene proves
     std::span<const std::uint32_t> back;  // the lower steps the game's flows set with no check against it
     const char* what;     // for the log
+    int boss = -1;        // the boss room (CoopBossBeaten) whose fight is the proof: none when Boss Shuffle moved it
 };
 inline constexpr std::size_t kStepFloors = 5;
 std::span<const StepFloor, kStepFloors> StepFloors();
 // The floor to write, or nothing: the proof is 1 and our step is one of `back`.
 std::optional<std::uint32_t> StepFloorDue(const StepFloor& floor, std::optional<std::uint32_t> step,
-                                          std::optional<bool> proof);
+                                          std::optional<bool> proof, bool boss_moved = false);
 
 // Row 129 (GitHub #173): a story event whose played flag is shared never
 // runs in a game behind the group (the game counts it as played), so what

@@ -1478,6 +1478,7 @@ struct Editor {
     FakeTool f;
     std::unique_ptr<Tab> tab;
     std::vector<std::pair<std::string, std::string>> sets;  // the randomizer's Sets: key, value
+    bool coop = false;   // in a co-op game
     explicit Editor(const std::string& manifest = CoopRando::ManifestText()) {
         Put(m.root / CoopRando::kFolder / "mod.json", manifest);
         m.loader->Refresh();
@@ -1490,6 +1491,7 @@ struct Editor {
         Tab::Sources s;
         s.loader = m.loader.get();
         s.rando_tool = f.Tool();
+        s.coop_on = [this] { return coop; };
         tab = std::make_unique<Tab>(std::move(s));
         tab->Show();
         OpenPage(*tab, "OoT Remake Randomizer");
@@ -1687,6 +1689,87 @@ TEST_CASE("rando settings editor: Apply writes OOTRR's string in one Set and clo
     CHECK(e.View().title == "OoT Remake Randomizer");
     CHECK(e.Picked() == "Customize settings");
     CHECK(e.View().gold.rfind("Applied", 0) == 0);
+}
+
+TEST_CASE("rando settings editor: Apply refuses a Triforce Hunt that ends without Ganon, in co-op only") {
+    for (const bool coop : {true, false}) {
+        CAPTURE(coop);
+        Editor e;
+        e.coop = coop;
+        const std::string pasted = "OOTRR1-EAAQDVJH";
+        e.f.strings[pasted] = {{"triforce_hunt", Json::Of(true)}};
+        REQUIRE(e.m.loader->Set(CoopRando::kFolder, "settings", pasted));
+        e.sets.clear();
+        e.Open();
+        e.ToSetting("enemy_health");
+        e.Press(Input::kRight);
+        e.ToTop();
+        e.Pick("Apply");
+        e.Press(Input::kDecide);
+        CHECK(e.sets.size() == (coop ? 0u : 1u));
+        CHECK(e.f.encoded.size() == (coop ? 0u : 1u));
+        CHECK((e.View().title == "Customize settings") == coop);   // (the changes stay on the page)
+        CHECK((e.View().gold == CoopRando::kHuntAloneLine) == coop);
+    }
+}
+
+TEST_CASE("rando settings editor: co-op joined or left while the page is open counts at Apply") {
+    for (const bool joins : {true, false}) {
+        CAPTURE(joins);
+        Editor e;
+        e.coop = !joins;
+        const std::string pasted = "OOTRR1-EAAQDVJH";
+        e.f.strings[pasted] = {{"triforce_hunt", Json::Of(true)}};
+        REQUIRE(e.m.loader->Set(CoopRando::kFolder, "settings", pasted));
+        e.sets.clear();
+        e.Open();
+        e.ToSetting("enemy_health");
+        e.Press(Input::kRight);
+        e.ToTop();
+        e.coop = joins;
+        e.Pick("Apply");
+        e.Press(Input::kDecide);
+        CHECK(e.sets.size() == (joins ? 0u : 1u));
+        CHECK((e.View().gold == CoopRando::kHuntAloneLine) == joins);
+    }
+}
+
+TEST_CASE("rando settings editor: joined as a guest while the page is open, it shows the host's settings, read only") {
+    Editor e;
+    const std::string host = "OOTRR1-AMAQAJQBAETQCAJTAEAU4AICNEAQA3QC7IAYOAIBABQKQ";
+    e.f.strings[host] = {{"enemy_health", Json::Of(125.0)}};
+    e.Open();
+    CHECK(RowNamed(e.View(), "Apply") >= 0);
+    e.m.loader->SetHostValues(std::vector<CoopMods::SharedValue>{
+        {CoopRando::kId, "on", "1"}, {CoopRando::kId, "seed", "HOSTSEED"}, {CoopRando::kId, "preset", "default"},
+        {CoopRando::kId, "settings", host}});
+    e.Settle();
+    CHECK(e.View().title == "Customize settings");
+    CHECK(RowNamed(e.View(), "Apply") < 0);
+    e.ToSetting("enemy_health");
+    CHECK(e.Value(LabelOf("enemy_health")) == "1.25x");
+}
+
+TEST_CASE("rando settings editor: a note's reason is whole on its row, on every page") {
+    Editor e;
+    e.Open();
+    std::size_t set_by = 0;
+    for (const auto& p : RealSchema()->menu) {
+        e.Pick(p.label);
+        e.Press(Input::kDecide);
+        const auto v = e.View();
+        for (std::size_t i = 0; i < v.rows.size(); ++i) {
+            const auto& r = v.rows[i];
+            if (r.kind != RowKind::kNote) continue;
+            CAPTURE(r.name);
+            if (const auto at = r.name.find("(set by "); at != std::string::npos) {
+                ++set_by;
+                CHECK((r.name.back() == ')' || at == 0));   // (never begun behind a value and cut)
+            }
+        }
+        e.Press(Input::kBack);
+    }
+    CHECK(set_by > 0);
 }
 
 TEST_CASE("rando settings editor: Apply of a draft equal to a buildable preset writes the preset, not a string") {

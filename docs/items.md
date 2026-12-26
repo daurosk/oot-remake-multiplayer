@@ -542,6 +542,18 @@ Not the cause of row 100's "See you later." (Lost Woods grotto, 0.11.2 randomize
   - Left: two players in the same prize's talk, round or tutorial at the same moment are both paid. Log: `coop: gifts: randomizer: sharing 7 paid flags and 3 quest ends`.
 - **OOTRR's tracker marks** (fix-seed-tracker-marks-0153; only in a seed). The tracker reads the player's own save, so a check another player did stayed open on ours though its item was shared. Shared now (`CoopShopSale::kSeedMarks`, never while our Link is in an event): the Royal Family's Tomb song, the windmill man's song, the lab dive, Malon's gift at the castle, the Lost Dog's prize. A dungeon boss killed by any player's hit is marked for every player in its room, with Enemy forms on (it was the last hitter only) or off ([enemy-forms.md](enemy-forms.md)). Left: the bean seller's count (`Get_MagicBeans`: his price follows it, each player buys their own), and the 27 gifts OOTRR judges by `HavePlayedGetEvent.<item>` (its own rule, solo too: having the item from anywhere marks them).
 
+### The randomizer's next modes
+
+For OOTRR after v0.9.1 (read from its source; not yet played). `lichii/hook/coop_rando_modes.h`. OOTRR adds these saved flags only for a mode the seed uses, so in the plain game and a v0.9.1 seed none can be read and nothing is shared or written.
+
+- **Triforce Hunt.** Each piece adds 1 to `OOTRR_TriforcePieceNum` and then asks whether the number equals the bridge's, the Light Arrows Cutscene's or the goal's. The number is shared as a count (as small keys), only when the seed's settings have the hunt or are not read. Two pieces picked up at the same moment can step over a number in every game. So each game also sets what the shared number opens (`OOTRR_TriforceBridge`, `OOTRR_TriforceLacs`, and Ganon's Boss Key when the seed also asks for Ganon), a second after it is out of step and never in an event of our Link.
+  - **In co-op the hunt must also require beating Ganon** (`triforce_hunt_ganon` on). While connected, Apply in Customize settings and the build of a pasted string or a host's seed refuse the other kind (`coop_rando.h` `kHuntAloneLine`). Alone it is made and played as before; a session started with such a seed on says so in the chat.
+  - Left: played in co-op all the same, a hunt that ends at its goal (`triforce_hunt_ganon` off) rolls the credits only for the player who picks up the last piece, and for nobody if two pieces step over the goal. A seed folder put in by hand has no settings to read: pieces count, but a number stepped over opens nothing (logged).
+- **Souls** (`Ootrr_BossSoul_*`, 9, and `Ootrr_EnemySoul_*`, 76): shared once each, by the pickup rule.
+- **Boss Shuffle**: [dungeons-boss.md](dungeons-boss.md), "A boss behind another dungeon's door".
+
+Tests: `tests/lichii/rando_modes_test.cpp`.
+
 ## Loot: one rule for every drop (issue 102)
 
 Lixyas (2026-11-10): enemy loot is shared (one player takes a Deku Stick and it disappears for the other), but bush loot is not (each can take it).

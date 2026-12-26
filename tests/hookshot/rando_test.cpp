@@ -1267,6 +1267,39 @@ TEST_CASE("rando: a Settings string with Silver Rupee shuffle is refused before 
     }
 }
 
+TEST_CASE("rando: a Triforce Hunt that ends without Ganon is refused in co-op only") {
+    const std::string alone = "OOTRR1-EAAQDVJH";            // triforce_hunt
+    const std::string ganon = "OOTRR1-EAAQDNABAEA45QA";     // ... and triforce_hunt_ganon
+    CHECK(HuntAlone(alone));
+    CHECK_FALSE(HuntAlone(ganon));
+    CHECK_FALSE(HuntAlone("OOTRR1-AQAQFTD4"));   // a seed without the hunt
+    CHECK_FALSE(HuntAlone(""));
+    World w;
+    CoopMods::Loader loader(w.mods, {nullptr, 1, nullptr, nullptr});
+    loader.Start();
+    std::atomic<bool> connected{true};
+    auto hooks = w.Hooks();
+    hooks.in_coop = [&] { return connected.load(); };
+    Rando rando(loader, hooks);
+    rando.Start();
+    w.Settings(loader);
+    REQUIRE(loader.Set(kFolder, "settings", alone));
+    REQUIRE(loader.Set(kFolder, "seed", "HUNT1"));
+    REQUIRE(loader.Set(kFolder, "on", "1"));
+    rando.Wait();
+    REQUIRE(w.runs.size() == 1);   // generate only
+    CHECK(rando.Status().find("Also requires beating Ganon") != std::string::npos);
+    connected = false;   // left: the same seed is made
+    rando.Recheck();
+    rando.Wait();
+    REQUIRE(w.runs.size() == 3);
+    CHECK(w.runs[2].find(L"build") != std::wstring::npos);
+    connected = true;    // the hunt with Ganon is made in co-op
+    REQUIRE(loader.Set(kFolder, "settings", ganon));
+    rando.Wait();
+    CHECK(w.runs.size() == 5);
+}
+
 TEST_CASE("rando: the line a guest sends fits a chat line") {
     CHECK(TellLine("x").rfind("[randomizer] ", 0) == 0);
     const std::string long_line = TellLine(std::string(150, 'a') + "\xC3\xA9\xC3\xA9\xC3\xA9" + std::string(100, 'b'));

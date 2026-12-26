@@ -359,6 +359,13 @@ void Tab::Poll() {
     for (const std::string& line : src_.loader->PollEdits()) said += (said.empty() ? "" : "\n") + line;
     if (!said.empty()) Say(std::move(said));
     if (editor_.open()) {  // (OOTRR's answers: the schema, a decode, Apply's string)
+        // (co-op joined or left with the page open: the settings shown are the host's now, or ours again. The changes made
+        // were to the others, so it opens anew; the same for a host's new settings on a guest's page)
+        if (RandoEditor::Context now = EditorContext();
+            now.locked != editor_.context().locked ||
+            (now.locked && (now.settings != editor_.context().settings || now.preset != editor_.context().preset))) {
+            editor_.Open(std::move(now));
+        }
         editor_.Poll();
         FollowEditor();
     }
@@ -942,9 +949,7 @@ std::string Tab::CustomizeValue(const std::vector<CoopMods::SettingRow>& setting
     return words.empty() || words.size() > 32 || words.find("OOTRR") != std::string::npos ? "Custom" : words;
 }
 
-void Tab::OpenEditor() {
-    if (src_.loader == nullptr || !src_.rando_tool) return;
-    DropPending();
+RandoEditor::Context Tab::EditorContext() const {
     RandoEditor::Context c;
     for (const CoopMods::SettingRow& s : src_.loader->Settings(mod_)) {
         if (s.setting.key == "settings") {
@@ -956,11 +961,17 @@ void Tab::OpenEditor() {
             for (const auto& [id, name] : s.setting.choices) c.offered.push_back({id, name.empty() ? id : name});
         }
     }
-    c.session = src_.coop_on && src_.coop_on();
+    c.session = src_.coop_on;
     c.set = [loader = src_.loader, mod = mod_](const std::string& key, const std::string& value, std::string* problem) {
         return loader->Set(mod, key, value, problem);
     };
-    editor_.Open(std::move(c));
+    return c;
+}
+
+void Tab::OpenEditor() {
+    if (src_.loader == nullptr || !src_.rando_tool) return;
+    DropPending();
+    editor_.Open(EditorContext());
     editor_was_open_ = true;
     FollowEditor();
 }

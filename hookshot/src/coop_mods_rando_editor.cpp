@@ -314,8 +314,14 @@ void RandoEditor::SettingLine(std::vector<Line>& out, const Item& item, const Va
         l.row = Make(std::move(text), "", RowKind::kNote, true);
         out.push_back(std::move(l));
     };
+    // A fact and its reason: one row where both fit, else a row each, so no row ends in the middle of the reason and
+    // reads as cut off (its rest can be on the next page of the list).
+    const auto with_why = [&](const std::string& fact, const std::string& apart, const std::string& why) {
+        const std::string one = fact + apart + why;
+        note(CoopModsTab::NoteLines(one).size() <= 1 ? one : fact + "\n" + why);
+    };
     if (item.id.empty()) {  // a stub: a setting OOTRR has not made yet
-        if (!item.stub.empty()) note(item.stub + ": not supported yet");
+        if (!item.stub.empty()) with_why(item.stub + ":", " ", "not supported yet");
         return;
     }
     const Setting* s = Find(item.id);
@@ -332,12 +338,12 @@ void RandoEditor::SettingLine(std::vector<Line>& out, const Item& item, const Va
             const std::string name = on != nullptr ? on->label : d.on;
             if (why.find(name) == std::string::npos) why += (why.empty() ? "" : ", ") + name;
         }
-        note(label + ": " + CoopRandoSchema::ValueLabel(*s, v) + " (set by " + why + ")");
+        with_why(label + ": " + CoopRandoSchema::ValueLabel(*s, v), " ", "(set by " + why + ")");
         return;
     }
     if (Frozen(*s) && CoopRandoSchema::Same(v, s->def)) {
-        note(label + ": " + CoopRandoSchema::ValueLabel(*s, v) +
-             (s->id == kSilverRupees ? ". This build cannot use it yet." : ". Not supported yet."));
+        with_why(label + ": " + CoopRandoSchema::ValueLabel(*s, v) + ".", " ",
+                 s->id == kSilverRupees ? "This build cannot use it yet." : "Not supported yet.");
         return;
     }
     Line l;
@@ -468,7 +474,7 @@ std::vector<RandoEditor::Line> RandoEditor::Lines() const {
         h.row = Make("Apply your changes?", "", RowKind::kHeading, false);
         out.push_back(h);
         const std::string help = Tr("Apply builds a seed with these settings; a new seed needs a restart.") +
-                                 (ctx_.session ? " " + Tr("In co-op every player restarts for it.") : std::string());
+                                 (ctx_.session && ctx_.session() ? " " + Tr("In co-op every player restarts for it.") : std::string());
         action(Act::kStay, "stay", "Stay", "", help)->own_help = true;
         action(Act::kYes, "yes", "Apply", "", help)->own_help = true;
         action(Act::kNo, "no", "Drop the changes", "", help)->own_help = true;
@@ -816,6 +822,10 @@ void RandoEditor::Apply() {
     if (SameValues(now, base_)) {  // (design 4.4 rule 2: equal values, nothing written)
         note_ = Tr("Nothing changed: no new seed.");
         Close();
+        return;
+    }
+    if (ctx_.session && ctx_.session() && CoopRandoSchema::HuntAlone(now)) {   // (co-op only; the changes stay on the page)
+        note_ = Tr(CoopRando::kHuntAloneLine);
         return;
     }
     const auto offered = [&](const std::string& id) {

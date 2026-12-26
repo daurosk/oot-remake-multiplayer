@@ -165,6 +165,7 @@ private:
     const std::string* PendingFor(const CoopMods::SettingRow& s) const;
     // design-rando-settings-menu-0143 phase 2: the Customize settings pages (open over the randomizer's page).
     RandoEditor editor_;
+    RandoEditor::Context EditorContext() const;   // what the editor opens with, as it is now
     void OpenEditor();
     // After the editor took a press or an answer: its note to the foot, the cursor where it asks (back on the
     // Customize settings row when it closed).

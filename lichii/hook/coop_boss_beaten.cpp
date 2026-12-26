@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <array>
 #include <utility>
 #include <variant>
 
@@ -77,9 +78,29 @@ bool InBeatenRange(const BeatenSet& set, std::uint32_t step) {
            std::find(last.below.begin(), last.below.end(), step) != last.below.end();
 }
 
+// Boss Shuffle: the flags of a death a moved boss's room no longer writes, as they are its home dungeon's
+// (boss_shuffle/arena.rs HOME). The set's other Bools are the room's own: a real moved kill writes them.
+bool IsHomeFlag(const BeatenBool& b) {
+    const std::string_view name(b.name);
+    return name == "Gohma_DefeatBoss" || name == "HavePlayedEvent.Dm_DodongoCave_BossOut" ||
+           name == "SageOfForest_IsBefore_Step08" || name == "WaterTemple_Room23_Cleared";
+}
+
 // `set`'s beaten values our game lacks, added to `out`.
 void AddSet(const BeatenSet& set, const std::function<std::optional<std::uint32_t>(std::uint32_t)>& read,
             std::vector<Write>& out) {
+    if (const MovedBoss* moved = Moved(set.room, read)) {  // Boss Shuffle: never the home dungeon's quest or flags
+        for (const BeatenBool& b : set.bools) {
+            const std::optional<std::uint32_t> now = read(b.hash);
+            if (!IsHomeFlag(b) && now && (*now != 0) != b.value) {
+                out.push_back(Write{set.room, b.hash, false, b.value ? 1u : 0u, b.name});
+            }
+        }
+        if (read(moved->dead_hash) == std::optional<std::uint32_t>(0)) {
+            out.push_back(Write{set.room, moved->dead_hash, false, 1u, moved->dead_name});
+        }
+        return;
+    }
     for (const BeatenBool& b : set.bools) {
         const std::optional<std::uint32_t> now = read(b.hash);
         if (now && (*now != 0) != b.value) {
@@ -101,6 +122,25 @@ void AddSet(const BeatenSet& set, const std::function<std::optional<std::uint32_
 }
 
 } // namespace
+
+const MovedBoss* Moved(std::uint8_t room, const std::function<std::optional<std::uint32_t>(std::uint32_t)>& read) {
+    static const auto kMoved = [] {
+        std::array<MovedBoss, 8> m{{{"OOTRR_BossGohma_Dead", 0, "OOTRR_BossGohma_Done", 0},
+                                    {"OOTRR_BossDodongo_Dead", 0, "OOTRR_BossDodongo_Done", 0},
+                                    {"OOTRR_BossBarinade_Dead", 0, "OOTRR_BossBarinade_Done", 0},
+                                    {"OOTRR_BossPhantomGanon_Dead", 0, "OOTRR_BossPhantomGanon_Done", 0},
+                                    {"OOTRR_BossVolvagia_Dead", 0, "OOTRR_BossVolvagia_Done", 0},
+                                    {"OOTRR_BossMorpha_Dead", 0, "OOTRR_BossMorpha_Done", 0},
+                                    {"OOTRR_BossBongoBongo_Dead", 0, "OOTRR_BossBongoBongo_Done", 0},
+                                    {"OOTRR_BossTwinrova_Dead", 0, "OOTRR_BossTwinrova_Done", 0}}};
+        for (MovedBoss& b : m) {
+            b.dead_hash = coop::protocol::flag_hash(b.dead_name);
+            b.done_hash = coop::protocol::flag_hash(b.done_name);
+        }
+        return m;
+    }();
+    return room < kMoved.size() && read(kMoved[room].dead_hash) ? &kMoved[room] : nullptr;
+}
 
 std::vector<Write> GiveNow(std::uint8_t room, const std::function<std::optional<std::uint32_t>(std::uint32_t)>& read) {
     std::vector<Write> out;
@@ -278,6 +318,10 @@ std::vector<Write> Apply::Check(const std::optional<std::string>& scene, bool pl
             it = reverts_.erase(it);  // beaten again since the reset: Apply gives the set below
             continue;
         }
+        if (Moved(room, read) != nullptr) {
+            it = reverts_.erase(it);  // Boss Shuffle: the quest is another boss's; HostAlive puts this one back
+            continue;
+        }
         if (InDungeon(room, *scene) && near(room) && (!death_here || death_here(room)) &&
             !WaitedOut(room, 13, std::string(set->boss) + ": the put-back after the host's save load", now_us, why)) {
             // In (or before) the boss room while our own death of it may run (its event writes the set itself):
@@ -326,6 +370,10 @@ std::vector<Write> Apply::Check(const std::optional<std::string>& scene, bool pl
             it = rewinds_.erase(it);  // beaten again since (a proven death): Apply gives the set below
             continue;
         }
+        if (Has(moved_only_, room) && Moved(room, read) == nullptr) {
+            it = rewinds_.erase(it);  // not moved, and its quest is shared: HostReset's put-back
+            continue;
+        }
         if (room == 8 || room == 9) {
             if (KeptScene(room, *scene)) {
                 ++it;  // Ganondorf's and Ganon's end sequence reads Defeat_Ganon live: the next scene
@@ -338,6 +386,28 @@ std::vector<Write> Apply::Check(const std::optional<std::string>& scene, bool pl
             continue;
         }
         Unwait(room);
+        if (const MovedBoss* moved = Moved(room, read)) {
+            it = rewinds_.erase(it);
+            if (read(moved->dead_hash).value_or(0) == 0 && read(moved->done_hash).value_or(0) == 0) {
+                continue;  // alive in ours too
+            }
+            for (const BeatenBool& b : set->bools) {
+                // (no quest step to ask: the one kind of Bool that needs it is a home flag)
+                const std::optional<bool> alive = IsHomeFlag(b) ? std::nullopt : AliveValue(*set, b, 0);
+                const std::optional<std::uint32_t> now = read(b.hash);
+                if (alive && now && (*now != 0) != *alive) {
+                    out.push_back(Write{room, b.hash, false, *alive ? 1u : 0u, b.name, true});
+                }
+            }
+            // Not _Met: with it set and _Dead clear, the randomizer's door undoes the rest of the old fight.
+            for (const auto& [name, hash] : {std::pair{moved->dead_name, moved->dead_hash},
+                                             std::pair{moved->done_name, moved->done_hash}}) {
+                if (read(hash).value_or(0) != 0) {
+                    out.push_back(Write{room, hash, false, 0u, name, true});
+                }
+            }
+            continue;
+        }
         const std::optional<std::uint32_t> step = read(set->quest);
         if (!step) {
             ++it;
@@ -417,11 +487,18 @@ AliveBits AliveInSave(const std::function<std::optional<std::uint32_t>(std::uint
         if (s.room >= 16) {
             continue;
         }
+        const auto bit = static_cast<std::uint16_t>(1u << s.room);
+        if (const MovedBoss* moved = Moved(s.room, read)) {
+            bits.known |= bit;
+            if (read(moved->dead_hash).value_or(0) == 0 && read(moved->done_hash).value_or(0) == 0) {
+                bits.alive |= bit;
+            }
+            continue;
+        }
         const std::optional<std::uint32_t> step = read(s.quest);
         if (!step) {
             continue;
         }
-        const auto bit = static_cast<std::uint16_t>(1u << s.room);
         bits.known |= bit;
         if (std::find(s.below.begin(), s.below.end(), *step) != s.below.end()) {
             bits.alive |= bit;
@@ -468,12 +545,13 @@ HostAliveBox& TheHostAlive() {
 
 void Apply::HostAlive(std::uint16_t known, std::uint16_t alive, bool quests_shared) {
     rewinds_.clear();
+    moved_only_.clear();
     for (const BeatenSet& s : kSets) {
         if (s.room >= 16 || ((known >> s.room) & 1u) == 0 || ((alive >> s.room) & 1u) == 0) {
             continue;
         }
         if (quests_shared && CoopQuests::Find(s.quest) != nullptr) {
-            continue;  // the host's FLAG_RESET set our quest: HostReset's put-back
+            moved_only_.push_back(s.room);  // the host's FLAG_RESET set our quest: HostReset's put-back
         }
         rewinds_.push_back(s.room);
     }
@@ -549,6 +627,7 @@ void Apply::Reset() {
     waits_.clear();
     reverts_.clear();
     rewinds_.clear();
+    moved_only_.clear();
     scene_.reset();
     loaded_.clear();
     checked_.clear();
@@ -574,7 +653,7 @@ std::optional<std::uint32_t> SavedFightStep(std::uint32_t quest,
     const std::uint32_t out = CoopQuests::OutOfFight(quest, *step);
     if (out == *step) return std::nullopt;  // not one of the quest's own (fight) steps
     for (const BeatenSet& s : kSets) {
-        if (s.quest != quest || std::find(s.below.begin(), s.below.end(), *step) == s.below.end()) continue;
+        if (s.quest != quest || std::find(s.below.begin(), s.below.end(), *step) == s.below.end() || Moved(s.room, read)) continue;
         for (const BeatenBool& b : s.bools) {
             const std::string_view name(b.name);
             if (!b.value || !StartsWith(name, "HavePlayedEvent.") || EndsWith(name, "_BossIn")) continue;

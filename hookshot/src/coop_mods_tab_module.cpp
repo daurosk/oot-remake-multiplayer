@@ -5,6 +5,7 @@
 #include <memory>
 #include <mutex>
 
+#include "coop_enemy_set.h"
 #include "coop_mod_share.h"
 #include "coop_mods_runtime.h"
 #include "coop_rando.h"
@@ -25,6 +26,7 @@ Tab* TheTab() {  // under g_mutex
             const CoopModShare::View v = CoopModShare::Now();
             // (row 280: a part with files left out says so first, solo too: coop_part_fallback.h)
             std::vector<std::string> out = CoopModsRuntime::PartFallbackLines();
+            if (CoopEnemySet::Unknown()) out.push_back(CoopEnemySet::kUnknownSays);
             if (!v.connected) return out;
             if (!v.hosting && !v.host_list_known) out.push_back("Co-op: waiting for the host's list of mods.");
             for (const std::string& d : v.differences) out.push_back("Co-op: " + d);

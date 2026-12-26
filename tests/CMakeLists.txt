@@ -163,6 +163,7 @@ add_executable(coop_tests
   lichii/rejoin_ease_test.cpp
   lichii/scrub_talk_test.cpp
   lichii/scrub_sale_test.cpp
+  lichii/rando_modes_test.cpp
   lichii/shop_sale_test.cpp
   lichii/chests_test.cpp
   lichii/bean_spots_test.cpp

@@ -1046,6 +1046,8 @@ TEST_CASE("story: the Water Temple door never sets SageOfWater back below what w
         // Re-entered after that scene: back up; before it, or past Step06, nothing.
         CHECK(StepFloorDue(f, host::flag_hash("Step06"), true) == f.floor);
         CHECK_FALSE(StepFloorDue(f, host::flag_hash("Step06"), false).has_value());
+        // Boss Shuffle moved Morpha: her two scenes prove nothing here, Dark Link's and Ruto's still do.
+        CHECK(StepFloorDue(f, host::flag_hash("Step06"), true, true).has_value() == (i >= 2));
         for (const char* s : {"Step05", "Step07", "Step07_1", "Step08", "Complete", "NotReady"}) {
             CHECK_FALSE(StepFloorDue(f, host::flag_hash(s), true).has_value());
         }

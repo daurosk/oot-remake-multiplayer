@@ -2609,7 +2609,8 @@ void MinusWords(void* ctx, std::uint64_t layout, std::uint64_t gen, int tab) {
     if (mods) {
         CoopPauseMenu::View mv;
         if (CoopModsTab::View(&mv, &raw_back)) {
-            menu_list(mv, -1, &g_minus_mods_top, "Mods"), menu_help = mv.help;
+            menu_list(mv, -1, &g_minus_mods_top, "Mods");
+            menu_help = CoopPauseTab::HelpWithNote(CoopI18n::Tr(mv.gold), mv.help);
             for (const CoopPauseMenu::Row& r : mv.rows) {
                 mods_pickable.push_back(r.kind != CoopPauseMenu::RowKind::kHeading && r.kind != CoopPauseMenu::RowKind::kNote);
             }
@@ -2649,7 +2650,7 @@ void MinusWords(void* ctx, std::uint64_t layout, std::uint64_t gen, int tab) {
             top = g_lobby_top.load();
             menu_list(ln.page, -1, &top, "");
             g_lobby_top = top;
-            menu_help = ln.page.help;
+            menu_help = CoopPauseTab::HelpWithNote(CoopI18n::Tr(ln.page.gold), ln.page.help);
         } else if (mrow < 0) {
             menu_list(ln.top, -1, &top, "");
             picked = -1;

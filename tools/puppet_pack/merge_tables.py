@@ -4926,13 +4926,18 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 _ENEMY_WORD = re.compile(r"[!-~]{1,64}")
 
 
+class EnemyFoundation(ValueError):
+    """A manifest of a foundation_version this kit does not know (a newer randomizer's)."""
+
+
 def enemy_set_lines(manifest, source):
     """coop-enemies.txt's lines for one manifest. ValueError: not a manifest this kit knows."""
     if not isinstance(manifest, dict):
         raise ValueError("not a list of names")
     version = manifest.get("foundation_version")
     if type(version) is not int or version != ENEMY_FOUNDATION:
-        raise ValueError(f"foundation version {version!r}, this kit knows {ENEMY_FOUNDATION}")
+        error = f"foundation version {version!r}, this kit knows {ENEMY_FOUNDATION}"
+        raise EnemyFoundation(error) if type(version) is int and version > ENEMY_FOUNDATION else ValueError(error)
 
     def rows(key):
         value = manifest.get(key)
@@ -4976,12 +4981,13 @@ def enemy_set_lines(manifest, source):
 
 def enemy_set(root, say=print):
     """Writes <mods>/coop-enemies.txt from the manifest of the enemy source that is on. No manifest, or one this kit
-    does not know: no file. True when there is one. Never a reason to call the merge failed: nothing else needs it."""
+    does not know: no list. True when there is one. Never a reason to call the merge failed: nothing else needs it.
+    Another foundation_version leaves a file with no list in it, only the word "unknown": the game tells the player."""
     out_path = os.path.join(root, ENEMY_SET_FILE)
     on = [(n, p) for n, p in load_order(root) if os.path.isfile(os.path.join(p, ENEMY_MANIFEST))]
     source = (next(((n, p) for n, p in reversed(on) if is_seed(n, p)), None)
               or next(((n, p) for n, p in reversed(on) if fold(n).rsplit("/", 1)[-1] == OWN_ENEMIES), None))
-    lines = None
+    lines, known = None, True
     if source:
         name, path = source
         try:
@@ -4991,6 +4997,8 @@ def enemy_set(root, say=print):
                 + (f" {bad} of its projectiles left out (no usable names, or more than {ENEMY_SET_SHOTS})." if bad else ""))
         except (OSError, ValueError, RecursionError) as e:   # (ValueError: broken JSON and text too)
             say(f"Enemy files: {name}'s {ENEMY_MANIFEST} not used ({e}): the game goes on as without it.")
+            if isinstance(e, EnemyFoundation):   # (no "built" line: the module takes no set from it)
+                lines, known = [ENEMY_SET_HEAD, "source " + " ".join(name.split()), "unknown foundation"], False
     if lines is None:
         if os.path.isfile(out_path):
             os.remove(out_path)
@@ -4999,11 +5007,11 @@ def enemy_set(root, say=print):
     try:
         with open(out_path, "rb") as f:
             if f.read() == data:
-                return True
+                return known
     except OSError:
         pass
     write_atomic(out_path, data)
-    return True
+    return known
 
 
 def undo(root, say=print):

@@ -14,6 +14,8 @@
 //   skipped <n>               extra files the builder left out, then up to 8 "skip <file>" lines
 //   flag <name>               a game data flag the build added
 //   shot <actor> <maker> <word>
+// A manifest of a newer format gives the first two lines and "unknown foundation" alone: no set, and the player is told
+// (kUnknownSays: the Mods tab, and the chat at a session's start).
 // LICHII_COOP_ENEMY_SET names the file. No file (a seed with no manifest, the base game): no set, and every table
 // answers as without this header.
 #include <algorithm>
@@ -32,6 +34,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "coop/protocol/messages/session.hpp"
@@ -42,6 +45,8 @@ namespace CoopEnemySet {
 inline constexpr const char* kFile = "coop-enemies.txt";
 inline constexpr const char* kEnv = "LICHII_COOP_ENEMY_SET";
 inline constexpr std::string_view kHead = "coop-enemies 1";
+inline constexpr std::string_view kUnknown = "unknown foundation";
+inline constexpr const char* kUnknownSays = "This seed's enemies are newer than this co-op version. Update co-op.";
 inline constexpr std::uintmax_t kMaxBytes = 1u << 20;
 inline constexpr std::size_t kMaxShots = 64;  // shot lines
 
@@ -80,6 +85,7 @@ struct Set {
 
 namespace detail {
 inline std::atomic<const Set*> g_set{nullptr};
+inline std::atomic<bool> g_unknown{false};
 
 inline std::optional<Digest> Hex(std::string_view text) {
     if (text.size() != 64) return std::nullopt;
@@ -192,6 +198,19 @@ inline std::optional<Set> Parse(const std::string& text) {
     return built && extra ? std::optional(std::move(out)) : std::nullopt;
 }
 
+// Whether the file says only that this kit does not know the manifest's format.
+inline bool SaysUnknown(const std::string& text) {
+    std::istringstream lines(text);
+    std::string line;
+    bool head = false;
+    while (std::getline(lines, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!std::exchange(head, true) && line != kHead) return false;
+        if (line == kUnknown) return true;
+    }
+    return false;
+}
+
 // The set from now on. Asked on the game's threads without a lock, and the tables' views live on: a set once put here
 // is kept (a new one only when it differs). True when it changed, or was never said before.
 inline bool Put(std::optional<Set> set) {
@@ -215,20 +234,27 @@ inline bool Put(std::optional<Set> set) {
 // Reads `file` (UTF-8) and puts it; a missing or unusable file puts none. As Put.
 inline bool Load(const std::string& file) {
     std::optional<Set> set;
+    bool unknown = false;
     if (!file.empty()) {
         const std::filesystem::path path(std::u8string(file.begin(), file.end()));
         std::error_code ec;
         const auto size = std::filesystem::file_size(path, ec);
         if (!ec && size <= kMaxBytes) {
             std::ifstream in(path, std::ios::binary);
-            set = Parse(std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()));
+            const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+            set = Parse(text);
+            unknown = !set && SaysUnknown(text);
         }
     }
+    detail::g_unknown.store(unknown, std::memory_order_relaxed);
     return Put(std::move(set));
 }
 
 // The set this game plays with; null: none.
 inline const Set* Now() { return detail::g_set.load(std::memory_order_acquire); }
+
+// Whether the enemy source that is on has a manifest of a format this kit does not know (as of the last Load).
+inline bool Unknown() { return detail::g_unknown.load(std::memory_order_relaxed); }
 
 // The row of a cloned projectile; null for any other actor.
 inline const Shot* ShotOf(std::string_view actor) {
@@ -265,7 +291,7 @@ inline std::optional<coop::protocol::EnemyFiles> ForHello() {
 // The log's lines about the set (after "coop: enemies: ").
 inline std::vector<std::string> Lines() {
     const Set* set = Now();
-    if (set == nullptr) return {"none"};
+    if (set == nullptr) return {Unknown() ? "none: the list is of a newer format than this kit knows" : "none"};
     std::vector<std::string> out;
     out.push_back("from " + set->source + ": built " + HexOf(set->built, 8) + ", extra " +
                   ((set->bits & bits::extra) != 0 ? HexOf(set->extra, 8) : std::string("none")) +

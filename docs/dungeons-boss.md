@@ -2076,3 +2076,7 @@ each game's own (`CoopQuests::Quest::own`): others see the step below, and each 
 
 **Tests.** `quests_test`, `boss_beaten_test` (A256), `test_kit_setup.py` (the presets). The cause was shown in the game;
 **the fix is not yet proven in the game.**
+
+## A boss behind another dungeon's door (randomizer Boss Shuffle)
+
+OOTRR after v0.9.1 can move a boss. It is still fought in its own room, but that room then reads four saved Bools of its own (`OOTRR_Boss<name>_Entered`, `_Met`, `_Dead`, `_Done`) in place of its home dungeon's quest and flags, and its blue warp ends the dungeon whose door led there (that quest is shared as ever). The beaten set of a moved boss is therefore its `_Dead` and its room's own flags (Morpha's water, the changed floors, the played scenes), without the home quest and the home dungeon's flags (`CoopBossBeaten::Moved`): those would finish the wrong dungeon. Morpha's scenes also no longer prove a Water Temple step (`CoopStory::StepFloor::boss`). After the host's save load with the boss alive, `_Dead`, `_Done` and the room's own flags go back. `OOTRR_BossFrom` (the door our own Link came by) is each player's own. A boss that did not move, the plain game and a v0.9.1 seed have none of these Bools and work as before. Not proven in a game. Test: `tests/lichii/boss_beaten_test.cpp`.

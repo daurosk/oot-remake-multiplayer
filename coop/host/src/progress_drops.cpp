@@ -153,7 +153,7 @@ bool is_progress(FlagStore& store, const FlagKey& key, const std::set<FlagKey>& 
   if (pickups.contains(key)) return true;
   if (key.kind == protocol::FlagKeyKind::named && key.index == 0) {
     if (const ItemFlag* item = find_item(key.hash)) {
-      return item->on && (item->rule == ItemRule::count || item->rule == ItemRule::max ||
+      return item_on(*item) && (item->rule == ItemRule::count || item->rule == ItemRule::max ||
                           item->rule == ItemRule::any || item->rule == ItemRule::bits);
     }
   }

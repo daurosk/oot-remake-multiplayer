@@ -269,6 +269,11 @@ bool SeedTradeShuffle(std::string_view seed_file_text);
 inline constexpr const char* kSilverRupeesLine =
     "Silver Rupee shuffle (shuffle_silver_rupees) is on in the Settings string, and this OOTRR cannot build it yet: "
     "turn Silver Rupee shuffle off in Customize settings (or on OOTRR's page and paste the new string), or pick a preset";
+// Whether a settings string has Triforce Hunt on and "Also requires beating Ganon" off: the piece that reaches the goal
+// rolls the credits, and only for the player who picks it up. Co-op refuses such a seed; alone it is made and played.
+bool HuntAlone(std::string_view settings);
+inline constexpr const char* kHuntAloneLine =
+    "In co-op, Triforce Hunt needs \"Also requires beating Ganon\" on: without it the game ends for one player only.";
 // Row 331: whether a seed file (.ootrr, JSON) places a "Gold Skulltula Token" at a location that is not a Gold
 // Skulltula's (its "placements" name has no "GS " and does not end in " GS"): tokens shuffled into chests, pots and rewards (OOTRR
 // shuffle_skulltulas). Co-op's token guard then lets another one-time pickup pay for a token gain
@@ -564,6 +569,8 @@ public:
         // and why: one chat line (any thread). False when it could not be sent (not connected): tried again at the
         // next Recheck. Empty: said only in this game.
         std::function<bool(const std::string& line)> tell_others;
+        // Whether this game is in a co-op game now (kHuntAloneLine). Any thread. Empty: no.
+        std::function<bool()> in_coop;
         // Row 281: whether a restart is due now to play the host's values (its seed, or its switch): the next start
         // joins the host's game again once (CoopPause::RejoinAfterRestart). Told at each check, also when it is due no
         // more. Any thread. Empty: nothing.
@@ -644,6 +651,8 @@ public:
     std::optional<std::string> PlacementAt(std::string_view location) const;
     // Row 331: SeedTokensOffSkulltulas of this run's seed file (false when unread).
     bool SeedTokensElsewhere() const;
+    // SeedSettings of this run's seed file (empty when unread or no seed).
+    std::string PlayedSettings() const;
     // SeedTradeShuffle of this run's seed file (false when unread or no seed).
     bool SeedShufflesTrade() const;
     bool HoldPack() const { return hold_pack_.load() || outside_.load() || rows_out_.load(); }

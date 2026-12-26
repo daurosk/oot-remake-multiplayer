@@ -2209,6 +2209,13 @@ TEST_CASE("pause tab: the frames given back to the game after the list show only
     for (int r = 0; r < kRows; ++r) CHECK(GivenBackShown(true, r, now.row));
 }
 
+TEST_CASE("pause tab: a page's note stands over the help, once") {
+    CHECK(CoopPauseTab::HelpWithNote("", "Help.") == "Help.");
+    CHECK(CoopPauseTab::HelpWithNote("Applied.", "") == "Applied.");
+    CHECK(CoopPauseTab::HelpWithNote("Applied.", "Help.") == "Applied.\nHelp.");
+    CHECK(CoopPauseTab::HelpWithNote("Reset.", "Reset.\nHelp.") == "Reset.\nHelp.");
+}
+
 TEST_CASE("pause tab: the chat page row has its help and its log words") {
     CHECK(std::string(RowHelp(RowAction::kChatPage)).size() > 3);
     CHECK(std::string(ActionWords(RowAction::kChatPage)).size() > 3);

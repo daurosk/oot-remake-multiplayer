@@ -619,11 +619,11 @@ constexpr std::array<StepFloor, kStepFloors> kStepFloorList{{
     {0x560a64afu,  // Step_SageOfWater
      0x4a9f3392u,  // HavePlayedEvent.Demo_SageOfWater_BossDefeat (SageOfWater_BossDefeat sets Step08)
      0xa594ed54u,  // Step08
-     kWaterBack, "the Water Temple door set SageOfWater back after Morpha was beaten"},
+     kWaterBack, "the Water Temple door set SageOfWater back after Morpha was beaten", 5},
     {0x560a64afu,
      0x713abc8fu,  // HavePlayedEvent.Demo_SageOfWater_BossAppears (SageOfWater_BossAppears sets Step07_2)
      0xb6355e0cu,  // Step07_2
-     kWaterBack, "the Water Temple door set SageOfWater back after Morpha's intro"},
+     kWaterBack, "the Water Temple door set SageOfWater back after Morpha's intro", 5},
     {0x560a64afu,
      0x8341428au,  // WaterTemple_DarkLink_Death (Room 22's logic sets Step07_1 at his death)
      0x23c23c52u,  // Step07_1
@@ -641,7 +641,8 @@ std::span<const StepFloor, kStepFloors> StepFloors() {
 }
 
 std::optional<std::uint32_t> StepFloorDue(const StepFloor& floor, std::optional<std::uint32_t> step,
-                                          std::optional<bool> proof) {
+                                          std::optional<bool> proof, bool boss_moved) {
+    if (boss_moved && floor.boss >= 0) return std::nullopt;  // fought behind another dungeon's door
     if (proof != true || !step) return std::nullopt;
     if (std::find(floor.back.begin(), floor.back.end(), *step) == floor.back.end()) return std::nullopt;
     return floor.floor;

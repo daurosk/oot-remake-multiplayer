@@ -791,11 +791,20 @@ enum class DamageCause : std::uint8_t {
   // design-trial-pots-and-drops-0153 phase 2: the sender's own Link broke its copy of the owner's Trial prop (a pot) by a
   // hit or a throw of his. Any other cause on a prop: it only left near him. The owner gives a pot's power for this alone.
   prop_hit = 19,
+  // fix-boss-core-hookshot-0152: the sender's hookshot holds its copy of the owner's boss or part and draws it (its place:
+  // Damage::position), and hook_drop: it let go there (hit_record: the hook's hit, when read). Amount 0. The server relays
+  // both to the owner and nothing else; the owner's game puts its real one there and takes the hit there.
+  hook_pull = 20,
+  hook_drop = 21,
   // fix-rally-ball-waits-for-player-0152: the boss's rally ball of Damage::rally ended in the sender's game and its Link
   // did not send it back (it hit them, or it missed). The owner's ball that waits at that player for this word flies on.
-  // Amount 0; the server relays it to the owner and nothing else, as rally_return. (20 and 21 are taken by another branch.)
+  // Amount 0; the server relays it to the owner and nothing else, as rally_return.
   rally_over = 22,
 };
+constexpr bool is_hook_cause(std::uint8_t cause) {
+  return cause == static_cast<std::uint8_t>(DamageCause::hook_pull) ||
+         cause == static_cast<std::uint8_t>(DamageCause::hook_drop);
+}
 // The causes that name a rally ball (Damage::rally): with it always, no other cause ever.
 constexpr bool names_rally_ball(std::uint8_t cause) {
   return cause == static_cast<std::uint8_t>(DamageCause::rally_return) ||

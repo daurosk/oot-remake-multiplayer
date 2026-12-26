@@ -785,6 +785,8 @@ void Tumble(Calc& c, CoopPuppet::Guest& guest, std::uint64_t main, const Vec3& l
         return;
     }
     c.tumbled_ms = now_ms;
+    CoopRogueEffectsLinkGame::Look(CoopRogueEffectsLink::kTumbleKey);
+    CoopRogueEffectsLinkGame::Sound(CoopRogueEffectsLink::kTumbleSound);
     const std::vector<std::uint64_t> actors{foes.actor[static_cast<std::size_t>(hit.front())]};
     const std::size_t started = CoopRogueItemsGame::AreaCond(guest, main, c.link, actors, row->area_cond, row->id,
                                                              g_players.load(std::memory_order_acquire), now_ms);
@@ -1152,8 +1154,12 @@ std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest, bool after_call, 
             if (!fire->row->look.empty() && !hold.in_form &&  // (phase C: no look on our hidden Link)
                 re::LookDue(fire->row->look_gap_ms,
                             looked != c.looked.end() ? std::optional<std::uint64_t>(looked->second) : std::nullopt, now_ms)) {
-                c.looked[fire->row->id] = now_ms;  // (P2 look_gap_ms: fire_trail's cast once a 4 s)
-                CoopRogueEffectsLinkGame::Look(fire->row->look);  // P1b: the row's look on our Link (LINK_EFFECT to others)
+                c.looked[fire->row->id] = now_ms;  // (P2 look_gap_ms: fire_trail's fire once a 1 s)
+                // P1b: the row's look and sound on our Link (LINK_EFFECT and LINK_SOUND to others)
+                CoopRogueEffectsLinkGame::Look(CoopRogueArsenal::LookOf(*fire->row, fire->level));
+                if (!fire->row->sound.empty()) {
+                    CoopRogueEffectsLinkGame::Sound(fire->row->sound);
+                }
             }
             // design-trial-cool-abilities-0152 P1: the AREA carrier's conditions on the enemies round the fire's centre
             // (our Link, or our form), nearest first, at most its count (CoopRogueCombos::Areas); none in reach: nothing.

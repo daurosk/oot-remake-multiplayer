@@ -547,7 +547,7 @@ TEST_CASE("rogue arsenal P1: Carrier swaps PlayerShockWave to Item_Bomb + cond 6
 TEST_CASE("rogue arsenal P1: a Block::area row's rules (its reach, its cond or thing, area_cond only there)") {
     ra::Row r{.id = "area_probe", .name = "Area Probe", .kind = ra::Kind::ability, .block = ra::Block::area,
               .cooldown_ms = ra::Levels{6000, 5500, 5000, 4500, 4000}, .count = ra::Levels{2, 3, 4, 5, 6},
-              .radius_dm = ra::Levels{40, 45, 50, 55, 60}, .live = true, .look = "ChargeAttack_Splash",
+              .radius_dm = ra::Levels{40, 45, 50, 55, 60}, .live = true, .look = "Coop_Power_Storm",
               .caption = "Stuns within {area} every {cd}", .area_cond = 6};
     CHECK(ra::RowOk(r));
     const ra::Carried c = ra::Carrier(r, 3);
@@ -571,6 +571,46 @@ TEST_CASE("rogue arsenal P1: a Block::area row's rules (its reach, its cond or t
     bad = *ra::Find("bomb_bloom");
     bad.area_cond = 6;
     CHECK_FALSE(ra::RowOk(bad));   // (area_cond only on an area row, or P2's touching orbit copies)
+}
+
+TEST_CASE("trial powers P1b: no row asks for a look the game draws only in water, a cutscene, a spin or on the adult") {
+    // The pack's keys (tools/puppet_pack/power_looks.py): five have a big one too.
+    const std::vector<std::string_view> pack{"Coop_Power_Quake", "Coop_Power_Storm", "Coop_Power_Frost",
+                                             "Coop_Power_FireFeet", "Coop_Power_Spin", "Coop_Power_Sun"};
+    std::size_t looks = 0;
+    for (const ra::Row& r : ra::kRows) {
+        CAPTURE(r.id);
+        for (const std::string_view key : {r.look, r.look_big, r.ward_looks[0], r.ward_looks[1]}) {
+            for (const std::string_view dead : {"ChargeAttack_Splash", "NayruTrigger", "Dm_FairyFountain_Power_Up",
+                                                "RotationCut_ChargeFull", "ShockWave_Ground"}) {
+                CHECK(key != dead);
+            }
+        }
+        if (r.look.empty()) {
+            CHECK(r.sound.empty());
+            continue;
+        }
+        ++looks;
+        const bool ours = std::find(pack.begin(), pack.end(), r.look) != pack.end();
+        CHECK((ours || r.look == "DinTrigger"));  // (Din's dome is the design's P1c)
+        CHECK((r.look_big.empty() || r.look_big == std::string(r.look) + "_Big"));
+        // A sound with every look, but the fire at the feet (twice a second).
+        CHECK(r.sound.empty() == (r.look == "Coop_Power_FireFeet"));
+        CHECK(ra::LookOf(r, 1) == (r.kind == ra::Kind::combo && !r.look_big.empty() ? r.look_big : r.look));
+        CHECK(ra::LookOf(r, 5) == (r.look_big.empty() ? r.look : r.look_big));
+    }
+    CHECK(looks == 16);
+    const ra::Row& storm = *ra::Find("storm_call");
+    CHECK(ra::LookOf(storm, 3) == "Coop_Power_Storm");
+    CHECK(ra::LookOf(storm, 4) == "Coop_Power_Storm_Big");
+    CHECK(ra::LookOf(*ra::Find("thunderclap"), 1) == "Coop_Power_Storm_Big");
+    // A big look or a sound without a look is refused.
+    ra::Row bad = *ra::Find("bomb_bloom");
+    bad.sound = "JumpAttack";
+    CHECK_FALSE(ra::RowOk(bad));
+    bad.sound = {};
+    bad.look_big = "Coop_Power_Quake_Big";
+    CHECK_FALSE(ra::RowOk(bad));
 }
 
 TEST_CASE("rogue arsenal P2 (cool abilities): the new rows, 5 levels each, live / trial as the design table") {
@@ -598,13 +638,13 @@ TEST_CASE("rogue arsenal P2 (cool abilities): the new rows, 5 levels each, live 
         ra::Levels radius;
     };
     for (const Want& w : {
-             Want{"storm_call", ra::Block::area, ra::Kind::weapon, 6, "ChargeAttack_Splash", "", true,
+             Want{"storm_call", ra::Block::area, ra::Kind::weapon, 6, "Coop_Power_Storm", "", true,
                   {6000, 5500, 5000, 4500, 4000}, {2, 3, 4, 5, 6}, {40, 45, 50, 55, 60}},
-             Want{"frost_nova", ra::Block::area, ra::Kind::weapon, 1, "NayruTrigger", "", true,
+             Want{"frost_nova", ra::Block::area, ra::Kind::weapon, 1, "Coop_Power_Frost", "", true,
                   {10000, 9500, 9000, 8000, 7000}, {3, 4, 5, 6, 8}, {35, 40, 45, 50, 55}},
-             Want{"fire_trail", ra::Block::area, ra::Kind::weapon, 0, "DinTrigger", "", true,
+             Want{"fire_trail", ra::Block::area, ra::Kind::weapon, 0, "Coop_Power_FireFeet", "", true,
                   {500, 500, 500, 500, 500}, {2, 2, 3, 3, 4}, {25, 25, 30, 30, 35}},
-             Want{"spin_tempest", ra::Block::area, ra::Kind::weapon, 6, "RotationCut_ChargeFull", "Item_Bomb", true,
+             Want{"spin_tempest", ra::Block::area, ra::Kind::weapon, 6, "Coop_Power_Spin", "Item_Bomb", true,
                   {8000, 7500, 7000, 6500, 6000}, {1, 2, 2, 3, 4}, {30, 30, 35, 35, 40}},
              Want{"farores_step", ra::Block::scale, ra::Kind::ability, -1, "", "", true,
                   {12000, 11000, 10000, 9000, 8000}, {}, {}},
@@ -637,9 +677,9 @@ TEST_CASE("rogue arsenal P2 (cool abilities): the new rows, 5 levels each, live 
     CHECK(ra::Find("storm_call")->live == CoopCondProofs::Live(6));
     CHECK(ra::Find("frost_nova")->live == CoopCondProofs::Live(1));
     CHECK(ra::Find("fire_trail")->live == CoopCondProofs::Live(0));
-    // fire_trail: only on the move, the cast once a 4 s
+    // fire_trail: only on the move, the fire at the feet once a 1 s
     CHECK(ra::Find("fire_trail")->moving_only);
-    CHECK(ra::Find("fire_trail")->look_gap_ms == 4000);
+    CHECK(ra::Find("fire_trail")->look_gap_ms == 1000);
     // spin_tempest: Item_Bomb set off at the foes, the balance sheet's percents
     const ra::Row& spin = *ra::Find("spin_tempest");
     CHECK(spin.set_off);

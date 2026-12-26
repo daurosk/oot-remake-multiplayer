@@ -2202,6 +2202,29 @@ TEST_CASE("upgrade aura: our aura block's emits are not caught, beside the swap 
     CHECK(InSwapBlock(0x30000));
 }
 
+// design-trial-powers-0152 P1b: a power's look and sound start from another block of ours than the aura's: caught and sent,
+// so the others see and hear them; every name fits the message.
+TEST_CASE("trial powers P1b: a power's look and sound are caught for the others, the aura block named or not") {
+    Clean clean;
+    FakeGuest g;
+    constexpr std::uint64_t kEffects = 0x26000;
+    constexpr std::uint64_t kPowerBlock = 0x39000;
+    SetOurUser(kOurUser);
+    SetOurEffectUser(kEffects);
+    SetAuraBlock(0x38000, 0x160);
+    g.Put<std::uint64_t>(kPowerBlock, kAsset);
+    PutAsset(g, "Coop_Power_FireFeet_Big");
+    CHECK(OnEmit(kEffects, kPowerBlock, g.AsRead()));
+    const auto effects = TakeCaughtEffects();
+    REQUIRE(effects.size() == 1);
+    CHECK(effects[0].name == "Coop_Power_FireFeet_Big");
+    CHECK_FALSE(effects[0].end);
+    CHECK(effects[0].piece == 0);
+    PutAsset(g, "Condition_ElectricShock");
+    CHECK(OnEmit(kOurUser, kPowerBlock, g.AsRead()));
+    CHECK(TakeCaught() == std::vector<std::string>{"Condition_ElectricShock"});
+}
+
 namespace {
 // Our Link with an effect user and a sound user, each with an asset accessor (coop_link_sound.h's chain).
 struct SwapLink {

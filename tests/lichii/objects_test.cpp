@@ -4163,14 +4163,16 @@ TEST_CASE("objects: a boss copy's wish says when its owner's play started and wh
     attack.state.time = {1132 * kMs, 1};
     attack.state.animation->frame = 3.5f;
     copy.Receive(attack);
+    // P2: the place is shown at 1052, before the attack's first sample: no slot of it plays yet.
     plays = EnemyPlays(copy, 1152 * kMs, name);
-    REQUIRE(plays.size() == 1);  // P2: its place is still shown before the attack, so is its animation
+    REQUIRE(plays.size() == 1);
     CHECK(plays[0].name == "Walk");
-    plays = EnemyPlays(copy, 1180 * kMs, name);
+    CHECK(plays[0].place_time == 1052 * kMs);
+    plays = EnemyPlays(copy, 1170 * kMs, name);
     REQUIRE(plays.size() == 2);
     for (const auto& p : plays) {
         CHECK(p.started == 1066 * kMs);        // the first sample that told of it, not the newest
-        CHECK(p.place_time == 1080 * kMs);     // 100 ms late, as its place
+        CHECK(p.place_time == 1070 * kMs);     // the place is 100 ms late, and the play with it
     }
     CHECK(plays[0].started_age_ms == doctest::Approx(50.0f));
     // The same name played again (its count moved) is a start of its own.
@@ -14231,7 +14233,7 @@ TEST_CASE("objects: a boss sample with no shots clears the copy's owner shots (T
     s.state.time = {1000 * kMs, 1};
     copy.Receive(s);
     Tick(copy, 1010 * kMs, {c}, 2);
-    auto in = copy.BossShotsIn();
+    auto in = copy.BossShotsIn(2000 * kMs);
     REQUIRE(in.size() == 1);
     CHECK(in[0].second.recent.size() == 1);
     // The tail was missed: the next sample has no shots at all. None is awake there now.
@@ -14239,7 +14241,7 @@ TEST_CASE("objects: a boss sample with no shots clears the copy's owner shots (T
     s.state.time = {1100 * kMs, 1};
     copy.Receive(s);
     Tick(copy, 1110 * kMs, {c}, 2);
-    in = copy.BossShotsIn();
+    in = copy.BossShotsIn(2000 * kMs);
     REQUIRE(in.size() == 1);
     CHECK(in[0].second.recent.empty());
 }
@@ -14440,6 +14442,106 @@ TEST_CASE("objects: the owner's short stun, still shown on our boss copy, is no 
     CHECK(b.copy.TakeOwnStuns().empty());
 }
 
+// design-boss-copies-0152 P4: ShownBoss, and what its owner's shots say: call 1 (prepare) while it walks, call 2 (shoot) in
+// the sample its 'Attack' starts in, the bullet awake and the field it leaves from there on.
+namespace {
+struct ShownThrower : ShownBoss {
+    using ShownBoss::ShownBoss;
+    void Throw(std::uint64_t ms) {
+        const bool thrown = ms >= kAttackMs;
+        proto::BossShooterCall prepare, shoot;
+        prepare.seq = 1;
+        prepare.key = 0x77;
+        prepare.index = 0;
+        shoot = prepare;
+        shoot.seq = 2;
+        shoot.kind = proto::BossShooterKind::shoot;
+        shoot.asked = 0;
+        s.state.shooter = proto::BossShooterCalls{1, {prepare}};
+        s.state.shots = proto::BossShots{0, {}};
+        s.state.shot_fields = proto::ShotFields{0, {}, {}};
+        if (thrown) {
+            s.state.shooter = proto::BossShooterCalls{2, {prepare, shoot}};
+            s.state.shots = proto::BossShots{1, {{1, "Bullet", {1.0f, 2.0f, 3.0f}}}};
+            s.state.shot_fields = proto::ShotFields{1, {}, {1}};
+        }
+        Send(ms);
+    }
+    std::uint32_t Calls(std::uint64_t ms) const { return copy.BossShooterIn(ms * kMs).at(0).second.seq; }
+    std::uint32_t Shots(std::uint64_t ms) const { return copy.BossShotsIn(ms * kMs).at(0).second.seq; }
+};
+} // namespace
+
+TEST_CASE("objects: a boss copy's shot leaves in the frame its throw starts (boss copies P4)") {
+    for (const std::string name : {"Enemy_DungeonBoss_PhantomGanon", "Enemy_DungeonBoss_Twinrova", "Enemy_MiddleBoss_Poe_Meg"}) {
+        CAPTURE(name);
+        REQUIRE(CoopObjects::IsBossOrPart(name));
+        ShownThrower b(name);
+        const std::uint64_t behind = Sync::ShownDelayUs(1) / kMs;
+        const std::uint64_t first = ShownBoss::kAttackMs - 10 * ShownBoss::kStepMs;
+        std::uint64_t next = first;
+        int fields = 0, sent = 0;
+        std::uint32_t field = 0;
+        for (std::uint64_t now = first + 20; now < ShownBoss::kAttackMs + 1000; now += 4) {
+            CAPTURE(now);
+            for (; next + 20 <= now; next += ShownBoss::kStepMs) {
+                b.Throw(next);
+                ++sent;
+            }
+            const bool throws = b.Plays(now).at(0).name == "Attack";
+            REQUIRE(throws == (now >= ShownBoss::kAttackMs + behind));
+            REQUIRE(b.Calls(now) == (throws ? 2u : 1u));
+            REQUIRE(b.Shots(now) == (throws ? 1u : 0u));
+            for (const auto& [address, f] : b.copy.ShotFieldsIn(now * kMs)) {
+                ++fields;
+                field = f.seq;
+            }
+            REQUIRE(field == (throws ? 1u : 0u));
+        }
+        CHECK(fields > sent - 4);  // each sample's once, as it is shown
+        CHECK(fields <= sent);
+    }
+}
+
+TEST_CASE("objects: a joiner's or a new owner's first shots are taken at once, an old owner's never late (boss copies P4)") {
+    ShownThrower b("Enemy_DungeonBoss_PhantomGanon");
+    b.Throw(ShownBoss::kAttackMs - 66);
+    CHECK(b.Calls(ShownBoss::kAttackMs - 46) == 1);  // (nothing older is known)
+    b.Throw(ShownBoss::kAttackMs);
+    CHECK(b.Calls(ShownBoss::kAttackMs + 20) == 1);
+    CHECK(b.copy.BossShooterBodiesIn(0x200) == nullptr);
+    // Player 3's now, the throw not shown yet: it is not made later as one of the new owner's.
+    Own(b.copy, b.id, 3, 5);
+    Tick(b.copy, (ShownBoss::kAttackMs + 40) * kMs, {b.seen}, 2);
+    for (const std::uint64_t later : {41, 150, 400}) {
+        CHECK(b.copy.BossShooterIn((ShownBoss::kAttackMs + later) * kMs).empty());
+        CHECK(b.copy.BossShotsIn((ShownBoss::kAttackMs + later) * kMs).empty());
+        CHECK(b.copy.ShotFieldsIn((ShownBoss::kAttackMs + later) * kMs).empty());
+    }
+    b.s.player_number = 3;
+    b.s.epoch = 5;
+    b.Throw(ShownBoss::kAttackMs + 420);
+    CHECK(b.Calls(ShownBoss::kAttackMs + 440) == 2);
+    // Ours now: nobody's shots are made here.
+    Own(b.copy, b.id, 2, 6);
+    Tick(b.copy, (ShownBoss::kAttackMs + 460) * kMs, {b.seen}, 2);
+    CHECK(b.copy.BossShooterIn((ShownBoss::kAttackMs + 600) * kMs).empty());
+}
+
+TEST_CASE("objects: LICHII_COOP_BOSS_SHOWN_TIME=0 and a plain enemy take the newest shots (boss copies P4)") {
+    for (const bool boss : {true, false}) {
+        CAPTURE(boss);
+        ShownThrower b(boss ? "Enemy_DungeonBoss_PhantomGanon" : "Enemy_Octorok");
+        b.copy.boss_shown_time = !boss;
+        b.Throw(ShownBoss::kAttackMs - 66);
+        b.Throw(ShownBoss::kAttackMs);
+        CHECK(b.Calls(ShownBoss::kAttackMs + 21) == 2);
+        CHECK(b.Shots(ShownBoss::kAttackMs + 21) == 1);
+        CHECK(b.copy.ShotFieldsIn((ShownBoss::kAttackMs + 21) * kMs).at(0).second.seq == 1);
+        CHECK(b.copy.ShotFieldsIn((ShownBoss::kAttackMs + 22) * kMs).empty());
+    }
+}
+
 TEST_CASE("objects: LICHII_COOP_BOSS_SHOWN_TIME=0 and a plain enemy take the newest animation (boss copies P2)") {
     for (const bool boss : {true, false}) {
         CAPTURE(boss);
@@ -14484,7 +14586,7 @@ TEST_CASE("objects: a late boss sample does not bring back older shots or orders
         copy.Receive(s);
         next();
     };
-    const auto shots = [&] { return copy.BossShotsIn().at(0).second; };
+    const auto shots = [&] { return copy.BossShotsIn(100'000 * kMs).at(0).second; };
     const proto::BossShots one{1, {{1, "Twinrova_Bullet_FireBullet", {1.0f, 2.0f, 3.0f}}}};
     const proto::BossShots two{2, {{2, "Twinrova_Bullet_FireBullet", {1.0f, 2.0f, 3.0f}}}};
     const auto owner_life = [&] {
@@ -14509,10 +14611,10 @@ TEST_CASE("objects: a late boss sample does not bring back older shots or orders
     s.state.shot_fields = proto::ShotFields{3, {}, {}};
     take(1100);
     CHECK(copy.BossLookIn(0x200, 2000 * kMs) == look);
-    const auto fields = copy.ShotFieldsIn();  // fix-twinrova-field (component 51)
+    const auto fields = copy.ShotFieldsIn(2000 * kMs);  // fix-twinrova-field (component 51)
     REQUIRE(fields.size() == 1);
     CHECK(fields[0].second.seq == 3);
-    CHECK(copy.ShotFieldsIn().empty());  // each sample once: a field ends when the news stops
+    CHECK(copy.ShotFieldsIn(2000 * kMs).empty());  // each sample once: a field ends when the news stops
     REQUIRE(copy.BossVerbsIn(2000 * kMs).size() == 1);
     CHECK(owner_life() == "4");
     REQUIRE(copy.BrainStateIn().size() == 1);
@@ -14564,7 +14666,7 @@ TEST_CASE("objects: a late boss sample does not bring back older shots or orders
     CHECK(shots() == two);
     // Another ownership: the old one's shots are not the new one's, and its clock may be behind.
     own(3, 5);
-    CHECK(copy.BossShotsIn().empty());
+    CHECK(copy.BossShotsIn(100'000 * kMs).empty());
     s.player_number = 3;
     s.epoch = 5;
     s.state.shots = one;
@@ -14572,11 +14674,11 @@ TEST_CASE("objects: a late boss sample does not bring back older shots or orders
     CHECK(shots() == one);
     // The same player's next ownership (a change away and back that this game saw as one): not the one before's.
     own(3, 7);
-    CHECK(copy.BossShotsIn().empty());
+    CHECK(copy.BossShotsIn(100'000 * kMs).empty());
     CHECK(copy.EpochOf(0x200) == 7);
     s.state.shots = two;
     take(950);  // (the old ownership's sample: not taken)
-    CHECK(copy.BossShotsIn().empty());
+    CHECK(copy.BossShotsIn(100'000 * kMs).empty());
     s.epoch = 7;
     take(960);
     CHECK(shots() == two);
@@ -18959,6 +19061,162 @@ TEST_CASE("fix-copy-end-boss-made-0153: every event-appear boss is made only whi
         for (Seen& s : walk) s.life.reset();
         CHECK_FALSE(CoopObjects::BossMade(walk, bodies, last).has_value());
     }
+}
+
+// fix-boss-core-hookshot-0152 (coop_hook_pull.h): a boss or part the hookshot draws, hooked by a player who does not own it.
+TEST_CASE("objects: fix-boss-core-hookshot-0152: our hook draws a boss copy, and its owner's goes with it and takes the hit there") {
+    const proto::HitRecord rec = StunRecord();
+    for (const char* name : {"Enemy_DungeonBoss_Morpha", "Enemy_MiddleBoss_FlareDancer"}) {
+        CAPTURE(name);
+        Sync copy;
+        copy.SetHurt(true);
+        const Seen c = Enemy(0x200, 0x11, 20, 0.0f, name);
+        Tick(copy, 0, {c}, 1);
+        const proto::ObjectId id = *copy.IdOf(0x200);
+        Own(copy, id, 2, 4);
+        Tick(copy, 50 * kMs, {c}, 1);
+        const proto::Vec3 home = c.position;
+        const proto::Vec3 mid{home[0] + 3.0f, home[1] + 1.0f, home[2]};
+        const proto::Vec3 end{home[0] + 8.0f, home[1] + 1.0f, home[2]};
+        // No hook of ours: placed as ever, whatever its Liftable says; and one it cannot bind.
+        CHECK_FALSE(copy.NoteHook(0x200, false, 3u, mid, home, 60 * kMs));
+        CHECK_FALSE(copy.NoteHook(0x200, true, 0u, mid, home, 60 * kMs));
+        CHECK_FALSE(copy.NoteHook(0x200, true, std::nullopt, mid, home, 60 * kMs));
+        CHECK_FALSE(copy.HookActive(0x200, 60 * kMs));
+        // The hook's hit, then its hold: no stun of its own goes out.
+        Seen hit = c;
+        hit.own_hit = true;
+        hit.boss_hit_ours = true;
+        hit.hit_record = rec;
+        CHECK(All<proto::Damage>(Tick(copy, 100 * kMs, {hit})).empty());
+        CHECK(copy.NoteHook(0x200, true, 3u, mid, home, 110 * kMs));
+        std::vector<proto::Damage> said = All<proto::Damage>(Tick(copy, 120 * kMs, {c}));
+        REQUIRE(said.size() == 1);
+        CHECK(said[0].cause == static_cast<std::uint8_t>(proto::DamageCause::hook_pull));
+        CHECK(said[0].position == mid);
+        CHECK(said[0].amount == 0);
+        CHECK_FALSE(said[0].hit_record);
+        const proto::Damage pull = said[0];
+        CHECK(copy.NoteHook(0x200, true, 3u, mid, home, 130 * kMs));  // (said 20 times a second)
+        CHECK(All<proto::Damage>(Tick(copy, 215 * kMs, {c})).empty());
+        CHECK(copy.NoteHook(0x200, false, 7u, end, home, 230 * kMs));  // let go, falling
+        said = All<proto::Damage>(Tick(copy, 235 * kMs, {c}));
+        REQUIRE(said.size() == 1);
+        CHECK(copy.NoteHook(0x200, false, 0u, end, home, 250 * kMs));
+        said = All<proto::Damage>(Tick(copy, 260 * kMs, {c}));
+        REQUIRE(said.size() == 1);
+        CHECK(said[0].cause == static_cast<std::uint8_t>(proto::DamageCause::hook_drop));
+        CHECK(said[0].position == end);
+        CHECK(said[0].hit_record == std::optional(rec));
+        const proto::Damage drop = said[0];
+        // It stays there until its owner's is near, then follows it again.
+        CHECK(copy.NoteHook(0x200, false, 0u, end, home, 300 * kMs));
+        CHECK_FALSE(copy.NoteHook(0x200, false, 0u, end, end, 350 * kMs));
+        CHECK_FALSE(copy.HookActive(0x200, 350 * kMs));
+
+        // The owner (player 1 here; the hooker is player 2).
+        for (const bool stun_first : {false, true}) {
+            CAPTURE(stun_first);
+            Sync owner;
+            owner.SetHurt(true);
+            const Seen e = Enemy(0x100, 0x11, 20, 0.0f, name);
+            Tick(owner, 0, {e}, 1);
+            const proto::ObjectId oid = *owner.IdOf(0x100);
+            Own(owner, oid, 1, 4);
+            const auto send = [&](proto::Damage d) {
+                d.id = oid;
+                d.player_number = 2;
+                owner.Receive(d);
+            };
+            std::vector<CoopObjects::PoseWrite> places;
+            owner.TakePullPlaces(500 * kMs, places);
+            CHECK(places.empty());
+            if (stun_first) {
+                proto::Damage stun;
+                stun.hit_record = rec;
+                send(stun);
+                Tick(owner, 500 * kMs, {e});
+            }
+            send(pull);
+            CHECK(StunWrites(Tick(owner, 510 * kMs, {e})).empty());
+            owner.TakePullPlaces(515 * kMs, places);
+            REQUIRE(places.size() == 1);
+            CHECK(places[0].address == 0x100);
+            CHECK(places[0].still);
+            CHECK(places[0].position[0] > home[0]);
+            CHECK(places[0].position[0] < mid[0]);
+            CHECK(StunWrites(Tick(owner, 850 * kMs, {e})).empty());  // (the stun said first is this same hit)
+            send(drop);
+            const auto writes = StunWrites(Tick(owner, 860 * kMs, {e}));
+            REQUIRE(writes.size() == 1);
+            CHECK(writes[0].hookshot);
+            CHECK(writes[0].drawn);
+            CHECK(writes[0].hurt == 0);
+            CHECK(writes[0].hit_at == std::optional(end));
+            places.clear();
+            owner.TakePullPlaces(870 * kMs, places);
+            REQUIRE(places.size() == 1);
+            CHECK(places[0].position == end);
+            places.clear();
+            owner.TakePullPlaces(1000 * kMs, places);  // its own game's again
+            CHECK(places.empty());
+            CHECK(StunWrites(Tick(owner, 1300 * kMs, {e})).empty());  // (one hit)
+        }
+    }
+}
+
+TEST_CASE("objects: fix-boss-core-hookshot-0152: a pull ends when the hooker goes, the owner changes or the place is wrong") {
+    const Seen e = Enemy(0x100, 0x11, 20, 0.0f, "Enemy_DungeonBoss_Morpha");
+    Sync owner;
+    owner.SetHurt(true);
+    Tick(owner, 0, {e}, 1);
+    const proto::ObjectId id = *owner.IdOf(0x100);
+    Own(owner, id, 1, 4);
+    const auto send = [&](std::uint8_t from, float x, proto::DamageCause cause) {
+        proto::Damage d;
+        d.id = id;
+        d.epoch = 4;
+        d.player_number = from;
+        d.cause = static_cast<std::uint8_t>(cause);
+        d.position = {e.position[0] + x, e.position[1], e.position[2]};
+        owner.Receive(d);
+    };
+    const auto placed = [&](std::uint64_t at) {
+        std::vector<CoopObjects::PoseWrite> places;
+        owner.TakePullPlaces(at, places);
+        return places.size();
+    };
+    send(2, 500.0f, proto::DamageCause::hook_pull);  // too far
+    Tick(owner, 100 * kMs, {e});
+    CHECK(placed(110 * kMs) == 0);
+    send(2, 4.0f, proto::DamageCause::hook_pull);
+    Tick(owner, 200 * kMs, {e});
+    CHECK(placed(210 * kMs) == 1);
+    send(3, 9.0f, proto::DamageCause::hook_drop);  // another player's meanwhile
+    CHECK(StunWrites(Tick(owner, 220 * kMs, {e})).empty());
+    CHECK(placed(230 * kMs) == 1);
+    CHECK(placed(900 * kMs) == 0);  // no word any more: the hooker left
+    send(3, 4.0f, proto::DamageCause::hook_pull);
+    Tick(owner, 1000 * kMs, {e});
+    CHECK(placed(1010 * kMs) == 1);
+    Own(owner, id, 2, 5);
+    Tick(owner, 1020 * kMs, {e});
+    CHECK(placed(1030 * kMs) == 0);
+    // Now a copy here: a hold that never ends is let go, once.
+    int kept = 0;
+    std::size_t drops = 0;
+    for (std::uint64_t t = 2000; t < 9000; t += 20) {
+        kept += owner.NoteHook(0x100, true, 3u, {30.0f, 0.0f, 0.0f}, e.position, t * kMs) ? 1 : 0;
+        for (const auto& d : All<proto::Damage>(Tick(owner, t * kMs, {e}))) {
+            drops += d.cause == static_cast<std::uint8_t>(proto::DamageCause::hook_drop) ? 1u : 0u;
+        }
+    }
+    CHECK(drops == 1);
+    CHECK(kept < 300);
+    // Ours again: nothing of the hook's is kept.
+    Own(owner, id, 1, 6);
+    Tick(owner, 9100 * kMs, {e});
+    CHECK_FALSE(owner.NoteHook(0x100, true, 3u, {30.0f, 0.0f, 0.0f}, e.position, 9110 * kMs));
 }
 
 namespace {

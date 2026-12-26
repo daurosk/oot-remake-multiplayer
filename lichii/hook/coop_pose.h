@@ -58,6 +58,9 @@ inline constexpr std::uint32_t kFlagMask = 0xffu << kFlagShift;
 }  // namespace addr
 
 inline constexpr std::size_t kMaxBones = 512;
+// fix-playable-npc-carry-0152: the biggest skeleton read. A Character Select character's has up to 685 bones (98 of the
+// mod's 232 models are over kMaxBones); of those only the bones under kMaxBones (the wire's kMaxPoseBones) go.
+inline constexpr std::size_t kMaxSkeletonBones = 1024;
 // The floor of Link's pose stream (the 16-player work): 15 times a second, at most
 // kMaxSendBones bones. A smaller session sends more (PlanFor, puppet-smooth).
 inline constexpr int kSendHz = 15;
@@ -191,7 +194,13 @@ Quat Nlerp(const Quat& a, const Quat& b, float t);
 // a hash of the model's name ("Player_Child", "Player_Adult") above it, so a
 // puppet applies only a pose of its own model.
 std::uint32_t SkeletonId(std::uint32_t bone_count, std::string_view model_name);
+// Over 511 bones the low bits are 511 and the count goes into the hash.
 std::uint32_t BoneCountOf(std::uint32_t skeleton);
+// fix-playable-npc-carry-0152: the id of a body that names its model as Link's ("Player_Child", "Player_Adult") and has
+// not his bone count: a Character Select character. Every one of them has Link's model name, so two characters with
+// one bone count had one id; `layout` (a hash of every bone's parent and rest place) tells them apart. 0: SkeletonId.
+std::uint32_t LayoutSkeletonId(std::uint32_t bone_count, std::string_view model_name, std::uint32_t layout);
+inline constexpr std::uint32_t kLinkChildBones = 309, kLinkAdultBones = 327;
 // Row 316 (navi-316-gap): our own Navi (the actor Npc_Navi) goes as one more pose (after Link's body, in what it leaves), with the id
 // NaviSkeletonId(her bone count), so each other game writes her pose on our fairy (WriteNavi): their copy of our
 // Navi plays our Navi's own animation (wait, talk, attention, lock-on, worry, ocarina), not their own Navi's. The id
@@ -494,6 +503,16 @@ bool Drives(std::uint8_t number, std::uint64_t now_ms);
 // body that takes bones to show". Any thread.
 bool Comes(std::uint8_t number, std::uint64_t now_ms);
 inline constexpr std::uint64_t kFreshMs = 1000;
+// fix-playable-npc-carry-0152: whether a Character Select character's body takes its player's poses: only at the world
+// build (a first-SVC write left Sheik stiff, 2026-11-18). LICHII_COOP_CHARACTER_POSE=0: never, as before.
+bool CharacterPoseOn();
+// Calc thread, after OnCalcFrame: `bodies` (player, their character's look donor or puppet, drawn or parked): notes
+// whether that player's fresh poses are of that body's skeleton. One log line each time the answer changes.
+void NoteBodies(CoopPuppet::Guest& guest, const std::vector<std::pair<std::uint8_t, std::uint64_t>>& bodies,
+                std::uint64_t now_ms);
+// Any thread: NoteBodies' yes in the last kFreshMs. False for a character this game cannot make (another body stands
+// in, whose skeleton is not theirs) and for a player whose poses stopped: their AS commands show them, as before.
+bool Fits(std::uint8_t number, std::uint64_t now_ms);
 // Calc thread, after OnCalcFrame: whether a body pose of this player was
 // written on its puppet in the last kFreshMs (puppet-anim, issue #36/#41).
 // Poses that arrive but are not written (another skeleton: age, model) or a

@@ -2653,10 +2653,10 @@ std::vector<std::pair<std::uint64_t, proto::BossPartOrders>> Sync::BossPartOrder
     return out;
 }
 
-void Sync::SendRallyReturn(std::uint64_t address, const proto::RallyReturn& rally) {
+void Sync::SendRallyReturn(std::uint64_t address, const proto::RallyReturn& rally, bool over) {
     const auto it = objects_.find(address);
     if (it != objects_.end() && it->second.rally_out.size() < 4) {
-        it->second.rally_out.push_back(rally);
+        it->second.rally_out.emplace_back(rally, over);
     }
 }
 
@@ -5335,25 +5335,18 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             spawn.actor = o.name;
             spawn.state = StateOf(o, now_us);
             send.emplace_back(std::move(spawn));
-        } else if (IsHatchling(s->name) &&
-                   std::any_of(decided_.begin(), decided_.end(), [&](const auto& e) {
-                       const Decided& d = e.second;
-                       return d.address == 0 && !d.removed && d.name == s->name &&
-                              now_us - d.got_us < kCreateWaitUs &&
-                              Distance(d.position, s->position) < kClaimDistance;
-                   })) {
+        } else if (IsHatchling(s->name) && AnnouncedHere(*s, now_us)) {
             continue;  // the copy of another game's hatchling, not yet bound
         } else if (const auto woke = WokeAs(*s)) {
             o.id = *woke;  // fix-enemy-double-on-return-0152: only asleep since
-        } else if (std::any_of(decided_.begin(), decided_.end(), [&](const auto& e) {
-                       const Decided& d = e.second;
-                       return d.address == 0 && !d.removed && d.name == s->name &&
-                              now_us - d.got_us < kCreateWaitUs && Distance(d.position, s->position) < kClaimDistance;
-                   })) {
+        } else if (AnnouncedHere(*s, now_us)) {
             // The copy of an enemy another game announced (a Gold Skulltula, a late encounter), made here but not yet
             // bound to its id: taken as a new one of ours, it was shared under a scene id, its death never reached its
             // copy's entry, and the director made it again after each kill (a Gold Skulltula three times, four
             // players, 2026-11-20).
+            // fix-dead-copy-made-again-0152: however long ago it was announced, while the director still makes it: a
+            // Trial's copies wait for a free slot far past kCreateWaitUs (all 20 busy), and each one first seen before
+            // its bind came back after its death, up to 3 times.
             continue;
         } else if (now_us - scene_since_ >= kLateUs && IsRunTimeSpawn(s->name) && s->life && s->life->max > 0 &&
                    !s->event_member.value_or(false) && !OwnLogicEncounter(s->name, scene_)) {
@@ -5669,13 +5662,14 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             }
         }
         // P-A: our Link's rally returns on our copy of a boss (SendRallyReturn) go to its owner.
-        for (const proto::RallyReturn& rally : std::exchange(o.rally_out, {})) {
+        for (const auto& [rally, over] : std::exchange(o.rally_out, {})) {
             if (known && owner->second.player != self) {
                 proto::Damage d;
                 d.id = o.id;
                 d.epoch = owner->second.epoch;
                 d.amount = 0;
-                d.cause = static_cast<std::uint8_t>(proto::DamageCause::rally_return);
+                d.cause = static_cast<std::uint8_t>(over ? proto::DamageCause::rally_over
+                                                         : proto::DamageCause::rally_return);
                 d.position = o.position;
                 d.rally = rally;
                 send.emplace_back(d);
@@ -7772,14 +7766,15 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             if (o == nullptr || damage->amount < 0) {
                 continue;
             }
-            if (damage->cause == static_cast<std::uint8_t>(proto::DamageCause::rally_return)) {
+            if (proto::names_rally_ball(damage->cause)) {
                 // P-A: another game's Link sent a rally ball back: a notice for the boss shooter table (ApplyReturn
-                // decides), never a hit or a stun.
-                if (damage->rally && damage->player_number != self) {
+                // decides), never a hit or a stun. rally_over: it ended there with no return, as little a hit.
+                const bool over = damage->cause == static_cast<std::uint8_t>(proto::DamageCause::rally_over);
+                if (damage->rally && damage->player_number != self && !over) {
                     o->ball_back_at[damage->player_number] = now_us;  // (its hit on their copy follows: a stun, below)
                 }
                 if (damage->rally && damage->player_number != self && rally_in_.size() < 16) {
-                    rally_in_.push_back({o->address, *damage->rally, damage->player_number});
+                    rally_in_.push_back({o->address, *damage->rally, damage->player_number, over});
                 }
                 continue;
             }

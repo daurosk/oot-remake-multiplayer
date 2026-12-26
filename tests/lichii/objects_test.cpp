@@ -15177,6 +15177,35 @@ TEST_CASE("objects: fix-phantom-ganon-rally-0152: another player's returned ball
     }
 }
 
+TEST_CASE("objects: fix-rally-ball-waits-for-player-0152: rally_over reaches the walk as a word, never a stun") {
+    for (const bool over : {false, true}) {
+        CAPTURE(over);
+        Sync owner;
+        owner.SetHurt(true);
+        const Seen him = Enemy(0x100, 0x11, 2, 0.0f, "Enemy_DungeonBoss_PhantomGanon");
+        Tick(owner, 0, {him}, 1);
+        const proto::ObjectId id = *owner.IdOf(0x100);
+        Own(owner, id, 1, 4);
+        Tick(owner, 50 * kMs, {him});
+        proto::Damage d;
+        d.id = id;
+        d.epoch = 4;
+        d.amount = 0;
+        d.player_number = 2;
+        d.cause = static_cast<std::uint8_t>(over ? proto::DamageCause::rally_over : proto::DamageCause::rally_return);
+        d.rally = proto::RallyReturn{0x1234u, 0, 7, 0.0f};
+        owner.Receive(d);
+        Tick(owner, 60 * kMs, {him});
+        const auto in = owner.TakeRallyIn();
+        REQUIRE(in.size() == 1);
+        CHECK(in[0].over == over);
+        CHECK(in[0].from == 2);
+        CHECK(in[0].rally.seq == 7);
+        CHECK(StunWrites(Tick(owner, 1'500 * kMs, {him})).empty());
+        CHECK(owner.TakeKnockDowns().empty());
+    }
+}
+
 // fix-rally-ball-dies-on-copy-0152: another player's applied return whose ball ended here before it reached him.
 TEST_CASE("objects: fix-rally-ball-dies-on-copy-0152: a lost returned ball asks his knock-down, once, only when he is up") {
     enum class Case { up, down, not_ours, no_rally };
@@ -18887,4 +18916,82 @@ TEST_CASE("fix-copy-end-boss-made-0153: every event-appear boss is made only whi
         for (Seen& s : walk) s.life.reset();
         CHECK_FALSE(CoopObjects::BossMade(walk, bodies, last).has_value());
     }
+}
+
+namespace {
+// Player 1's enemy or pot that player 2 (us) makes a copy of: announced at 1 ms, asked of the game only at 10 s (all
+// slots busy till then).
+std::uint64_t LateCopy(Sync& guest, const proto::ObjectId& id, const std::string& kind) {
+    Tick(guest, 0, {}, 2);
+    proto::ObjectSpawn s;
+    s.player_number = 1;
+    s.id = id;
+    s.actor = kind;
+    s.state.position = proto::Vec3{1.0f, 0.0f, 0.0f};
+    guest.Receive(s);
+    Tick(guest, 1 * kMs, {}, 2);
+    REQUIRE(guest.Creates().size() == 1);
+    const std::uint64_t key = guest.Creates()[0].key;
+    guest.SetBeingMade({key}, {key});
+    Tick(guest, 9'000 * kMs, {}, 2);
+    return key;
+}
+}  // namespace
+
+TEST_CASE("fix-dead-copy-made-again-0152: a copy made long after its announce is that enemy, and dead it stays dead") {
+    std::string kind = "Enemy_BabyDodongo";
+    SUBCASE("a kind only a boss makes elsewhere") {}
+    SUBCASE("a run-time spawn") { kind = "Enemy_Tektite_Red"; }
+    SUBCASE("a hatchling") { kind = "Enemy_Gohma_Larva"; }
+    CAPTURE(kind);
+    bool queued = false;
+    std::uint8_t owner = 1;
+    SUBCASE("asked") {}
+    SUBCASE("the director's last word was still: queued") { queued = true; }
+    SUBCASE("ours by its death") { owner = 2; }
+    const proto::ObjectId id{proto::ObjectKind::made, 1, 5};
+    Sync guest;
+    const std::uint64_t key = LateCopy(guest, id, kind);
+    guest.SetBeingMade({key}, queued ? std::set<std::uint64_t>{key} : std::set<std::uint64_t>{});
+    // On our walk before the director's bind: neither ours, nor shared, nor deleted.
+    const auto early = Tick(guest, 10'000 * kMs, {Enemy(0x300, 0, 2, 1.0f, kind)}, 2);
+    CHECK_FALSE(guest.IdOf(0x300));
+    CHECK(All<proto::ObjectSpawn>(early).empty());
+    CHECK(guest.Removes().empty());
+    guest.SetBeingMade({});
+    guest.Bind({{key, 0x300}});
+    Tick(guest, 10'005 * kMs, {Enemy(0x300, 0, 2, 1.0f, kind)}, 2);
+    REQUIRE(guest.IdOf(0x300));
+    CHECK(*guest.IdOf(0x300) == id);
+    Own(guest, id, owner, 1);
+    Tick(guest, 10'010 * kMs, {Enemy(0x300, 0, 2, 1.0f, kind)}, 2);
+    std::uint8_t remakes = 0;
+    int life = 0;
+    SUBCASE("it dies here before its owner's word") {}
+    SUBCASE("it only vanished: its owner's lives, so it is made again") {
+        if (owner == 1) {
+            remakes = 3;
+            life = 2;
+        }
+    }
+    Tick(guest, 10'015 * kMs, {Enemy(0x300, 0, life, 1.0f, kind)}, 2);
+    guest.Bind({});
+    for (std::uint64_t i = 4; i <= 8; ++i) Tick(guest, (10'000 + i * 5) * kMs, {}, 2);
+    for (const auto& c : guest.Creates()) {
+        CHECK(c.key == key);
+        CHECK((c.removed ? 0 : c.remakes) == remakes);
+    }
+    CHECK((remakes == 0 || guest.Creates().size() == 1));
+}
+
+TEST_CASE("fix-dead-copy-made-again-0152: our own actor is ours once no copy of that kind is being made there") {
+    const std::string kind = "Enemy_BabyDodongo";
+    Sync guest;
+    const std::uint64_t key = LateCopy(guest, {proto::ObjectKind::made, 1, 5}, kind);
+    guest.SetBeingMade({key});
+    float x = 1.0f;
+    SUBCASE("given up") { guest.SetBeingMade({}); }
+    SUBCASE("being made, but far from it") { x = 9.0f; }
+    Tick(guest, 10'000 * kMs, {Enemy(0x400, 0, 2, x, kind)}, 2);
+    CHECK(guest.IdOf(0x400));
 }

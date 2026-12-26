@@ -65,6 +65,21 @@ std::string Clock(std::uint32_t ms);
 // Items joined by ", " while the line stays within width (CoopNativeUi::Width), the rest as " +N".
 std::string Fit(const std::vector<std::string>& items, std::size_t width);
 
+// The countdown's banner line with `left_ms` of it left, and how much longer that line stays: number 0 ("get ready")
+// above 3 s, then 3, 2, 1, each for its own second. ms 0: the countdown is over, nothing to show.
+struct CountdownLine {
+    int number = 0;
+    std::uint32_t ms = 0;
+};
+constexpr CountdownLine CountdownAt(std::uint32_t left_ms) {
+    if (left_ms > 3000) return {0, left_ms - 3000};
+    if (left_ms == 0) return {0, 0};
+    const std::uint32_t n = (left_ms + 999) / 1000;
+    return {static_cast<int>(n), left_ms - (n - 1) * 1000};
+}
+inline constexpr std::uint32_t kWaveCueMs = 2000;     // "Wave 3" from the wave's start
+inline constexpr std::uint32_t kResultCueMs = 5000;   // the run's result line
+
 struct Words {   // (the glue gives them through CoopI18n::Tr)
     std::string wave = "Wave", level = "Level", ready = "Get ready!", join = "You join at the next wave";
 };

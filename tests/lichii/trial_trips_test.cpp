@@ -292,6 +292,11 @@ struct Game {
         return std::any_of(notices.begin(), notices.end(),
                            [&](const std::string& n) { return n.find(part) != std::string::npos; });
     }
+    // trial-hud-look: the timed line on the banner now (CueBanner: the countdown, a wave's start, the result).
+    static bool Cued(std::string_view part) {
+        const auto line = CoopNativeUi::CuedBanner(CoopGameClock::NowMs());
+        return line && line->find(part) != std::string::npos;
+    }
     void WriteSlotIn(const fs::path& dir, const std::string& name, std::uint32_t m) {
         stamp += std::chrono::seconds(10);
         WriteFile(dir / name / "progress.sav", SaveWith(m));
@@ -1965,13 +1970,14 @@ TEST_CASE("design-trial-midrun-players-0152 P3: the host is gone and nobody host
     Game& g = w.game;
     w.StartServer();
     Peer& next = GuestInWaves(w);
+    const std::size_t from = g_log_lines.size();
     HostGoes(w);
     REQUIRE(w.Until([&] { return World::Run() != RS::waves; }, 20000));
     CHECK(World::Run() == RS::result);   // (not straight home)
     CHECK(World::Now() == Step::idle);
     CHECK_FALSE(g.title);
     CHECK(g.Said("the host left the game. Back to your story file in 20 seconds."));
-    CHECK(g.Said("Trial of Courage: Wave 3"));
+    CHECK(Game::Cued("Wave 3"));   // (the result, at once on the banner)
     CHECK_FALSE(g.Said("the host chooses Again or Back"));
     CHECK(CoopRogue::TripSafe());
     CHECK(CoopRogue::ReviveAll());
@@ -1989,7 +1995,7 @@ TEST_CASE("design-trial-midrun-players-0152 P3: the host is gone and nobody host
         REQUIRE(w.Until([&] { return w.Home(); }));
         CHECK(save::is_coop_dir(g.mounted));
         CHECK(CoopRogueModule::MenuState().orphan.empty());
-        CHECK(Banners(g, "Trial of Courage: Wave 3") == 1);   // (one result)
+        CHECK(CountSince(from, "result: ") == 1);   // (one result)
     }
     SUBCASE("Back: home at once") {
         CoopRogueModule::MenuLeave();

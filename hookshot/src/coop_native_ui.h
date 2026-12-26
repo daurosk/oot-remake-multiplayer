@@ -418,11 +418,23 @@ private:
 void HoldBanner(std::string_view text);   // held, or its text changed
 void EndBanner();                         // let go: the banner closes, chat goes on
 std::optional<std::string> HeldBanner();  // the held text, if any
+// trial-hud-look: a timed line (a run's countdown, a wave's start, its result) takes the banner at once, ahead of the
+// pages that wait, and lets go by itself at `until_ms` of the game's clock (CoopGameClock::NowMs: a held game's
+// countdown waits, and so does its line). As notices they waited out each other's 3 to 6 s, and the Trial's "3, 2, 1"
+// showed into wave 1. A new one replaces it. From any thread.
+void CueBanner(std::string_view text, std::uint64_t until_ms);
+void EndCue();
+std::optional<std::string> CuedBanner(std::uint64_t now_ms);   // the timed line, while its time is not over
 // design-host-approval-unanswered P2: which line holds the banner this frame. Down but not out first (when its
-// BannerHold wants it), then a knock (a player asks to join this host), then the enemy-forms strip; none: let go.
-enum class HeldSource { kNone, kDbno, kKnock, kStrip };
-constexpr HeldSource PickHeld(bool dbno_wants, bool knock, bool strip) {
-    return dbno_wants ? HeldSource::kDbno : knock ? HeldSource::kKnock : strip ? HeldSource::kStrip : HeldSource::kNone;
+// BannerHold wants it), then a timed line (seconds long: a knock waits for it), then a knock (a player asks to join
+// this host), then the enemy-forms strip; none: let go.
+enum class HeldSource { kNone, kDbno, kKnock, kStrip, kCue };
+constexpr HeldSource PickHeld(bool dbno_wants, bool knock, bool strip, bool cue = false) {
+    return dbno_wants ? HeldSource::kDbno
+           : cue      ? HeldSource::kCue
+           : knock    ? HeldSource::kKnock
+           : strip    ? HeldSource::kStrip
+                      : HeldSource::kNone;
 }
 // fix-form-swap-screen-0144: the open forms strip's line is held on the banner (top of the screen) only when the native
 // swap screen (coop_form_swap_screen.h, which names the slot under the cursor at the bottom) cannot show: a pack

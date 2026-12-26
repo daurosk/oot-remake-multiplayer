@@ -3425,9 +3425,10 @@ static CoopDraw::Scene BuildScene() {
             +[](std::string_view l) { return CoopNativeUi::Width(l) <= CoopNativeUi::BannerWidth(); });
         const bool dbno_wants = s.dbno && hold.Step(*s.dbno, now_ms);
         // (fix-form-swap-screen-0144: the swap screen names the slot at the bottom; its old line stays off the top)
+        const auto cue = CoopNativeUi::CuedBanner(CoopGameClock::NowMs());   // (trial-hud-look: a run's countdown, wave and result)
         switch (CoopNativeUi::PickHeld(
             dbno_wants, knock,
-            CoopNativeUi::StripOnBanner(strip.has_value(), CoopFormSwapScreen::Screen::CanShow()))) {
+            CoopNativeUi::StripOnBanner(strip.has_value(), CoopFormSwapScreen::Screen::CanShow()), cue.has_value())) {
         case CoopNativeUi::HeldSource::kDbno:
             CoopNativeUi::HoldBanner(
                 pace.Text(*s.dbno, CoopDbnoDraw::BannerLine(*s.dbno, CoopNativeUi::BannerWidth()), now_ms));
@@ -3446,6 +3447,7 @@ static CoopDraw::Scene BuildScene() {
             break;
         }
         case CoopNativeUi::HeldSource::kStrip: CoopNativeUi::HoldBanner(*strip); break;
+        case CoopNativeUi::HeldSource::kCue: CoopNativeUi::HoldBanner(*cue); break;
         case CoopNativeUi::HeldSource::kNone:
             if (CoopNativeUi::HeldBanner()) CoopNativeUi::EndBanner();
             break;

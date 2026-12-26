@@ -39,6 +39,10 @@ inline constexpr std::uint32_t kCountdownMs = 5000;
 inline constexpr std::uint32_t kOverMs = 3000;
 inline constexpr std::uint32_t kNoHostMs = 10000;      // P1d: a guest with no host trial_run this long: its run ends
 inline constexpr std::uint32_t kSendEveryMs = 1000;    // trial_run again every 1 s in waves
+// A mirror's clock (waves) runs on from the host's last value: at most this far, a host that stalls holds the run.
+inline constexpr std::uint32_t kMirrorAheadMs = 3000;
+// A value this little behind the mirror's clock only came late: the clock goes on and does not step back.
+inline constexpr std::uint32_t kMirrorLateMs = 500;
 inline constexpr std::uint32_t kSendGapMs = 250;       // MOD_DATA: one send per 250 ms (docs/protocol.md)
 inline constexpr std::uint32_t kOtherHostMs = 3000;    // an owner the session names a guest: its run ends after this
 inline constexpr std::uint32_t kOrphanResultMs = 20000;   // a guest whose owner is gone: its result shows this long
@@ -291,6 +295,7 @@ private:
     bool dirty_ = false;
     bool ever_sent_ = false;
     std::uint64_t sent_at_ = 0;
+    std::uint32_t heard_elapsed_ = 0;   // a mirror: elapsed_ms as the host sent it last (info_'s may be ours, run on)
     std::uint64_t heard_at_ = 0;   // a mirror: the last host value (Mirror's wall stamp)
     bool orphaned_ = false;        // a mirror whose owner is gone, at its own result (Orphan)
     std::uint64_t orphan_at_ = 0;  // (its wall)

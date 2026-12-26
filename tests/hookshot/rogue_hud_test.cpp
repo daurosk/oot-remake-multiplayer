@@ -1290,3 +1290,22 @@ TEST_CASE("rogue result guard: an A tapped as the card opens does not close it, 
     CHECK_FALSE(pad.IsOpen());
     CHECK(pad.TakeClosed());
 }
+
+TEST_CASE("rogue hud: the countdown's banner line follows the clock and is over at wave 1") {
+    using CoopRogueHud::CountdownAt;
+    CHECK(CountdownAt(5000).number == 0);   // ("get ready" for two seconds)
+    CHECK(CountdownAt(5000).ms == 2000);
+    CHECK(CountdownAt(3000).number == 3);
+    CHECK(CountdownAt(3000).ms == 1000);
+    CHECK(CountdownAt(2001).number == 3);
+    CHECK(CountdownAt(2001).ms == 1);
+    CHECK(CountdownAt(2000).number == 2);
+    CHECK(CountdownAt(1).number == 1);
+    CHECK(CountdownAt(0).ms == 0);
+    // Whenever it is looked at, a line ends where its own second ends: never past the countdown's end.
+    for (std::uint32_t left = 1; left <= CoopRogue::kCountdownMs; ++left) {
+        const auto c = CountdownAt(left);
+        CHECK(c.ms <= left);
+        CHECK(left - c.ms == (c.number == 0 ? 3000u : static_cast<std::uint32_t>(c.number - 1) * 1000u));
+    }
+}

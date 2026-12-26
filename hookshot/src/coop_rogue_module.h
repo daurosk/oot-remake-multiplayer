@@ -14,7 +14,7 @@
 //
 // The run (P1a, solo; coop_rogue_run.h, design 4.1). The chat commands only with the dev switch; the menu rows (P1b) always:
 //   /trial start          refused with StartProblem's line, else the run's gather: the /trial kit trip, 60 frames
-//                         after the load the map change to the arena; in the arena the countdown (chat "get ready!",
+//                         after the load the map change to the arena; in the arena the countdown (the banner: "get ready!",
 //                         "3", "2", "1"), then "Wave 1". A trip step that fails before the run file is mounted cancels
 //                         the run (idle, a line); once it is mounted the run ends and the trip home starts.
 //   /trial xp <n>         (P1 levelup) n XP into the party's pool, as n kill points would.

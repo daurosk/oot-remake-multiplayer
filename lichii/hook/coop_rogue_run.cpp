@@ -157,7 +157,9 @@ RunInfo Run::Now(std::uint64_t now) const {
     const std::uint32_t in = InState(now);
     r.state_left_ms = Ms16(in >= left_ms_ ? 0 : left_ms_ - in);
     if (info_.state == RunState::waves && now > clock_at_) {
-        const std::uint64_t e = static_cast<std::uint64_t>(info_.elapsed_ms) + (now - clock_at_);
+        const std::uint64_t on = now - clock_at_;
+        const std::uint64_t e = static_cast<std::uint64_t>(info_.elapsed_ms) +
+                                (owner_ ? on : std::min<std::uint64_t>(on, kMirrorAheadMs));
         r.elapsed_ms = static_cast<std::uint32_t>(std::min<std::uint64_t>(e, 0xffffffffu));
     }
     return r;
@@ -318,12 +320,30 @@ void Run::Mirror(const RunInfo& in, std::uint64_t now, std::uint64_t wall) {
         dirty_ = false;
         return;
     }
+    // trial-hud-look: read every frame, but sent on a change only in a countdown (SendDue): the same value again is the
+    // one heard before, and its time left goes on from then. Stamped anew each time, it stood still on a guest.
+    const bool heard_before = !owner_ && in.run_id == info_.run_id && in.state == info_.state &&
+                              in.state_left_ms == info_.state_left_ms;
+    // The clock in waves the same way: a value read again runs on, one that only came late does not step it back.
+    const bool same_waves = !owner_ && in.run_id == info_.run_id && in.state == info_.state && in.state == RunState::waves;
+    const bool clock_heard = same_waves && in.elapsed_ms == heard_elapsed_;
+    const std::uint32_t base = info_.elapsed_ms;
+    const std::uint32_t ours = Now(now).elapsed_ms;
+    const bool late = same_waves && !clock_heard && ours > in.elapsed_ms && ours - in.elapsed_ms <= kMirrorLateMs;
     info_ = in;
+    heard_elapsed_ = in.elapsed_ms;
     owner_ = false;
     level_party_ = 0;   // (the owner's; LevelParty finds it again after a TakeOver)
-    left_ms_ = in.state_left_ms;
-    state_at_ = now;
-    clock_at_ = now;
+    if (!heard_before) {
+        left_ms_ = in.state_left_ms;
+        state_at_ = now;
+    }
+    if (clock_heard) {
+        info_.elapsed_ms = base;   // (counted from clock_at_, as before)
+    } else {
+        if (late) info_.elapsed_ms = ours;
+        clock_at_ = now;
+    }
     heard_at_ = wall;
     dirty_ = false;
 }

@@ -1718,3 +1718,23 @@ TEST_CASE("native ui: host-approval-unanswered P2: a knock is held, let go a few
     CHECK(KnockHoldOn(t0, t0 - 5));                                    // (a clock read before the start: held)
     CHECK(kKnockFreeMs < 20000);   // (shorter than kStaleMs: no waiting chat line goes stale in a free spell)
 }
+
+TEST_CASE("native ui: a timed banner line takes the banner at once and lets go by itself") {
+    using CoopNativeUi::CuedBanner;
+    using CoopNativeUi::HeldSource;
+    using CoopNativeUi::PickHeld;
+    CoopNativeUi::EndCue();
+    CHECK(!CuedBanner(100));
+    CoopNativeUi::CueBanner("3", 2000);
+    CHECK(CuedBanner(1000) == std::optional<std::string>("3"));
+    CoopNativeUi::CueBanner("2", 3000);   // (the next one replaces it, never waits for it)
+    CHECK(CuedBanner(1999) == std::optional<std::string>("2"));
+    CHECK(!CuedBanner(3000));
+    CHECK(!CuedBanner(1000));   // (over is over)
+    CoopNativeUi::CueBanner("Wave 1", 9000);
+    CoopNativeUi::EndCue();
+    CHECK(!CuedBanner(4000));
+    CHECK(PickHeld(false, false, false, true) == HeldSource::kCue);
+    CHECK(PickHeld(false, true, true, true) == HeldSource::kCue);     // (seconds long: a knock waits)
+    CHECK(PickHeld(true, false, false, true) == HeldSource::kDbno);   // (down but not out keeps the banner)
+}

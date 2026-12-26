@@ -1196,7 +1196,26 @@ void Banner::End(Game& game, const TextRing& ring) {
 namespace {
 std::mutex g_held_mutex;
 std::optional<std::string> g_held;
+std::optional<std::string> g_cue;
+std::uint64_t g_cue_until = 0;
 }  // namespace
+
+void CueBanner(std::string_view text, std::uint64_t until_ms) {
+    std::lock_guard lock(g_held_mutex);
+    g_cue = std::string(text);
+    g_cue_until = until_ms;
+}
+
+void EndCue() {
+    std::lock_guard lock(g_held_mutex);
+    g_cue.reset();
+}
+
+std::optional<std::string> CuedBanner(std::uint64_t now_ms) {
+    std::lock_guard lock(g_held_mutex);
+    if (g_cue && now_ms >= g_cue_until) g_cue.reset();
+    return g_cue;
+}
 
 void HoldBanner(std::string_view text) {
     std::lock_guard lock(g_held_mutex);
@@ -1313,6 +1332,16 @@ bool Banner::Step(Game& game, TextRing& ring, const std::optional<std::string>& 
         if (opening && !Raise(game, screen)) return true;
         shown_ = text;
         up_ = true;
+        // trial-hud-look: a timed line (CueBanner) says in the log when the banner really took it, on every game.
+        bool cue = false;
+        {
+            std::lock_guard lock(g_held_mutex);
+            cue = g_cue && *g_cue == *held;
+        }
+        if (cue) {
+            std::lock_guard lock(g_stats_mutex);
+            AddLine("timed line shown: " + text);
+        }
     }
     return true;
 }

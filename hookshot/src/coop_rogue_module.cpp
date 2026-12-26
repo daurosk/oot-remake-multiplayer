@@ -29,6 +29,7 @@
 #include "coop_boss.h"
 #include "coop_hook.h"
 #include "coop_hv_mode.h"
+#include "coop_i18n.h"
 #include "coop_objects.h"
 #include "coop_pause_tab.h"
 #include "coop_local_game.h"
@@ -43,12 +44,14 @@
 #include "coop_pause_world.h"       // fix-trial-pick-nav-0144: the party's pause holds the run's clock (RunMs)
 #include "coop_file_write.h"
 #include "coop_rogue_feats_game.h"  // design-trial-feats-0153: the feats
+#include "coop_rogue_hud.h"      // trial-hud-look: the countdown's line
 #include "coop_rogue_elite.h"      // P2: the champion wave's clock hold
 #include "coop_rogue_features.h"   // design-trial-six-merge-0153: the run's features (FeaturesFrame)
 #include "coop_rogue_kit.h"
 #include "coop_rogue_kits.h"
 #include "coop_rogue_records.h"
 #include "coop_mod_data.h"
+#include "coop_native_ui.h"
 #include "coop_local_net.h"     // design-trial-seats-0145 S3: our seats' session numbers (trial_seats)
 #include "coop_rogue_run.h"
 #include "coop_rogue_wire.h"    // design-trial-six-merge-0153: mod "coop.trial"
@@ -137,7 +140,6 @@ std::uint16_t g_arrived_wave = 0;
 bool g_left = false;              // design-trial-guest-page-0145: our run ended by GuestDrop (until home)
 CoopRogue::RunState g_said_state = CoopRogue::RunState::idle;
 std::uint16_t g_said_wave = 0;
-int g_said_count = 0;             // the countdown's last number said (3, 2, 1)
 // Something to do each frame (a step under way or a run on): Frame looks at nothing else while it is false (design
 // 4.4: "Run idle = no frame work beyond one bool").
 std::atomic<bool> g_busy{false};
@@ -1050,7 +1052,6 @@ bool BeginRun(State& s) {
     NotInArena();
     g_said_state = CoopRogue::RunState::gather;
     g_said_wave = 0;
-    g_said_count = 0;
     const auto r = g_run.Now(RunMs());
     Log("run: start (run " + std::to_string(r.run_id) + ", arena " + std::string(CoopRogue::ArenaName(r.arena)) +
         "): gather");
@@ -1323,7 +1324,6 @@ void GuestAgain(State& s, std::uint64_t now) {
     }
     NotInArena();
     g_said_wave = 0;
-    g_said_count = 0;
     CoopTeleport::DropMapChange("the trial's run starts again");
     s = State{};
     s.run = true;
@@ -1477,7 +1477,6 @@ void SessionFrame(State& s, std::uint64_t now) {
     if (was_idle) {
         g_said_state = RS::idle;
         g_said_wave = 0;
-        g_said_count = 0;
         NotInArena();
         g_left = false;
         g_result.clear();
@@ -1545,7 +1544,15 @@ fs::path RecordsPath() {
     return save::own_dir_of(fs::path(own)).parent_path() / CoopRogue::kRecordsFile;
 }
 
-// The result (design 4.5): its lines in the chat, the records file (each game its own, never sent).
+// trial-hud-look: the result's line, a timed one too: queued behind the last fight's notices it came seconds late. A
+// line too wide for the banner leaves out "Trial of Courage: ".
+void CueResult(const std::string& result) {
+    std::string line = "Trial of Courage: " + result;
+    if (CoopNativeUi::Width(line) > CoopNativeUi::BannerWidth()) line = result;
+    CoopNativeUi::CueBanner(line, CoopGameClock::NowMs() + CoopRogueHud::kResultCueMs);
+}
+
+// The result (design 4.5): its line on the banner, the records file (each game its own, never sent).
 void Result(const CoopRogue::RunInfo& r) {
     g_result = "Wave " + std::to_string(r.wave) + "   " + Clock(r.elapsed_ms) + "   " + std::to_string(r.kills) +
                (r.kills == 1 ? " kill" : " kills");
@@ -1573,7 +1580,7 @@ void Result(const CoopRogue::RunInfo& r) {
     if (r.wave == 0) {
         Log("result: no wave was fought: no record");
         g_record = false;
-        CoopHook::LocalNotice("Trial of Courage: " + g_result + ".");
+        CueResult(g_result + ".");
         return;
     }
     const fs::path file = RecordsPath();
@@ -1591,7 +1598,7 @@ void Result(const CoopRogue::RunInfo& r) {
     } else {
         Log("result: " + CoopRogue::FormatRecord(rec) + " (no records file: no coop-options.ini found)");
     }
-    CoopHook::LocalNotice("Trial of Courage: " + g_result + (g_record ? ". A new record!" : "."));
+    CueResult(g_result + (g_record ? ". A new record!" : "."));
     if (g_run.Orphaned()) return;   // (OwnerGone has said what comes next: nobody chooses)
     CoopHook::LocalNotice(g_run.Owner() ? "Trial of Courage: Again or Back: Game modes > Trial of Courage."
                                         : "Trial of Courage: the host chooses Again or Back.");
@@ -1606,7 +1613,6 @@ void AgainRun(State& s) {
     if (!g_run.Again(RunMs(), NewRunId(), NewSeed())) return;
     NotInArena();
     g_said_wave = 0;
-    g_said_count = 0;
     CoopTeleport::DropMapChange("the trial's run starts again");
     s = State{};
     s.run = true;
@@ -1779,7 +1785,7 @@ void RunFrame(State& s, std::uint64_t now) {
     if (r.state != g_said_state) {
         Log(std::string("run: ") + CoopRogue::StateName(r.state) + " (wave " + std::to_string(r.wave) + ", " +
             std::to_string(r.elapsed_ms) + " ms)");
-        if (r.state == RS::countdown) CoopHook::LocalNotice("Trial of Courage: get ready!");
+        CoopNativeUi::EndCue();   // (a timed line of the state left: gone with it)
         // design-rogue-field-arena F1 (4.4 "Time"): every game in the arena (its run file in) sets dusk once at the
         // countdown in a circle arena (rca-trial-bystander-0144 fix 5.3: no clock crosses worlds, so none waits for
         // another's). The clock is the run file's: Back loads the story's.
@@ -1791,18 +1797,19 @@ void RunFrame(State& s, std::uint64_t now) {
         if (r.state == RS::leaving) CoopHook::LocalNotice("Trial of Courage: the run ends: back to your story file.");
         if (r.state == RS::result) Result(r);
         g_said_state = r.state;
-        g_said_count = 0;
     }
+    // trial-hud-look: the countdown and the wave's start are timed lines on the banner (CueBanner), not notices: queued,
+    // each waited for the one before it and "3, 2, 1" showed after wave 1 had started.
     if (r.state == RS::countdown) {
-        const int n = static_cast<int>((r.state_left_ms + 999) / 1000);   // (5 s: 3, 2, 1 said)
-        if (n >= 1 && n <= 3 && n != g_said_count) {
-            g_said_count = n;
-            CoopHook::LocalNotice(std::to_string(n));
+        if (const auto c = CoopRogueHud::CountdownAt(r.state_left_ms); c.ms > 0) {
+            CoopNativeUi::CueBanner(c.number == 0 ? CoopI18n::Tr("Trial of Courage: get ready!")
+                                                  : std::to_string(c.number),
+                                    CoopGameClock::NowMs() + c.ms);
         }
     }
     if (r.state == RS::waves && r.wave != g_said_wave) {
         g_said_wave = r.wave;
-        CoopHook::LocalNotice("Wave " + std::to_string(r.wave));
+        CoopNativeUi::CueBanner(CoopI18n::Tr("Wave") + " " + std::to_string(r.wave), CoopGameClock::NowMs() + CoopRogueHud::kWaveCueMs);
         Log("run: wave " + std::to_string(r.wave));
         CoopRogue::SignalWaveStart();   // (design 4.4: a spectating player comes back up beside one standing)
     }

@@ -49,6 +49,7 @@
 #include "relay.hpp"
 #include "punch.hpp"
 #include "relay_link.hpp"
+#include "room_list_json.hpp"
 #include "upnp.hpp"
 
 namespace {
@@ -388,6 +389,14 @@ int main(int argc, char** argv) {
   if (args.size() == 1 && args[0] == "--version") {
     std::printf("coop_server %s\n", coop::version_text());
     return 0;
+  }
+  // The relay's public room list as JSON, for the kit's launcher: asks, prints and ends; never a server.
+  if (!args.empty() && args[0] == "--list-rooms") {
+    if (args.size() != 2) {
+      std::fprintf(stderr, "coop_server: --list-rooms needs the relay's address alone, for example relay.example.net:27530\n");
+      return relay::kListRoomsBadRelay;
+    }
+    return relay::list_rooms_main(args[1]);
   }
   std::string error;
   auto line = parse_command_line(args, error);

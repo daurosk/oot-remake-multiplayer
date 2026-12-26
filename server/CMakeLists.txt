@@ -12,6 +12,7 @@ add_library(coop_server_lib STATIC
   relay.cpp
   relay_link.cpp
   relay_wire.cpp
+  room_list_json.cpp
   upnp.cpp
   pcp.cpp
   nat_codes.cpp

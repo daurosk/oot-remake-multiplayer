@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <optional>
 #include <span>
 #include <string>
 #include <thread>
@@ -30,6 +31,7 @@
 #include "host_service.hpp"
 #include "relay.hpp"
 #include "relay_link.hpp"
+#include "room_list_json.hpp"
 #include "relay_wire.hpp"
 
 using namespace coop::server;
@@ -1250,6 +1252,128 @@ TEST_CASE("relay loopback: a host's link lists its room, the game's list_rooms_o
   std::atomic<int> asked{0};
   CHECK_FALSE(list_rooms_on_relay(nobody, [&] { return ++asked > 20; }, false, 0x7F000001u).has_value());   // (stopped early)
   CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(3));
+}
+
+TEST_CASE("--list-rooms: strangers' names as JSON strings: plain ASCII, nothing breaks out of the quotes") {
+  using coop::server::relay::json_string;
+  CHECK(json_string("Forest-Gang") == "\"Forest-Gang\"");
+  CHECK(json_string("a\"b\\c") == "\"a\\\"b\\\\c\"");
+  CHECK(json_string(std::string("x\x01\n\x7F" "y\0z", 7)) == "\"x\\u0001\\u000a\\u007fy\\u0000z\"");
+  CHECK(json_string("\xD7\xA9") == "\"\\u05e9\"");                     // (right-to-left)
+  CHECK(json_string("\xE2\x80\xAE") == "\"\\u202e\"");                 // (a direction mark: the launcher drops it)
+  CHECK(json_string("\xF0\x9F\x8D\x84") == "\"\\ud83c\\udf44\"");
+  // No UTF-8: a lone byte, a cut letter, one written too long, a half of a pair, past the last character.
+  CHECK(json_string("\xFF" "a") == "\"\\ufffda\"");
+  CHECK(json_string("a\xE2\x80") == "\"a\\ufffd\\ufffd\"");
+  CHECK(json_string("\xC0\xAF") == "\"\\ufffd\\ufffd\"");
+  CHECK(json_string("\xED\xA0\x80") == "\"\\ufffd\\ufffd\\ufffd\"");
+  CHECK(json_string("\xF4\x90\x80\x80") == "\"\\ufffd\\ufffd\\ufffd\\ufffd\"");
+}
+
+TEST_CASE("--list-rooms: the list's order, what can be joined, and a public game's join line needs no typed password") {
+  namespace p = coop::protocol;
+  using coop::server::relay::RoomList;
+  using coop::server::relay::RoomProof;
+  using coop::server::relay::rooms_json;
+  const std::string relay = "relay.example.net:27530";
+  const std::uint16_t mine = p::kProtocolVersion;
+  const auto listed = [](std::string room, std::string host, int players, int max, int version) {
+    return RoomEntry{std::move(room), std::move(host), static_cast<std::uint8_t>(players), static_cast<std::uint8_t>(max),
+                     static_cast<std::uint16_t>(version), true};
+  };
+  CHECK(rooms_json(RoomList{}, relay, mine, 1000) ==
+        "{\"list\":1,\"relay\":\"relay.example.net:27530\",\"protocol\":" + std::to_string(mine) + ",\"rooms\":[]}");
+
+  const p::OfficialSeed seed{1, 2, 3};
+  const std::uint16_t open = p::public_listing_version();
+  const std::uint16_t hard = p::with_listed_difficulty(open, {false, p::DifficultyPreset::hard, {}});
+  RoomList list;
+  list.rooms = {listed("private-1", "Mido", 1, 4, mine), listed("Old-Open", "Ruto", 1, 4, p::kPublicListingBit | (mine - 1)),
+                listed("full-one", "Darunia", 4, 4, open), listed("new-one", "Nabooru", 1, 4, p::kPublicListingBit | (mine + 1)),
+                listed("bad name", "x", 1, 4, open), listed("Forest-Gang", "Saria", 2, 4, hard), listed("official", "Squadala", 0, 16, open)};
+  const auto proof = p::official_sign(seed, relay, "official", open, 1000);
+  list.proofs = {RoomProof{"Official", proof.time_s, proof.signature},
+                 RoomProof{"forest-gang", proof.time_s, proof.signature}};   // (another room's proof is none)
+  list.tags = {coop::server::relay::RoomTag{"forest-gang", "Randomizer KOKIRI (keys)"}};
+  const std::string json = rooms_json(list, relay, mine, 1010, p::official_public_key(seed));
+  const auto at = [&](const std::string& text) { return json.find(text); };
+  CHECK(at("\"room\":\"official\"") < at("\"room\":\"Old-Open\""));
+  CHECK(at("\"room\":\"Old-Open\"") < at("\"room\":\"Forest-Gang\""));
+  CHECK(at("\"room\":\"Forest-Gang\"") < at("\"room\":\"private-1\""));
+  CHECK(at("bad name") == std::string::npos);
+  CHECK(at("\"official\":true") == json.rfind("\"official\":true"));
+  const std::string v = std::to_string(mine);
+  CHECK(at("{\"room\":\"Forest-Gang\",\"host\":\"Saria\",\"players\":2,\"max\":4,\"public\":true,\"official\":false,\"protocol\":" + v +
+           ",\"version\":\"same\",\"joinable\":true,\"difficulty\":\"hard\",\"scaled\":false,\"world\":\"Randomizer KOKIRI (keys)\","
+           "\"join\":\"Forest-Gang@relay.example.net:27530 squadala-public-game:forest-gang\"}") != std::string::npos);
+  CHECK(at("\"room\":\"Old-Open\",\"host\":\"Ruto\",\"players\":1,\"max\":4,\"public\":true,\"official\":false,\"protocol\":" +
+           std::to_string(mine - 1) + ",\"version\":\"older\",\"joinable\":false") != std::string::npos);
+  CHECK(at("\"protocol\":" + std::to_string(mine + 1) + ",\"version\":\"newer\",\"joinable\":false") != std::string::npos);
+  CHECK(at("\"players\":4,\"max\":4,\"public\":true,\"official\":false,\"protocol\":" + v + ",\"version\":\"same\",\"joinable\":false") !=
+        std::string::npos);
+  CHECK(at("\"join\":\"private-1@relay.example.net:27530\"}") != std::string::npos);   // (its host gives the password)
+  // The same proof through another relay, or too old, marks nothing.
+  CHECK(rooms_json(list, "other.example.net:27530", mine, 1010, p::official_public_key(seed)).find("\"official\":true") == std::string::npos);
+  CHECK(rooms_json(list, relay, mine, 1000 + p::kOfficialProofMaxAgeS + 1, p::official_public_key(seed)).find("\"official\":true") ==
+        std::string::npos);
+  // A relay that lists more than any: cut.
+  RoomList many;
+  for (int i = 0; i < 250; ++i) many.rooms.push_back(listed("room-" + std::to_string(i), "h", 1, 4, open));
+  const std::string cut = rooms_json(many, relay, mine, 1000);
+  CHECK(cut.find("\"room-99\"") != std::string::npos);
+  CHECK(cut.find("\"room-100\"") == std::string::npos);
+}
+
+TEST_CASE("--list-rooms loopback: a relay on this PC answers, a silent one and a wrong address say why") {
+  using coop::server::relay::list_rooms_answer;
+  EnetLife enet;
+  RelayServer relay_server(0, 0x7F000001u, RelayConfig{});  // (127.0.0.1 only)
+  REQUIRE(relay_server.start());
+  RelayLinkConfig c;
+  c.relay_host = "127.0.0.1";
+  c.relay_port = relay_server.port();
+  c.bind = 0x7F000001u;
+  c.server_port = 1;
+  c.room = "Forest-Gang";
+  c.listing = []() -> std::optional<RoomEntry> {
+    return RoomEntry{"", "Sa\"ria \xD7\xA9", 1, 4, coop::protocol::public_listing_version(), true};
+  };
+  RelayLink link(c);
+  std::string why;
+  REQUIRE(link.start(why));
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (relay_server.relay().listed() == 0 && std::chrono::steady_clock::now() < deadline) {
+    link.service();
+    relay_server.service(1);
+  }
+  REQUIRE(relay_server.relay().listed() == 1);
+  std::atomic<bool> done{false};
+  std::thread serve([&] {
+    while (!done) {
+      relay_server.service(5);
+      link.service();
+    }
+  });
+  const std::string at = "127.0.0.1:" + std::to_string(relay_server.port());
+  const auto answer = list_rooms_answer(at, 0x7F000001u);
+  done = true;
+  serve.join();
+  CHECK(answer.exit == 0);
+  CHECK(answer.why.empty());
+  CHECK(answer.out.find("\"room\":\"Forest-Gang\",\"host\":\"Sa\\\"ria \\u05e9\",\"players\":1,\"max\":4,\"public\":true") != std::string::npos);
+  CHECK(answer.out.find("\"joinable\":true") != std::string::npos);
+  CHECK(answer.out.find("\"join\":\"Forest-Gang@" + at + " squadala-public-game:forest-gang\"") != std::string::npos);
+
+  // (nothing serves the relay's socket now: silent; the limit ends the ask)
+  const auto started = std::chrono::steady_clock::now();
+  const auto silent = list_rooms_answer(at, 0x7F000001u, 400);
+  CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(2));
+  CHECK(silent.exit == coop::server::relay::kListRoomsNoAnswer);
+  CHECK(silent.out.empty());
+  CHECK(silent.why.find("no answer") != std::string::npos);
+  for (const char* bad : {"", "a b", "relay.example.net:0", "relay.example.net:x", "x@y"}) {
+    CHECK(list_rooms_answer(bad, 0x7F000001u).exit == coop::server::relay::kListRoomsBadRelay);
+  }
 }
 
 }  // namespace room_list_tests

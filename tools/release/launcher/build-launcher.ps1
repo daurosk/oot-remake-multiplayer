@@ -30,7 +30,7 @@ try {
         "[assembly: System.Reflection.AssemblyInformationalVersion(""$inf"")]"))
     $a = @('/nologo', '/target:winexe', '/platform:anycpu', '/optimize+', '/langversion:5', "/out:$Out",
         "/win32icon:$(Join-Path $assets 'squadala.ico')", "/win32manifest:$(Join-Path $here 'Squadala.manifest')",
-        '/r:System.dll', '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll', (Join-Path $here 'Squadala.cs'), $info)
+        '/r:System.dll', '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll', '/r:System.Web.Extensions.dll', (Join-Path $here 'Squadala.cs'), $info)
     # the window's pictures: the owner's drawing cut into its parts (art\art-<name>.png), each a resource by its file name
     foreach ($png in @(Get-ChildItem -LiteralPath (Join-Path $here 'art') -Filter 'art-*.png' | Sort-Object Name)) { $a += "/resource:$($png.FullName),$($png.Name)" }
     $o = & $csc @a 2>&1

@@ -240,7 +240,9 @@ std::optional<RoomList> list_rooms_on_relay(const ENetAddress& relay, const std:
   ENetSocket s = enet_socket_create(ENET_SOCKET_TYPE_DATAGRAM);
   if (s == ENET_SOCKET_NULL) return std::nullopt;
   std::optional<RoomList> result;
-  if (bind_socket(s, bind, 0) == 0) {
+  // (no address given, a player's: not bound here, the first send binds it. A program that binds to all addresses has
+  // Windows Firewall ask about it, and the launcher asks this list from coop_server.exe before anything is hosted)
+  if (bind ? bind_socket(s, bind, 0) == 0 : coop::net::bind_allowed(std::nullopt)) {
     enet_socket_set_option(s, ENET_SOCKOPT_NONBLOCK, 1);
     for (int page = 0; page < 8; ++page) {
       const std::size_t start = result ? result->rooms.size() : 0;

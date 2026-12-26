@@ -28,6 +28,7 @@
 //                                       every text that does not fit (exit 3; 4: Windows makes no window here, a session with no desktop); tests and pictures only. OOT_COOP_LAUNCHER_SCALE=100|150|200
 //                                       draws it at that scale; OOT_COOP_LAUNCHER_GAME=0|1 counts a game as not running / running;
 //                                       OOT_COOP_LAUNCHER_PLAIN=1 draws the high contrast layout (system colours).
+//   Squadala.exe --rooms                asks for the public games as the Join page does and prints them; tests only
 //   OOT_COOP_LAUNCHER_UNSEEN=1 (tests): the window opens off screen and never takes the focus; everything else as always.
 //
 // The window from design-launcher-look2 (960x600 at 100%, everything drawn by this file: no system buttons or lists): a header
@@ -968,6 +969,14 @@ namespace Squadala
             v = v == null ? "" : v.Trim();
             return v.Length == 0 ? "Squadala relay" : v;
         }
+
+        // The same as an address: the kit's own when the file names none (hookshot/src/coop_title_menu.h kDefaultRelay).
+        public const string DefaultRelay = "159.54.182.85:27530";
+        public static string Relay(string top)
+        {
+            string v = Ini.Get(Read(OptionsFile(top)), "relay");
+            return String.IsNullOrEmpty(v) || v.Trim().Length == 0 ? DefaultRelay : v.Trim();
+        }
     }
 
     // The one-shot session request (design-launcher-session-ui phase 2, hookshot/src/coop_session_request.h): the file the
@@ -1107,6 +1116,233 @@ namespace Squadala
                 return true;
             }
             catch (Exception) { return false; }
+        }
+    }
+
+    // The public games of the Join page (design-launcher-session-ui phase 3): the kit's own server program asks the relay
+    // ("coop_server --list-rooms <relay>", server/room_list_json.hpp: the same code as the game's list) and prints JSON. It
+    // runs hidden, on a thread of its own, only when the player opens the Join page or presses Refresh, and is ended after
+    // 12 s, when this window closes and before a start runs. Every name in it was typed by a stranger: read as data, cleaned
+    // (Clean) and drawn, never a path, a command line or a text with access keys.
+    internal static class Rooms
+    {
+        public const string ServerExe = Kit.HomeName + "\\server\\coop_server.exe";
+        public const string Idle = "Press Refresh to look for public games.";
+        public const string Asking = "Looking for public games...";
+        public const string None = "No public games right now. Host one: Host a game, Anyone (public list).";
+        public const string Silent = "The game list does not answer. Check your internet connection, then press Refresh. A friend's code still joins.";
+        public const string Unread = "The game list's answer could not be read. Press Refresh to try again.";
+        public const string BadRelay = "The game list's server (Relay) is not right. Clear it in the game: Settings, Relay.";
+        public const string Off = "This kit cannot list public games here. They are listed in the game: Multiplayer tab (F1), Join a game.";
+        private const int KillAfterMs = 12000, MaxText = 262144, MaxRooms = 100;
+
+        public sealed class Room
+        {
+            public string Name = "";        // the room's name: letters, digits, - and _ only
+            public string Title = "";       // the name it is listed under, cleaned; the room's name when that is the same
+            public string Facts = "";       // the second line: what it plays, or why it cannot be joined
+            public string Players = "";     // "2/4"
+            public string Not = "";         // why there is no Join ("Full", "Newer version", "Older version"), else empty
+            public string Why = "";         // the same as a sentence
+            public string Join = "";        // the line the game's "Paste code and join" takes
+            public bool Password;           // its host's password must be typed (the line has none)
+        }
+
+        public sealed class Answer
+        {
+            public readonly List<Room> List = new List<Room>();
+            public string State = "";       // why there is no room to show, else empty
+        }
+
+        // A relay's address as it may go into a command line: a name or numbers, and a port.
+        public static bool RelayOk(string relay)
+        {
+            int colon = relay.LastIndexOf(':');
+            string host = colon < 0 ? relay : relay.Substring(0, colon);
+            int port = 27530;
+            if (colon >= 0 && (!Int32.TryParse(relay.Substring(colon + 1), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out port) || port < 1 || port > 65535)) return false;
+            if (host.Length == 0 || host.Length > 253) return false;
+            foreach (char c in host) { if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-')) return false; }
+            return true;
+        }
+
+        // A stranger's text as it may be shown: one line, no control, direction or joining characters, no halves of a pair,
+        // at most two marks on a letter, at most "most" letters.
+        public static string Clean(string text, int most)
+        {
+            StringBuilder sb = new StringBuilder();
+            int shown = 0, marks = 0;
+            bool space = false;
+            for (int i = 0; i < text.Length && shown < most; i++)
+            {
+                int size = Char.IsSurrogatePair(text, i) ? 2 : 1;
+                System.Globalization.UnicodeCategory cat = System.Globalization.CharUnicodeInfo.GetUnicodeCategory(text, i);
+                string one = text.Substring(i, size);
+                i += size - 1;
+                if (one == "\n" || one == "\r" || one == "\t") { space = sb.Length > 0; continue; }
+                switch (cat)
+                {
+                    case System.Globalization.UnicodeCategory.Control:
+                    case System.Globalization.UnicodeCategory.Format:
+                    case System.Globalization.UnicodeCategory.Surrogate:
+                    case System.Globalization.UnicodeCategory.PrivateUse:
+                    case System.Globalization.UnicodeCategory.OtherNotAssigned:
+                        continue;
+                    case System.Globalization.UnicodeCategory.SpaceSeparator:
+                    case System.Globalization.UnicodeCategory.LineSeparator:
+                    case System.Globalization.UnicodeCategory.ParagraphSeparator:
+                        space = sb.Length > 0;
+                        continue;
+                    case System.Globalization.UnicodeCategory.NonSpacingMark:
+                    case System.Globalization.UnicodeCategory.EnclosingMark:
+                    case System.Globalization.UnicodeCategory.SpacingCombiningMark:
+                        if (sb.Length == 0 || space || ++marks > 2) continue;
+                        sb.Append(one);
+                        continue;
+                }
+                if (space) { sb.Append(' '); shown++; space = false; }
+                sb.Append(one);
+                shown++;
+                marks = 0;
+            }
+            return sb.ToString().Trim();
+        }
+
+        private static object Of(Dictionary<string, object> d, string key)
+        {
+            object v;
+            return d.TryGetValue(key, out v) ? v : null;
+        }
+        private static string Str(Dictionary<string, object> d, string key) { return (Of(d, key) as string) ?? ""; }
+        private static bool Yes(Dictionary<string, object> d, string key) { object v = Of(d, key); return v is bool && (bool)v; }
+        private static int Num(Dictionary<string, object> d, string key) { object v = Of(d, key); return v is int && (int)v >= 0 && (int)v <= 255 ? (int)v : 0; }
+
+        // The program's answer. Anything that is not the list it should be is Unread, a room that makes no sense is left out.
+        public static Answer Read(string json)
+        {
+            Answer a = new Answer();
+            try
+            {
+                System.Web.Script.Serialization.JavaScriptSerializer js = new System.Web.Script.Serialization.JavaScriptSerializer();
+                js.MaxJsonLength = MaxText;
+                js.RecursionLimit = 8;
+                Dictionary<string, object> all = js.DeserializeObject(json) as Dictionary<string, object>;
+                object[] rooms = all == null || !(Of(all, "list") is int) || (int)Of(all, "list") != 1 ? null : Of(all, "rooms") as object[];
+                if (rooms == null) { a.State = Unread; return a; }
+                foreach (object o in rooms)
+                {
+                    Dictionary<string, object> d = o as Dictionary<string, object>;
+                    if (d == null || a.List.Count >= MaxRooms) continue;
+                    Room r = One(d);
+                    if (r != null) a.List.Add(r);
+                }
+                if (a.List.Count == 0) a.State = None;
+            }
+            catch (Exception)
+            {
+                a.List.Clear();
+                a.State = Unread;
+            }
+            return a;
+        }
+
+        private static Room One(Dictionary<string, object> d)
+        {
+            Room r = new Room();
+            r.Name = Str(d, "room");
+            if (!Settings.RoomOk(r.Name)) return null;
+            r.Title = Clean(Str(d, "host"), 32);
+            if (r.Title.Length == 0) r.Title = r.Name;
+            int players = Num(d, "players"), max = Num(d, "max");
+            r.Players = max > 0 ? players + "/" + max : players.ToString();
+            r.Password = !Yes(d, "public");
+            r.Join = Str(d, "join");
+            // (one line of plain characters for this very room, a password in it exactly when it is a public game)
+            bool line = r.Join.Length <= 400 && r.Join.StartsWith(r.Name + "@", StringComparison.Ordinal) && (r.Join.IndexOf(' ') < 0) == r.Password;
+            foreach (char c in r.Join) { if (c < 0x20 || c > 0x7E) line = false; }
+            if (!line) return null;
+
+            string version = Str(d, "version");
+            if (version == "newer") { r.Not = "Newer version"; r.Facts = "You need to update: Kit and help, Update now."; }
+            else if (version != "same") { r.Not = "Older version"; r.Facts = "Its host needs to update."; }
+            else if (max > 0 && players >= max) r.Not = "Full";
+            else if (!Yes(d, "joinable")) r.Not = "Closed";
+            r.Why = r.Not.Length == 0 ? "" : r.Facts.Length > 0 ? r.Not + ". " + r.Facts : r.Not == "Full" ? "That game is full." : "That game cannot be joined now.";
+            if (r.Facts.Length > 0) return r;
+            List<string> facts = new List<string>();
+            if (Yes(d, "official")) facts.Add("Official public game");
+            if (r.Password) facts.Add("Asks its host's password");
+            string level = Str(d, "difficulty");
+            if (level == "automatic" || level == "normal" || level == "easy" || level == "hard" || level == "custom")
+                facts.Add(Char.ToUpperInvariant(level[0]) + level.Substring(1) + (Yes(d, "scaled") || level == "automatic" || level == "normal" ? "" : " (not scaled)"));
+            string world = Clean(Str(d, "world"), 48);
+            if (world.Length > 0) facts.Add(world);
+            r.Facts = facts.Count == 0 ? "Public game" : String.Join(", ", facts.ToArray());
+            return r;
+        }
+
+        private static readonly object gate = new object();
+        private static Process now;             // the program while it asks
+
+        [DllImport("kernel32.dll")] private static extern uint SetErrorMode(uint mode);
+
+        // Blocks for up to 12 s (its own thread). Never throws.
+        public static Answer Ask(string top)
+        {
+            Answer a = new Answer();
+            string relay = Settings.Relay(top);
+            string exe = Path.Combine(top, ServerExe);
+            if (!File.Exists(exe)) { a.State = Off; return a; }
+            if (!RelayOk(relay)) { a.State = BadRelay; return a; }
+            Process p = null;
+            try
+            {
+                ProcessStartInfo si = new ProcessStartInfo(exe, "--list-rooms " + relay);
+                si.UseShellExecute = false;
+                si.CreateNoWindow = true;
+                si.RedirectStandardOutput = true;
+                si.RedirectStandardError = true;
+                si.WorkingDirectory = Path.GetDirectoryName(exe);
+                lock (gate)
+                {
+                    uint had = SetErrorMode(0x8003);    // (a kit with a file missing: an exit code, never Windows' own message box)
+                    try { p = Process.Start(si); } finally { SetErrorMode(had); }
+                    now = p;
+                }
+                p.BeginErrorReadLine();                 // (read so it never waits for room; its text is not needed)
+                StringBuilder sb = new StringBuilder();
+                using (System.Threading.Timer limit = new System.Threading.Timer(delegate { Stop(); }, null, KillAfterMs, System.Threading.Timeout.Infinite))
+                {
+                    char[] buf = new char[4096];
+                    int n;
+                    while ((n = p.StandardOutput.Read(buf, 0, buf.Length)) > 0)
+                    {
+                        sb.Append(buf, 0, n);
+                        if (sb.Length > MaxText) { Stop(); a.State = Unread; return a; }
+                    }
+                    p.WaitForExit();
+                }
+                // 0: the list. 3: no answer. -1: ended by Stop. 2: an older coop_server, which does not know --list-rooms.
+                if (p.ExitCode == 0) return Read(sb.ToString());
+                a.State = p.ExitCode == 3 || p.ExitCode == -1 ? Silent : Off;
+            }
+            catch (Exception) { a.State = Off; }        // (blocked, or not a program of this Windows)
+            finally
+            {
+                lock (gate) { if (now == p) now = null; }
+                if (p != null) p.Dispose();
+            }
+            return a;
+        }
+
+        // The program ended now: the kit's start and its update take a running coop_server.exe for a hosted game.
+        public static void Stop()
+        {
+            lock (gate)
+            {
+                if (now == null) return;
+                try { now.Kill(); now.WaitForExit(1000); } catch (Exception) { }
+            }
         }
     }
 
@@ -2142,6 +2378,193 @@ namespace Squadala
         }
     }
 
+    // The public games: a row each (its name, its players, what it plays) with a Join button, or one line that says why
+    // there is none. One stop for the Tab key: the arrow keys, Page Up / Down, Home and End choose a row, Enter joins it.
+    internal sealed class GameList : Piece
+    {
+        private List<Rooms.Room> rooms = new List<Rooms.Room>();
+        private string note = "";
+        private int index, first, hoverRow = -1;
+        private bool hoverJoin;
+        public event Action<Rooms.Room> Join;
+
+        public GameList(LauncherForm win) : base(win, true)
+        {
+            AccessibleRole = AccessibleRole.List;
+            Say("");
+        }
+
+        public int Count { get { return rooms.Count; } }
+
+        // The rooms (the chosen one stays chosen when it is still there), or none and the line that says why.
+        public void Fill(List<Rooms.Room> list, string why)
+        {
+            string was = index < rooms.Count ? rooms[index].Name : null;
+            rooms = list;
+            note = why;
+            index = 0;
+            for (int i = 0; i < rooms.Count; i++) { if (rooms[i].Name == was) { index = i; break; } }
+            hoverRow = -1;
+            TabStop = rooms.Count > 0;
+            Choose(index);
+        }
+        public void Say(string why) { Fill(new List<Rooms.Room>(), why); }
+
+        private int RowHigh { get { return S(54); } }
+        private int Fits { get { return Math.Max(1, Body.Height / RowHigh); } }
+        private bool Scrolls { get { return rooms.Count > Fits; } }
+        private Rectangle RowAt(int i) { Rectangle b = Body; return new Rectangle(b.X, b.Y + (i - first) * RowHigh, b.Width - (Scrolls ? S(12) : 0), RowHigh); }
+        private Rectangle JoinAt(Rectangle row) { return new Rectangle(row.Right - S(82), row.Y + (row.Height - S(32)) / 2, S(74), S(32)); }
+
+        private void Choose(int i)
+        {
+            index = Math.Max(0, Math.Min(rooms.Count - 1, i));
+            if (index < first) first = index;
+            if (index >= first + Fits) first = index - Fits + 1;
+            Roll(0);
+            if (rooms.Count == 0) AccessibleName = "Public games. " + note;
+            else
+            {
+                Rooms.Room r = rooms[index];
+                AccessibleName = "Public games, " + (index + 1) + " of " + rooms.Count + ": " + r.Title + (r.Title == r.Name ? "" : ", room " + r.Name) + ", players " + r.Players + ", " + r.Facts +
+                    (r.Not.Length > 0 ? ". " + r.Not : ". Enter joins");
+            }
+            if (IsHandleCreated) AccessibilityNotifyClients(AccessibleEvents.NameChange, -1);
+        }
+
+        private void Roll(int by)
+        {
+            first = Math.Max(0, Math.Min(rooms.Count - Fits, first + by));
+            Invalidate();
+        }
+
+        private void Press(int i)
+        {
+            if (Enabled && i >= 0 && i < rooms.Count && Join != null) Join(rooms[i]);
+        }
+
+        protected override bool IsInputKey(Keys k)
+        {
+            Keys c = k & Keys.KeyCode;
+            return c == Keys.Up || c == Keys.Down || (c == Keys.Enter && rooms.Count > 0) || base.IsInputKey(k);
+        }
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            e.Handled = true;
+            if (e.KeyCode == Keys.Up) Choose(index - 1);
+            else if (e.KeyCode == Keys.Down) Choose(index + 1);
+            else if (e.KeyCode == Keys.PageUp) Choose(index - Fits);
+            else if (e.KeyCode == Keys.PageDown) Choose(index + Fits);
+            else if (e.KeyCode == Keys.Home) Choose(0);
+            else if (e.KeyCode == Keys.End) Choose(rooms.Count - 1);
+            else if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space) Press(index);
+            else e.Handled = false;
+        }
+
+        private int At(Point p)
+        {
+            if (rooms.Count == 0 || !Body.Contains(p)) return -1;
+            int i = first + (p.Y - Body.Y) / RowHigh;
+            return i < rooms.Count && i < first + Fits && p.X < RowAt(i).Right ? i : -1;
+        }
+        private bool OnJoin(Point p, int i) { return i >= 0 && rooms[i].Not.Length == 0 && JoinAt(RowAt(i)).Contains(p); }
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            int i = At(e.Location);
+            bool j = OnJoin(e.Location, i);
+            if (i != hoverRow || j != hoverJoin) { hoverRow = i; hoverJoin = j; Invalidate(); }
+        }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hoverRow = -1; hoverJoin = false; Invalidate(); }
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            int i = At(e.Location);
+            if (i >= 0) { Choose(i); return; }
+            if (Scrolls && Body.Contains(e.Location)) Roll(e.Y < Body.Y + Body.Height * (first + Fits / 2F) / rooms.Count ? -Fits : Fits);   // (its bar)
+        }
+        // (joined as the button is let go on the row it was pressed on, as every button)
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            int i = At(e.Location);
+            if (e.Button == MouseButtons.Left && i == index && OnJoin(e.Location, i)) Press(i);
+        }
+        protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); if (Scrolls) Roll(e.Delta > 0 ? -1 : 1); }
+
+        private Font TitleFont { get { return Win.F(10.5F, FontStyle.Bold); } }
+        private Font FactsFont { get { return Win.F(9F, FontStyle.Regular); } }
+        private const TextFormatFlags OneLine = TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
+        private const TextFormatFlags NoteHow = TextFormatFlags.HorizontalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix;
+        private Rectangle NoteBox { get { Rectangle b = Body; return new Rectangle(b.X + S(44), b.Y + S(176), b.Width - S(88), S(80)); } }
+
+        protected override void Render(Graphics g)
+        {
+            bool plain = Look.Plain;
+            Rectangle b = Body;
+            if (rooms.Count == 0)
+            {
+                int high = S(120);
+                Bitmap red = Art.Get("red", high);
+                if (red != null) Art.Put(g, "red", high, b.X + (b.Width - red.Width) / 2, b.Y + S(36));
+                Draw.Text(g, note, Win.F(9.75F, FontStyle.Regular), NoteBox, Look.Soft, NoteHow);
+                return;
+            }
+            for (int i = first; i < rooms.Count && i < first + Fits; i++)
+            {
+                Rooms.Room r = rooms[i];
+                Rectangle row = RowAt(i);
+                RectangleF face = RectangleF.Inflate(row, -S(2), -S(2));
+                bool chosen = i == index && Ringed;
+                if (!plain && Enabled && (chosen || i == hoverRow)) Draw.Fill(g, face, S(8), Look.Mix(Look.Card, Look.Sand, chosen ? 0.45F : 0.25F));
+                if (i > first) using (Pen p = new Pen(plain ? Look.Line : Look.Mix(Look.Line, Look.Card, 0.45F), 1F)) g.DrawLine(p, row.X + S(6), row.Y, row.Right - S(6), row.Y);
+                if (chosen) Draw.Stroke(g, face, S(8), Look.Ink, Math.Max(2F, S(2)));
+
+                Rectangle join = JoinAt(row);
+                int x = row.X + S(12), right = join.X - S(72);
+                Color ink = Enabled ? Look.Ink : Look.Gone, soft = Enabled ? Look.Soft : Look.Gone;
+                // (the name, the room and the facts each in a box of its own: a right-to-left name moves nothing else)
+                string room = String.Equals(r.Title, r.Name, StringComparison.OrdinalIgnoreCase) ? "" : "(" + r.Name + ")";
+                int roomWide = room.Length == 0 ? 0 : Math.Min(S(130), Draw.Measure(room, FactsFont, 0, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width + 2);
+                int titleWide = Math.Min(right - x - (roomWide > 0 ? roomWide + S(3) : 0), Draw.Measure(r.Title, TitleFont, 0, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width + 2);
+                Draw.Text(g, r.Title, TitleFont, new Rectangle(x, row.Y + S(7), titleWide, S(20)), ink, OneLine);
+                if (roomWide > 0) Draw.Text(g, room, FactsFont, new Rectangle(x + titleWide + S(3), row.Y + S(9), roomWide, S(18)), soft, OneLine);
+                Draw.Text(g, r.Facts, FactsFont, new Rectangle(x, row.Y + S(28), join.X - S(8) - x, S(18)), soft, OneLine);
+                Draw.Text(g, r.Players, Win.F(9.75F, FontStyle.Bold), new Rectangle(right, row.Y + S(8), S(64), S(20)), ink, TextFormatFlags.Right | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+
+                if (r.Not.Length > 0)
+                {
+                    Draw.Text(g, r.Not, Win.F(8.25F, FontStyle.Regular), Rectangle.Inflate(join, S(4), 0), plain ? Look.Gone : soft, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+                    continue;
+                }
+                Color fill = !Enabled ? Look.Mix(Look.Sand, Look.Card, plain ? 1F : 0.35F) : i == hoverRow && hoverJoin ? Look.BrownOver : Look.Brown;
+                Draw.Fill(g, join, S(8), fill);
+                if (!Enabled && plain) Draw.Stroke(g, join, S(8), Look.Gone, 1F);
+                Draw.Text(g, "Join", Win.F(9.75F, FontStyle.Bold), join, Enabled ? Look.OnBrown : Look.Gone, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+            }
+            if (Scrolls)
+            {
+                float high = Fits * RowHigh, part = Math.Max(S(24), high * Fits / rooms.Count);
+                RectangleF track = new RectangleF(b.Right - S(7), b.Y, S(6), high);
+                Draw.Fill(g, track, S(3), Look.Mix(Look.Card, Look.Sand, plain ? 0F : 0.5F));
+                if (plain) Draw.Stroke(g, track, S(3), Look.Line, 1F);
+                Draw.Fill(g, new RectangleF(track.X, track.Y + (high - part) * first / (rooms.Count - Fits), track.Width, part), S(3), Look.Brown);
+            }
+        }
+
+        public override void Cut(List<string> cut)
+        {
+            if (rooms.Count == 0) { if (Draw.Measure(note, Win.F(9.75F, FontStyle.Regular), NoteBox.Width, NoteHow).Height > NoteBox.Height) cut.Add(note); return; }
+            foreach (Rooms.Room r in rooms)     // (names and facts end in "..."; the players and the reason never)
+            {
+                if (Draw.Measure(r.Players, Win.F(9.75F, FontStyle.Bold), 0, TextFormatFlags.SingleLine).Width > S(64)) cut.Add(r.Players);
+                if (Draw.Measure(r.Not, Win.F(8.25F, FontStyle.Regular), S(82), TextFormatFlags.WordBreak).Height > S(32)) cut.Add(r.Not);
+            }
+        }
+    }
+
     // "Something runs": a thin line across the window with a part that moves (still when Windows' animations are off).
     internal sealed class Meter : Piece
     {
@@ -2202,7 +2625,10 @@ namespace Squadala
         private bool trialChosen;               // Trial of Courage is the chosen card (no line of the file says it: until this window closes)
         // Join a game
         private readonly Field joinField, passField;
-        private readonly Btn pasteButton, joinButton;
+        private readonly Btn pasteButton, joinButton, refreshButton;
+        private readonly GameList gameList;
+        private bool asking;                    // the public games are being asked for
+        private DateTime askedAt = DateTime.MinValue;
         // Local co-op
         private readonly List<Card> countCards = new List<Card>();
         private readonly Txt localSetup;
@@ -2231,6 +2657,7 @@ namespace Squadala
         private DateTime stillSince = DateTime.UtcNow;
         private TimeSpan cpuSince = TimeSpan.Zero;
         private bool shown;
+        private readonly bool commanded;        // opened by --host, --join, ...: the public games are not asked for
 
         // A Host or Join asked of the game through the one-shot request (class Request).
         private string request;                 // "host" or "join" while this window's request is out, else null
@@ -2263,6 +2690,7 @@ namespace Squadala
             this.top = top;
             this.extra = extra;
             this.shot = shot;
+            commanded = runNow != null;
             unseen = shot || Environment.GetEnvironmentVariable("OOT_COOP_LAUNCHER_UNSEEN") == "1";
             float real = 1F;
             try { using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) { real = g.DpiX / 96F; } } catch (Exception) { }
@@ -2442,33 +2870,40 @@ namespace Squadala
 
             // ---- Join a game: what the game's own "Paste code and join" reads, handed over on the clipboard ----
             Title(JoinPage, "Join a game");
-            panels[JoinPage].Add(Box(24, 124, 600, 356));
-            Say(JoinPage, "&Code, room or address", 48, 146, 0, 0, 10F, FontStyle.Bold, Color.Empty);
-            joinField = Put(new Field(this), JoinPage, 48, 174, 416, 40, 5);
+            panels[JoinPage].Add(Box(24, 124, 400, 396));
+            Say(JoinPage, "&Code, room or address", 44, 144, 0, 0, 10F, FontStyle.Bold, Color.Empty);
+            joinField = Put(new Field(this), JoinPage, 44, 176, 360, 40, 5);
             joinField.Box.MaxLength = 400;
             joinField.Box.AccessibleName = "Code, room or address";
             joinField.Box.KeyDown += delegate(object s, KeyEventArgs e) { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; PressJoin(); } };
-            pasteButton = Put(new Btn(this, 0), JoinPage, 476, 174, 124, 40, 5);
+            pasteButton = Put(new Btn(this, 0), JoinPage, 308, 136, 96, 32, 5);
             pasteButton.Text = "Pas&te";
             pasteButton.AccessibleName = "Paste from the clipboard";
             pasteButton.Click += delegate { Paste(); };
-            Say(JoinPage, "What your friend sent you: an invite code, a room name, or an address such as 192.168.1.20:27510. A pasted line may hold the password too.", 48, 222, 552, 56, 9F, FontStyle.Regular, Look.Soft);
-            Say(JoinPage, "Pass&word", 48, 292, 0, 0, 10F, FontStyle.Bold, Color.Empty);
-            passField = Put(new Field(this), JoinPage, 48, 320, 260, 40, 5);
+            Say(JoinPage, "What your friend sent you: an invite code, a room name, or an address such as 192.168.1.20:27510. A pasted line may hold the password too.", 44, 224, 360, 56, 9F, FontStyle.Regular, Look.Soft);
+            Say(JoinPage, "Pass&word", 44, 296, 0, 0, 10F, FontStyle.Bold, Color.Empty);
+            passField = Put(new Field(this), JoinPage, 44, 322, 360, 40, 5);
             passField.Box.MaxLength = 128;
             passField.Box.UseSystemPasswordChar = true;
             passField.Box.AccessibleName = "Password";
             passField.Box.KeyDown += delegate(object s, KeyEventArgs e) { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; PressJoin(); } };
-            Say(JoinPage, "Only when it is not in the line above. A public game needs none.", 322, 322, 278, 38, 9F, FontStyle.Regular, Look.Soft);
-            joinButton = Put(new Btn(this, 1), JoinPage, 48, 396, 220, 48, 6);
+            Say(JoinPage, "Only when it is not in the line above. A public game needs none.", 44, 370, 360, 38, 9F, FontStyle.Regular, Look.Soft);
+            joinButton = Put(new Btn(this, 1), JoinPage, 44, 440, 160, 48, 6);
             joinButton.Text = "&Join";
             joinButton.AccessibleName = "Join: start the game and join";
             joinButton.Click += delegate { PressJoin(); };
-            Say(JoinPage, "The game opens and joins by itself. What goes wrong is said in the game.", 284, 400, 316, 40, 9F, FontStyle.Regular, Look.Soft);
-            panels[JoinPage].Add(Box(648, 124, 288, 356));
-            Say(JoinPage, "How it goes", 668, 290, 0, 0, 12F, FontStyle.Bold, Look.Brown);
-            Say(JoinPage, "1.  Paste what your friend sent.\n2.  Press Join.\n3.  The game opens at its title and joins their game.", 668, 320, 248, 84, 9.75F, FontStyle.Regular, Color.Empty);
-            Say(JoinPage, "Public games are listed in the game: Multiplayer tab (F1), Join a game.", 668, 418, 248, 50, 9F, FontStyle.Regular, Look.Soft);
+            Say(JoinPage, "The game opens and joins by itself. What goes wrong is said in the game.", 220, 438, 184, 56, 9F, FontStyle.Regular, Look.Soft);
+            // the public games (class Rooms): a Join of their own each
+            panels[JoinPage].Add(Box(440, 124, 496, 396));
+            Txt games = Say(JoinPage, "Public games", 464, 142, 0, 0, 12F, FontStyle.Bold, Look.Brown);
+            games.NoKeys = true;
+            refreshButton = Put(new Btn(this, 0), JoinPage, 816, 136, 100, 32, 5);
+            refreshButton.Text = "&Refresh";
+            refreshButton.AccessibleName = "Refresh the public games";
+            refreshButton.Click += delegate { AskRooms(true); };
+            gameList = Put(new GameList(this), JoinPage, 452, 180, 472, 328, 3);
+            gameList.Join += delegate(Rooms.Room r) { PressRoom(r); };
+            gameList.Say(Rooms.Idle);
 
             // ---- Local co-op: the number of players, then the kit's own setup window ----
             Title(LocalPage, "Local co-op");
@@ -2581,6 +3016,7 @@ namespace Squadala
             glide.Interval = 16;
             glide.Tick += delegate { GlideStep(); };
             Activated += delegate { if (start == null && !waiting) LoadSettings(); };
+            FormClosed += delegate { Rooms.Stop(); };
             FormClosing += delegate
             {
                 if (start != null && !HasEnded()) { ShowStart(); if (request != null && !taken && !GameNow()) Request.Drop(); }
@@ -2804,8 +3240,8 @@ namespace Squadala
                 Draw.Stroke(g, RectangleF.Inflate(r, -0.5F, -0.5F), S(14), Look.Line, Math.Max(1F, S(1)));
             }
             // each page's own fairy, in its side card
-            if (which == JoinPage) Art.Put(g, "red", S(150), S(736), S(138));
-            else if (which == PlayerPage) Art.Put(g, "blue", S(160), S(752), S(130));
+            // (the Join page's is drawn by its list while that has no game to show)
+            if (which == PlayerPage) Art.Put(g, "blue", S(160), S(752), S(130));
             else if (which == LocalPage) { Art.Put(g, "orange", S(100), S(606), S(380)); Art.Put(g, "green", S(140), S(762), S(296)); }
             else if (which == KitPage) Art.Put(g, "orange", S(60), S(508), S(352));
         }
@@ -2888,6 +3324,7 @@ namespace Squadala
             // Enter is Play on the Play page only (and, as everywhere, the button that has the focus).
             AcceptButton = which == Home && start == null && !waiting ? playButton : null;
             Invalidate(true);
+            if (which == JoinPage && !commanded) AskRooms(false);
             if (!focus) return;
             if (which == Home) playButton.Focus();
             else if (which == HostPage) { foreach (Card c in modeCards) if (c.Chosen) c.Focus(); }
@@ -3038,6 +3475,8 @@ namespace Squadala
                 joinField.Enabled = !running;
                 passField.Enabled = !running;
                 pasteButton.Enabled = !running;
+                refreshButton.Enabled = !running;
+                gameList.Enabled = !running;
 
                 // Play, Local co-op, Kit and help
                 playButton.Enabled = !running;
@@ -3153,6 +3592,70 @@ namespace Squadala
             joinField.Box.Text = t.Length > 400 ? t.Substring(0, 400) : t;
             status.Text = "Pasted. Press Join.";
             joinButton.Focus();
+        }
+
+        // (--shot, --order: made-up games, read as the program's answer is)
+        private void SampleRooms(string which)
+        {
+            string j = "{\"list\":1,\"relay\":\"r.example:27530\",\"protocol\":31,\"rooms\":[";
+            if (which == "joinwild")
+            {
+                string[] names = new string[] { "\\u202eevil\\u0007 \\\"&Play\\\" <b>", "\\u05e9\\u05dc\\u05d5\\u05dd \\u05e2\\u05d5\\u05dc\\u05dd", "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW", "Z\\u0301\\u0302\\u0303\\u0304\\u0305\\u0306\\u0307\\u0308\\u0309a", "\\ud83c\\udf44\\ud83c \\u30ea\\u30f3\\u30af", "\\u200b\\u2066\\n" };
+                for (int i = 0; i < 60; i++) j += Sample(i > 0, i == 2 ? "WWWWWWWWWWWWWWWWWWWWWWWW" : "room-" + i, names[i % names.Length], i == 2 ? 200 : i % 5, i == 2 ? 255 : 4, i % 7 != 5, i % 6 == 3 ? "newer" : "same", "custom", i == 2 ? "Randomizer WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW" : "");
+            }
+            else j += Sample(false, "squadala", "Squadala", 5, 16, true, "same", "automatic", "").Replace("\"official\":false", "\"official\":true") +
+                Sample(true, "forest-gang", "Saria's forest", 2, 4, true, "same", "hard", "") + Sample(true, "lake-4821", "lake-4821", 1, 8, true, "same", "normal", "Randomizer KOKIRI (keysanity)") +
+                Sample(true, "goron-city", "Goron City", 4, 4, true, "same", "easy", "") + Sample(true, "valley-77", "Valley", 1, 4, true, "older", "normal", "") + Sample(true, "friends-only", "friends-only", 2, 4, false, "same", "normal", "");
+            Rooms.Answer a = Rooms.Read(j + "]}");
+            gameList.Fill(a.List, a.State);
+        }
+        private static string Sample(bool more, string room, string host, int players, int max, bool open, string version, string level, string world)
+        {
+            return (more ? "," : "") + "{\"room\":\"" + room + "\",\"host\":\"" + host + "\",\"players\":" + players + ",\"max\":" + max + ",\"public\":" + (open ? "true" : "false") +
+                ",\"official\":false,\"version\":\"" + version + "\",\"joinable\":" + (version == "same" && players < max ? "true" : "false") + ",\"difficulty\":\"" + level +
+                "\",\"scaled\":false,\"world\":\"" + world + "\",\"join\":\"" + room + "@r.example:27530" + (open ? " squadala-public-game:" + room : "") + "\"}";
+        }
+
+        // ---- the public games of the Join page ----
+        // Asked when the player opens the page (again after 10 s at the earliest) or presses Refresh; never by a picture, a
+        // command line's join or while a start runs. The window never waits for it.
+        private void AskRooms(bool pressed)
+        {
+            if (shot || asking || start != null || waiting || (!pressed && DateTime.UtcNow - askedAt < TimeSpan.FromSeconds(10))) return;
+            asking = true;
+            askedAt = DateTime.UtcNow;
+            refreshButton.Text = "Looking...";
+            if (gameList.Count == 0) gameList.Say(Rooms.Asking);
+            System.Threading.Thread t = new System.Threading.Thread(delegate()
+            {
+                Rooms.Answer a = Rooms.Ask(top);
+                try { BeginInvoke((MethodInvoker)delegate { ShowRooms(a); }); } catch (InvalidOperationException) { }     // (the window has closed)
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        private void ShowRooms(Rooms.Answer a)
+        {
+            asking = false;
+            refreshButton.Text = "&Refresh";
+            // (a start ended the ask: what was listed stays, and the page asks anew when it is opened again)
+            if (start != null || waiting) { askedAt = DateTime.MinValue; if (gameList.Count == 0) gameList.Say(Rooms.Idle); return; }
+            bool off = a.State == Rooms.Off, had = refreshButton.Focused || gameList.Focused;
+            gameList.Fill(a.List, a.State);
+            Show(refreshButton, !off);
+            if (had && page == JoinPage && a.List.Count == 0) { if (off) joinField.Box.Focus(); else refreshButton.Focus(); }
+        }
+
+        // Join on a row: a public game at once (its line has all the game needs); one with a password goes into the boxes.
+        private void PressRoom(Rooms.Room r)
+        {
+            if (r.Not.Length > 0) { status.Text = r.Why; return; }
+            if (!r.Password) { JoinWith(r.Join); return; }
+            joinField.Box.Text = r.Join;
+            passField.Box.Text = "";
+            passField.Box.Focus();
+            status.Text = "This game asks its host's password. Type it, then press Join.";
         }
 
         private void PressJoin()
@@ -3334,6 +3837,7 @@ namespace Squadala
             string zip = Kit.ZipProblem(top);
             if (zip != null) { MessageBox.Show(this, zip, "Squadala", MessageBoxButtons.OK, MessageBoxIcon.Warning); return false; }
             if (page == PlayerPage) CommitName();
+            if (Kit.Watched(what)) Rooms.Stop();
             bool watched = Kit.Watched(what);
             Process p;
             try
@@ -3390,6 +3894,7 @@ namespace Squadala
         {
             List<string> lines = new List<string>();
             string[] names = new string[] { "play", "host", "join", "local", "player", "kit" };
+            SampleRooms("join");
             for (int p = 0; p < Pages; p++)
             {
                 SelectPage(p, false);
@@ -3415,15 +3920,22 @@ namespace Squadala
             {
                 case "host": case "hostpublic": case "hostcode": case "hoststarting": case "hosthv": SelectPage(HostPage, false); break;
                 case "hosttrial": trialChosen = true; SelectPage(HostPage, false); break;
-                case "join": SelectPage(JoinPage, false); break;
+                case "join": case "joinasking": case "joinnone": case "joinsilent": case "joinold": case "joinwild": case "joinstarting": SelectPage(JoinPage, false); break;
                 case "local": SelectPage(LocalPage, false); break;
                 case "player": SelectPage(PlayerPage, false); break;
                 case "kit": SelectPage(KitPage, false); break;
                 default: SelectPage(Home, false); break;
             }
-            if (which == "starting" || which == "hoststarting")
+            if (which == "join" || which == "joinwild" || which == "joinstarting") SampleRooms(which);
+            if (which == "joinwild") gameList.ShowRing = true;
+            if (which == "joinasking") { gameList.Say(Rooms.Asking); refreshButton.Text = "Looking..."; }
+            if (which == "joinnone") gameList.Say(Rooms.None);
+            if (which == "joinsilent") gameList.Say(Rooms.Silent);
+            if (which == "joinold") { gameList.Say(Rooms.Off); Show(refreshButton, false); }
+            if (which == "starting" || which == "hoststarting" || which == "joinstarting")
             {
                 if (which == "hoststarting") request = "host";
+                if (which == "joinstarting") request = "join";
                 start = Process.GetCurrentProcess();        // (drawn only: nothing is started or watched)
                 ShowRunning("play");
                 status.Text = "Checking for a newer co-op release...";
@@ -3501,7 +4013,7 @@ namespace Squadala
                 return 0;
             }
             // Tests and pictures (nothing is started, no launcher-ok.txt): the Player page's values read and saved, a page drawn.
-            if (first == "--get" || first == "--set" || first == "--shot" || first == "--order")
+            if (first == "--get" || first == "--set" || first == "--shot" || first == "--order" || first == "--rooms")
             {
                 if (zip != null) { Out(zip); return 1; }
                 try { Console.OutputEncoding = new UTF8Encoding(false); } catch (Exception) { }
@@ -3527,6 +4039,14 @@ namespace Squadala
                     Out("kit=" + Settings.Kits[Settings.TrialKit(top)][0]);
                     Out("shrines=" + (Settings.TrialShrines(top) ? "on" : "off"));
                     Out("request=" + (ask == null ? "" : ask));
+                    return 0;
+                }
+                if (first == "--rooms")     // (what the Join page would list, asked the same way)
+                {
+                    Rooms.Answer a = Rooms.Ask(top);
+                    Out("relay=" + Settings.Relay(top));
+                    Out("state=" + a.State);
+                    foreach (Rooms.Room r in a.List) Out("room=" + String.Join("|", new string[] { r.Name, r.Title, r.Players, r.Facts, r.Not, r.Password ? "password" : "open", r.Join }));
                     return 0;
                 }
                 if (first == "--order")
@@ -3564,7 +4084,7 @@ namespace Squadala
                     Out(problem == null ? "saved" : problem);
                     return problem == null ? 0 : 1;
                 }
-                if (value.Length == 0 || Array.IndexOf(new string[] { "play", "host", "hostpublic", "hosthv", "hosttrial", "hostcode", "hoststarting", "join", "local", "player", "kit", "starting", "focus", "hover" }, what) < 0) { Out("usage: --shot <play|host|hostpublic|hosthv|hosttrial|hostcode|hoststarting|join|local|player|kit|starting|focus|hover> <file.png>"); return 2; }
+                if (value.Length == 0 || Array.IndexOf(new string[] { "play", "host", "hostpublic", "hosthv", "hosttrial", "hostcode", "hoststarting", "join", "joinasking", "joinnone", "joinsilent", "joinold", "joinwild", "joinstarting", "local", "player", "kit", "starting", "focus", "hover" }, what) < 0) { Out("usage: --shot <play|host|hostpublic|hosthv|hosttrial|hostcode|hoststarting|join|joinasking|joinnone|joinsilent|joinold|joinwild|joinstarting|local|player|kit|starting|focus|hover> <file.png>"); return 2; }
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);   // (never a message box a test waits for)

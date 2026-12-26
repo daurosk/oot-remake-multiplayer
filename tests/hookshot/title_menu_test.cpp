@@ -9,6 +9,7 @@
 #include <vector>
 #include <variant>
 
+#include "coop/protocol/join_password.hpp"
 #include "coop_match_host.h"
 #include "coop_start_env.h"
 #include "coop_steam_link.h"
@@ -1817,6 +1818,20 @@ TEST_CASE("title menu: a bare Join name is a PC or a room, and its line through 
     REQUIRE(std::holds_alternative<JoinAddress>(t));
     CHECK(std::get<JoinAddress>(t).server == "forest-gang@relay.example.net:27530");
     CHECK(std::get<JoinAddress>(t).password == "kokiri");
+}
+
+TEST_CASE("title menu: a public game's line (coop_server --list-rooms, the launcher's Join) is one Paste code and join takes") {
+    // (the password the game's own list makes for a public room; nobody types it)
+    const std::string password = coop::protocol::public_join_password("Forest-Gang");
+    const std::string line = "Forest-Gang@relay.example.net:27530 " + password;
+    CHECK(OneLine(line) == line);
+    CHECK_FALSE(RelayLineWithoutPassword(line));
+    CHECK_FALSE(BareJoinName(line).has_value());
+    const auto t = ReadJoin(line, {});
+    REQUIRE(std::holds_alternative<JoinAddress>(t));
+    CHECK(std::get<JoinAddress>(t).server == "Forest-Gang@relay.example.net:27530");
+    CHECK(std::get<JoinAddress>(t).password == password);
+    CHECK_FALSE(NeedsNameLookup(std::get<JoinAddress>(t).server));
 }
 
 TEST_CASE("title menu: an unchanged relay or room name line is kept as the player wrote it") {

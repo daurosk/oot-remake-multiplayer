@@ -2422,7 +2422,7 @@ try {
         $lshots = @(); $lnodesk = ''
         foreach ($scale in 100, 125, 150, 175, 200) {
             $env:OOT_COOP_LAUNCHER_SCALE = "$scale"
-            foreach ($pg in 'play', 'host', 'hostpublic', 'hosthv', 'hosttrial', 'hostcode', 'hoststarting', 'join', 'local', 'player', 'kit', 'starting', 'focus', 'hover') {
+            foreach ($pg in 'play', 'host', 'hostpublic', 'hosthv', 'hosttrial', 'hostcode', 'hoststarting', 'join', 'joinasking', 'joinnone', 'joinsilent', 'joinold', 'joinwild', 'joinstarting', 'local', 'player', 'kit', 'starting', 'focus', 'hover') {
                 $png = "$sk\launcher-shots\$pg-$scale.png"
                 $lr = Invoke-Launcher $lexe "--shot $pg ""$png"""
                 if ($lr[0] -eq 4) { $lnodesk = $lr[1]; continue }
@@ -2471,9 +2471,67 @@ try {
         else {
             Check ($lr[0] -eq 0 -and $lord['play'] -match '^\[Play\] \[Player\] \[Kit and help\] \[You: .*\] \[Play\] \[Host a game\..*\] \[Join a game\..*\] \[Local co-op\..*\]$' -and
                 $lord['host'] -match '\[Back to Play\] \[Game mode: Normal\..*\] \[Who can join\] \[Players: .*\] \[Approve joins\] \[Host: start the game and host\]$' -and
-                $lord['join'] -match '\[Back to Play\] \[Code, room or address\] \[Paste from the clipboard\] \[Password\] \[Join: start the game and join\]$' -and
+                $lord['join'] -match '\[Back to Play\] \[Code, room or address\] \[Paste from the clipboard\] \[Password\] \[Join: start the game and join\] \[Refresh the public games\] \[Public games, 1 of 6: Squadala.*\. Enter joins\]$' -and
                 $lord['local'] -match '\[Back to Play\] \[Number of players: .*\] \[Start local co-op\]$' -and $lord['player'] -match '\[Name\] \[Tunic colour\] \[Voice chat\]$' -and $lord['kit'] -match '\[Update now\..*\[Desktop shortcut\.') "launcher window: Tab goes through each page in reading order and ends on its main button [$($lr[1] -replace '\r?\n', ' | ')]"
         }
+        # design-launcher-session-ui phase 3: the public games come from the kit's own server program ("coop_server --list-rooms
+        # <relay>", asked hidden; --rooms runs the page's own code). A stub stands for it here (no relay is asked): it writes down its
+        # arguments, prints STUB_ROOMS_FILE and ends with STUB_ROOMS_EXIT. Names are strangers' text: cleaned, never trusted.
+        $lsrv = Join-Path $k 'server\coop_server.exe'; $lsrvHad = Test-Path -LiteralPath $lsrv
+        $lrooms = @()
+        try {
+            [System.IO.File]::WriteAllText($lopt, "pvp = on`r`n")
+            $lr = Invoke-Launcher $lexe '--rooms'
+            if (-not $lsrvHad -and $lr[1] -notmatch '(?m)^state=This kit cannot list public games here\.') { $lrooms += "no server program: $($lr[1])" }
+            if ($lr[1] -notmatch "(?m)^relay=$([regex]::Escape($script:KitDefaultRelay))\r?$") { $lrooms += "the launcher's own relay is not kit-paths.ps1's $($script:KitDefaultRelay): $($lr[1])" }
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $lsrv) | Out-Null
+            $lstub = Join-Path $sk 'stub-server.cs'
+            [System.IO.File]::WriteAllText($lstub, 'using System; using System.IO; static class P { static int Main(string[] a) { string f = Environment.GetEnvironmentVariable("STUB_ROOMS_FILE"); File.WriteAllText(Environment.GetEnvironmentVariable("STUB_ROOMS_ARGS"), String.Join("|", a)); if (!String.IsNullOrEmpty(f)) { using (Stream o = Console.OpenStandardOutput()) { byte[] b = File.ReadAllBytes(f); try { o.Write(b, 0, b.Length); } catch (IOException) { } } } Console.Error.WriteLine(new string((char)120, 20000)); return Int32.Parse(Environment.GetEnvironmentVariable("STUB_ROOMS_EXIT")); } }')
+            $lcsc = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe'
+            & $lcsc /nologo "/out:$lsrv" $lstub | Out-Null
+            $env:STUB_ROOMS_ARGS = Join-Path $sk 'stub-args.txt'; $ljson = Join-Path $sk 'stub-rooms.json'
+            function Get-LauncherRooms([string]$Json, [int]$Exit) {
+                if ($Json) { [System.IO.File]::WriteAllText($ljson, $Json); $env:STUB_ROOMS_FILE = $ljson } else { $env:STUB_ROOMS_FILE = '' }
+                $env:STUB_ROOMS_EXIT = "$Exit"
+                return (Invoke-Launcher $lexe '--rooms')[1] -split "\r?\n"
+            }
+            function Get-RoomJson([string]$Room, [string]$HostName, [string]$More, [string]$Join) { '{"room":"' + $Room + '","host":"' + $HostName + '",' + $More + ',"join":"' + $Join + '"}' }
+            $lgood = '"players":2,"max":4,"public":true,"official":false,"version":"same","joinable":true,"difficulty":"hard","scaled":false,"world":"Randomizer KOKIRI (keys)"'
+            $lhead = '{"list":1,"relay":"r.example:27530","protocol":31,"rooms":['
+            [System.IO.File]::WriteAllText($lopt, "relay = r.example:27531`r`n")
+            $lo = Get-LauncherRooms ($lhead + (@(
+                (Get-RoomJson 'forest-gang' 'Sa\u202eria\u0007\n\u00e9 \"x\" & |' $lgood 'forest-gang@r.example:27530 squadala-public-game:forest-gang'),
+                (Get-RoomJson 'priv-1' 'priv-1' ($lgood -replace '"public":true', '"public":false') 'priv-1@r.example:27530'),
+                (Get-RoomJson 'full-1' 'f' ($lgood -replace '"players":2', '"players":4') 'full-1@r.example:27530 p'),
+                (Get-RoomJson 'new-1' 'n' ($lgood -replace '"same"', '"newer"') 'new-1@r.example:27530 p'),
+                (Get-RoomJson 'old-1' 'o' ($lgood -replace '"same"', '"older"') 'old-1@r.example:27530 p'),
+                (Get-RoomJson 'bad name' 'x' $lgood 'bad name@r.example p'), (Get-RoomJson 'other-1' 'x' $lgood 'evil@r.example p'),
+                (Get-RoomJson 'line-1' 'x' $lgood 'line-1@r.example p\nq'), '7', 'null', '{"room":3}') -join ',') + ']}') 0
+            $lwant = @('relay=r.example:27531', 'state=', "room=forest-gang|Saria $([char]0xE9) ""x"" & ||2/4|Hard (not scaled), Randomizer KOKIRI (keys)||open|forest-gang@r.example:27530 squadala-public-game:forest-gang",
+                "room=priv-1|priv-1|2/4|Asks its host's password, Hard (not scaled), Randomizer KOKIRI (keys)||password|priv-1@r.example:27530", 'room=full-1|f|4/4|Hard (not scaled), Randomizer KOKIRI (keys)|Full|open|full-1@r.example:27530 p',
+                'room=new-1|n|2/4|You need to update: Kit and help, Update now.|Newer version|open|new-1@r.example:27530 p', 'room=old-1|o|2/4|Its host needs to update.|Older version|open|old-1@r.example:27530 p')
+            # (the letter with an accent: this PowerShell may read the output in another code page)
+            for ($i = 0; $i -lt [Math]::Max($lo.Count, $lwant.Count); $i++) { if (("$($lo[$i])" -replace '[^\x20-\x7e]+', '?') -cne ($lwant[$i] -replace '[^\x20-\x7e]+', '?')) { $lrooms += "line $($i): [$($lo[$i])] not [$($lwant[$i])]" } }
+            if ((Read-File $env:STUB_ROOMS_ARGS) -cne '--list-rooms|r.example:27531') { $lrooms += "arguments: $(Read-File $env:STUB_ROOMS_ARGS)" }
+            $lmany = $lhead + ((1..300 | ForEach-Object { Get-RoomJson "room-$_" 'h' $lgood "room-$_@r.example p" }) -join ',') + ']}'
+            if (@(@(Get-LauncherRooms $lmany 0) -like 'room=*').Count -ne 100) { $lrooms += '300 rooms are not cut to 100' }
+            foreach ($c in @(@('none open', ($lhead + ']}'), 0, 'No public games right now'), @('no answer', '', 3, 'The game list does not answer'), @('an older server program', '', 2, 'This kit cannot list public games here'),
+                @('a crash', '', -1073741515, 'This kit cannot list public games here'), @('no JSON', 'hello', 0, 'could not be read'), @('nothing', '', 0, 'could not be read'), @('cut JSON', $lhead, 0, 'could not be read'),
+                @('another list', '{"list":2,"rooms":[]}', 0, 'could not be read'), @('deep JSON', ('[' * 5000), 0, 'could not be read'), @('huge', ('{"list":1,"rooms":["' + ('x' * 400000) + '"]}'), 0, 'could not be read'))) {
+                $lo = @(Get-LauncherRooms $c[1] $c[2])
+                if ("$($lo[1])" -notmatch "^state=.*$([regex]::Escape($c[3]))" -or $lo.Count -ne 2) { $lrooms += "$($c[0]): $($lo | Select-Object -First 3)" }
+            }
+            foreach ($bad in 'r.example & calc', 'r.example --relay', 'r.example:99999') {
+                Remove-Item -LiteralPath $env:STUB_ROOMS_ARGS -Force -ErrorAction SilentlyContinue
+                [System.IO.File]::WriteAllText($lopt, "relay = $bad`r`n")
+                $lo = Get-LauncherRooms ($lhead + ']}') 0
+                if ("$($lo[1])" -notmatch 'server \(Relay\) is not right' -or (Test-Path -LiteralPath $env:STUB_ROOMS_ARGS)) { $lrooms += "relay '$bad': $($lo -join ' | ')" }
+            }
+        } finally {
+            foreach ($n in 'STUB_ROOMS_FILE', 'STUB_ROOMS_EXIT', 'STUB_ROOMS_ARGS') { [Environment]::SetEnvironmentVariable($n, $null) }
+            if (-not $lsrvHad) { Remove-Item -LiteralPath (Split-Path -Parent $lsrv) -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+        Check ($lrooms.Count -eq 0) "launcher Join page: the public games are the kit's own server program's list, strangers' names cleaned; none open, no answer, an older program, a broken answer and a wrong relay each say so in one line [$($lrooms -join '; ')]"
         # The one-shot request (session-request.ini beside the game's coop.ini): written by Host / Join / Trial of Courage before
         # the start, stamped anew while the start runs, deleted when the start fails or a join's clipboard changed, left for
         # the game otherwise and never made again once the game took it. A code or a password is in no file and no command

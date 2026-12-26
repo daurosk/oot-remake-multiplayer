@@ -477,6 +477,8 @@ const char* usage() {
          "                   official game's key (docs/official-game.md)\n"
          "  --official-relay HOST[:PORT]  the relay as the kits reach it (with\n"
          "                   --official-key-file)\n"
+         "  --list-rooms HOST[:PORT]  alone: print that relay's public games as\n"
+         "                   JSON and end (the kit's launcher); starts no server\n"
          "  --relay          run as a relay for hosts that use --relay-via\n"
          "                   (UDP port 27530 unless --port), not a game server\n"
          "  --relay-key TEXT | --relay-key-env NAME  the relay's host key: on the\n"

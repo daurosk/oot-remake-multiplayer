@@ -4163,18 +4163,23 @@ TEST_CASE("objects: a boss copy's wish says when its owner's play started and wh
     attack.state.time = {1132 * kMs, 1};
     attack.state.animation->frame = 3.5f;
     copy.Receive(attack);
+    // P2: the place is shown at 1052, before the attack's first sample: no slot of it plays yet.
     plays = EnemyPlays(copy, 1152 * kMs, name);
+    REQUIRE(plays.size() == 1);
+    CHECK(plays[0].name == "Walk");
+    CHECK(plays[0].place_time == 1052 * kMs);
+    plays = EnemyPlays(copy, 1170 * kMs, name);
     REQUIRE(plays.size() == 2);
     for (const auto& p : plays) {
         CHECK(p.started == 1066 * kMs);        // the first sample that told of it, not the newest
-        CHECK(p.place_time == 1052 * kMs);     // the place is 100 ms late: the play is ahead of it
+        CHECK(p.place_time == 1070 * kMs);     // the place is 100 ms late, and the play with it
     }
     CHECK(plays[0].started_age_ms == doctest::Approx(50.0f));
     // The same name played again (its count moved) is a start of its own.
     attack.state.time = {1198 * kMs, 1};
     attack.state.anim_plays = std::vector<std::uint8_t>{7, 1};
     copy.Receive(attack);
-    plays = EnemyPlays(copy, 1200 * kMs, name);
+    plays = EnemyPlays(copy, 1300 * kMs, name);
     REQUIRE(!plays.empty());
     CHECK(plays[0].started == 1198 * kMs);
     // N3: the bytes of its samples, once.

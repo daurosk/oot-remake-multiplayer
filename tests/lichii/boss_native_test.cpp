@@ -2165,6 +2165,51 @@ TEST_CASE("native boss: row 169, phase 6: a copy's own stun is no own time, a ha
     }
 }
 
+TEST_CASE("fix-king-dodongo-roll-hits-0152: made ours by our own hit in his stun he stays open until it is over") {
+    // Row 169: our own interrupt runs its chance time on, the only time a hit takes life: closed at the hand-over, no
+    // player could hit him for the rest of it.
+    struct Case {
+        const char* at;    // the hand-over
+        bool hit;          // ... soon after our own hit
+        const char* next;  // what he plays after the stun
+        bool now;          // closed at the hand-over
+        bool later;        // closed once `next` plays
+    };
+    for (const Case& c : {Case{"Down", true, "Walk_Start", false, true}, Case{"BombEat", true, "Walk_Start", false, true},
+                          Case{"Down", true, "Inhale_Start", false, false},  // (his inhale's own Leave closes him)
+                          Case{"Down", false, "Walk_Start", true, false}}) {
+        CAPTURE(std::string(c.at));
+        CAPTURE(std::string(c.next));
+        CAPTURE(c.hit);
+        FakeGuest g;
+        const std::int32_t brain = 12;
+        g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+        Table t;
+        t.SetOn(true, true);
+        t.Publish({Dodongo(Role::copy, c.at, 1)});
+        t.Receive(kActor, BossBsa{3, 12, std::nullopt, {}});
+        CHECK_FALSE(t.Step(g, false, 0, kMain));
+        if (c.hit) {
+            t.NoteOwnHit(kActor, false, true);
+            CHECK(t.OnBrainVerb(kBsa, 13, false, false));
+        }
+        t.Publish({Dodongo(Role::owner, c.at, 1)});
+        CHECK(t.TakeBoardPuts().size() == (c.now ? 1u : 0u));
+        t.Publish({Dodongo(Role::owner, "Down", 1)});
+        CHECK(t.TakeBoardPuts().empty());
+        t.Publish({Dodongo(Role::owner, c.next, 1)});
+        const auto puts = t.TakeBoardPuts();
+        REQUIRE(puts.size() == (c.later ? 1u : 0u));
+        if (c.later) {
+            CHECK(puts[0].actor == kActor);
+            CHECK(puts[0].close);
+            CHECK_FALSE(puts[0].corner);
+        }
+        t.Publish({Dodongo(Role::owner, "Walk_Loop", 1)});
+        CHECK(t.TakeBoardPuts().empty());
+    }
+}
+
 TEST_CASE("native boss: row 149, phase 6: after our hit a copy runs no move of its own, the owner's stays put in") {
     FakeGuest g;
     const std::int32_t brain = 12;

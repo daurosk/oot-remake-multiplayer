@@ -848,6 +848,10 @@ constexpr bool RollIsDone(std::string_view name, std::string_view shown, std::st
 constexpr bool KingGuardCloses(std::string_view name, std::string_view shown) {
     return name == "Enemy_DungeonBoss_Dodongo" && !shown.starts_with("Inhale");
 }
+// ... his bomb's stun, from the eating to the end of his 'Down' (his interrupt, whose chance time leaves him open).
+constexpr bool KingStunned(std::string_view shown) {
+    return shown.starts_with("BombEat") || coop::protocol::anim::IsStun(shown);
+}
 
 // fix-phantom-ride-handover-0152: 'Run' in one place is his normal wait for the next painting (coop_painting_ride.h):
 // judged as stuck only after kRideStillSteps, past that watch's own help.
@@ -1974,6 +1978,7 @@ private:
         // over (its animation no Rolling* any more), from the wall it stopped at.
         bool roll_rechoose = false;
         bool corner_again = false;  // fix-king-dodongo-roll-hits-0152: made ours after his roll: BoardPut::corner to come
+        bool close_after_stun = false;  // ... made ours by our own hit in his stun: BoardPut::close once it is over
         // Row 222: per slot, the owner's move (verb) the copy's own AI last asked itself, and the step it did.
         std::map<std::int32_t, std::pair<std::int32_t, std::uint64_t>> own_moves;
         // fix-enemy-late-move-busy-0141: per slot, the newest ask of its own AI the game ran (verb, step): a copy's

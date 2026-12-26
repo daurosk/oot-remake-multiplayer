@@ -1698,7 +1698,8 @@ its owner's hit, after the blast, so it never saw the event and lay `Down` close
 chooses again instead of going on; once his next move plays, the carried corner and its place are put in once more (a leg
 of our own module that the re-choice ended chooses a corner too). Mid-roll stays row 361's. A copy's guard follows its
 owner's, open and closed. Made ours outside his inhale he is closed (`KingGuardCloses`, `TakeBoardPuts`, `PutAfter`),
-also when the session ends: nothing else would close him. Solo: no copy and no hand-over, nothing changed.
+also when the session ends: nothing else would close him. Made ours by our own hit in his stun, our own interrupt runs
+on (row 169): he stays open and is closed when that stun is over. Solo: no copy and no hand-over, nothing changed.
 
 **Tests.** `boss_native_test`, `brain_state_test` (fix-king-dodongo-roll-hits-0152). **Not proven in game.** Open: a
 session that ends in that turn puts no corner in again.

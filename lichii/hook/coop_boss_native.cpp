@@ -571,6 +571,7 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                 e.resumed_at.reset();
                 e.roll_rechoose = false;
                 e.corner_again = false;
+                e.close_after_stun = false;
                 // Row 361 (3-player Phantom Ganon idle in his phase-2 Fly, no light ball): "its own AI asked that same
                 // move" is its LAST ask in that slot as a copy (own_last_verb), not any ask ever learnt (own_asks
                 // keeps every move it asked in any copy time, for its nodes). A copy's other asks are skipped and
@@ -734,7 +735,13 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                 if (e.role == Role::copy && b.role == Role::owner && !OwnTime(e)) {
                     QueueLockClear(e, b.name, b.actor);  // (a sister's; build-twinrova-sisters-idle-0144 P1)
                     if (KingGuardCloses(b.name, b.animation) && !e.dying) {
-                        board_puts_.push_back({b.actor, true, false});  // (fix-king-dodongo-roll-hits-0152)
+                        // (fix-king-dodongo-roll-hits-0152) Made ours by our own hit in his stun (row 169): our own
+                        // interrupt runs its chance time on, so he stays open for it and is closed when it is over.
+                        if (from_hit && KingStunned(b.animation)) {
+                            e.close_after_stun = true;
+                        } else {
+                            board_puts_.push_back({b.actor, true, false});
+                        }
                     }
                 }
                 EndStartHold(e, "role changed");
@@ -1008,6 +1015,14 @@ void Table::Publish(const std::vector<Boss>& bosses) {
             PlanAfterEvent(e, b);  // fix-boss-takeover-edges-0145 (2)
         }
         ThroneWatch(e, b);  // design-boss-softlocks-0144 P3
+        if (e.close_after_stun && (b.role != Role::owner || e.dying)) {
+            e.close_after_stun = false;
+        } else if (e.close_after_stun && !b.animation.empty() && !KingStunned(b.animation)) {
+            e.close_after_stun = false;
+            if (KingGuardCloses(b.name, b.animation)) {
+                board_puts_.push_back({b.actor, true, false});
+            }
+        }
         if (e.corner_again && (b.role != Role::owner || e.dying)) {
             e.corner_again = false;
         } else if (e.corner_again &&

@@ -2428,6 +2428,58 @@ TEST_CASE("fix-king-dodongo-roll-hits-0152: made ours by our own hit in his stun
     }
 }
 
+TEST_CASE("fix-boss-guards-follow-owner-0152: every boss with a guard is put at rest when made ours, after our own stun if our hit made it") {
+    struct Case {
+        const char* name;
+        const char* at;    // the hand-over
+        bool hit;          // ... soon after our own hit
+        const char* mid;   // what it plays next, still in that stun
+        bool now;          // put at rest at the hand-over
+    };
+    for (const Case& c : {Case{"Enemy_DungeonBoss_BongoBongo", "Down", true, "Damage", false},
+                          Case{"Enemy_DungeonBoss_BongoBongo", "Down", false, "Damage", true},
+                          Case{"Enemy_DungeonBoss_BongoBongo", "WaitOpen", false, "WaitOpen", true},
+                          Case{"Enemy_DungeonBoss_BongoBongo_LeftHand", "Punch", false, "Punch", true},
+                          Case{"Enemy_DungeonBoss_BongoBongo_RightHand", "Punch", false, "Punch", true},
+                          Case{"Enemy_MiddleBoss_BigOcto", "Stun_R_Lp", true, "Stun_R_Damage", false},
+                          Case{"Enemy_MiddleBoss_BigOcto", "Stun_R_Lp", false, "Stun_R_Damage", true}}) {
+        CAPTURE(std::string(c.name));
+        CAPTURE(std::string(c.at));
+        CAPTURE(c.hit);
+        const auto boss = [&c](Role role, const char* animation) {
+            Boss b = Dodongo(role, animation, 9);
+            b.name = c.name;
+            return b;
+        };
+        FakeGuest g;
+        const std::int32_t brain = 12;
+        g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+        Table t;
+        t.SetOn(true, true);
+        t.Publish({boss(Role::copy, c.at)});
+        t.Receive(kActor, BossBsa{3, 12, std::nullopt, {}});
+        (void)t.Step(g, false, 0, kMain);
+        if (c.hit) {
+            t.NoteOwnHit(kActor, false, true);
+            CHECK(t.OnBrainVerb(kBsa, 13, false, false));
+        }
+        CHECK(t.TakeBoardPuts().empty());  // (a copy: never)
+        t.Publish({boss(Role::owner, c.at)});
+        CHECK(t.TakeBoardPuts().size() == (c.now ? 1u : 0u));
+        t.Publish({boss(Role::owner, c.mid)});
+        CHECK(t.TakeBoardPuts().empty());
+        t.Publish({boss(Role::owner, "Wait")});
+        const auto puts = t.TakeBoardPuts();
+        REQUIRE(puts.size() == (c.now ? 0u : 1u));
+        if (!c.now) {
+            CHECK(puts[0].close);
+            CHECK_FALSE(puts[0].corner);
+        }
+        t.Publish({boss(Role::owner, "Wait")});
+        CHECK(t.TakeBoardPuts().empty());
+    }
+}
+
 TEST_CASE("native boss: row 149, phase 6: after our hit a copy runs no move of its own, the owner's stays put in") {
     FakeGuest g;
     const std::int32_t brain = 12;
@@ -4659,9 +4711,9 @@ TEST_CASE("native boss: fix-king-dodongo-roll-hits-0152: made ours in the turn a
     CHECK_FALSE(RollIsDone(kKing, "Rolling_Loop", ""));
     CHECK_FALSE(RollIsDone(kKing, "Walk_Loop", "Walk_Loop"));
     CHECK_FALSE(RollIsDone("Enemy_DungeonBoss_Barinade", "Rolling_End_Turn", ""));
-    CHECK(CoopBossNative::KingGuardCloses(kKing, "Down"));
-    CHECK_FALSE(CoopBossNative::KingGuardCloses(kKing, "Inhale_Loop"));  // (its own Leave closes him)
-    CHECK_FALSE(CoopBossNative::KingGuardCloses("Enemy_DungeonBoss_Gohma", "Down"));
+    CHECK(CoopBossNative::GuardCloses(kKing, "Down"));
+    CHECK_FALSE(CoopBossNative::GuardCloses(kKing, "Inhale_Loop"));  // (its own Leave closes him)
+    CHECK_FALSE(CoopBossNative::GuardCloses("Enemy_DungeonBoss_Gohma", "Down"));
     for (const bool attacking : {false, true}) {
         for (const bool own_same : {false, true}) {
             CHECK(PlanMadeOurs(true, attacking, true, own_same, true, false, false, true, false, true) ==

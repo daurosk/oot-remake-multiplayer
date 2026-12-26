@@ -754,10 +754,10 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                 }
                 if (e.role == Role::copy && b.role == Role::owner && !OwnTime(e)) {
                     QueueLockClear(e, b.name, b.actor);  // (a sister's; build-twinrova-sisters-idle-0144 P1)
-                    if (KingGuardCloses(b.name, b.animation) && !e.dying) {
+                    if (GuardCloses(b.name, b.animation) && !e.dying) {
                         // (fix-king-dodongo-roll-hits-0152) Made ours by our own hit in his stun (row 169): our own
                         // interrupt runs its chance time on, so he stays open for it and is closed when it is over.
-                        if (from_hit && KingStunned(b.animation)) {
+                        if (from_hit && GuardStunned(b.name, b.animation)) {
                             e.close_after_stun = true;
                         } else {
                             board_puts_.push_back({b.actor, true, false});
@@ -1037,9 +1037,9 @@ void Table::Publish(const std::vector<Boss>& bosses) {
         ThroneWatch(e, b);  // design-boss-softlocks-0144 P3
         if (e.close_after_stun && (b.role != Role::owner || e.dying)) {
             e.close_after_stun = false;
-        } else if (e.close_after_stun && !b.animation.empty() && !KingStunned(b.animation)) {
+        } else if (e.close_after_stun && !b.animation.empty() && !GuardStunned(b.name, b.animation)) {
             e.close_after_stun = false;
-            if (KingGuardCloses(b.name, b.animation)) {
+            if (GuardCloses(b.name, b.animation)) {
                 board_puts_.push_back({b.actor, true, false});
             }
         }
@@ -2706,7 +2706,7 @@ std::vector<std::uint64_t> Table::EndSession() {
                              e.start_hold->verb != e.put_action->verb) ||
                             (own_last != e.own_last_verb.end() && own_last->second != e.put_action->verb);
         }
-        if (KingGuardCloses(e.name, e.seen_animation)) {
+        if (GuardCloses(e.name, e.seen_animation)) {
             board_puts_.push_back({e.actor, true, false});  // (fix-king-dodongo-roll-hits-0152, as in Publish)
         }
         const bool in_ride = RideStartsInOwnGame(e.name, e.seen_animation);

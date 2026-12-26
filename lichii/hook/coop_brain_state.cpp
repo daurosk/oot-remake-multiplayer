@@ -225,7 +225,7 @@ std::vector<BrainValue> Plan(std::span<const Key> keys, const BrainState& theirs
             continue;
         }
         if (!HandedOver(k.id)) {
-            continue;  // (fix-king-dodongo-roll-hits-0152: a copy's only)
+            continue;  // (kGuards: a copy's only)
         }
         const std::int32_t value = k.kind == Kind::boolean ? (want->value != 0 ? 1 : 0) : want->value;
         if (value != have->value) {
@@ -863,6 +863,7 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                                                                  listed.second.after.empty(); });
         GateCopies();  // design-boss-rally-0151 P-B: the copies whose own CCT asks are refused this frame
         for (auto& [actor, e] : entries_) {
+            FollowGuards(guest, e);  // fix-boss-guards-follow-owner-0152: before the AI's own tick reads them
             AskOf(guest, e);  // design-boss-event-flag-0142 P0: one bool per boss with an ask key
             LockOf(guest, e);  // build-twinrova-sisters-idle-0144: one bool per sister
         }
@@ -1739,10 +1740,12 @@ bool Table::ClearLock(std::uint64_t actor) {
 bool Table::PutAfter(std::uint64_t actor, bool close, bool corner) {
     std::lock_guard lock(mutex_);
     const auto it = entries_.find(actor);
-    if (it == entries_.end() || it->second.member.name != "Enemy_DungeonBoss_Dodongo") return false;
+    if (it == entries_.end()) return false;
     Entry& e = it->second;
-    if (close) {
-        e.after.push_back({kKingGuard, 1});
+    for (const Guard& g : kGuards) {
+        if (close && g.actor == e.member.name) {
+            e.after.push_back({g.key, g.rest});
+        }
     }
     if (corner) {
         for (const BrainValue& v : e.in.values) {
@@ -1752,6 +1755,50 @@ bool Table::PutAfter(std::uint64_t actor, bool close, bool corner) {
         }
     }
     return !e.after.empty();
+}
+
+void Table::FollowGuards(CoopPuppet::Guest& guest, Entry& e) {
+    if (e.lock_only || e.member.role != Role::copy || e.member.runs_own || e.in.values.empty() ||
+        std::none_of(kGuards.begin(), kGuards.end(),
+                     [&e](const Guard& g) { return g.each_frame && g.actor == e.member.name; })) {
+        return;
+    }
+    (void)FindBoard(guest, e);
+    std::uint64_t values = 0;
+    if (e.blackboard == 0 || !guest.Read(e.blackboard + addr::kBoolValues, &values, sizeof values) || values == 0) {
+        return;
+    }
+    for (const Guard& g : kGuards) {
+        const BrainValue* want = g.each_frame && g.actor == e.member.name ? ValueOf(e.in, g.key) : nullptr;
+        const auto slot = std::find_if(e.slots.begin(), e.slots.end(),
+                                       [&g](const Slot& s) { return s.key.id == g.key && s.name_at != 0; });
+        if (want == nullptr || slot == e.slots.end()) {
+            continue;  // (another boss's, not sent by that owner's build, or not in this blackboard)
+        }
+        const std::uint8_t value = want->value != 0 ? 1 : 0;
+        std::uint8_t now = 0;
+        if (!guest.Read(values + slot->index, &now, sizeof now) || (now != 0) == (value != 0) ||
+            !guest.Write(values + slot->index, &value, sizeof value)) {
+            continue;
+        }
+        // As the game's setter: the change is counted.
+        std::int32_t counters = 0;
+        std::uint64_t changes = 0;
+        std::uint8_t count = 0;
+        if (guest.Read(e.blackboard + addr::kBoolChangeCount, &counters, sizeof counters) &&
+            static_cast<std::int64_t>(slot->index) < counters &&
+            guest.Read(e.blackboard + addr::kBoolChanges, &changes, sizeof changes) && changes != 0 &&
+            guest.Read(changes + slot->index, &count, sizeof count)) {
+            ++count;
+            (void)guest.Write(changes + slot->index, &count, sizeof count);
+        }
+        ++counts_.guard_puts;
+        ++e.back_by_key[g.key];  // (its fight line: a count near the frame rate: the copy's own AI writes it each frame)
+        if (e.copy_said.insert(g.key).second) {
+            Note(e.member.name + ": blackboard: a copy: guard " + KeyText(e.slots, g.key) + " set to its owner's " +
+                 std::to_string(value) + " (held to its owner's at every frame's start)");
+        }
+    }
 }
 
 std::optional<bool> Table::LockRead(std::uint64_t actor) const {

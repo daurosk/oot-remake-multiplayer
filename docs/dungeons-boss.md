@@ -1587,7 +1587,8 @@ perception ids):
 | Phantom Ganon | `Ganondorf_Common_ShootLioghtBallIndex`, `_CurrentDarknessAuraType`, `_IsCompletedFirstRally`, `_IsFirstAttackSecondHalfBattle`, `_IsDoFirstAttackAfterForceSpecialAttack`, `_IsForceSpecialAttack`, `DamageCountInLandBattle`, `IsFlyingBattleEnv`, `IsEstablishDisappear` (the sky or ground battle he is in, his ground fight's vanish; design-boss-sync-adult1 P6) |
 | Ganondorf | the same `Ganondorf_Common_` keys, his own `ShootLioghtBallIndex`, `FinalPhaseAttackActionNum`, `UseForceSpecialAttack`, `IsFinalPhaseStart`, `IsUnlockedBasicAttack` |
 | Morpha | `CheapCount`, `NextTentacleAttack`, `NowTentacleAttack`, `IsHalfPhase`, `IsHalfPhaseStart`, `IsHalfPhaseStartExecuted`, `IsFirstAttackExeced`, `IsSlamCleared`, `IsSpinCleared` |
-| Bongo Bongo | `ForceAttackCommand`, `IsForceRightHand`, `IsForceLeftHand`, `IsForceWait`, `LeftHandState`, `RightHandState` (the order each hand got last; design-boss-sync-adult2 P1) |
+| Bongo Bongo | `ForceAttackCommand`, `IsForceRightHand`, `IsForceLeftHand`, `IsForceWait`, `LeftHandState`, `RightHandState` (the order each hand got last; design-boss-sync-adult2 P1); on a copy only (see "Guards" below): `IsWeakpointEnable`, `IsDownGlassTruth`, the hands' `IsInvincibleEnable` and `IsHideModel` |
+| Big Octo | on a copy only: `Enemy_MiddleBoss_IsWeakPointOpen` |
 | Twinrova | `Twinrova_SameElementBulletContinuityNum`, `Twinrova_PrevElement` (her element streak: shots of one element in a row and the last element; design-boss-sync-adult2 P2) |
 | Ganon | `CurrentSequenceType`, `FinalRushCurrentHitNum`, `LifeAtChanceWaitStart`, the three weak points' life and broken flags, `IsForbidChargeAttack`, `CanRushAttack` |
 | Barinade | `CurrentFormType`, `CurrentJellyfishActionType`, `IsBeamAttackAfterChanceTime`, `IsKnockBackAfterChanceTime` (not `RemainArmCount`: no AI writer, the game's own arm code counts it in every game) |
@@ -1672,15 +1673,45 @@ Solo or co-op idle: no boss is listed, nothing is read or written.
 **Fight line (design-boss-sync-adult2 P0).** Every 2 s (`kFightLineUs`) each walked boss with a carried key or a
 watched key in its blackboard logs one line, owner and copy alike: `coop: bosses: fight: <actor> <owner|copy>
 p<owner>: rows <key>=<value>...; watch <key>=<value>...; back <key>=<count>...`. `rows` are its carried keys as its
-game holds them now, `watch` the keys of `kWatchKeys` (read only, never sent or put back: Bongo Bongo's weak point and
-model, his hands' action state, Twinrova's moves and utility keys, Ganondorf's floor requests, Ganon's
+game holds them now, `watch` the keys of `kWatchKeys` (read only, never sent or put back: Bongo Bongo's forced
+model, his hands' action state and shield effect, Twinrova's moves and utility keys, Ganondorf's floor requests, Ganon's
 middle demo), `back` how often each row was put back on this copy since it was first walked. Diff two players' logs
 with `tools/boss_keys_diff.py <log A> <log B>`: keys that differ and each row's put-back rate; a row put back more
-than once a second in a fight leaves the carried keys. Tested in `brain_state_test.cpp` (design-boss-sync-adult2).
+than once a second in a fight leaves the carried keys (not a guard of `kGuards`: it is set at every frame's start, and
+its count says how often the copy's own AI wrote another value). Tested in `brain_state_test.cpp` (design-boss-sync-adult2).
 
 **Tests.** `brain_state_test` (boss-copy-sync cases: the plan's kinds and frames; the copy's writes go back through the
 setters, again after its own AI moves them, not when the owner's own change comes; nothing before the owner's values,
 while it runs its own, or for a locked key; nothing once made ours). **Not proven in game.**
+
+## Guards: a copy opens and closes with its owner's boss (fix-boss-guards-follow-owner-0152)
+
+**Why (root cause).** A boss's weak point is a key in its blackboard that one of its moves opens and closes. A copy's own
+AI does not run that move as the owner's does (it starts late, or picks another branch), so the copy lay open on the
+screen and refused its player's hits. Seen for King Dodongo; the others are from their AI modules, not seen in a log.
+
+**Now** (`CoopBrainState::kGuards`, `Table::FollowGuards`). The guard's value goes with the owner's other keys. A copy has
+it at every frame's start, before its AI reads it, so its AI's own writes cannot take turns with it and flicker. It is
+never put in at a hand-over: only the move that opened it closes it. The new owner's game puts it at rest instead
+(`GuardCloses`, `PutAfter`), after the stun if our own hit made that stun. King Dodongo keeps the put-back after 6 frames.
+
+| Boss | Key | Who opens it | Can a copy miss it |
+|---|---|---|---|
+| Bongo Bongo | `IsWeakpointEnable` | his fight sequence (both hands down), frozen, his small hit | yes: carried |
+| Bongo Bongo | `IsDownGlassTruth` (his look while down) | his small hit | yes: carried |
+| Bongo Bongo | `IsForceModelVisible` | his death, for good | no: a copy that dies runs it |
+| his hands | `IsInvincibleEnable` (shield and its glow), `IsHideModel` | clench, crush, punch, the way home; hiding | yes: carried |
+| Big Octo | `IsWeakPointOpen` | the boomerang's stun | yes: carried |
+| King Dodongo | `IsInvincible` | his inhale, the bomb's blast | yes: carried before |
+| Ganon | the hands' and head's `IsEnable...WeakPoint` | worked out every frame from carried keys or a held animation event | no |
+| Gohma | `IsEnabledGuard` | a held animation event | no |
+| Iron Knuckle | `HasArmor` | lost once, for good | carried and handed over |
+| Dark Link | `IsEnabledArmor` | his brain, every frame | no |
+
+Barinade, Phantom Ganon, Volvagia, Morpha, Twinrova, Ganondorf, Flare Dancer, Meg, Dead Hand and the Lizalfos have no
+such key. The blackboard's own lock is not used: the AI's write node remembers a key it met locked and never writes it
+again. **Not proven:** whether his AI reads the weak point before or after its fight sequence writes it; the fight line's
+`back` count shows how often the copy wrote another value. Tests: `brain_state_test`, `boss_native_test`.
 
 ## King Dodongo handed over mid-roll rolls on to his old owner's target (tracker row 361, 0.12.1)
 

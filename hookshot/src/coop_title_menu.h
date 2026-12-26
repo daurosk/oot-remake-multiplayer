@@ -459,7 +459,9 @@ public:
         bool session_live = true;       // the co-op session is on (CoopSave::SessionLive)
     };
 
-    void Start(std::uint64_t now_ms, std::string host);
+    // `rows_wait`: the title's co-op rows wait too (a Join from them). Not for a guest back on the title (A303): Leave
+    // and the other rows stay open to it.
+    void Start(std::uint64_t now_ms, std::string host, bool rows_wait = true);
     void Stop() { phase_ = Phase::kOff; }
     // The host has no save yet (a new game): stop waiting, say so.
     void NoSave() {
@@ -470,7 +472,7 @@ public:
         if (waiting()) phase_ = Phase::kOwnSaves;
     }
     // Waiting with nothing late yet (the title's co-op rows wait).
-    bool active() const { return phase_ == Phase::kWait; }
+    bool active() const { return phase_ == Phase::kWait && rows_wait_; }
     // Step is called: wait, late, chose, ready or own saves.
     bool watching() const {
         return waiting() || phase_ == Phase::kChose || phase_ == Phase::kReady || phase_ == Phase::kOwnSaves;
@@ -506,6 +508,7 @@ private:
     enum class Phase { kOff, kWait, kLate, kChose, kReady, kDone, kOwnSaves, kHostNone, kHostGone };
     Phase phase_ = Phase::kOff;
     std::string host_;
+    bool rows_wait_ = true;
     std::uint64_t last_ms_ = 0;          // the last look
     std::uint64_t waited_ms_ = 0;        // wait: title time with nothing coming
     std::uint64_t back_ms_ = 0;          // chose: title time since it came back

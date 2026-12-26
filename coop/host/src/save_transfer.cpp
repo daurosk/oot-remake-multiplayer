@@ -862,6 +862,10 @@ bool old_coop_first(bool pending, bool title_up, bool in_game, bool on_pending_d
   return pending && title_up && !in_game && on_pending_dir;
 }
 
+bool host_save_awaited(const AwaitedSave& a) {
+  return a.pending && !a.suspended && a.live && !a.in_game && !a.save_in && !a.no_save;
+}
+
 bool decide_again(bool decided, bool over, bool in_game) {
   return decided && over && !in_game;
 }

@@ -263,11 +263,11 @@ std::string HostChangedLine(std::uint8_t before, std::uint8_t after, std::string
     return std::string(name) + " is now the host: their save is the one played";
 }
 
-std::string TitleHostLine(bool connected, bool self_hosts, std::string_view host_name) {
+std::string TitleHostLine(bool connected, bool self_hosts, std::string_view host_name, bool lists_theirs) {
     if (!connected) return {};
     if (self_hosts) return "Co-op: you host. Continue loads your save.";
     return "Co-op: " + (host_name.empty() ? std::string("another player") : std::string(host_name)) +
-           " hosts. Continue loads their save.";
+           (lists_theirs ? " hosts. Continue loads their save." : " hosts. Continue plays your own save.");
 }
 
 std::string NoKnockLine(std::string_view word, std::string_view who) {

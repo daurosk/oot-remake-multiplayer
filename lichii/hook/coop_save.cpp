@@ -985,12 +985,13 @@ void SetSwitch(std::function<std::string()> root, std::function<bool(const std::
 
 void NoteInGame(bool in_game) {
     std::lock_guard lock(g_mutex);
-    // (the title's menu up: a Link read there is the title's own scene behind it (Link rides Epona), never a file
-    // played; read as one, a guest back on the title from a join never switched to the host's save, a test run
-    // 2026-11-20)
-    g_in_game = in_game && !g_title_up;
-    if (in_game && g_guest_live) g_guest_played = true;   // (the title's ask, TitleResync)
-    Say(g_lines.on_in_game(in_game));
+    // (the title screen lives: a Link read there is the title's own scene's, on Epona behind the menu, its movie or its
+    // Options page, where the menu's step stops: no file is played. The movie comes again and again: counted, he made a
+    // guest ask for the host's save anew each time, A303)
+    const bool played = in_game && !OnTitleLocked();
+    g_in_game = played;
+    if (played && g_guest_live) g_guest_played = true;   // (the title's ask, TitleResync)
+    Say(g_lines.on_in_game(played));
 }
 
 bool HostSaveReady() {
@@ -1056,6 +1057,23 @@ bool HostSaveComing() {
     const auto& a = g_guest.assembler;
     return a.received() != 0 && a.received() < a.count() &&
            CoopEvery::NowUs() - g_guest.last_part_us < CoopEvery::kSaveStuckUs;
+}
+
+bool HostSaveAwaited() {
+    std::lock_guard lock(g_mutex);
+    save::AwaitedSave a;
+    a.pending = !g_pending.empty();
+    a.suspended = g_suspended;
+    a.live = g_guest_live;
+    a.in_game = FolderBusyLocked();   // (a file played, or a run's trip: its file loads by itself)
+    a.save_in = g_guest.unwritten.has_value();
+    a.no_save = g_guest.no_save;
+    return save::host_save_awaited(a);
+}
+
+bool TitleListsHostSave() {
+    std::lock_guard lock(g_mutex);
+    return g_pending.empty() && save::is_coop_dir(g_dir);
 }
 
 bool HostHasNoSave() {

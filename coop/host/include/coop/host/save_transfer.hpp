@@ -582,6 +582,18 @@ PendingStep pending_step(bool slot_in, bool title_up, bool in_game);
 // folder.
 bool old_coop_first(bool pending, bool title_up, bool in_game, bool on_pending_dir);
 
+// A303: a guest's host's save was asked for and is not in: the title must say so, whichever way the ask came (a Join at
+// the title, a return to the title, Resync from host, a join with a file loaded).
+struct AwaitedSave {
+  bool pending = false;     // the co-op folder waits for the save (g_pending)
+  bool suspended = false;   // the player's own pick loads: their choice
+  bool live = false;        // a connected guest of the session
+  bool in_game = false;
+  bool save_in = false;     // whole already: written and switched to at once
+  bool no_save = false;     // the host said it has none
+};
+bool host_save_awaited(const AwaitedSave& a);
+
 // A guest's save state for ONE session (CoopSave): the ask sent, the parts coming in, a slot that came before the
 // save folder was open, whether the host's save is written, the "stuck" note said. A new session starts from a
 // fresh one (GuestSession{}), so a second Join in the same run asks again and gets the save again.

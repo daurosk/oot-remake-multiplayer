@@ -1358,8 +1358,9 @@ std::string RefusedLine(const std::string& reason) {
     return "Your friend's game turned this one away: " + ShortReason(reason) + ".";
 }
 
-void SaveWait::Start(std::uint64_t now_ms, std::string host) {
+void SaveWait::Start(std::uint64_t now_ms, std::string host, bool rows_wait) {
     phase_ = Phase::kWait;
+    rows_wait_ = rows_wait;
     host_ = Trim(host).empty() ? std::string("your friend") : std::string(Trim(host));
     last_ms_ = now_ms;
     waited_ms_ = 0;

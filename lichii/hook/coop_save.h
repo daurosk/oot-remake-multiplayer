@@ -137,6 +137,13 @@ bool HostSaveReady();
 // written and switched to. (A title waiting for it counts no wait time then.)
 bool HostSaveComing();
 
+// A303: a guest's host's save was asked for (whichever way) and is not in yet: until it is, the title offers this
+// player's own saves (save::host_save_awaited).
+bool HostSaveAwaited();
+
+// The save folder the title lists now is the co-op one with the host's save, and no switch waits: Continue loads it.
+bool TitleListsHostSave();
+
 // The host said it has no save yet (a new game): nothing to wait for.
 bool HostHasNoSave();
 

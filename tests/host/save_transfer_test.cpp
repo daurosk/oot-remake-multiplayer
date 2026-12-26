@@ -1688,6 +1688,23 @@ TEST_CASE("save transfer: a rejoin with the game on an earlier host's save goes 
   CHECK_FALSE(save::old_coop_first(true, false, false, true));  // a pick loading (suspended): after it
 }
 
+TEST_CASE("save transfer: a guest's title waits for the host's save however it was asked (A303)") {
+  save::AwaitedSave a;
+  a.pending = a.live = true;
+  CHECK(save::host_save_awaited(a));   // back on the title, asked again, nothing in yet
+  const auto with = [&](bool save::AwaitedSave::* field, bool v) {
+    save::AwaitedSave b = a;
+    b.*field = v;
+    return save::host_save_awaited(b);
+  };
+  CHECK_FALSE(with(&save::AwaitedSave::pending, false));    // solo, the host, or already switched
+  CHECK_FALSE(with(&save::AwaitedSave::live, false));       // the session is over
+  CHECK_FALSE(with(&save::AwaitedSave::suspended, true));   // the player's own pick loads
+  CHECK_FALSE(with(&save::AwaitedSave::in_game, true));
+  CHECK_FALSE(with(&save::AwaitedSave::save_in, true));
+  CHECK_FALSE(with(&save::AwaitedSave::no_save, true));
+}
+
 TEST_CASE("save transfer: a new host's save for the co-op folder already mounted leaves it first (Longshot 3.1)") {
   // rejoin-host-273-2: Longshot 3.1 stages the mounted folder in a work copy; a remount of the same folder copies
   // nothing again. So with the new save in, a guest on the co-op folder still goes to its own folder first, and the

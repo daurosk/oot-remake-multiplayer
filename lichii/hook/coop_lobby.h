@@ -109,7 +109,8 @@ std::string WaitingLine(bool new_player = false, std::uint16_t wait_s = 0);
 // changed, and when this game is the new host (the host_changed event's own line says that).
 // `before`/`after`: the host's number (0 none), `name`: the new host's, `self`: the new host is this game.
 std::string HostChangedLine(std::uint8_t before, std::uint8_t after, std::string_view name, bool self);
-// The title's hint line in a session: who hosts, so a player knows whose save Continue loads. "" when not connected.
-std::string TitleHostLine(bool connected, bool self_hosts, std::string_view host_name);
+// The title's hint line in a session: who hosts, and whose save Continue loads. "" when not connected.
+// `lists_theirs`: a guest's title lists the host's save now (CoopSave::TitleListsHostSave); else its own saves (A303).
+std::string TitleHostLine(bool connected, bool self_hosts, std::string_view host_name, bool lists_theirs);
 
 }  // namespace CoopLobby

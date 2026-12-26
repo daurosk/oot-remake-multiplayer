@@ -324,6 +324,7 @@ bool ThisLocalSeat() {
 void EndLauncher(const char* why, bool keep_ini = false) {
     if (!g_coop_on) return;
     g_coop_on = false;
+    CoopTitle::StopSaveWait();   // (A303: before the client goes, or the title says that the host's game ended)
     CoopHookshot::StopSteamWay();   // (Steam ways: it began beside the start's session)
     CoopHook::End();
     CoopLobby::Forget();   // (the Lobby tab shows nobody once co-op is left, as the menu's own Leave)
@@ -1780,11 +1781,11 @@ void Leave(bool to_title) {
     g_join_planned = g_join_keeps = false;
     g_room_fallback.clear();
     LOG_INFO(Core, "coop: multiplayer tab: {}", g_doing == "hosting" ? "stop hosting" : "leave the friend's game");
+    CoopTitle::StopSaveWait();   // (A303: before the client goes, or the title says that the host's game ended)
     // (co-op that came with the game's start has no session of HostMenu's to stop: its client is ended here, the server
     // and the other players go on; fix-leave-config-session-0152: the menu's Leave left it running)
     EndLauncher("the player left", true);
     CoopHookshot::HostMenu().LeaveSoon();
-    CoopTitle::StopSaveWait();
     g_doing.clear();
     DropJoinTrip(false, "the join's session is over");
     g_lan_lines.clear();

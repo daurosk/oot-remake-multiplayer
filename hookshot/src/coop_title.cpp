@@ -148,6 +148,7 @@ std::atomic<bool> g_mod_asked{false};    // a code mod asked for a re-read (AskS
 std::atomic<bool> g_title_set_up{false};  // a title was set up (the open one left): RefreshSaveList's ask ends
 std::atomic<bool> g_list_open{false};    // a re-read is asked or running (a mod's or co-op's): not ready
 std::mutex g_mutex;
+bool g_wait_stopped = false;       // StopSaveWait (a Leave): not begun again for the ask that was on then (WatchHostSave)
 CoopTitleMenu::SaveWait g_wait;   // Join at the title -> what the title says while the host's save comes
 // The title's own hint line (Pa_CoopHint_00) says g_wait's line: nothing drawn for it (B10, reports/ui-audit-01112.md).
 std::atomic<bool> g_wait_on_hint{false};
@@ -1373,7 +1374,8 @@ void StepMenu(void* ctx, std::uint64_t screen) {
             for (const auto& p : seen.players) {
                 if (p.host) host_name = p.name;
             }
-            host_line = CoopLobby::TitleHostLine(seen.connected && seen.host != 0, seen.host == seen.self, host_name);
+            host_line = CoopLobby::TitleHostLine(seen.connected && seen.host != 0, seen.host == seen.self, host_name,
+                                                 CoopSave::TitleListsHostSave());
         }
         // (the host's save on its way after a Join here comes first: "Loading Saria's save...", the name is data)
         const std::string said = match.now           ? match.line
@@ -2055,6 +2057,19 @@ std::uint64_t NativePad(std::uint64_t buttons, std::int32_t stick[4]) {
 // what the title says, and the pending switch, step on every pad, whatever the title shows. g_mutex.
 void WatchHostSave(bool title) {
     CoopSave::NoteTitle(title);   // (a guest switches to the host's save only on the title's menu)
+    // A303: the host's save is asked for again without a Join here (a guest back on the title, Resync from host, a join
+    // with a file loaded): the title waits for it and says so just the same; before, it said Continue loads the host's
+    // save while it still listed this player's own.
+    const bool awaited = CoopSave::HostSaveAwaited();
+    if (!awaited) g_wait_stopped = false;
+    if (title && awaited && !g_wait_stopped && !g_wait.waiting() && !g_wait.chose() && !InGame()) {
+        std::string host;
+        for (const auto& p : CoopLobby::Now().players) {
+            if (p.host) host = p.name;
+        }
+        g_wait.Start(NowMs(), host, false);
+        LOG_INFO(Core, "coop: title: host's save: {} (asked for again, no Join here)", g_wait.Line());
+    }
     if (g_wait.waiting() && CoopSave::HostHasNoSave()) {
         g_wait.NoSave();
         LOG_INFO(Core, "coop: title: host's save: {}", g_wait.Line());
@@ -2369,6 +2384,7 @@ bool FocusOffFirst() {
 bool StartSaveWait(const std::string& host) {
     std::lock_guard lock(g_mutex);
     g_wait.Start(NowMs(), host);
+    g_wait_stopped = false;
     g_choice.Clear();   // (an A before the join was not a choice of the host's save or not)
     return TitleUp();
 }
@@ -2376,6 +2392,7 @@ bool StartSaveWait(const std::string& host) {
 void StopSaveWait() {
     std::lock_guard lock(g_mutex);
     g_wait.Stop();
+    g_wait_stopped = true;
     g_auto_load_until = 0;
 }
 

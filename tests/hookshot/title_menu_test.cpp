@@ -384,6 +384,18 @@ void Run(SaveWait& a, std::uint64_t from, std::uint64_t to, const SaveWait::Inpu
 }
 }  // namespace
 
+TEST_CASE("title menu: a guest back on the title waits for the host's save with its co-op rows open (A303)") {
+    SaveWait a;
+    a.Start(1000, "Saria", false);
+    CHECK(a.waiting());
+    CHECK_FALSE(a.active());   // (Leave stays in reach)
+    CHECK(a.Line() == "Getting Saria's save: don't load a save yet...");
+    a.Step(3000, Look(true, true));
+    CHECK(a.Line() == "Saria's save is in: load any save.");
+    a.Start(4000, "Saria");   // (a Join: the rows wait again)
+    CHECK(a.active());
+}
+
 TEST_CASE("title menu: after Join the title says what the host's save does, and presses nothing") {
     // Tick has nothing that presses: only rearm (the host's save offered again).
     static_assert(sizeof(SaveWait::Tick) == sizeof(bool));
@@ -570,6 +582,14 @@ TEST_CASE("title menu: the host drops while the save is awaited: it stops waitin
     CHECK_FALSE(a.watching());
     CHECK(a.Line() == "Saria's game ended before the save came: Continue plays your own save, New Game starts a "
                       "new one.");
+    // our own Leave (A303): stopped before the session goes, so nobody's game "ended"
+    SaveWait left;
+    left.Start(0, "Saria", false);
+    Run(left, 100, 3000, Look(false, true));
+    left.Stop();
+    left.Step(3100, off);
+    CHECK_FALSE(left.watching());
+    CHECK(left.Line().empty());
     // late: the same
     SaveWait late;
     late.Start(0, "Saria");

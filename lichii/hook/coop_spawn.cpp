@@ -15,6 +15,7 @@
 #include "coop_pose.h"  // anim-sync-all P1: DrivesCopyActor
 #include "coop_link_sound.h"  // row 343: NoteOurCastField
 #include "coop_objects_sync.h"  // QuatOf
+#include "coop_rogue_effects_make.h"  // Trial of Courage P1b: effect copies (N4), their blast in reach
 #include "coop_shot_reflect.h"
 #include "coop_weapon_look.h"  // weapon looks P5: a copy's look keys
 
@@ -3508,7 +3509,6 @@ Director& TheDirector() {
 #include "coop_quest.h"  // LiveStep (audit-minigames-coop-0152)
 #include "coop_core_switches.h"
 #include "coop_svc.h"
-#include "coop_rogue_effects_make.h"  // Trial of Courage P1b: effect copies (N4)
 #include "coop_rogue_items_game.h"   // weapon looks P5: LookBits
 
 namespace CoopSpawn {

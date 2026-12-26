@@ -171,17 +171,19 @@ std::optional<std::pair<std::uint64_t, std::uint64_t>> LifeWords(CoopPuppet::Gue
     return std::pair{value + 8, max + 8};
 }
 
-void PublishMods(const rl::Loadout& loadout) {
-    const rl::Mods m = loadout.mods();
+// (lock held) The Life step's view, and whether the Step is still wanted. Work left counts too: rows taken or given while
+// a look or a sound plays (a run's end) must not put the Step to sleep before it ended them.
+void PublishMods(const State& s) {
+    const rl::Mods m = s.loadout.mods();
     g_might.store(m.might_pct, std::memory_order_release);
     g_frost.store(m.frost_pct, std::memory_order_release);
     g_fortitude.store(m.fortitude_pct, std::memory_order_release);
     g_iron_every.store(m.iron_every, std::memory_order_release);
-    g_step.Publish(loadout.StepReady());
+    g_step.Publish(s.loadout.StepReady());
     if (!m.embrace) {
         g_embrace_ready.store(false, std::memory_order_release);
     }
-    g_busy.store(loadout.Busy(), std::memory_order_release);
+    g_busy.store(s.loadout.Busy() || s.Working(), std::memory_order_release);
 }
 
 void Push(State& s, Job job) {
@@ -404,7 +406,7 @@ Armed Arm(std::string_view id, int level) {
     State& s = TheState();
     std::lock_guard lock(s.mutex);
     const Armed a = s.loadout.Arm(id, level);
-    PublishMods(s.loadout);
+    PublishMods(s);
     return a;
 }
 
@@ -413,7 +415,7 @@ void Disarm() {
     std::lock_guard lock(s.mutex);
     s.loadout.Disarm();
     s.grants.clear();  // (aura P3: the run's grant picks go with its rows)
-    PublishMods(s.loadout);
+    PublishMods(s);
 }
 
 void OwnGrant(std::uint8_t id, int level) {
@@ -428,7 +430,7 @@ void Disarm(std::string_view id) {
     State& s = TheState();
     std::lock_guard lock(s.mutex);
     s.loadout.Disarm(id);
-    PublishMods(s.loadout);
+    PublishMods(s);
 }
 
 bool WardUp() {
@@ -481,10 +483,7 @@ void SetBonus(rl::Source source, const rl::Bonus& bonus) {
     std::lock_guard lock(s.mutex);
     s.loadout.SetBonus(source, bonus);
     // A Bonus needs no row: with none owned nothing else tells the Life step (Might, Fortitude) or wakes the Step (hearts).
-    PublishMods(s.loadout);
-    if (s.Working()) {
-        g_busy.store(true, std::memory_order_release);
-    }
+    PublishMods(s);
 }
 
 void SetMomentumLook(bool on) {
@@ -539,7 +538,7 @@ std::optional<CoopPuppet::Call> Step(CoopPuppet::Guest& guest, const Here& here)
         s.loadout.Rearm(here.now_ms);
     }
     if (!s.loadout.Busy() && !s.Working()) {
-        PublishMods(s.loadout);
+        PublishMods(s);
         if (auto c = WeaponLook(s, guest)) {  // (no Link-side row: the weapon look, when wanted)
             return c;
         }
@@ -594,8 +593,7 @@ std::optional<CoopPuppet::Call> Step(CoopPuppet::Guest& guest, const Here& here)
         Push(s, Job{Job::Kind::sound, std::string(key)});
     }
     SayCounts(s);
-    PublishMods(s.loadout);
-    g_busy.store(s.loadout.Busy() || s.Working(), std::memory_order_release);
+    PublishMods(s);
     if (s.main == 0) {
         return std::nullopt;
     }

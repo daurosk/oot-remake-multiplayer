@@ -186,7 +186,7 @@ private:
         std::uint64_t alone = 0;    // steps since the session's end
         int triggers = 0;
         int pulses = 0;
-        std::optional<std::uint8_t> copy_flags;  // a copy: its flags as last said
+        std::string copy_line;  // a copy: its line as last said
         int copy_said = 0;
         std::string animation;
     };
@@ -253,14 +253,18 @@ private:
     }
 
     // fix-phantom-ganon-nonowner-0152: "you can't see him in the paintings" (a copy's game). Read only: whether this
-    // game's own paintings are asked, picked and shown in the ride.
+    // game's own paintings are asked, picked and shown in the ride. Said at every change of the flags, the picked place
+    // or a show: the ask alone is taken back by the pick in the same frame or the next, mostly between two walks.
     void CopyLine(CoopPuppet::Guest& guest, Ride& r) {
         const std::uint64_t custom = r.animation == kRide && r.copy_said < kCopyLines ? Custom(guest, r.actor) : 0;
         const auto flags = custom != 0 ? Get<std::uint8_t>(guest, custom + kFlags) : std::nullopt;
-        if (flags && flags != r.copy_flags) {
-            r.copy_flags = flags;
+        if (!flags) {
+            return;
+        }
+        if (std::string line = Line("a copy", guest, r, custom, flags); line != r.copy_line) {
             ++r.copy_said;
-            Say("a copy", guest, r, custom, flags);
+            r.copy_line = line;
+            notes_.push_back(std::move(line));
         }
     }
 
@@ -327,6 +331,11 @@ private:
 
     void Say(const std::string& what, CoopPuppet::Guest& guest, const Ride& r, std::uint64_t custom,
              std::optional<std::uint8_t> flags) {
+        notes_.push_back(Line(what, guest, r, custom, flags));
+    }
+
+    std::string Line(const std::string& what, CoopPuppet::Guest& guest, const Ride& r, std::uint64_t custom,
+                     std::optional<std::uint8_t> flags) const {
         char text[96] = "flags ?";
         if (custom != 0 && flags) {
             const auto at = Get<std::array<float, 3>>(guest, custom + kAppearPos).value_or(std::array<float, 3>{});
@@ -340,7 +349,7 @@ private:
             line += std::string(p.name.ends_with("Imitation") ? ", imitation" : ", performer") + " show " +
                     (on ? std::to_string(*on) : std::string("?"));
         }
-        notes_.push_back(line + ")");
+        return line + ")";
     }
 
     std::uint64_t step_ = 0;

@@ -1408,7 +1408,7 @@ TEST_CASE("boss-copy-sync: no put-back while the copy runs its own changes, befo
 }
 
 TEST_CASE("fix-king-dodongo-roll-hits-0152: a copy of King Dodongo opens and closes with its owner's, made ours it is closed") {
-    constexpr char kGuard[] = "DungeonBossDodongo_IsInvincible";
+    static constexpr char kGuard[] = "DungeonBossDodongo_IsInvincible";
     const auto G = [](std::int32_t v) { return BrainValue{KeyId(kGuard), v}; };
     const auto board = [](FakeGuest& g, bool closed) {
         g.Blackboard(kDodongo, kBoard, {{kCorner, 0}}, {{kReverse, 0}, {kSpawn, 0}, {kGuard, closed ? 1 : 0}});

@@ -175,7 +175,7 @@ TEST_CASE("rogue combos P3: avalanche, thunderclap, blazing_stride: partners, th
     CHECK(stride.count[0] == 5);
     CHECK(stride.radius_dm[0] == 35);
     CHECK(stride.moving_only);
-    CHECK(stride.look_gap_ms == 4000);
+    CHECK(stride.look_gap_ms == 1000);
 }
 
 TEST_CASE("rogue combos P3: the condition first, then the blasts on the nearest enemies, cut to the room") {

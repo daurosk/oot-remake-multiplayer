@@ -19,6 +19,16 @@ std::uint32_t Permille(std::uint32_t ms, std::uint32_t permille) {
 
 }  // namespace
 
+std::uint32_t LookLife(std::string_view key) {
+    return key.starts_with("Coop_Power_FireFeet") ? kFireFeetLifeMs : kLookLifeMs;
+}
+
+std::uint32_t SoundLife(std::string_view key) {
+    const bool tune = key.starts_with("Healing_") || key.starts_with("NayruLove_") || key == kStepSound ||
+                      key == "DinFire_Shoot";
+    return tune ? kSoundTuneLifeMs : kSoundLifeMs;
+}
+
 std::uint32_t Mods::Cooldown(std::uint32_t ms) const {
     return Permille(ms, haste_permille);
 }
@@ -175,6 +185,7 @@ void Loadout::Rearm(std::uint64_t now_ms) {
     font_last_ = now_ms;
     if (ward_on_) {
         ward_until_ = 0;  // ends at the next Step (its look went with the scene)
+        ward_own_ = false;  // ... with no sound in the new one
     }
 }
 
@@ -182,9 +193,13 @@ bool Loadout::Due(const Owned& o, std::uint64_t now_ms, std::uint32_t cooldown) 
     return !o.last || now_ms - *o.last >= cooldown;
 }
 
-void Loadout::StartWard(Orders& out, std::uint64_t now_ms, std::uint32_t ms) {
+void Loadout::StartWard(Orders& out, std::uint64_t now_ms, std::uint32_t ms, bool own) {
     if (ms == 0) {
         return;
+    }
+    if (own && !std::exchange(ward_own_, true)) {  // (one made longer: cast already)
+        out.keys.push_back(kWardStartKey);
+        out.sounds.push_back(kWardStartSound);
     }
     ward_until_ = std::max(ward_on_ ? ward_until_ : 0, now_ms + ms);
     ward_on_ = true;
@@ -206,6 +221,9 @@ Orders Loadout::Step(std::uint64_t now_ms, const Hold& hold, const std::optional
         ward_on_ = false;
         ward_until_ = 0;
         out.ward_end = true;
+        if (std::exchange(ward_own_, false)) {
+            out.sounds.push_back(kWardEndSound);
+        }
     }
     std::optional<Vitals> v = vitals;
     if (v && v->max <= 0) {
@@ -225,6 +243,7 @@ Orders Loadout::Step(std::uint64_t now_ms, const Hold& hold, const std::optional
             vessel_ += add;
             v->life = v->max;
             out.keys.push_back(kHealFullKey);  // (fix-trial-effects-show-0152: the fill shows the game's heal look)
+            out.sounds.push_back(kHealFullSound);
             out.lines.push_back("heart_vessel: " + std::to_string(add) + " quarter(s) more, max " +
                                 std::to_string(v->max) + ", filled");
         } else {
@@ -253,7 +272,7 @@ Orders Loadout::Step(std::uint64_t now_ms, const Hold& hold, const std::optional
         if (r.id == "nayrus_ward") {
             if (Due(o, now_ms, m.WardCooldown(ra::At(r, r.cooldown_ms, o.level)))) {
                 o.last = now_ms;
-                StartWard(out, now_ms, ra::At(r, r.amount, o.level));
+                StartWard(out, now_ms, ra::At(r, r.amount, o.level), true);
                 out.lines.push_back("nayrus_ward: up " + std::to_string(ra::At(r, r.amount, o.level)) + " ms (level " +
                                     std::to_string(o.level) + ")");
             }
@@ -262,7 +281,7 @@ Orders Loadout::Step(std::uint64_t now_ms, const Hold& hold, const std::optional
             // body, so none starts in a form (one would also take the form death's lethal loss: OnOurLink).
             if (!hold.in_form && Due(o, now_ms, m.WardCooldown(ra::At(r, r.ward_every_ms, o.level)))) {
                 o.last = now_ms;
-                StartWard(out, now_ms, ra::At(r, r.ward_ms, o.level));
+                StartWard(out, now_ms, ra::At(r, r.ward_ms, o.level), true);
                 for (const std::string_view k : r.ward_looks) {
                     if (!k.empty()) {
                         out.keys.push_back(k);
@@ -279,6 +298,7 @@ Orders Loadout::Step(std::uint64_t now_ms, const Hold& hold, const std::optional
                 const std::uint32_t ward = ra::At(r, r.ward_ms, o.level);
                 StartWard(out, now_ms, ward);
                 out.keys.push_back(kStepKey);
+                out.sounds.push_back(kStepSound);
                 out.lines.push_back("farores_step: a hit dodged, ward " + std::to_string(ward) + " ms (level " +
                                     std::to_string(o.level) + ")");
             }
@@ -293,6 +313,7 @@ Orders Loadout::Step(std::uint64_t now_ms, const Hold& hold, const std::optional
             v->life += heal;
             out.life = v->life;
             out.keys.push_back(v->life >= v->max ? kHealFullKey : kHealKey);
+            out.sounds.push_back(kHealSound);
             out.lines.push_back(std::string(r.id) + ": +" + std::to_string(heal) + " quarter(s), life " +
                                 std::to_string(v->life) + " of " + std::to_string(v->max));
             if (const std::uint32_t ward = ra::At(r, r.ward_ms, o.level); ward != 0 && !hold.in_form) {
@@ -308,6 +329,7 @@ Orders Loadout::Step(std::uint64_t now_ms, const Hold& hold, const std::optional
             const Row& r = *e->row;
             StartWard(out, now_ms, ra::At(r, r.ward_ms, e->level));
             out.keys.push_back(kHealFullKey);
+            out.sounds.push_back(kHealFullSound);
             std::string what = "embrace: a killing blow turned, ward " + std::to_string(ra::At(r, r.ward_ms, e->level)) + " ms";
             if (v && v->life < CoopRogueCombos::kEmbraceQuarters) {
                 v->life = std::min(v->max, CoopRogueCombos::kEmbraceQuarters);
@@ -324,7 +346,7 @@ Orders Loadout::Step(std::uint64_t now_ms, const Hold& hold, const std::optional
         if (const Owned* o = Find("great_fairys_gift")) {
             const Row& r = *o->row;
             out.keys.push_back(kMagicFullKey);
-            out.keys.push_back(kGiftKey);
+            out.sounds.push_back(kMagicFullSound);
             std::string what = "great_fairys_gift: wave";
             if (v && v->mp && v->mp_max && *v->mp_max > 0) {
                 const auto add = std::max<std::int32_t>(

@@ -171,7 +171,8 @@ void Gained(const Now& n, const std::vector<sh::Done>& done) {
         const sh::BoonRow& row = RowOf(d.shrine.boon);
         Log("shrine done by " + std::to_string(d.players) + " players -> " + row.name + " " + std::to_string(d.level));
         if (!n.in_arena) continue;
-        CoopRogueEffectsLinkGame::Look(CoopRogueEffectsLink::kGiftKey);
+        CoopRogueEffectsLinkGame::Look(CoopRogueEffectsLink::kMagicFullKey);
+        CoopRogueEffectsLinkGame::Sound(CoopRogueEffectsLink::kMagicFullSound);
         CoopHook::LocalNotice(CoopI18n::Tr(row.title) + ": " + CoopI18n::Tr(row.gain) + ", " +
                               CoopI18n::Tr("for everyone") + " (" + std::to_string(d.level) + " / " +
                               std::to_string(row.cap) + ")");

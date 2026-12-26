@@ -44,8 +44,8 @@ TEST_CASE("rogue make: the live effect copies, held and dropped") {
     CHECK_FALSE(c.Holds(0x9000));
 }
 
-TEST_CASE("rogue make: a make row's look is a key on our Link (tremor: the hammer's ground wave, ember: the cast)") {
-    CHECK(CoopRogueArsenal::Find("megaton_tremor")->look == "ShockWave_Ground");
+TEST_CASE("rogue make: a make row's look is a key on our Link (tremor: the pack's quake, ember: the cast)") {
+    CHECK(CoopRogueArsenal::Find("megaton_tremor")->look == "Coop_Power_Quake");
     CHECK(CoopRogueArsenal::Find("dins_ember")->look == "DinTrigger");
     CHECK(CoopRogueArsenal::Find("bomb_bloom")->look.empty());  // (its blast is the spawn sync's)
     for (const auto& r : CoopRogueArsenal::kRows) {

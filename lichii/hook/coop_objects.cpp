@@ -12427,7 +12427,9 @@ private:
             const s32 state =
                 shootable ? r.Get<s32>(shootable + CoopShotReflect::addr::kShootableState).value_or(-1) : -1;
             if (at) {
-                balls.push_back({actor, *at, state == CoopShotReflect::addr::kRecordStateShot, player});
+                // (their delay of our boss is not known here: ours of them, over the same line)
+                balls.push_back({actor, *at, state == CoopShotReflect::addr::kRecordStateShot, player,
+                                 player ? CoopObjects::Sync::ShownDelayUs(*player) / 1000 : 0});
             }
         }
         const auto figure = [&](u8 n) -> std::optional<std::array<float, 3>> {

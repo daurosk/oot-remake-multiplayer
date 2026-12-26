@@ -148,6 +148,7 @@ public:
         bool shot = false;                    // its Shootable state is Shoot: it flies at a player
         std::optional<std::uint8_t> player{};  // whom it goes at now, when it is to wait for them (none: our own Link,
                                                // or a player whose return this game need not wait for)
+        std::uint64_t shown_ms = 0;  // how late that player's game shows our boss, so shoots the ball there
     };
     // Where a player's figure stands here (none: down, gone or not shown: nothing waits for them).
     using Figure = std::function<std::optional<std::array<float, 3>>(std::uint8_t)>;
@@ -157,7 +158,8 @@ public:
     };
     // Each frame, every rally ball -> the ones to keep in place now. There is no fixed time for a lost or late word: a
     // ball waits at most as long as it flew. Their game flies the same leg, begun one trip after ours, and its word takes
-    // one trip more, so a word later than that needs a round trip longer than the whole flight.
+    // one trip more, so a word later than that needs a round trip longer than the whole flight. A copy shoots when its
+    // throw is shown, so that player's shown delay (Ball::shown_ms) is waited on top (design-boss-copies-0152 P4).
     std::vector<Hold> See(std::span<const Ball> balls, const Figure& figure, std::uint64_t now_ms);
     // That player's game says the ball is over there: it waits no more on this leg.
     void Over(std::uint64_t ball);
@@ -171,6 +173,7 @@ private:
         std::optional<std::uint8_t> player{};  // this leg's: a return's next pick is set before the ball turns
         std::optional<std::array<float, 3>> aim{};
         std::uint64_t held_ms = 0;  // 0: not yet
+        std::uint64_t shown_ms = 0;  // (Ball)
         std::array<float, 3> place{};
         bool over = false;  // their word came
         bool done = false;  // let go: not held again on this leg

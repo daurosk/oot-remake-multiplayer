@@ -580,8 +580,9 @@ TEST_CASE("fix-rally-ball-waits-for-player-0152: the ball for another player wai
     float x = 12.0f;  // the game's own place of the ball: 8 m a second at P1, whatever it was before
     std::optional<std::uint8_t> player = 1;
     bool shot = true;
+    std::uint64_t shown = 0;  // how late their game shows our boss
     const auto frame = [&] {
-        const std::vector<BallWait::Ball> balls{{kBall, {x, 1.0f, 0.0f}, shot, player}};
+        const std::vector<BallWait::Ball> balls{{kBall, {x, 1.0f, 0.0f}, shot, player, shown}};
         const auto holds = w.See(balls, figure, now);
         now += 20;
         if (!holds.empty()) {
@@ -642,6 +643,15 @@ TEST_CASE("fix-rally-ball-waits-for-player-0152: the ball for another player wai
         }
         CHECK(now - from + 60 >= flew);
         CHECK_FALSE(frame());
+    }
+    SUBCASE("their game shoots it as late as it shows our boss: that long is waited on top (boss copies P4)") {
+        shown = 300;
+        const std::uint64_t flew = fly();
+        const std::uint64_t from = now;
+        while (frame()) {
+            REQUIRE(now - from <= flew + shown + 40);
+        }
+        CHECK(now - from + 60 >= flew + shown);
     }
     SUBCASE("they go down, leave, or are gone while it waits") {
         fly();

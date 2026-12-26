@@ -242,7 +242,8 @@ private:
 // place, never lower. 16:9 and wider: 0, nothing moved.
 inline constexpr const char* kRootPane = "RootPane";
 inline constexpr float kHudTop = 969.0f;   // the timer frame's upper edge (MiniGameTimer_00 W_Base_01; test_rogue_ui)
-// How far up, for the hearts' lower edge on the canvas and our layout's scale as drawn (pure, tested).
+// How far up in the root pane's own units, for the hearts' lower edge on the canvas and our layout's scale as drawn: on
+// the canvas the HUD's top is then at scale * (kHudTop + this) (pure, tested).
 float Rise(std::optional<float> hearts_bottom, float scale);
 
 class Place {

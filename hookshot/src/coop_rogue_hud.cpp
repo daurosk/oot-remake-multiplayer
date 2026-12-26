@@ -541,8 +541,9 @@ void Bar::Hide(nui::Game& game) {
 // ---- the HUD's place ----
 
 float Rise(std::optional<float> hearts_bottom, float scale) {
-    if (!hearts_bottom || !std::isfinite(*hearts_bottom)) return 0.0f;
-    return std::max(0.0f, *hearts_bottom - CoopPartyHud::kBlockGap - scale * kHudTop);
+    if (!hearts_bottom || !std::isfinite(*hearts_bottom) || !(scale > 0.0f)) return 0.0f;
+    // (in the layout's own units: Longshot's fit makes the root's place smaller with it, widescreen panes.rs placed)
+    return std::max(0.0f, (*hearts_bottom - CoopPartyHud::kBlockGap) / scale - kHudTop);
 }
 
 void Place::Step(nui::Game& game, std::uint64_t layout, std::optional<float> hearts_bottom) {

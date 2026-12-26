@@ -19,6 +19,7 @@
 #include "coop_rogue_result.h"
 #include "coop_rogue_screens.h"
 #include "coop_native_icon.h"
+#include "coop_party_hud.h"
 #include "coop_ui_heap.h"
 
 namespace {
@@ -850,9 +851,10 @@ TEST_CASE("rogue hud place: up right under the hearts on a narrow picture, nothi
     for (const float r : {1080.0f / 1896.0f, 8.0f / 9.0f, 4.0f / 3.0f}) {
         const float ey = 1080.0f * (1.5f / r - 1.0f), hearts = 790.0f + ey, rise = hud::Rise(hearts, fit);
         CHECK(rise > 0.0f);
-        CHECK(rise + fit * hud::kHudTop < hearts);   // (the timer under the hearts)
+        // (as Longshot places a fitted root: its place times the fit too. The timer right under the hearts)
+        CHECK(fit * (rise + hud::kHudTop) == doctest::Approx(hearts - CoopPartyHud::kBlockGap));
         // (the bar, at 747 of its layout, in the upper quarter of the picture)
-        CHECK((1080.0f + ey - (rise + fit * 747.0f)) / (2.0f * (1080.0f + ey)) < 0.25f);
+        CHECK((1080.0f + ey - fit * (rise + 747.0f)) / (2.0f * (1080.0f + ey)) < 0.25f);
     }
     CHECK(1080.0f * (1.5f / (1080.0f / 1896.0f) - 1.0f) == doctest::Approx(1764.0f));
 

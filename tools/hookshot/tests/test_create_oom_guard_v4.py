@@ -137,6 +137,10 @@ class CreateOomGuardV4(unittest.TestCase):
         self.assertEqual((r["at"], r["offset"], r["to"]), ("jump", "0x108", "0x124"))
         self.assertIn('fn = "f_808919c0"', r["builds.e0f3ccfa"])
 
+    def test_the_file_ends_with_a_newline(self):
+        # (without it git apply calls the patch corrupt, and the v4 tree is not made)
+        self.assertTrue(self.text.endswith("\n"))
+
     def test_each_site_is_wired(self):
         engine = added(file_part(self.text, "game/crates/game-core/src/engine.rs"))
         owners = added(file_part(self.text, "builder/crates/sites/tests/site_owners.txt")).split("\n")

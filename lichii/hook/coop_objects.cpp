@@ -229,6 +229,7 @@
 #include "coop_world_snapshot.h"
 #include "coop_core_switches.h"
 #include "coop_copy_awake.h"  // design-enemy-copy-awake-0145 phase 1: the hold rule (log only)
+#include "coop_xlink_feed.h"  // fix-king-dodongo-inhale-fx-0152: a copy's own animation effects and sounds
 #include "coop_copy_look.h"   // rca-copy-hidden-torchslug-0144: the look line of a held copy
 #include "coop_cct_gate.h"
 #include "coop_copy_gate.h"
@@ -1551,6 +1552,18 @@ public:
             }
         }
         if (!after_call) {
+            feed_after_.Drop();  // its play's frame ended before we were asked again
+        } else if (auto c = feed_after_.Take(guest, main_)) {
+            // fix-king-dodongo-inhale-fx-0152: the play just made (at its frame) is told to the copy's effect and sound
+            // users with the game's own call, or its next frame forgets it was made and they never start.
+            if (const u64 fed = feed_after_.Fed(); fed == 1 || fed % 500 == 0) {
+                LOG_INFO(Core, "coop: objects: {} plays on copies told to their own effects and sounds, {} the game does "
+                               "not feed now",
+                         fed, feed_after_.NotFed());
+            }
+            return c;
+        }
+        if (!after_call) {
             still_after_.reset();  // (its teleport's after-call never came)
             alias_after_.reset();  // its play's frame ended before we were asked again
             node_after_.reset();   // (its after-call never came: nothing to check)
@@ -1762,6 +1775,7 @@ public:
             ++woken_;
             LOG_INFO(Core, "coop: objects: {:#x} became ours: plays its own AI's '{}' again (slot {}, issue 157)",
                      actor, name, index);
+            feed_after_.Played(actor, false);
             CoopPuppet::Call c;
             c.function = main_ + kPlayAs;
             c.x[0] = block_ + kBlockRequest;
@@ -1980,6 +1994,7 @@ public:
             if (p.alias && slot_name_at != 0 && !slot_name.empty()) {
                 alias_after_ = std::make_tuple(p.address, slot_name_at, slot_name, p.name);
             }
+            feed_after_.Played(p.address, alias_after_.has_value());
             CoopPuppet::Call c;
             c.function = main_ + kPlayAs;
             c.x[0] = block_ + kBlockRequest;
@@ -2675,6 +2690,7 @@ private:
     std::size_t framed_ = 0;  // frames set on a copy already showing the name
     u64 want_ms_ = 0;
     std::optional<std::tuple<u64, std::int32_t, float>> frame_after_;  // actor, slot, frame: set after the play
+    CoopXlinkFeed::AfterPlay feed_after_;  // the play just made, not yet told to the copy's effect and sound users
     std::optional<u64> still_after_;      // row 385: a held copy just teleported: its speed is cleared next
     std::unordered_set<u64> still_said_;  // row 385: controller classes (vtables) said once as not proven
     u64 stilled_ = 0;                     // row 385: speed clears made (the stats line)

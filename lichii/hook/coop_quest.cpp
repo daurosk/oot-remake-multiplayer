@@ -266,7 +266,10 @@ constexpr std::array kQuests{
 
 // The steps the manager is never moved into (RSDB Challenge: IsBossBattle or
 // IsMiniGame), as {challenge, step}: Murmur3 of the challenge's and step's names.
-constexpr std::array<std::pair<std::uint32_t, std::uint32_t>, 32> kHeld{{
+// Not SageOfForest Step06, though IsBossBattle is set: no fight runs in it. The sisters' scene (Dm_ForestTemple_0010)
+// sets it, it blocks no save and has no NoEscape box, and Link walks the temple at it. Room 02's logic (graph 7043)
+// burns the hall's four torches while the manager is before it, so a game held out of it keeps them lit.
+constexpr std::array<std::pair<std::uint32_t, std::uint32_t>, 31> kHeld{{
     {0xe8dafe6cu, kStep04},      // DoorOfTime Step04
     {0xe873ce22u, 0x085d18f0u},  // Get_Epona GambleRacePlaying
     {kStoneOfFireName, kBossBattle},  // Get_StoneOfFire BossBattle
@@ -279,7 +282,6 @@ constexpr std::array<std::pair<std::uint32_t, std::uint32_t>, 32> kHeld{{
     {0x0aa38424u, 0x84be6ff1u},  // Get_StoneOfWater Step14
     {0x533999f4u, 0x576277fau},  // SageOfFire DefeatBoss
     {0x533999f4u, 0xd52b1014u},  // SageOfFire GoToWarpPoint
-    {0x5a2be4b5u, kStep06},      // SageOfForest Step06
     {0x5a2be4b5u, 0x277efd68u},  // SageOfForest Step06_1_1
     {0x5a2be4b5u, 0xee867c27u},  // SageOfForest Step07
     {0x5a2be4b5u, 0xa594ed54u},  // SageOfForest Step08

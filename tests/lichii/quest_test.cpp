@@ -369,9 +369,10 @@ TEST_CASE("quest: the held steps are the table's boss and minigame steps") {
     CHECK(HeldStep(Hash("Get_StoneOfWater"), Hash("Step14")));
     CHECK(HeldStep(Hash("SageOfFire"), Hash("DefeatBoss")));
     CHECK(HeldStep(Hash("SageOfFire"), Hash("GoToWarpPoint")));
-    for (const char* s : {"Step06", "Step06_1_1", "Step07", "Step08", "Step09"}) {
+    for (const char* s : {"Step06_1_1", "Step07", "Step08", "Step09"}) {
         CHECK_MESSAGE(HeldStep(Hash("SageOfForest"), Hash(s)), s);
     }
+    CHECK_FALSE(HeldStep(Hash("SageOfForest"), Hash("Step06")));  // no fight: the hall's torches go by it
     CHECK(HeldStep(Hash("SubEvent_GetStormSong"), Hash("BeforeBossRoom")));
     CHECK(HeldStep(Hash("SubEvent_GetStormSong"), Hash("step04")));
     for (const char* s : {"Step07_00", "Step07_1_Safety", "Step07_2", "Step08"}) {
@@ -464,6 +465,36 @@ TEST_CASE("quest: a GameData step ahead of the game's ChallengeMgr is asked thro
     CHECK(notes[0].find("asked of the game") != std::string::npos);
     // A list is used once: the next frame asks nothing.
     CHECK_FALSE(c.Step(g.m, false, 0, kMain).has_value());
+}
+
+// The hall's four torches in the Forest Temple burn while the manager is before Step06 (or that torch's sister is
+// beaten): a game that did not see the sisters' scene has to follow, or they burn on there and are dark in the other.
+TEST_CASE("quest: a partner's sisters' scene in the Forest Temple moves the ChallengeMgr to Step06") {
+    const auto forest = [](const char* step) {
+        CoopQuest::StepWant w{Hash("SageOfForest"), Hash(step), {}, "SageOfForest"};
+        for (const char* s : {"NotReady", "Ready", "Step01", "Step02", "Step03", "Step04", "Step05", "Step06",
+                              "Step06_1_0", "Step06_1_1", "Step06_1_2", "Step06_2", "Step07", "Step08", "Step09",
+                              "Complete"}) {
+            w.steps.push_back(Hash(s));
+        }
+        return w;
+    };
+    const auto asked = [&](const char* at, const char* want) -> std::optional<std::uint64_t> {
+        Mgr g(at);
+        g.m.Put<std::uint32_t>(g.entry + 0x08, Hash("SageOfForest"));
+        CoopQuest::Challenges c;
+        c.Want({forest(want)});
+        const auto call = c.Step(g.m, false, 0, kMain);
+        if (!call) return std::nullopt;
+        return call->x[2];
+    };
+    CHECK(asked("Step05", "Step06") == std::optional<std::uint64_t>{Hash("Step06")});
+    CHECK(asked("Step06", "Step06_2") == std::optional<std::uint64_t>{Hash("Step06_2")});  // the sisters beaten
+    CHECK_FALSE(asked("NotReady", "Step06").has_value());
+    CHECK_FALSE(asked("Step06_2", "Step06").has_value());    // never lowered
+    CHECK_FALSE(asked("Step06", "Step06_1_1").has_value());  // Meg's fight: played, never given
+    CHECK_FALSE(asked("Step06_1_1", "Step06_2").has_value());
+    CHECK_FALSE(asked("Step07", "Step08").has_value());  // Phantom Ganon's
 }
 
 TEST_CASE("quest: the ChallengeMgr is never lowered, never moved into a held step or asked twice") {

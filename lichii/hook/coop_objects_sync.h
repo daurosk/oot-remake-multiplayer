@@ -49,6 +49,7 @@
 #include "coop_boss_watch.h"
 #include "coop_digest.h"
 #include "coop_npc_anim.h"
+#include "coop_arm_cut.h"
 #include "coop_obstacle_end.h"
 #include "coop_guard.h"
 #include "coop_rogue_prop.h"
@@ -232,6 +233,8 @@ struct Seen {
     std::optional<bool> sensor_in_area;
     // design-child-ids-0142 phase 1: a made child of a holder kind, found in a live maker's holder (no placement hash).
     std::optional<ChildSlotSeen> child_slot;
+    // NEXT2-342: one of Barinade's arms or jellyfish: its item in her holder (CoopArmCut::Namer). nullopt: not known yet.
+    std::optional<CoopArmCut::PartItem> part_item;
     // fix-copy-asleep-hit-doubled-0144: what its game's Life step took of a change kept for it (GivenFate::keep)
     // since the last walk (the kept give's Pending went to 0). That part of a fall is its owner's, never our hit.
     std::int32_t kept_taken = 0;
@@ -586,6 +589,9 @@ std::optional<bool> BossHurt(const std::vector<Seen>& seen, std::span<const std:
 // made near one player (a Stalchild under one game's Link) do not, and stay
 // each game's own. The top bit is set, the rest is FNV-1a 64.
 std::uint64_t SceneSpawnId(std::string_view scene, std::string_view name, unsigned order);
+// NEXT2-342: the id of a part named by its item in its boss's holder: the boss's shared id, the holder, the item.
+std::uint64_t HeldPartId(std::string_view scene, std::string_view name, const coop::protocol::ObjectId& boss,
+                         std::uint32_t holder, std::uint32_t item);
 
 // Enemies the game rolls near a player (docs/objects.md, "Rolled spawns"):
 // the night Stalchild the scene's AutoPlacementMgr makes rise out of the
@@ -1599,6 +1605,8 @@ public:
     // After Tick: the taken obstacles to ask for their own end now (CoopObstacleEnd::Ender::Want), and every one that
     // is ending by itself (the world sync leaves them alone).
     std::vector<CoopObstacleEnd::Ask> EndAsks(std::uint64_t now_us) const;
+    // NEXT2-215: of `plays` (Plays' answer), Barinade's arm copies that are to show their owner's Break, with her body.
+    std::vector<CoopArmCut::Off> ArmsOff(const std::vector<PlayWish>& plays) const;
     std::set<std::uint64_t> Endings() const;
 
     // Row 230. Present thread, before Tick: our own Link took a new hit (its Life step, CoopObjects::NoteOurLinkStepHit)

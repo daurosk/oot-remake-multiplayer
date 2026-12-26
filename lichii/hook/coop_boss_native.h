@@ -129,6 +129,14 @@ inline constexpr std::uint32_t kActionVerbCount = 282;
 // starts to show the actor as a model only (actor +0x6a4 bit 18), for its own Link's distance and view. It clears the
 // slot-0 record's took-request bit first, so its ask always goes in. Leaving it asks nothing: the AI's next move does.
 inline constexpr std::int32_t kVerbModelOnlyLod = 233;
+// The hit reactions InterruptSmallHit and InterruptMediumHit (ganondorf-hang-0153, CoopObjects::SwordHitHangs).
+inline constexpr std::int32_t kVerbSmallHit = 134;
+inline constexpr std::int32_t kVerbMediumHit = 135;
+// InterruptHugeHit 136 to 140, before InterruptDie 141: the bigger hit reactions, a boss's downs among them.
+inline constexpr std::int32_t kVerbDownFirst = 136;
+inline constexpr std::int32_t kVerbDownLast = 140;
+// Provoke: Ganondorf's and Twinrova's own taunt; its module ends when the animation 'Provoke' has played.
+inline constexpr std::int32_t kVerbProvoke = 80;
 inline constexpr std::int32_t kLodSlot = 0;  // that request's action slot
 inline constexpr std::uint64_t kAttributeAttack = 1u << 0;
 // Where action slot `slot`'s verb is, and where the attribute bits of action verb `verb` are. A verb outside 0..281
@@ -247,6 +255,9 @@ std::optional<BossAction> ActionFromRequest(const Request& r, bool* plug = nullp
 // own AI node that asks this move, or addr::kNoNode when its AI named none: the
 // game's own node-less ask, main+0xc3290, asks with node 0 too).
 Request RequestFromAction(const BossAction& a, std::uint64_t node);
+// ganondorf-hang-0153: a hit reaction's request as the boss's own Provoke: no plug, no place, no start-over (the rest
+// as the game made it: slot, kinds, asking node).
+Request ProvokeInstead(const Request& reaction);
 
 // Row 177 (Phantom Ganon never seen out of his painting on a copy, so never hit there): what the copy's own AI
 // names when it asks a move itself, its asking node and its plug. The game's request function (main+0xc08f0)
@@ -908,6 +919,9 @@ struct Counts {
     // so the owner's next move for that slot, answered busy by such a repeat, goes in (OnActionVerb, OwnerMoveWaits).
     std::uint64_t action_busy_own_runs = 0;
     std::uint64_t own_repeats_held = 0;
+    // ganondorf-hang-0153: our own boss's asks of a hit reaction that would never end, swapped or left out
+    // (JudgeReaction; every ask counts, repeats too).
+    std::uint64_t endless_reactions = 0;
     // fix-enemy-move-heal-giveup-0141: a busy answer for put_action in its state now (no new start) where the game's
     // own record says the copy's slot already runs that verb (ActionVerbAt, BSA +0x54): not said, not retried, left to
     // the heal, which reads the slot after the game's update (the request that filled the slot may be another move).
@@ -1988,6 +2002,13 @@ private:
             std::uint32_t moved_seq = 0;
         };
         std::map<std::int32_t, SlotAsk> mine_slot_asks;
+        // ganondorf-hang-0153 (JudgeReaction): the step our boss's AI first asked its hit reaction, in a row since;
+        // the last such step; whether those asks are its Provoke now; and its last bigger reaction (a down) with the step it was asked.
+        std::optional<std::uint64_t> reaction_since;
+        std::uint64_t reaction_last = 0;
+        bool reaction_swapped = false;
+        std::int32_t down_verb = 0;
+        std::uint64_t down_asked = 0;
         // B3 (3.3): copy: the game took put_action (its answer); the heal's asks of it for wanted->seq heal_seq, and
         // the step it may ask next.
         bool put_taken = false;
@@ -2043,6 +2064,18 @@ private:
     void AfterAttackWatch(Entry& e, const Boss& b);
     bool AfterAttackDue(Entry& e);
     void ThroneWatch(Entry& e, const Boss& b);  // design-boss-softlocks-0144 P3 (Publish)
+    // ganondorf-hang-0153: what becomes of our own boss's ask of a hit reaction that would never end (its animation is
+    // not in its table: CoopObjects::ReactionNeverEnds). Past its down it is asked as its Provoke, a move of its own
+    // that ends, and so are the repeats its AI asks every frame (they would put the reaction in after it); the copies
+    // are sent the Provoke. A reaction let in while the animation still named the down is swapped once it was
+    // asked kReactionStuckSteps in a row with no other move between. While its down is just beginning (kDownBeginSteps),
+    // or with no way to change the request, it is left out and answered taken. The hit's damage step has run by then:
+    // its flash, sparks, sound and life stay. While a knock-down we asked is taken and its fall not seen yet, the ask
+    // goes to the game as the fall's own repeat instead (knock_fall): left out, nothing would run his fall on.
+    enum class Reaction : std::uint8_t { runs, swapped_first, swapped, left_out, knock_fall };
+    static constexpr std::uint64_t kReactionStuckSteps = 180;
+    static constexpr std::uint64_t kDownBeginSteps = 3;
+    Reaction JudgeReaction(Entry& e, const Request& request, bool changed, bool can_swap, bool can_repeat);
     void Hold(Entry& e, const Boss& b, bool member_waits, std::uint64_t stall_steps = kStallSteps,
               int max_rechoices = kMaxStallRechoices);   // the owner's stall check (Publish)
     // build-twinrova-sisters-idle-0144 P1: a sister made ours mid-fight gets her lock clear queued (lock_clears_), her

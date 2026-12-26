@@ -869,6 +869,15 @@ std::string TurnLine(std::uint8_t owner, const Mat3& m, bool ours);
 // Paralysis and Freeze, and Ganon's Tail_Chance.
 bool IsStunAnimation(std::string_view name);
 
+// ganondorf-hang-0153: a sword hit now would hang this boss for good. Ganondorf's and Twinrova's small hit reaction
+// (action verb InterruptSmallHit) is the shared module Bokoblin.action.interruptsmallhit, which ends when the
+// animation 'SmallDamage' has played, and their animation tables have none: the verb never ends and the boss hangs in
+// its last pose. No sword reaches them there in a one-player game; their downs (IsStunAnimation) take it. The other
+// bosses have that animation or a small hit module of their own. An empty (unread) animation: false.
+bool SwordHitHangs(std::string_view actor, std::string_view animation);
+// The same bosses, whatever they play: their InterruptSmallHit / InterruptMediumHit never ends once it runs.
+bool ReactionNeverEnds(std::string_view actor);
+
 // ai-stuns: a plain (not boss) enemy's stun of a hit that takes no life (a Deku Nut, the boomerang, the hookshot):
 // the first word starts with Stun ('Stun_Lp', the Lizalfos' 'StunA_St'), or is ShortStun, Paralysis or Faint.
 // Not 'Down', 'Fall', 'Chance' or 'Freeze': a plain enemy's own moves or a hit's reaction that takes life.

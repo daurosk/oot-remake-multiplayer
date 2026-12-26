@@ -6750,9 +6750,9 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
             if (renamed) {
                 // Row 222: a copy's own ask of the owner's move, run with the owner's variation: its plug and
                 // has-plug set before the game reads the request (0x38..0x40).
-                CoopRuntime::Write(x[1] + CoopBossNative::addr::kReqPlug,
-                                   renamed->data() + CoopBossNative::addr::kReqPlug,
-                                   CoopBossNative::addr::kReqHasPlug + 1 - CoopBossNative::addr::kReqPlug);
+                // ganondorf-hang-0153: or our own boss's endless hit reaction, now its Provoke (verb, places and flags
+                // too): the whole request, the rest of it as read above.
+                CoopRuntime::Write(x[1], renamed->data(), renamed->size());
             }
             return 0;
         }

@@ -7805,6 +7805,26 @@ TEST_CASE("objects: a released write the game ignores is written as life, and ou
     CHECK(All<proto::Damage>(Tick(sync, 4300 * kMs, {Enemy(0x100, 0x11, 2)})).size() == 1);
 }
 
+TEST_CASE("objects: ganondorf-hang-0153: where a sword hit's reaction never ends (Ganondorf, Twinrova)") {
+    using CoopObjects::SwordHitHangs;
+    // The reaction they would play has no animation of theirs to end on: in the air it never ends.
+    CHECK(SwordHitHangs("Enemy_DungeonBoss_Ganondorf", "BasicAttack_Loop"));
+    CHECK(SwordHitHangs("Enemy_DungeonBoss_Ganondorf", "Fly"));
+    CHECK(SwordHitHangs("Enemy_DungeonBoss_Twinrova", "RushAttack_Loop"));
+    // Down: hit as before.
+    for (const char* down : {"DownTimeReaction_Start", "DownTimeReaction_Loop", "DownTimeReaction_Damage",
+                             "LightBallDamage_Loop"}) {
+        CHECK_FALSE(SwordHitHangs("Enemy_DungeonBoss_Ganondorf", down));
+    }
+    CHECK_FALSE(SwordHitHangs("Enemy_DungeonBoss_Twinrova", "Down_Loop"));
+    CHECK_FALSE(SwordHitHangs("Enemy_DungeonBoss_Ganondorf", ""));  // (move not read: as before)
+    // The others have the animation, or a small hit module of their own.
+    for (const char* other : {"Enemy_DungeonBoss_PhantomGanon", "Enemy_DungeonBoss_Gohma", "Enemy_DungeonBoss_Ganon",
+                              "Enemy_DungeonBoss_Volvagia", "Enemy_DungeonBoss_Morpha"}) {
+        CHECK_FALSE(SwordHitHangs(other, "Fly"));
+    }
+}
+
 TEST_CASE("objects: stun animations (issue 150)") {
     using CoopObjects::IsStunAnimation;
     CHECK(IsStunAnimation("Stun_Lp"));

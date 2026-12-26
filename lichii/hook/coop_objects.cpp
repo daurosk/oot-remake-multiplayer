@@ -13435,7 +13435,7 @@ std::uint64_t HeldPiece(CoopPuppet::Guest& guest, std::uint64_t actor, std::uint
     return SlotPiece(guest, actor, slot);
 }
 
-std::optional<LinkLifeWords> FindOurLinkLife(Core::System& system, std::uint64_t main) {
+std::optional<std::uint64_t> FindOurLinkActor(Core::System& system, std::uint64_t main) {
     if (main == 0) {
         return std::nullopt;
     }
@@ -13446,19 +13446,27 @@ std::optional<LinkLifeWords> FindOurLinkLife(Core::System& system, std::uint64_t
     }
     for (const u64 a : actors) {
         const std::string name = r.Name(a);
-        if (name != "Player_Child" && name != "Player_Adult") {
-            continue;
+        if (name == "Player_Child" || name == "Player_Adult") {
+            return a;
         }
-        const auto table = r.Ptr(a + kActorComponents);
-        const auto life = table ? r.Ptr(*table + kComponentLife) : std::nullopt;
-        const auto value = life ? r.Ptr(*life + kLifeValue) : std::nullopt;
-        const auto max = life ? r.Ptr(*life + kLifeMax) : std::nullopt;
-        if (!value || !max) {
-            return std::nullopt;   // (our Link, with no Life component yet)
-        }
-        return LinkLifeWords{*value + 8, *max + 8};   // (the words the walk reads: LifeValue's +8)
     }
     return std::nullopt;
+}
+
+std::optional<LinkLifeWords> FindOurLinkLife(Core::System& system, std::uint64_t main) {
+    const auto link = FindOurLinkActor(system, main);
+    if (!link) {
+        return std::nullopt;
+    }
+    Reader r(system.ApplicationMemory());
+    const auto table = r.Ptr(*link + kActorComponents);
+    const auto life = table ? r.Ptr(*table + kComponentLife) : std::nullopt;
+    const auto value = life ? r.Ptr(*life + kLifeValue) : std::nullopt;
+    const auto max = life ? r.Ptr(*life + kLifeMax) : std::nullopt;
+    if (!value || !max) {
+        return std::nullopt;   // (our Link, with no Life component yet)
+    }
+    return LinkLifeWords{*value + 8, *max + 8};   // (the words the walk reads: LifeValue's +8)
 }
 
 std::optional<std::uint64_t> FindOurLinkMagic(Core::System& system, std::uint64_t main) {

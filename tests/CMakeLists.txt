@@ -533,6 +533,7 @@ target_sources(coop_tests PRIVATE hookshot/module_test.cpp hookshot/draw_test.cp
   hookshot/match_host_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_match_host.cpp
   hookshot/auto_rejoin_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_auto_rejoin.cpp
   hookshot/save_first_test.cpp
+  hookshot/save_hold_test.cpp
   hookshot/lan_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_lan.cpp
   hookshot/off_frame_test.cpp
   hookshot/clipboard_jobs_test.cpp

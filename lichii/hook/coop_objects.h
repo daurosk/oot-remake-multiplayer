@@ -124,6 +124,8 @@ struct LinkLifeWords {
     std::uint64_t life = 0;
     std::uint64_t max = 0;
 };
+// Our Link's actor, found the same way (any thread, with or without a session).
+std::optional<std::uint64_t> FindOurLinkActor(Core::System& system, std::uint64_t main);
 std::optional<LinkLifeWords> FindOurLinkLife(Core::System& system, std::uint64_t main);
 // The address of our Link's magic record value (CoopMagicRecord::Find on the Player_Child/Player_Adult found as above).
 std::optional<std::uint64_t> FindOurLinkMagic(Core::System& system, std::uint64_t main);

@@ -4,12 +4,17 @@ piece's user, as the game starts the Deku Stick's own `Chemical_Fire`). Phase 4 
 piece of design 4.5, and Coop_Look_Edge / Coop_Look_Powder for the rows with no element. Also the upgrade aura's
 lasting keys on Link's own users (design-trial-upgrade-aura-0144 P4, AURAS below).
 
-Every set named here is in the game's always-loaded effect file (Effect/static.*.vsetb.byml: EffectFileInfo
-StaticEsetb), so no effect file, model or texture is added or loaded. A key is a blend container (every leaf plays
+Every set named here is in an always-loaded effect file: the game's own (Effect/static.*.vsetb.byml) or one of
+ELEMENT_FILES, game files the pack adds to the list the game loads at its start (build.element_effect_list:
+EffectFileInfo StaticEsetb). No file, model or texture of ours is in it. A key is a blend container (every leaf plays
 together); each leaf is one emitter set on the weapon model's `Skl_Root` (the bone the Master Sword's own blade glow,
 `覚醒_常時_抜刀`, uses), pushed along the blade (+Z, as the Master Sword's own SpearAttack / demo sets are) by a share
 of the blade's length. Lengths, shares and scales are first values, tuned on the owner's shots (design N3).
+
+The element themes (THEMES: which set shows an element, its size, its three places along a blade) are from
+theprojectnavi's element effects kit (GPL-3.0-or-later, 2026-12), used with permission; the keys and the loading are ours.
 """
+# SPDX-License-Identifier: GPL-3.0-or-later
 from . import elink
 
 KEY = "Coop_Look_%s"
@@ -25,44 +30,54 @@ class Piece:
     """A held piece's ELink user: the bone its looks sit on (None: the actor's root, as the game's own Hookshot
     assets), the length of its blade / shaft along +Z from that bone (0: every leaf on the bone), a scale on every
     leaf, and the kinds of look it wears (exactly those an item row of the arsenal gives it: test_elink.py).
-    looks: this user's own sets for a kind, in place of LOOKS (phase 5: a bomb already shows its fuse). A set there may
-    carry a fourth item, leaf params laid over the ones leaves() makes."""
+    looks: this user's own look for a kind, in place of LOOKS (phase 5: a bomb already shows its fuse): a theme's name,
+    or a list of sets, which may carry a fourth item, leaf params laid over the ones leaves() makes.
+    tip: the blade's end from that bone, for a theme's three places (0: a theme is one leaf, as on the boomerang)."""
 
-    def __init__(self, bone, length, scale, kinds, looks=None):
+    def __init__(self, bone, length, scale, kinds, looks=None, tip=0.0):
         self.bone, self.length, self.scale, self.kinds = bone, length, scale, tuple(kinds)
         self.looks = dict(looks or {})
+        self.tip = tip
 
 
 ALL = KINDS
-# Two swords wear a theme of their own as Edge (design-element-fx-0152 P1); without its `looks=` in PIECES a sword is
-# back on the shared Edge. Only sets that keep emitting: the Farore's Wind and spin-cut light sets are single bursts.
-# Master Sword, light: the light arrow's own glow along the blade (its scale in the game: 0.9) + its flight trail at the tip.
-LIGHT_EDGE = [("Wpn_ItemArrowLight_ChargeLoop_01", 0.6, 0.9), ("Wpn_ArrowLight_Trail_00", 0.95, 0.6)]
-# Kokiri Sword, forest: Kokiri Forest's glowing insects and falling green leaves. The game spreads both over metres
-# around the camera (insects 6 x 5 x 6 m; leaves a 4.5 m circle, 4.75 m up and 7.5 m ahead of their origin), so here
-# EmitterVolumeScale brings the spread to the blade (the particles keep their size) and the leaves' position takes
-# their emitter's offset back, leaving them 0.2 m over the blade.
-LEAF_UP, LEAF_AHEAD = 4.75, 7.5
-FOREST_EDGE = [("Env_KokiriForest_Insect", 0.5, 1.0, {"EmitterVolumeScale": 0.08}),
-               ("Env_LeafFall_Ply_00", 0.5, 1.0, {"EmitterVolumeScale": 0.08, "PositionY": round(0.2 - LEAF_UP, 4),
-                                                  "PositionZ": round(0.225 + LEAF_AHEAD, 4)})]
+# Element -> (set, size, leaf params). The game's own sets: the electricity a Bari wears, the core of Din's Fire, the ice
+# and light arrows' cores, the Farore's Wind marker. Sizes in the kit: storm 0.32, nature 0.19, the others 0.48; its flame is also 1.85 times as tall, and a key has one scale: 0.59 is the same
+# volume. Matrix 6 (as the stick's own fire): the place follows the blade, the effect stays upright.
+# Water: the kit's bubbles are the Octorok's (Enemy_Octorok, 5 MB with its textures); the always-loaded bubbles are the
+# nearest, with the water that drips off a wet Link (the Tide aura's set) as they may only show under water.
+# No shadow: the kit's set (Dark Link's aura) is a single burst it starts again and again; a key is started once.
+UPRIGHT = {"Matrix": 6}
+THEMES = {
+    "storm": [("Enm_Bari_Electric_Wear_01", 0.32, UPRIGHT)],
+    "fire": [("Obj_DinFire_Burn_Core_01", 0.59, UPRIGHT)],
+    "ice": [("Obj_Magic_Item_Arrow_Ice_Core_00", 0.48, UPRIGHT)],
+    "light": [("Obj_Magic_Item_Arrow_Light_Glow_00", 0.48, UPRIGHT)],
+    "nature": [("Ply_Magic_FaroreWind_Marker_02", 0.19, UPRIGHT)],
+    "water": [("Ply_Bubble_Always_00", 0.48, UPRIGHT), ("Ply_Wet_Shoulder", 0.48, {"Matrix": 6, "EmissionRate": 1.0})],
+}
+# The effect files that hold them; the game loads these only with their own actor (Effect/<name>.*.vsetb.byml).
+ELEMENT_FILES = ("Enemy_Bari", "Item_DinFire", "Item_Arrow_Ice", "Item_Arrow_Light", "FaroreWindWarpPoint")
+# A theme's places on a blade: GRIP + (tip - GRIP) * share.
+GRIP = 0.16
+BLADE_SHARES = (0.05, 0.5, 0.95)
 # Weapon user -> Piece. Bones and lengths read from the game's models (Model/<project>.bfres.zs skeletons) and the
 # users' own assets (ELink2): swords, stick, hammer and shields have Skl_Root (the stick's tip Effect_0 is +0.48 Z
 # from it, where its own fire sits); the hammer's Skl_Root is its head (+0.555 Z from Root); the boomerang's own trail
 # sits on Bind_A, the slingshot has Skl_Root (its seed point Ph_DekuSeed_1 is the game's Shoot bone); the Hookshot's
 # assets name no bone. First values, tuned on the owner's shots (design N3, P4 "a model's root sits badly").
 PIECES = {
-    "Weapon_Sword_Kokiri": Piece(BONE, 0.45, 1.0, ALL, looks={"Edge": FOREST_EDGE}),
-    "Weapon_Sword_Master": Piece(BONE, 0.8, 1.0, ALL, looks={"Edge": LIGHT_EDGE}),
-    "Weapon_Sword_Biggoron": Piece(BONE, 1.1, 1.0, ALL),
-    "Weapon_Sword_Giant": Piece(BONE, 1.1, 1.0, ALL),
-    "Weapon_Sword_BrokenGiant": Piece(BONE, 0.45, 1.0, ALL),
+    "Weapon_Sword_Kokiri": Piece(BONE, 0.45, 1.0, ALL, looks={"Edge": "nature"}, tip=0.47),
+    "Weapon_Sword_Master": Piece(BONE, 0.8, 1.0, ALL, looks={"Edge": "light"}, tip=0.96),
+    "Weapon_Sword_Biggoron": Piece(BONE, 1.1, 1.0, ALL, tip=1.32),
+    "Weapon_Sword_Giant": Piece(BONE, 1.1, 1.0, ALL, tip=1.32),
+    "Weapon_Sword_BrokenGiant": Piece(BONE, 0.45, 1.0, ALL, tip=0.47),
     "Item_Hammer": Piece(BONE, 0.0, 1.0, ALL),
-    "Item_DekuStick": Piece(BONE, 0.48, 0.8, ("Frost", "Edge", "Powder")),   # (its flame: its own Chemical_Fire)
+    "Item_DekuStick": Piece(BONE, 0.48, 0.8, ("Frost", "Edge", "Powder"), tip=0.48),   # (its flame: its own Chemical_Fire)
     "Weapon_Shield_Deku": Piece(BONE, 0.0, 1.0, ("Frost",)),
     "Weapon_Shield_Hylian": Piece(BONE, 0.0, 1.0, ("Frost",)),
     "Weapon_Shield_Mirror": Piece(BONE, 0.0, 1.0, ("Frost",)),
-    "Item_Boomerang": Piece("Bind_A", 0.0, 0.6, ("Frost", "Flame", "Storm", "Edge")),
+    "Item_Boomerang": Piece("Bind_A", 0.0, 1.0, ("Frost", "Flame", "Storm", "Edge"), looks={"Edge": "water"}),
     "Weapon_Range_Hookshot": Piece(None, 0.0, 0.6, ("Frost", "Storm", "Powder")),
     "Weapon_Range_SlingShot": Piece(BONE, 0.0, 0.6, ("Frost", "Storm", "Edge", "Powder")),
 }
@@ -117,13 +132,13 @@ NO_PIECE = {
     "nayrus_love": "none: a spell has no held piece (owner question 2)",
 }
 
-# Kind -> [(static set, share of the length where it sits, scale)]: at most 3 sets a look (design 3, budget). The
-# element sits along the blade, Edge at the guard / grip end, Powder at the tip (addendum A2). Edge = the sword's own
+# Kind -> a theme (THEMES), or [(static set, share of the length where it sits, scale)]: at most 3 leaves a look (design
+# 3, budget). The element sits along the blade, Edge at the guard / grip end, Powder at the tip (addendum A2). Edge = the sword's own
 # charge glow kept small (a real spin charge still reads); Powder = the bomb's own fuse sparks + thin smoke.
 LOOKS = {
-    "Frost": [("Ply_Frozen_Adult_13", 0.55, 0.35), ("Wpn_ItemArrowIce_ChargeLoop_01", 0.6, 1.0)],
-    "Flame": [("Wpn_NormalArrow_Burn_Loop_00", 0.55, 1.0), ("Ply_Fire_Burn_S_00", 0.5, 0.5)],
-    "Storm": [("Ply_ElectricShock_00", 0.55, 0.45), ("Wpn_ItemArrowLight_ChargeLoop_01", 0.6, 1.0)],
+    "Frost": "ice",
+    "Flame": "fire",
+    "Storm": "storm",
     "Edge": [("Ply_ChargeLv2_Loop_00", 0.15, 0.5), ("Ply_ChargeLv2_Loop_01", 0.15, 0.5)],
     "Powder": [("Wpn_Bomb_Lit_Start_01", 0.95, 1.0), ("Wpn_Bomb_Lit_Start_02", 0.95, 1.0)],
 }
@@ -134,17 +149,23 @@ def leaves(piece, kind):
     sword-like piece on Skl_Root."""
     if not isinstance(piece, Piece):
         piece = Piece(BONE, piece, 1.0, ALL)
+    look = piece.looks.get(kind, LOOKS[kind])
+    places = {}
+    if isinstance(look, str):
+        at = [GRIP + (piece.tip - GRIP) * share for share in BLADE_SHARES] if piece.tip else [0.0]
+        look = [(eset, i, scale, params) for i in range(len(at)) for eset, scale, params in THEMES[look]]
+        places = dict(enumerate(at))
     out = []
-    for eset, share, scale, *more in piece.looks.get(kind, LOOKS[kind]):
+    for eset, share, scale, *more in look:
         leaf = {"RuntimeAssetName": eset}
         if piece.bone:
             leaf["Bone"] = piece.bone
         leaf["Scale"] = round(scale * piece.scale, 4)
-        leaf["PositionZ"] = round(piece.length * share, 4)
+        leaf["PositionZ"] = round(places[share] if places else piece.length * share, 4)
         leaf["BitFlag"] = elink.Raw(BITFLAG)
         leaf["ModelAlphaLink"] = 1
         for params in more:
-            leaf.update(params)
+            leaf.update({k: v for k, v in params.items() if k != "Matrix" or piece.bone})   # (6 is a bone's matrix)
         out.append(leaf)
     return out
 
@@ -210,9 +231,10 @@ def aura_table():
     return out
 
 
-def sets():
-    own = [s for p in PIECES.values() for looks in p.looks.values() for s, *_ in looks]
-    return sorted({s for looks in LOOKS.values() for s, _, _ in looks} | set(own) | {lf[0] for lv in AURAS.values() for lf in lv})
+def sets(weapons=True):
+    return sorted({lf["RuntimeAssetName"] for keys in (table() if weapons else {}).values()
+                   for lv in keys.values() for lf in lv} |
+                  {lf[0] for lv in AURAS.values() for lf in lv})
 
 
 def kind_of(element, block):
@@ -223,16 +245,16 @@ def kind_of(element, block):
     return {"scale": "Edge", "make": "Powder"}.get(block)
 
 
-def apply(e, static_sets=None, log=print):
-    """Adds every key of table() to the ELink e (an elink.ELink). static_sets: the always-loaded file's set names; a
+def apply(e, static_sets=None, log=print, weapons=True):
+    """Adds every key of table() to the ELink e (an elink.ELink). static_sets: the always-loaded files' set names; a
     set not in it is a hard error (it would play nothing, or another file's set). A user the game lacks is skipped
-    with a line. Returns [(user, key)] added."""
+    with a line. weapons False: Link's auras only (a dump without the element files). Returns [(user, key)] added."""
     if static_sets is not None:
-        missing = [s for s in sets() if s not in static_sets]
+        missing = [s for s in sets(weapons) if s not in static_sets]
         if missing:
             raise elink.ELinkError("weapon looks: not in the static effect file: " + ", ".join(missing))
     added = []
-    for user, keys in list(table().items()) + list(aura_table().items()):
+    for user, keys in (list(table().items()) if weapons else []) + list(aura_table().items()):
         try:
             e.user(user)
         except KeyError:

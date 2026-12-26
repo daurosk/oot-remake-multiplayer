@@ -1485,6 +1485,9 @@ public:
     // no pose copy and get their player's AS variables (row 307) instead (OwnSkeleton).
     void SetOwnSkeletonActors(std::vector<std::string> actors) { own_skeleton_actors_ = std::move(actors); }
     bool OwnSkeleton(std::string_view actor) const;
+    // Whether this puppet takes its player's bone poses: Link's always, a character's at the world build
+    // (CoopPose::CharacterPoseOn), a pack-form model's never.
+    bool BodyTakesPose(std::string_view actor) const;
     // fix-fairy-no-pack-0142: the pack's look copies (`<actor>_Look<k>`, LookItemName: the fairies' Dm_Npc_Navi copies)
     // the game keeps refusing (kRefusedTunicFallback in a row) while none was ever made: the copies are not in the
     // actor table it reads (no pack where it reads it, an older pack). LookCopiesOff() then stays true for the session
@@ -2485,6 +2488,7 @@ private:
     bool DroppedInScene(const std::string& actor, const std::string& who);
     std::vector<std::string> carry_actors_;        // SetCarryActors (sorted)
     std::vector<std::string> own_skeleton_actors_;  // SetOwnSkeletonActors (sorted)
+    std::uint64_t pose_fits_ = 0;  // bit n: player n's character body takes their poses (PoseFrame, CoopPose::Fits)
     std::atomic<bool> carry_off_{false};
     bool carry_made_ = false;                      // a carry twin was taken once: the game makes them
     std::map<std::string, int> carry_timeouts_;    // by actor name: create timeouts before one was made

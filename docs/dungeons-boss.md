@@ -426,6 +426,18 @@ game could never finish: a black screen, no fade back, no warp.
   whole life (`max(sum, life)`): the next step ends it. A refused hit on a dying boss goes to its Life step after the
   wait, as for any enemy. The list empties on scenes off, a new fight and Reset. Log: `its death has begun: the copy's
   own Life step lets it die now`; totals `N ended in their death`.
+- **A copy's life in step (fix-boss-life-late-parts-0152; unit tests, not seen in a game yet).** Players' v0.15.1 logs
+  had copies off their owner's life for 2 to 88 s (`boss watch` lines, both ways). Four causes, for every boss:
+  - *Its own life stop.* A boss's stop keeps its life at a phase's edge until its game has played that phase's move.
+    Volvagia's is 20 of 60 (`MinLifeBeforeFallRock`): three logs show the copy at 20 with the owner at 14, 11 and 1. The
+    owner's life for a copy (`LifeWrite::owner_life`) now passes the stops, as its death did. Below a stop the game's step
+    records the crossing on its next frame and cuts that frame's sum to 0 (main+0x49ece4, never a raise).
+  - *A combo.* Each hit started the wait for the replay anew, so nothing was given until 0.4 s after the last one. Now
+    each hit has its own wait (`Object::hurt_steps`), also for other players' hits on our own boss.
+  - *A give lost, or our own hit in the wait.* Nothing was given again for that life. Now the owner's newest life is
+    given when the wait ends, and again every `kHurtLateUs` while ours is above it. The hit itself is never replayed again.
+  - *Too low.* The copy took a hit of ours that the owner's game did not. After the answer's hold and `kLowLifeUs` it takes
+    its owner's life back, as after a refill (else the owner's next hits did not show here).
 - **The life stops (the Life-1 clamp, review-boss-0114 risk 2).** In hs-gohma-death 20261115-191432 the copy was
   released (`its death has begun`) and its own Life step was given her whole life (`21 given ... (its death has
   begun)`), but her game took her `21 -> 1` and held her at 1 against every `1 given` after it, while the owner's
@@ -1569,7 +1581,7 @@ perception ids):
 
 | Boss | Carried keys |
 |---|---|
-| King Dodongo | `CurrentTargetCornerNum`, `IsReverse`, `IsAfterRollingSpawn` |
+| King Dodongo | `CurrentTargetCornerNum`, `IsReverse`, `IsAfterRollingSpawn`; `IsInvincible` (his guard) on a copy only, never put in at a hand-over (fix-king-dodongo-roll-hits-0152) |
 | Volvagia | `BattleState`, `ContinuousGroundActionNum`, `HoldingAppearHoleIndex`, `ForceSkyAttackType`, `IsTurnLeft`, `IsActFirstSkyAttack`, `IsInfinitySkyAttack`, `IsAppearFromCenter`, `IsOnceAppearSign`, `IsActFallRockOnce` |
 | Gohma | `EggIndex`, `GroundModeEnterLife`, `IsForceLandBattle`, `IsForceClimb`, `IsForceCeilingBattle`, `IsClimbFromOutside`, `IsJumpOffImmediately`, `IsStartSpawnEgg`, `IsLeaveMove`, `IsFinishClimb` (all `DungeonBossGohma_`) |
 | Phantom Ganon | `Ganondorf_Common_ShootLioghtBallIndex`, `_CurrentDarknessAuraType`, `_IsCompletedFirstRally`, `_IsFirstAttackSecondHalfBattle`, `_IsDoFirstAttackAfterForceSpecialAttack`, `_IsForceSpecialAttack`, `DamageCountInLandBattle`, `IsFlyingBattleEnv`, `IsEstablishDisappear` (the sky or ground battle he is in, his ground fight's vanish; design-boss-sync-adult1 P6) |
@@ -1705,6 +1717,44 @@ and slot 1 are right in this build, that his own spinattack module, running in t
 written place. Check: 3 players at King Dodongo; the owner quits or voids out in the lava mid-roll: on the others'
 screens he rolls on to the wall, the log shows `made ours mid-roll ... (row 361)` and `blackboard: put in:
 ...Coop_RollTargetPos...`, no roll into the pit.
+
+## A non-owner's hit reaches the owner with its weapon (fix-king-dodongo-roll-hits-0152)
+
+**Seen.** Phantom Ganon, a two-game test: a non-owner's arrows "show damage but do not stun him". In the owner's game four
+of five replayed arrows took life with no `SmallDamage`; the owner's own arrow made it at once.
+
+**Why (code and logs).** A walk tells a hit by the record the Life step took (Life+0x1b20) but read its words from the
+waiting record (Life+0x240), which the game resets after the take (no attacker, strength 0x03010000). Sent like that,
+`ReplayStrength` fills in a plain slash: the arrow's weapon kind (6) and a finisher's strength were lost.
+
+**Now.** `CoopHitReplay::TakenRecord`: the words come from the step's own copy. Every enemy, both ways (DAMAGE and the
+owner's samples). Tests: `hit_replay_test`. **Not proven in game**; that his riding reaction asks for the weapon kind is
+read from this difference, not from its table. Open: the attacker is still read from the waiting record, so a hit that
+takes no life and is read after the reset is not known as ours ("guess E" in the log).
+
+## King Dodongo: a second corner after his roll, and a stun only his owner can hit (fix-king-dodongo-roll-hits-0152)
+
+**Seen.** Owner's two-game test of a 0.15.2 build: near the end he rolled in the middle of the arena for good; and in
+every stun only the player who owned him could hurt him.
+
+**Why, the roll (logs and module).** His spinattack module is a sequence: legs, `Rolling_End`, the next corner's choice,
+`Rolling_End_Turn`. He was handed over in `Rolling_End_Turn`: the next corner was chosen and carried. Row 361's plan let
+the new owner's own module go on; it was still before its `Rolling_End` and chose a corner once more. He stood at
+corner 1 with corner 3 as his next, the diagonal over the lava pit, where no wall ends a roll.
+
+**Why, the hits (logs and module).** His utility root holds ExecuteInvincible while `DungeonBossDodongo_IsInvincible` is
+true. In a bomb's stun one animation event of `BombEat` clears it, at the blast. A copy starts that interrupt only from
+its owner's hit, after the blast, so it never saw the event and lay `Down` closed (4 of 4 stuns in the log).
+
+**Now.** Made ours in the turn after a roll (`RollIsDone`, by what we show or his old owner's newest animation), his AI
+chooses again instead of going on; once his next move plays, the carried corner and its place are put in once more (a leg
+of our own module that the re-choice ended chooses a corner too). Mid-roll stays row 361's. A copy's guard follows its
+owner's, open and closed. Made ours outside his inhale he is closed (`KingGuardCloses`, `TakeBoardPuts`, `PutAfter`),
+also when the session ends: nothing else would close him. Made ours by our own hit in his stun, our own interrupt runs
+on (row 169): he stays open and is closed when that stun is over. Solo: no copy and no hand-over, nothing changed.
+
+**Tests.** `boss_native_test`, `brain_state_test` (fix-king-dodongo-roll-hits-0152). **Not proven in game.** Open: a
+session that ends in that turn puts no corner in again.
 
 ## A late arrival is no owner while its copy runs its own event (Arc, Dodongo's Cavern, 0.13.0)
 

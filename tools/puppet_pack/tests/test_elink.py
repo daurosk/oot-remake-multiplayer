@@ -257,7 +257,7 @@ class WeaponLooksTest(unittest.TestCase):
             self.assertTrue(keys, user)
             for key, leaves in keys.items():
                 self.assertIn(key, [weapon_looks.KEY % k for k in weapon_looks.KINDS])
-                self.assertTrue(1 <= len(leaves) <= 3)
+                self.assertTrue(1 <= len(leaves) <= 3, (user, key))
                 for leaf in leaves:
                     self.assertGreaterEqual(leaf["PositionZ"], 0)
                     self.assertGreater(leaf["Scale"], 0)
@@ -269,37 +269,47 @@ class WeaponLooksTest(unittest.TestCase):
                         self.assertGreater(leaf["PositionZ"], 0)
         self.assertNotIn("Bone", t["Weapon_Range_Hookshot"]["Coop_Look_Frost"][0])   # (its own assets name none)
 
-    def test_two_swords_wear_their_own_edge(self):
-        # (design-element-fx-0152 P1: Master Sword light, Kokiri Sword forest; the other swords the shared Edge)
+    def test_element_themes_on_the_blades(self):
+        # (one theme an element, three places along a blade and one on the boomerang, in the kit's sizes)
         t = weapon_looks.table()
-        edge = {u: [lf["RuntimeAssetName"] for lf in t[u]["Coop_Look_Edge"]] for u in weapon_looks.SWORDS}
-        shared = [s for s, *_ in weapon_looks.LOOKS["Edge"]]
-        self.assertEqual(edge.pop("Weapon_Sword_Master"), ["Wpn_ItemArrowLight_ChargeLoop_01", "Wpn_ArrowLight_Trail_00"])
-        self.assertEqual(edge.pop("Weapon_Sword_Kokiri"), ["Env_KokiriForest_Insect", "Env_LeafFall_Ply_00"])
-        self.assertEqual(list(edge.values()), [shared] * 3)
-        for user in ("Weapon_Sword_Master", "Weapon_Sword_Kokiri"):   # (every other kind stays the shared one)
-            self.assertEqual(list(weapon_looks.PIECES[user].looks), ["Edge"])
-        # the leaves come out beside the blade once their emitter's own offset is added
-        insects, leaves = t["Weapon_Sword_Kokiri"]["Coop_Look_Edge"]
-        self.assertAlmostEqual(leaves["PositionY"] + weapon_looks.LEAF_UP, 0.2)
-        self.assertAlmostEqual(leaves["PositionZ"] - weapon_looks.LEAF_AHEAD, insects["PositionZ"])
-        self.assertEqual(leaves["Scale"], 1.0)   # (a scale would scale that offset too)
+        storm = "Enm_Bari_Electric_Wear_01"
+        for user in ("Weapon_Sword_Kokiri", "Weapon_Sword_Master", "Weapon_Sword_Biggoron", "Item_DekuStick"):
+            tip = weapon_looks.PIECES[user].tip
+            for key, leaves in t[user].items():
+                if key == "Coop_Look_Powder" or (key == "Coop_Look_Edge" and "Edge" not in weapon_looks.PIECES[user].looks):
+                    continue
+                self.assertEqual(len(leaves), 3, (user, key))
+                self.assertEqual(len({lf["RuntimeAssetName"] for lf in leaves}), 1)
+                self.assertTrue(all(lf["Matrix"] == 6 for lf in leaves))
+                z = [lf["PositionZ"] for lf in leaves]
+                self.assertEqual(z, sorted(z))
+                self.assertTrue(0.16 < z[0] and z[2] < tip)
+        self.assertEqual([lf["PositionZ"] for lf in t["Weapon_Sword_Master"]["Coop_Look_Storm"]], [0.2, 0.56, 0.92])
+        self.assertEqual([(lf["RuntimeAssetName"], lf["Scale"], lf["Bone"])
+                          for lf in t["Item_Boomerang"]["Coop_Look_Storm"]], [(storm, 0.32, "Bind_A")])
+        edge = {u: t[u]["Coop_Look_Edge"][0]["RuntimeAssetName"] for u in (*weapon_looks.SWORDS, "Item_Boomerang")}
+        self.assertEqual(edge["Weapon_Sword_Master"], "Obj_Magic_Item_Arrow_Light_Glow_00")
+        self.assertEqual(edge["Weapon_Sword_Kokiri"], "Ply_Magic_FaroreWind_Marker_02")
+        self.assertEqual(edge["Weapon_Sword_Biggoron"], weapon_looks.LOOKS["Edge"][0][0])   # (the shared one)
+        self.assertEqual(edge["Item_Boomerang"], "Ply_Bubble_Always_00")
+        for leaf in t["NormalArrow"]["Coop_Look_Frost"]:   # (a thing with no bone: no bone's matrix)
+            self.assertNotIn("Matrix", leaf)
 
-    def test_own_edge_leaves_written_and_read_back(self):
+    def test_element_files_are_extracted_and_checked(self):
+        from puppet_pack import dumpcheck
+        for parts in (build.EFFECT_LIST_GLOB, *build.ELEMENT_EFFECT_GLOBS):
+            self.assertIn("/".join(parts), dumpcheck.OPTIONAL)
+        self.assertIn(build.EFFECT_LIST_GLOB, size_guard.GROWN_FILES)
+
+    def test_theme_leaves_written_and_read_back(self):
         e = elink.ELink(fixture())
-        want = [lf for u in ("Weapon_Sword_Master", "Weapon_Sword_Kokiri")
-                for lf in weapon_looks.leaves(weapon_looks.PIECES[u], "Edge")]
-        e.add_blend_key("Item_Hammer", "Coop_Look_Edge", want)
-        e2 = elink.ELink(e.write())
-        e2.check()
-        u = e2.user("Item_Hammer")
-        got = [e2.decode_asset(c[8]) for c in u.calls if c[1] != elink.CONTAINER]
-        got = {a["RuntimeAssetName"]: a for a in got if a.get("RuntimeAssetName") in {w["RuntimeAssetName"] for w in want}}
-        self.assertEqual(len(got), len(want))
-        for w in want:
-            for k in ("Scale", "PositionY", "PositionZ", "EmitterVolumeScale"):
-                if k in w:
-                    self.assertAlmostEqual(got[w["RuntimeAssetName"]][k], w[k], places=5)
+        for look in weapon_looks.THEMES:
+            piece = weapon_looks.Piece("Skl_Root", 0.8, 1.0, ("Edge",), looks={"Edge": look}, tip=0.96)
+            for leaf in weapon_looks.leaves(piece, "Edge"):
+                got = e.decode_asset(e.add_asset_param(leaf))
+                self.assertEqual((got["RuntimeAssetName"], got["Bone"], got["Matrix"]), (leaf["RuntimeAssetName"], "Skl_Root", 6))
+                for k in ("Scale", "PositionZ"):
+                    self.assertAlmostEqual(got[k], leaf[k], places=5)
 
     def test_every_item_row_has_a_piece_or_a_named_none(self):
         # (design-trial-weapon-looks-noelem-0144 A3 table test: each Kind::item row maps to one key kind by its
@@ -369,6 +379,13 @@ class WeaponLooksTest(unittest.TestCase):
         e = elink.ELink(fixture())
         with self.assertRaises(elink.ELinkError):
             weapon_looks.apply(e, static_sets={"Ply_Frozen_Adult_13"}, log=lambda *_: None)
+
+    def test_without_the_element_files_only_the_auras_are_added(self):
+        e, said = elink.ELink(fixture()), []
+        own = {lf[0] for lv in weapon_looks.AURAS.values() for lf in lv}   # (all a dump without them can show)
+        self.assertEqual(weapon_looks.apply(e, static_sets=own, log=said.append, weapons=False), [])
+        self.assertEqual(len(said), len(weapon_looks.AURA_USERS))   # (the fixture has no Link user)
+        self.assertEqual(set(weapon_looks.sets(weapons=False)), own)
 
     def test_missing_user_is_skipped(self):
         e = elink.ELink(fixture())
@@ -467,8 +484,46 @@ class GameFileTest(unittest.TestCase):
         e.check()
         self.assertEqual(e.write(), self.data)
 
+    def table(self):
+        from puppet_pack import rstb
+        with open(sorted(glob.glob(os.path.join(GAME, *size_guard.TABLE_GLOB)))[0], "rb") as f:
+            return rstb.Rstb.loads(self.dicts.decompress(f.read()))
+
+    def effect_list(self, table=None, said=None, base=None):
+        return build.element_effect_list(GAME, self.dicts, table or self.table(), (said if said is not None else []).append, base)
+
+    def test_effect_list_gets_the_element_files_and_nothing_else_changes(self):
+        import tempfile
+        from puppet_pack import byml
+        table, said = self.table(), []
+        path, new, sets = self.effect_list(table, said)
+        with open(path, "rb") as f:
+            old = self.dicts.decompress(f.read())
+        a, b = byml.loads(old), byml.loads(new)
+        self.assertEqual([str(x) for x in b["StaticEsetb"]], ["static", *weapon_looks.ELEMENT_FILES])
+        n = len(a["StaticTexture"])
+        self.assertEqual(b["StaticTexture"][:n], a["StaticTexture"])
+        more = [str(x) for x in b["StaticTexture"][n:]]
+        self.assertEqual(len(more), len(set(more) - set(map(str, a["StaticTexture"]))))
+        for name in more:
+            self.assertTrue(os.path.isfile(os.path.join(GAME, "Tex", name + ".bntx.zs")), name)
+        for k in set(a) - {"StaticEsetb", "StaticTexture"}:
+            self.assertEqual(a[k], b[k])
+        for leaves in weapon_looks.THEMES.values():   # (every theme's set is always loaded now)
+            self.assertTrue({s for s, *_ in leaves} <= sets | build.static_effect_sets(GAME, self.dicts))
+        key = "Effect/" + os.path.basename(path)[:-3]
+        self.assertGreaterEqual(table.get(key), self.table().get(key) + 2 * (len(new) - len(old)))
+        with tempfile.TemporaryDirectory() as d:   # (a skin's own list: added to, a file already there not twice)
+            base = os.path.join(d, "list.byml.zs")
+            a["StaticEsetb"] += ["Mod_Own_Glow", "Item_DinFire"]
+            with open(base, "wb") as f, open(path, "rb") as g:
+                f.write(build.recompress(self.dicts, g.read(), byml.dumps(a)))
+            got = [str(x) for x in byml.loads(self.effect_list(base=base)[1])["StaticEsetb"]]
+            self.assertEqual(got[:3], ["static", "Mod_Own_Glow", "Item_DinFire"])
+            self.assertEqual(sorted(got), sorted({"static", "Mod_Own_Glow", *weapon_looks.ELEMENT_FILES}))
+
     def test_weapon_looks_added_and_nothing_else_changed(self):
-        static = build.static_effect_sets(GAME, self.dicts)
+        static = build.static_effect_sets(GAME, self.dicts) | self.effect_list()[2]
         self.assertTrue(set(weapon_looks.sets()) <= static)
         e0 = elink.ELink(self.data)
         e = elink.ELink(self.data)
@@ -536,7 +591,7 @@ class GameFileTest(unittest.TestCase):
         # grid container, Condition_Frozen, whose cells name its children by call index)
         e0 = elink.ELink(self.data)
         e = elink.ELink(self.data)
-        leaf = {"RuntimeAssetName": weapon_looks.LOOKS["Frost"][0][0], "Bone": "Root", "Scale": 1.0}
+        leaf = {"RuntimeAssetName": weapon_looks.LOOKS["Powder"][0][0], "Bone": "Root", "Scale": 1.0}
         for user in ("Player", "Player_Adult"):
             e.add_blend_key(user, "Coop_Test_Key", [leaf, leaf])
         out = e.write()
@@ -554,6 +609,13 @@ class GameFileTest(unittest.TestCase):
         self.assertEqual(set(grids[0][2][3]), set(grids[0][2][1]))   # (every cell one of its children, both used)
 
 
+    def test_build_hook_without_the_element_files_keeps_auras_and_powers(self):
+        said = []
+        got = build.weapon_look_elink(GAME, self.dicts, self.table(), said.append)
+        keys = (len(weapon_looks.AURAS) + len(POWER_KEYS)) * len(power_looks.USERS)
+        self.assertIsNotNone(got, said)
+        self.assertTrue(any(f"{keys} look keys on {len(power_looks.USERS)} users" in s for s in said), said)
+
     def test_build_hook_writes_the_file_and_its_entry(self):
         import tempfile
         from puppet_pack import rstb
@@ -564,7 +626,7 @@ class GameFileTest(unittest.TestCase):
             game_table = rstb.Rstb.loads(self.dicts.decompress(f.read()))
         key = "ELink2/" + os.path.basename(sorted(glob.glob(os.path.join(GAME, *build.ELINK_GLOB)))[0])[:-3]
         said = []
-        path, new = build.weapon_look_elink(GAME, self.dicts, table, said.append)
+        path, new = build.weapon_look_elink(GAME, self.dicts, table, said.append, self.effect_list()[2])
         self.assertEqual(elink.ELink(new).write(), new)
         grew = len(new) - len(self.data)
         self.assertEqual(table.get(key), game_table.get(key) + 2 * grew + build.PACK_SIZE_MARGIN)

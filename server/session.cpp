@@ -1061,7 +1061,8 @@ void Session::on_player_message(ConnectionId id, Connection& c, std::uint8_t cha
   // fix-scene-relay-order-0143: a Link's sounds, effects and emotes have a budget of their own (cosmetic_per_second)
   // and never wait: a flood of them never holds back a flag, a kill or a hand-over answer behind it.
   const bool cosmetic = std::holds_alternative<LinkSound>(message) || std::holds_alternative<LinkEffect>(message) ||
-                        std::holds_alternative<EnemySound>(message) || std::holds_alternative<Emote>(message);
+                        std::holds_alternative<EnemySound>(message) || std::holds_alternative<Emote>(message) ||
+                        std::holds_alternative<RogueWave>(message);
   // A scene relay is judged by its sender's scenes as it came, not as it leaves the queue (it may wait past a scene
   // change).
   const bool scene_ok = arrival_scene_ok(c, message);
@@ -7959,7 +7960,8 @@ void Session::send(ConnectionId to, std::uint8_t channel, const Message& m) {
 // Navi): never to a player in another place (same_place: either era of it). A scene not known yet: everyone, as before.
 bool Session::place_only(const Message& m) {
   return std::holds_alternative<LinkSound>(m) || std::holds_alternative<LinkEffect>(m) ||
-         std::holds_alternative<EnemySound>(m) || std::holds_alternative<NaviSample>(m) ||
+         std::holds_alternative<EnemySound>(m) || std::holds_alternative<RogueWave>(m) ||
+         std::holds_alternative<NaviSample>(m) ||
          std::holds_alternative<NaviState>(m) ||
          std::holds_alternative<MirrorBody>(m);  // (design-boss-darklink-morpha-0144 B2: a Dark Link body)
 }

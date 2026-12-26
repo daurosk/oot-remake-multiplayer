@@ -224,6 +224,9 @@ std::vector<BrainValue> Plan(std::span<const Key> keys, const BrainState& theirs
             }
             continue;
         }
+        if (!HandedOver(k.id)) {
+            continue;  // (fix-king-dodongo-roll-hits-0152: a copy's only)
+        }
         const std::int32_t value = k.kind == Kind::boolean ? (want->value != 0 ? 1 : 0) : want->value;
         if (value != have->value) {
             out.push_back({k.id, value});
@@ -405,6 +408,7 @@ void Table::Publish(std::span<const Member> members) {
                 e.var.reset();
             }
             e.todo.clear();
+            e.after.clear();
             e.planned = false;
             e.mine.reset();
             e.read_mine.reset();  // 6a
@@ -452,7 +456,7 @@ void Table::Publish(std::span<const Member> members) {
             if (!e.lock_only) {
                 SayCounts(e);
             }
-            if (e.clear_lock && !e.lock_only) {  // (kept once: the next session's first listing drops it)
+            if ((e.clear_lock || !e.after.empty()) && !e.lock_only) {  // (kept once: the next session's first listing drops it)
                 // fix-boss-takeover-edges-0145 (1): the session ended with a sister's lock clear still to make (her
                 // re-choice as ours waits for it): kept for that one write.
                 e.lock_only = true;
@@ -855,7 +859,8 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
     if (!after_call) {
         ++frame_;
         // fix-boss-takeover-edges-0145 (1): one kept past the session's end for its lock clear goes once it is made.
-        std::erase_if(entries_, [](const auto& listed) { return listed.second.lock_only && !listed.second.clear_lock; });
+        std::erase_if(entries_, [](const auto& listed) { return listed.second.lock_only && !listed.second.clear_lock &&
+                                                                 listed.second.after.empty(); });
         GateCopies();  // design-boss-rally-0151 P-B: the copies whose own CCT asks are refused this frame
         for (auto& [actor, e] : entries_) {
             AskOf(guest, e);  // design-boss-event-flag-0142 P0: one bool per boss with an ask key
@@ -1056,6 +1061,18 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                      (now ? std::to_string(*now ? 1 : 0) : std::string("not read")));
             }
             break;
+        case Pending::after:
+            // fix-king-dodongo-roll-hits-0152: PutAfter's write (one try: a locked key is the game's own rule).
+            if (const auto it = entries_.find(pending_actor_); it != entries_.end() && !it->second.after.empty()) {
+                const BrainValue asked = it->second.after.front();
+                it->second.after.erase(it->second.after.begin());
+                const std::optional<BrainState> now = ReadValues(guest, it->second);
+                const BrainValue* v = now ? ValueOf(*now, asked.key) : nullptr;
+                Note(it->second.member.name + ": blackboard: made ours: key " + KeyText(it->second.slots, asked.key) +
+                     " set to " + std::to_string(asked.value) + ": now " +
+                     (v != nullptr ? std::to_string(v->value) : std::string("not read")));
+            }
+            break;
         case Pending::var:
             // ForceVar's write: the first one is noted with what the key reads now.
             if (const auto it = entries_.find(pending_actor_); it != entries_.end() && it->second.var) {
@@ -1082,7 +1099,7 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
         std::any_of(entries_.begin(), entries_.end(), [&guest](const auto& listed) {
             // (an actor with a blackboard key of ours, or a CCT: the others carry nothing, so no block for them)
             return listed.second.slots.size() > 1 || listed.second.force_ask || listed.second.force_merge ||
-                   listed.second.clear_lock || listed.second.var.has_value() ||
+                   listed.second.clear_lock || !listed.second.after.empty() || listed.second.var.has_value() ||
                    MoveOf(guest, listed.first).has_value();
         })) {
         // Made while the boss is still a copy, so the values go in the frame it is made ours.
@@ -1162,6 +1179,45 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
             pending_ = Pending::lock;
             pending_actor_ = actor;
             return c;
+        }
+        // fix-king-dodongo-roll-hits-0152: PutAfter's values, through the same setters (a target place is written into its
+        // slot, as a hand-over's). After the hand-over's own plan.
+        for (auto& [actor, e] : entries_) {
+            if (e.after.empty() || e.due) continue;
+            (void)FindBoard(guest, e);
+            const std::optional<BrainState> now = ReadValues(guest, e);
+            while (!e.after.empty()) {
+                const BrainValue v = e.after.front();
+                const auto slot = std::find_if(e.slots.begin(), e.slots.end(),
+                                               [&v](const Slot& s) { return s.key.id == v.key; });
+                const BrainValue* have = now ? ValueOf(*now, v.key) : nullptr;
+                if (slot == e.slots.end() || have == nullptr || have->value == v.value) {
+                    e.after.erase(e.after.begin());  // (gone, or in already)
+                    continue;
+                }
+                if (IsTarget(slot->key.kind)) {
+                    const auto aim = AimAxisOf(e.member.name, v.key);
+                    const std::uint64_t at = aim ? TargetPosAt(guest, actor, aim->slot) : 0;
+                    if (at != 0) {
+                        (void)guest.Write(at + aim->axis * sizeof v.value, &v.value, sizeof v.value);
+                    }
+                    e.after.erase(e.after.begin());
+                    continue;
+                }
+                std::array<std::uint8_t, addr::kValueBytes> block{};
+                std::memcpy(block.data(), &v.value, sizeof v.value);
+                if (!guest.Write(block_, block.data(), block.size())) {
+                    return std::nullopt;
+                }
+                CoopPuppet::Call c;
+                c.function = main_base + (slot->key.kind == Kind::s32 ? addr::kSetS32 : addr::kSetBool);
+                c.x[0] = e.blackboard;
+                c.x[1] = slot->name_at;
+                c.x[2] = block_;
+                pending_ = Pending::after;
+                pending_actor_ = actor;
+                return c;
+            }
         }
     }
     for (auto& [actor, e] : entries_) {
@@ -1678,6 +1734,24 @@ bool Table::ClearLock(std::uint64_t actor) {
     if (it == entries_.end() || it->second.locks.empty()) return false;
     it->second.clear_lock = true;
     return true;
+}
+
+bool Table::PutAfter(std::uint64_t actor, bool close, bool corner) {
+    std::lock_guard lock(mutex_);
+    const auto it = entries_.find(actor);
+    if (it == entries_.end() || it->second.member.name != "Enemy_DungeonBoss_Dodongo") return false;
+    Entry& e = it->second;
+    if (close) {
+        e.after.push_back({kKingGuard, 1});
+    }
+    if (corner) {
+        for (const BrainValue& v : e.in.values) {
+            if (v.key == kKingCorner || AimAxisOf(e.member.name, v.key)) {
+                e.after.push_back(v);
+            }
+        }
+    }
+    return !e.after.empty();
 }
 
 std::optional<bool> Table::LockRead(std::uint64_t actor) const {

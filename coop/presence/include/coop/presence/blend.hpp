@@ -10,6 +10,9 @@
 // - JumpBlend: when the target moves between two draws by more than its speed explains (a lost sample's return,
 //   an owner change: the new owner's copy was drawn later), the jump goes into an offset that halves every
 //   kHalfLifeUs and is gone under kZeroM. A jump of max or more (a warp, a scene change) is shown at once.
+//   Turn() is the same for its rotation (design-boss-copies-0152 P1); a warp shown at once turns at once too.
+// - HeldFrom: a copy that rested and whose next sample is a late one (nothing is sent while it rests) starts to move
+//   one send step before that sample, not at its last word up to a second before (which drew the start as a jump).
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -18,6 +21,7 @@
 namespace coop::presence::blend {
 
 using V3 = std::array<float, 3>;
+using Q4 = std::array<float, 4>;  // x, y, z, w
 
 inline constexpr std::uint64_t kHermiteMaxSpanUs = 150'000;  // longer gaps: a straight line
 inline constexpr float kHermiteSlackM = 0.05f;                // speed x span may be up to 3 x chord + this
@@ -27,9 +31,42 @@ inline constexpr float kJumpSlackM = 0.05f;                   // a move this far
 inline constexpr float kExplainedFactor = 1.5f;               // a monotone curve runs up to ~1.5x its chord's speed
 inline constexpr float kBlendMaxM = 3.0f;                     // a jump this big or more is a real teleport
 inline constexpr float kBlendMaxBossM = 6.0f;                 // ... for a boss or one of its parts
+inline constexpr float kTurnSlackRad = 0.035f;                // a turn (2 degrees) past what its rate explains is a jump
+inline constexpr float kTurnZeroRad = 0.0017f;                // under this (0.1 degree) a turn's offset is gone
 
 inline float Length(const V3& v) { return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
 inline bool Finite3(const V3& v) { return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]); }
+
+inline bool Finite4(const Q4& q) {
+    return std::isfinite(q[0]) && std::isfinite(q[1]) && std::isfinite(q[2]) && std::isfinite(q[3]);
+}
+inline Q4 Conj(const Q4& q) { return {-q[0], -q[1], -q[2], q[3]}; }
+// First b, then a.
+inline Q4 Mul(const Q4& a, const Q4& b) {
+    return {a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+            a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]};
+}
+// How far q turns, the short way round (0..pi).
+inline float Angle(const Q4& q) {
+    return 2.0f * std::atan2(std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2]), std::fabs(q[3]));
+}
+// The same axis, f of the angle, the short way round (length 1).
+inline Q4 Part(const Q4& q, float f) {
+    const float s = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2]);
+    if (!(s > 1e-9f)) {
+        return {0.0f, 0.0f, 0.0f, 1.0f};
+    }
+    const float half = 0.5f * Angle(q) * f;
+    const float k = (q[3] < 0.0f ? -std::sin(half) : std::sin(half)) / s;
+    return {q[0] * k, q[1] * k, q[2] * k, std::cos(half)};
+}
+
+// From when a copy moves from its sample at a_us to the next one at b_us (else it is held at a): a_us, but one send
+// step before b_us when a was at rest and b came over kHermiteMaxSpanUs later.
+inline std::uint64_t HeldFrom(std::uint64_t a_us, std::uint64_t b_us, bool a_rests, std::uint64_t send_step_us) {
+    return a_rests && b_us > a_us && b_us - a_us > kHermiteMaxSpanUs && b_us - a_us > send_step_us ? b_us - send_step_us
+                                                                                                    : a_us;
+}
 
 struct Point {
     V3 position{};
@@ -128,10 +165,51 @@ struct JumpBlend {
     std::uint32_t blends = 0;
     std::uint32_t jumps = 0;
     float blend_max_m = 0.0f;
+    // The same for its rotation: what is shown = turn_offset after turn_target.
+    Q4 turn_offset{0.0f, 0.0f, 0.0f, 1.0f};
+    Q4 turn_target{0.0f, 0.0f, 0.0f, 1.0f};
+    std::uint64_t turn_at_us = 0;
+    bool turn_has = false;
+    bool at_once = false;  // the last Draw was a first placement or a teleport: the next Turn is shown at once too
 
     void Reset() {
         offset = {};
         has = false;
+        ResetTurn();
+    }
+    void ResetTurn() {
+        turn_offset = {0.0f, 0.0f, 0.0f, 1.0f};
+        turn_has = false;
+    }
+
+    // The rotation to show for target_now, after this draw's Draw(). explained_rad_s: how fast its owner's samples
+    // turn it here; a turn between two draws beyond kExplainedFactor x that (+ kTurnSlackRad) is a jump.
+    Q4 Turn(const Q4& target_now, float explained_rad_s, std::uint64_t now_us) {
+        const Q4 none{0.0f, 0.0f, 0.0f, 1.0f};
+        if (at_once || !turn_has || !Finite4(target_now) || now_us < turn_at_us) {
+            turn_has = Finite4(target_now);
+            turn_offset = none;
+            turn_target = target_now;
+            turn_at_us = now_us;
+            return target_now;
+        }
+        const std::uint64_t dt_us = now_us - turn_at_us;
+        turn_offset =
+            Part(turn_offset, std::exp2(-static_cast<float>(dt_us) / static_cast<float>(kHalfLifeUs)));
+        const Q4 back = Mul(turn_target, Conj(target_now));  // from the new target to the last one
+        const float move = Angle(back);
+        const float legit = (std::isfinite(explained_rad_s) && explained_rad_s > 0.0f ? explained_rad_s : 0.0f) *
+                            kExplainedFactor * static_cast<float>(dt_us) / 1e6f;
+        if (move > legit + kTurnSlackRad) {
+            turn_offset = Mul(turn_offset, Part(back, 1.0f - legit / move));
+        }
+        turn_target = target_now;
+        turn_at_us = now_us;
+        if (Angle(turn_offset) < kTurnZeroRad) {
+            turn_offset = none;
+            return target_now;
+        }
+        return Mul(turn_offset, target_now);
     }
 
     // The place to show for target (moving at target_speed) at now_us. explained_mps: how fast its owner says it
@@ -141,7 +219,9 @@ struct JumpBlend {
     V3 Draw(const V3& target_now, const V3& target_speed, float explained_mps, std::uint64_t now_us, float max_m,
             V3* shown_speed = nullptr) {
         const V3 v = Finite3(target_speed) ? target_speed : V3{};
+        at_once = false;
         if (!has || !Finite3(target_now) || now_us < at_us) {
+            at_once = true;
             has = Finite3(target_now);
             offset = {};
             target = target_now;
@@ -159,6 +239,7 @@ struct JumpBlend {
                             kExplainedFactor * dt_s;
         if (move >= max_m) {
             offset = {};  // a real teleport: shown at once
+            at_once = true;
             ++jumps;
         } else if (move > legit + kJumpSlackM) {
             // What its speed does not explain goes into the offset: the drawn copy moves on at most that fast.
@@ -167,6 +248,7 @@ struct JumpBlend {
             const float size = Length(offset);
             if (size >= max_m) {
                 offset = {};
+                at_once = true;
                 ++jumps;
             } else {
                 ++blends;

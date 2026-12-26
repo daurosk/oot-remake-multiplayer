@@ -33,12 +33,15 @@ struct KindRow {
     Tier tier = Tier::small;
     float apart_m = 2.0f;  // ApartFor: the least distance to any other enemy or spot taken this pulse
     std::uint8_t phase = 1;
+    // fix-trial-spawns-powers-0152: it waits under the ground (its 'WaitUnderGround') until a Link comes near. Made kAimM
+    // (15 m) away it stays there and holds a place of the live cap: PickSpot takes the nearest allowed spot for it.
+    bool buried = false;
 };
 
 // Appendix A (design-rogue-hordes-appendix.md "A. Kinds"), in its order.
 inline constexpr std::array<KindRow, 18> kKinds{{
     {"Enemy_Stalchild", 1, 1, Tier::small, 2.0f, 1},
-    {"Enemy_BabyDodongo", 1, 1, Tier::small, 2.0f, 1},
+    {"Enemy_BabyDodongo", 1, 1, Tier::small, 2.0f, 1, true},
     {"Enemy_Tektite_Red", 1, 2, Tier::small, 2.5f, 1},
     {"Enemy_Tektite_Blue", 2, 4, Tier::small, 2.5f, 1},
     {"Enemy_TorchSlug", 2, 3, Tier::medium, 2.5f, 1},

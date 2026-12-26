@@ -350,6 +350,9 @@ struct EffectOut {
 };
 // The effect keys kept (and the ends found) since the last call, oldest first.
 std::vector<EffectOut> TakeCaughtEffects();
+// How often a held piece of our Link started its swing trail (`Blur_Default`): one more is a new swing.
+inline constexpr std::string_view kSwingTrail = "Blur_Default";
+std::uint32_t OurSwings();
 // Row 343: a key of an actor our Link's cast made (CoopSpawn::CastFieldKey: Din's Fire's dome), sent as our
 // Link's effect: its start when the actor appears, `end` when it goes (the spawn walk sees both; not the tracker
 // below, which reads only our Link's own user). False when the frame's list is full.

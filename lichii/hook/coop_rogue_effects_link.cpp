@@ -195,7 +195,13 @@ void Loadout::StartWard(Orders& out, std::uint64_t now_ms, std::uint32_t ms) {
 Orders Loadout::Step(std::uint64_t now_ms, const Hold& hold, const std::optional<Vitals>& vitals) {
     Orders out;
     const Mods m = mods();
-    // A ward up ends on its time, held or not.
+    // The party's pause holds the world: a ward up keeps the time it had left (0: Rearm ended it).
+    const std::uint64_t before = std::exchange(step_ms_, now_ms);
+    if (hold.party && ward_on_ && ward_until_ != 0 && before != 0 && now_ms > before) {
+        ward_until_ += now_ms - before;
+        out.ward_moved = true;
+    }
+    // Else a ward up ends on its time, held or not.
     if (ward_on_ && now_ms >= ward_until_) {
         ward_on_ = false;
         ward_until_ = 0;

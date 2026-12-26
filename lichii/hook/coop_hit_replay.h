@@ -131,6 +131,20 @@ std::optional<TakenCopy> ReadTakenCopy(std::uint64_t life, Read&& read) {
     return c;
 }
 
+// fix-king-dodongo-roll-hits-0152 (Phantom Ganon, owner rc-0152-4: a non-owner's arrows "show damage but do not stun
+// him"): the record of the hit a Life step TOOK: `waiting` (Life+0x240..) with every word the step keeps of it
+// (`taken`) put over it. Once the step has taken a hit the game resets the waiting record: no attacker, no attack, no
+// amount, strength 0x03010000 (the "nobody" records of the logs). Read from there a moment late, an arrow
+// (0x03010106) went to its owner as that and was replayed as a plain slash (ReplayStrength), which he does not answer.
+inline Record TakenRecord(Record waiting, const std::optional<TakenCopy>& taken) {
+    if (taken) {
+        for (std::size_t i = 0; i < kTakenWords; ++i) {
+            waiting[kRecKind + i] = (*taken)[i];
+        }
+    }
+    return waiting;
+}
+
 // The same words of the record waiting in a Life component (Life+0x250..): what the copy becomes when it is taken.
 template <typename Read>
 std::optional<TakenCopy> ReadWaitingCopy(std::uint64_t life, Read&& read) {

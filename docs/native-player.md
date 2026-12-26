@@ -106,8 +106,8 @@ player sends tens of bytes a frame, which is what 16 players need.
   own way), their look donor takes them all, and the donor stood in only for an action or within 2 m of our Link
   (`Planner::kLiftNearM`, the lift ring). While a player's body poses come (`CoopPose::Comes`) their donor is the
   body shown at any distance; the real Player stays kept, parked, and is the body shown only while it holds (an
-  object, a bomb, a player) or when no pose comes. A Character Select character is unchanged (its puppet takes no
-  pose).
+  object, a bomb, a player) or when no pose comes. A Character Select character follows the same rules while its
+  player's poses are of the body shown (`CoopPose::Fits`, docs/puppet.md "Pose copy"); else its real Player is shown.
 - **Per-session fallback** (logged once, `coop: native player:`): a create that never came, a
   missing component, the game taking it for its own player, an actor class without the known
   setter, or 90 frames in a row put back on its player's place -> every copy is the usual puppet

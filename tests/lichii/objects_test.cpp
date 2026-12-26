@@ -16847,19 +16847,26 @@ TEST_CASE("objects: a larva is made as soon as its egg is gone here (fix-gohma-l
     CHECK(larvae() == 1);  // still listed while it is being made
 }
 
-TEST_CASE("objects: a child whose maker died here is made at once, and stays listed (fix-gohma-larvae-invisible-0152)") {
+TEST_CASE("objects: a child whose maker is deleted here is made at once, and stays listed (fix-gohma-larvae-invisible-0152)") {
     Sync sync;
     Tick(sync, 10 * kMs, {BigLeever()});
     Own(sync, kBigLeever, 2);
     sync.Receive(OwnersLeever(1, 3.0f, 0));
     Tick(sync, 20 * kMs, {BigLeever()});
     CHECK(sync.Creates().empty());
-    sync.Receive(proto::ObjectRemove{2, kBigLeever, 0, proto::RemoveReason::dead, {}});
-    Tick(sync, 30 * kMs, {BigLeever()});
-    CHECK(sync.Creates().size() == 1);
-    Tick(sync, 40 * kMs, {});
-    Tick(sync, 50 * kMs, {});
-    CHECK(sync.Creates().size() == 1);
+    SUBCASE("deleted in its owner's game with no death: deleted here too") {
+        sync.Receive(proto::ObjectRemove{2, kBigLeever, 0, proto::RemoveReason::gone, {}});
+        Tick(sync, 30 * kMs, {BigLeever()});
+        CHECK(sync.Creates().size() == 1);
+        Tick(sync, 40 * kMs, {});
+        Tick(sync, 50 * kMs, {});
+        CHECK(sync.Creates().size() == 1);
+    }
+    SUBCASE("killed: ours plays its own death and may fill the slot itself (a Deku Baba's stick)") {
+        sync.Receive(proto::ObjectRemove{2, kBigLeever, 0, proto::RemoveReason::dead, {}});
+        Tick(sync, 30 * kMs, {BigLeever()});
+        CHECK(sync.Creates().empty());
+    }
 }
 
 // A336 (NEXT2-261): player 1's horse was announced by its slot, and made by name here before our own Phantom Ganon came.

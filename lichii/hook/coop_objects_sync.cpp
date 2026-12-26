@@ -6430,7 +6430,8 @@ std::size_t Sync::AnnouncedCopies(std::uint8_t player) const {
 
 // fix-gohma-larvae-invisible-0152: an egg is gone the moment its larva is out, so our copy of the egg can never fill
 // that larva's slot: waiting for it left nothing on the screen for kSlotWaitUs. The same for any maker its owner's game
-// removed or that is dying here. A maker that is not here for another reason may still come (Phantom Ganon after his
+// removed or that is deleted here now (dead_now). One that plays its own death here (dead_at alone) may still fill it: a
+// Deku Baba makes its stick as it dies, and a second one made by name would stand beside it. A maker that is not here for another reason may still come (Phantom Ganon after his
 // horse): its child waits as before. A larva whose egg was never here (we came in later) has nothing to wait for.
 void Sync::EndSlotWaits() {
     for (auto& [key, d] : decided_) {
@@ -6443,8 +6444,7 @@ void Sync::EndSlotWaits() {
         const bool removed = std::any_of(decided_.begin(), decided_.end(), [&maker](const auto& e) {
             return e.second.id == maker && e.second.removed;
         });
-        d.maker_gone = removed || (here != objects_.end() ? here->second.dead_now || here->second.dead_at != 0
-                                                          : IsHatchling(d.name));
+        d.maker_gone = removed || (here != objects_.end() ? here->second.dead_now : IsHatchling(d.name));
     }
 }
 

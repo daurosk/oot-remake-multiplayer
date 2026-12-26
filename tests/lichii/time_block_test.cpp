@@ -120,13 +120,12 @@ TEST_CASE("time block: every shared sign is known, with its Bool") {
         const t::Sign* s = t::FindSign(f.sign);
         REQUIRE(s != nullptr);
         CHECK(s->flag == f.hash);
-        CHECK_FALSE(s->on_rise);
         if (f.once) CHECK(s->starts_active);
     }
     const t::Sign* spirit = t::FindSign(kSpirit22);
     REQUIRE(spirit != nullptr);
-    CHECK(spirit->flag == coop::host::flag_hash("SpiritTemple_Room22_MarkBlock_Appear"));
-    CHECK(spirit->on_rise);
+    CHECK(spirit->flag == coop::host::flag_hash("IsSongOfTimeSymbolChangeState.11723591217473557144"));
+    CHECK_FALSE(spirit->starts_active);
 }
 
 TEST_CASE("time block: another player's song switches a loaded sign once, and back when they play again") {
@@ -181,18 +180,25 @@ TEST_CASE("time block: a sign that does not switch is told a few times, then lef
     CHECK(none.sends == 0);
 }
 
-TEST_CASE("time block: Spirit Temple room 22 goes by its Bool turning true while we are there") {
-    World kept(kSpirit22, false);
-    kept.flag = true;  // set on an earlier visit: the game itself does not bring the block back
-    kept.Run(5000);
-    CHECK(kept.sends == 0);
-    World live(kSpirit22, false);
-    live.Run(500);
-    live.flag = true;
-    live.Run(5000);
-    CHECK(live.sends == 1);
-    CHECK(live.Active());
-    live.Active(false);  // our own second song: the Bool stays true
-    live.Run(5000);
-    CHECK(live.sends == 1);
+TEST_CASE("time block: Spirit Temple room 22 follows its saved Bool both ways, every song") {
+    World here(kSpirit22, false);
+    here.Run(500);
+    for (int song = 1; song <= 3; ++song) {  // another player's songs: on, off, on
+        here.flag = song % 2 == 1;
+        here.Run(5000);
+        CHECK(here.sends == song);
+        CHECK(here.Active() == (song % 2 == 1));
+    }
+    // A player who comes back with the block on: the sign loads on from its Bool, and nothing is sent.
+    World back(kSpirit22, true);
+    back.flag = true;
+    back.Run(5000);
+    CHECK(back.sends == 0);
+    CHECK(back.Active());
+    // The group's state comes after the sign loaded from an older save (a player who joins in the room).
+    World late(kSpirit22, true);
+    late.flag = false;
+    late.Run(5000);
+    CHECK(late.sends == 1);
+    CHECK_FALSE(late.Active());
 }

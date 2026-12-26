@@ -9,7 +9,8 @@ Each `Obj_SongOfTimeSign_A_01` placement has a saved Bool, a member of the GameD
 
     IsSongOfTimeSymbolChangeState.<the sign placement's Hash, decimal>
 
-The sign's AI writes it only with `isSaveGameData`, so the table holds those signs. The tool FAILS unless every
+The sign's AI writes it only with `isSaveGameData`, so the table holds those signs. A placement that does not name
+`isSaveGameData` is saved: the sign's own blackboard table gives true for it. The tool FAILS unless every
 sign's bool is a member of the struct (Hash and Value both) and in the Bool table, every member has a sign, and
 the table has exactly the saved signs with the same hash, scene and `isOnceOnly`.
 """
@@ -52,7 +53,7 @@ def signs(bancs):
             sign = _int(a["Hash"])
             dyn = a.get("Dynamic", {}) or {}
             row = {"hash": murmur3(bool_name(sign)), "scene": scene, "sign": sign,
-                   "once": bool(dyn.get("isOnceOnly")), "saved": bool(dyn.get("isSaveGameData"))}
+                   "once": bool(dyn.get("isOnceOnly")), "saved": bool(dyn.get("isSaveGameData", True))}
             if rows.setdefault(sign, row) != row:
                 raise SongOfTimeError(f"sign {sign} placed twice and differs ({rows[sign]} / {row})")
     return sorted(rows.values(), key=lambda r: r["hash"])

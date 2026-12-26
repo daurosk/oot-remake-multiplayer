@@ -2178,12 +2178,11 @@ namespace {
 // Song of Time signs' saved Bools (sot-blocks; coop_dungeon.h SongOfTimeFlag). Read from the romfs: the 13
 // members of GameDataList's IsSongOfTimeSymbolChangeState struct (Bools, ResetTypeValue 24 as the chests) are
 // murmur3("IsSongOfTimeSymbolChangeState.<sign Hash>") of the 13 Obj_SongOfTimeSign_A_01 placements
-// (Banc/<scene>/*_Static.bcett.byml), every one matched. The 12 with isSaveGameData are here. Left out:
-// Spirit Temple room 22's sign (11723591217473557144, Bool 0xcb75045e) has no isSaveGameData, so its AI
-// never writes the Bool (its OneShotSetGameDataBool is behind isSaveGameData); that room only sets
-// SpiritTemple_Room22_MarkBlock_Appear, a shared named flag. The Sacred Forest Meadow's child and adult maps
+// (Banc/<scene>/*_Static.bcett.byml), every one matched, and all are here: the sign's AI writes the Bool
+// with isSaveGameData, which 12 placements name. Spirit Temple room 22's (Bool 0xcb75045e) does not, and the
+// sign's blackboard table gives true for it, so it is saved too. The Sacred Forest Meadow's child and adult maps
 // place the same sign (one Hash, one Bool). No Temple of Time map places a Song of Time sign or block.
-constexpr std::array kSongOfTimeFlags = std::to_array<SongOfTimeFlag>({  // 12 signs
+constexpr std::array kSongOfTimeFlags = std::to_array<SongOfTimeFlag>({  // 13 signs
     {0x13507ad4, "SpiritTemple", 10944141327475646774ull, false},        // room 16, second sign
     {0x3a43ca37, "GerudoTrainingGround", 4923622512860446091ull, false},
     {0x4372b4f3, "GerudoTrainingGround", 3280895279059699505ull, false},
@@ -2193,6 +2192,7 @@ constexpr std::array kSongOfTimeFlags = std::to_array<SongOfTimeFlag>({  // 12 s
     {0xbb96f8b7, "FireTemple", 17299931325276432152ull, false},
     {0xbf9a59f0, "SacredForestMeadow", 5248675950647315553ull, true},    // child and adult maps
     {0xc46094ca, "SpiritTemple", 282862333568476644ull, false},          // room 16, first sign
+    {0xcb75045e, "SpiritTemple", 11723591217473557144ull, false},        // room 22
     {0xe14ddd71, "InsideGanonCastle", 12822736547740863902ull, false},
     {0xe747e584, "GerudoTrainingGround", 14142504315033903691ull, true},
     {0xea2c02b1, "FireTemple", 13965138192752257772ull, false},

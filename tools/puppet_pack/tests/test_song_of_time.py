@@ -34,6 +34,10 @@ class SongOfTimeTest(unittest.TestCase):
         self.assertEqual((len(rows), len(tab)), (3, 2))
         sot.check(rows, members, bools, tab)
 
+    def test_a_sign_that_does_not_say_is_saved(self):
+        a = {"Gyaml": sot.SIGN, "Hash": 5, "Dynamic": {"isDefaultActive": False}}
+        self.assertTrue(sot.signs([("SpiritTemple", {"Actors": [a]})])[0]["saved"])
+
     def test_wrong_rows_fail(self):
         rows, members, bools, tab = world()
         h, scene, s, once = tab[0]
@@ -51,7 +55,7 @@ class SongOfTimeTest(unittest.TestCase):
     def test_the_sources_table_reads(self):
         with open(sot.SOURCE, encoding="utf-8") as f:
             tab = sot.table(f.read())
-        self.assertEqual(len(tab), 12)
+        self.assertEqual(len(tab), 13)
         for h, _, s, _ in tab:
             self.assertEqual(h, murmur3(sot.bool_name(s)))
 
@@ -61,7 +65,7 @@ class SongOfTimeTest(unittest.TestCase):
         with open(sot.SOURCE, encoding="utf-8") as f:
             tab = sot.table(f.read())
         sot.check(rows, members, bools, tab)
-        self.assertEqual((len(rows), len(members), len(tab)), (13, 13, 12))
+        self.assertEqual((len(rows), len(members), len(tab)), (13, 13, 13))
 
 
 if __name__ == "__main__":

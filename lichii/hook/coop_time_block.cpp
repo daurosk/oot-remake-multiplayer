@@ -14,19 +14,19 @@ namespace CoopTimeBlock {
 
 namespace {
 constexpr std::array kSigns = std::to_array<Sign>({
-    {10944141327475646774ull, 0x13507ad4, false, false},  // Spirit Temple room 16, linked to the next
-    {282862333568476644ull, 0xc46094ca, true, false},
-    {11723591217473557144ull, 0x99357d5d, false, true},   // Spirit Temple room 22 (.._Room22_MarkBlock_Appear)
-    {4923622512860446091ull, 0x3a43ca37, false, false},   // Gerudo Training Ground room 6, linked to the next
-    {3280895279059699505ull, 0x4372b4f3, false, false},
-    {14142504315033903691ull, 0xe747e584, true, false},   // room 9, once only
-    {990288263593475218ull, 0x66b1fd56, true, false},     // Forest Temple, once only
-    {2746495421777107222ull, 0x706376bf, true, false},    // Fire Temple room 11, once only
-    {13965138192752257772ull, 0xea2c02b1, true, false},   // Fire Temple room 1, linked to the next
-    {17299931325276432152ull, 0xbb96f8b7, false, false},
-    {10005195530866645031ull, 0x8288b586, false, false},  // Ice Cavern
-    {5248675950647315553ull, 0xbf9a59f0, true, false},    // Sacred Forest Meadow, once only
-    {12822736547740863902ull, 0xe14ddd71, false, false},  // inside Ganon's Castle
+    {10944141327475646774ull, 0x13507ad4, false},  // Spirit Temple room 16, linked to the next
+    {282862333568476644ull, 0xc46094ca, true},
+    {11723591217473557144ull, 0xcb75045e, false},  // Spirit Temple room 22
+    {4923622512860446091ull, 0x3a43ca37, false},   // Gerudo Training Ground room 6, linked to the next
+    {3280895279059699505ull, 0x4372b4f3, false},
+    {14142504315033903691ull, 0xe747e584, true},   // room 9, once only
+    {990288263593475218ull, 0x66b1fd56, true},     // Forest Temple, once only
+    {2746495421777107222ull, 0x706376bf, true},    // Fire Temple room 11, once only
+    {13965138192752257772ull, 0xea2c02b1, true},   // Fire Temple room 1, linked to the next
+    {17299931325276432152ull, 0xbb96f8b7, false},
+    {10005195530866645031ull, 0x8288b586, false},  // Ice Cavern
+    {5248675950647315553ull, 0xbf9a59f0, true},    // Sacred Forest Meadow, once only
+    {12822736547740863902ull, 0xe14ddd71, false},  // inside Ganon's Castle
 });
 
 template <typename T>
@@ -83,7 +83,6 @@ void Switcher::Want(const std::vector<Seen>& signs, bool event, std::uint64_t ma
         State state;
         if (const auto it = signs_.find(s.address); it != signs_.end() && it->second.seen.hash == s.hash) {
             state = it->second;
-            if (sign->on_rise && state.seen.flag == false && s.flag == true) state.rose = true;
         }
         state.seen = s;
         next.emplace(s.address, state);
@@ -120,10 +119,9 @@ std::optional<CoopPuppet::Call> Switcher::Step(CoopPuppet::Guest& guest, bool af
                                 ? IsActive(guest, actor)
                                 : std::nullopt;
         const bool want = sign != nullptr && (sign->starts_active != state.seen.flag.value_or(false));
-        if (!active || event_ || (sign->on_rise && !state.rose) || *active == want) {
+        if (!active || event_ || *active == want) {
             state.differs_ms = 0;
             state.sends = 0;
-            if (active && *active == want) state.rose = false;
             continue;
         }
         if (state.differs_ms == 0) state.differs_ms = now_ms;

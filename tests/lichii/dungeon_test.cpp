@@ -1525,8 +1525,8 @@ TEST_CASE("dungeon: every Song of Time sign's saved state bool is shared (sot-bl
         CHECK(list->contains(host::FlagKey(f.hash, std::uint16_t{0})));
         CHECK_FALSE(CoopDungeon::HeldIn(f.hash).has_value());  // written at once, as the lock doors' bools
     }
-    CHECK(seen.size() == 12);  // 13 signs; Spirit Temple room 22's keeps no saved state
-    CHECK_FALSE(seen.contains(host::flag_hash("IsSongOfTimeSymbolChangeState.11723591217473557144")));
+    CHECK(seen.size() == 13);  // every sign, Spirit Temple room 22's too (its table saves unless a placement says no)
+    CHECK(seen.contains(host::flag_hash("IsSongOfTimeSymbolChangeState.11723591217473557144")));
 }
 
 TEST_CASE("dungeon: a Spirit Temple mirror's saved direction is shared, the last turn wins (sync-holes sweep p3)") {

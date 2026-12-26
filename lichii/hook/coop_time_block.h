@@ -44,8 +44,6 @@ struct Sign {
     std::uint64_t hash;   // its placement's Hash
     std::uint32_t flag;   // the shared Bool that tells its state
     bool starts_active;   // isDefaultActive: its state while the Bool is false
-    bool on_rise;         // Spirit Temple room 22: no saved state. Its room sets the Bool when the sign turns active and
-                          // never clears it, and nothing reads it: only its change to true while we are here counts
 };
 std::span<const Sign> Signs();  // 13
 const Sign* FindSign(std::uint64_t hash);
@@ -85,7 +83,6 @@ public:
 private:
     struct State {
         Seen seen;
-        bool rose = false;               // on_rise: its Bool turned true while it was loaded here
         std::uint64_t differs_ms = 0;    // since when the two disagree (0: they agree)
         std::uint64_t sent_ms = 0;
         int sends = 0;

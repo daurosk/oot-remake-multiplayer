@@ -676,10 +676,13 @@ one): docs/dungeons-boss.md, "A boss part another game killed".
 patches-v4 0096 (rows 2199-2201: the same write, guest lr main+0x960a04 / main+0x960494 / main+0x295e60c / main+0x295d988).
 Barinade's OneshotBarinadeCutArm (main+0x295d8a0) cuts the arm the last hit named (bits 4-6 of the damage component's
 +0x132c): main+0x295e4e0 plays that Arm actor's `Break`, unbinds it from her bone and throws it, its ModelBind unchecked.
-The game turns the arm's hit off behind the cut, so an arm with no ModelBind is one the same hit already cut. Two `jump`
+Row 2611 (v0.15.1, before this patch) is the same crash, and its record shows why: the cut's own play request on the stack
+(x24, main+0x295e5e0) holds actor 0 and `Break`, so her holder had no Arm actor in that slot. It was not an arm cut
+twice: an unbind clears what the ModelBind holds and leaves the ModelBind. What emptied the slot is not known. Two `jump`
 sites: `coop.boss.armCut` (before main+0x295e5cc, x0 the arm -> main+0x295e764, its own return: the arm stays where it
 fell) and `coop.bind.unbindNone` (in the unbind main+0x960340 itself, x0 the ModelBind -> its own return), which covers
-all 22 callers. Logs: `coop: bosses: Barinade's arm ... is off already` and `an unbind with no ModelBind (caller lr ...)`.
+all 22 callers. Logs: `coop: bosses: Barinade's arm (0) is off already` (0: no
+actor in the slot) and `an unbind with no ModelBind (caller lr ...)`.
 Tests: `tools/hookshot/null_guards_v4_test.py` part 4. Build e0f3ccfa only.
 
 ## Save picture guard

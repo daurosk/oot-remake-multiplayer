@@ -3264,9 +3264,9 @@ TEST_CASE("fix-flare-lizalfos-takeover-wait-0152: a Lizalfos standing by for its
             auto bosses = pair(Role::owner);
             bosses[1].position = coop::protocol::Vec3{static_cast<float>(i), 2.0f, 3.0f};
             t.Publish(bosses);
-            bool made = false;
-            for (int n = 0; n < 4; ++n) {
-                made = t.Step(g, made, 0, kMain).has_value();
+            auto c = t.Step(g, false, 0, kMain);
+            for (int n = 0; c && n < 4; ++n) {
+                c = t.Step(g, true, 0, kMain);
             }
         }
         return t.Totals().takeover_stuck;

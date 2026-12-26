@@ -1058,6 +1058,32 @@ std::set<std::string> AllDead(const std::string& scene) {
     return scene == g_all_dead_scene ? g_all_dead : std::set<std::string>{};
 }
 
+namespace {
+std::string g_dead_copies_scene;
+DeadCopies g_dead_copies;
+}  // namespace
+
+void SetDeadCopies(const std::string& scene, DeadCopies dead) {
+    std::lock_guard lock(g_all_dead_mutex);
+    g_dead_copies_scene = scene;
+    g_dead_copies = std::move(dead);
+}
+
+DeadCopies DeadCopiesOf(const std::string& scene) {
+    std::lock_guard lock(g_all_dead_mutex);
+    return scene == g_dead_copies_scene ? g_dead_copies : DeadCopies{};
+}
+
+bool OnlyKills(std::string_view event) {
+    bool kill = false;
+    for (const auto& t : kTriggers) {
+        if (t.event != event) continue;
+        if (t.kind != Trigger::kill) return false;
+        kill = true;
+    }
+    return kill;
+}
+
 std::set<std::uint64_t> KillsToRedo(std::string_view scene, const std::set<std::uint64_t>& dead,
                                     const std::set<std::uint64_t>& kept,
                                     const std::function<bool(const std::string&)>& played) {
@@ -1258,6 +1284,11 @@ bool Setter::Repulse(const std::string& event, const std::string& scene, std::op
     return true;
 }
 
+void Setter::ForgetCounts() {
+    counts_.clear();
+    counted_at_.clear();
+}
+
 void Setter::Leave() {
     std::lock_guard lock(mutex_);
     if (scene_.empty()) return;
@@ -1274,6 +1305,7 @@ void Setter::Leave() {
     clear_postponed_said_.clear();
     clear_replayed_.clear();  // a replay dropped below is asked anew (else its flags would wait for good)
     all_dead_since_.clear();
+    ForgetCounts();
     // The front may be mid-set on the calc thread: it ends there (Frame), counted nowhere; the rest go now.
     if (wanted_.size() > 1) wanted_.erase(wanted_.begin() + 1, wanted_.end());
     if (!wanted_.empty()) {
@@ -1296,6 +1328,7 @@ void Setter::Visit(const std::string& scene, const std::function<bool(const std:
         clear_postponed_said_.clear();
         clear_replayed_.clear();
         all_dead_since_.clear();
+        ForgetCounts();
     }
     // The front may be mid-set on the calc thread: it ends there (Frame sees the scene or the played flag) so its
     // execute's after-call stays paired; only the ones behind it are dropped here.
@@ -1344,8 +1377,11 @@ std::vector<std::string> Setter::Wanted() {
 }
 
 std::set<std::string> Setter::GivenUp(const std::vector<std::string>& held, std::uint64_t now_ms, bool in_event,
-                                      const std::set<std::string>& all_dead, std::optional<std::array<float, 3>> link) {
+                                      const std::set<std::string>& all_dead, std::optional<std::array<float, 3>> link,
+                                      const DeadCopies& copies) {
     std::lock_guard lock(mutex_);
+    const std::uint64_t passed = given_last_ms_ != 0 && now_ms > given_last_ms_ ? now_ms - given_last_ms_ : 0;
+    given_last_ms_ = now_ms;
     const auto give_up = [&](const std::string& event, const char* why) {
         if (given_up_.insert(event).second) {
             notes_.push_back("result: " + event + ": " + why +
@@ -1376,6 +1412,40 @@ std::set<std::string> Setter::GivenUp(const std::vector<std::string>& held, std:
         // While our Link is in an event our room's own clear waits behind it (or is that event): its time starts after.
         if (!fresh && in_event) since->second = now_ms;
     }
+    // fix-lizalfos-room-clear-guest-0152: a dead copy counted below: only while it still stands, at its newest place.
+    std::erase_if(counts_, [&](Count& c) {
+        const auto s = std::find_if(copies.standing.begin(), copies.standing.end(), [&c](const StandingDead& d) {
+            return d.hash == c.foe.hash && d.actor == c.foe.actor;
+        });
+        if (s == copies.standing.end()) return true;
+        c.foe.at = s->at;
+        return false;
+    });
+    std::set<std::string> counting;  // counted less than kCountedMs ago: our room's own clear starts from it
+    for (const auto& [event, since] : all_dead_since_) {
+        const bool is_held = std::find(held.begin(), held.end(), event) != held.end();
+        if (in_event || applied_.contains(event) || clear_replayed_.contains(event) || now_ms < since ||
+            now_ms - since < kClearReplayMs || !(is_held || copies.copies.contains(event))) {
+            continue;
+        }
+        if (!counted_at_.contains(event)) {
+            for (const StandingDead& d : copies.standing) {
+                if (d.event != event) continue;
+                counts_.push_back(Count{d, 0, 0, 0});
+                counted_at_.insert_or_assign(event, now_ms);
+            }
+            if (counted_at_.contains(event)) {
+                notes_.push_back("result: " + event + ": every enemy of the room is dead, and a dead one still stands "
+                                 "here uncounted: its Dead is set, so our room plays its own clear");
+            }
+        }
+        if (const auto c = counted_at_.find(event); c != counted_at_.end() && now_ms - c->second < kCountedMs) {
+            counting.insert(event);
+        } else if (!is_held && now_ms - since >= kClearFallbackMs) {
+            replay(event, "every enemy of the room has been dead for 30 s, our room did not play its own clear, and no "
+                          "other player's came (its owner left?)");
+        }
+    }
     for (const auto& event : ended_) {
         // fix-lockroom-clear-0152: a replayed clear whose set ended without landing: its flags land, as before.
         if (IsLockOnly(event) || (IsEnemyClear(event) && clear_replayed_.contains(event))) give_up(event, "not set here");
@@ -1386,7 +1456,7 @@ std::set<std::string> Setter::GivenUp(const std::vector<std::string>& held, std:
         if (IsEnemyClear(event)) {
             const std::uint64_t first = clear_held_first_.try_emplace(event, now_ms).first->second;
             if (in_event) {
-                it->second = now_ms;  // our room's own clear waits for our Link's event (its kills wait near it)
+                it->second = std::min(now_ms, it->second + passed);  // our room's own clear waits for our Link's event
                 // fix-owner-dodongo-lizalfos-chest-0152: said once when that hold outlasts the fallback itself.
                 if (now_ms >= first && now_ms - first >= kClearFallbackMs && clear_postponed_said_.insert(event).second) {
                     notes_.push_back("result: " + event + ": our room's own clear still not played " +
@@ -1394,6 +1464,8 @@ std::set<std::string> Setter::GivenUp(const std::vector<std::string>& held, std:
                                      " s after another player's played flag came: our Link is in an event, so its "
                                      "fallback waits (its clock starts again after the event)");
                 }
+            } else if (counting.contains(event)) {
+                // our room's own clear starts from the death just counted, or the result is set after kCountedMs
             } else if (clear_replayed_.contains(event)) {
                 // being set: given up above only if that set ends without landing (ended_)
             } else if (const auto dead = all_dead_since_.find(event);
@@ -1452,12 +1524,14 @@ std::optional<CoopPuppet::Call> Setter::Step(CoopPuppet::Guest& guest, bool afte
         if (result == 0) {
             failed_ = true;
             while (!wanted_.empty()) End("the game's malloc gave nothing: not set, its flags stay held", false);
+            counts_.clear();
             return std::nullopt;
         }
         block_ = result;
     }
-    if (main == 0 || wanted_.empty()) return std::nullopt;
+    if (main == 0 || (wanted_.empty() && counts_.empty())) return std::nullopt;
     if (failed_) {
+        counts_.clear();
         while (!wanted_.empty()) End("no set-bool block: not set, its flags stay held", false);
         return std::nullopt;
     }
@@ -1468,7 +1542,40 @@ std::optional<CoopPuppet::Call> Setter::Step(CoopPuppet::Guest& guest, bool afte
         c.x[0] = kSetterBlockSize;  // the set-bool node, then the AS play request and its name cells
         return c;
     }
+    if (auto call = CountStep(guest, main, now_ms)) return call;
+    if (wanted_.empty()) return std::nullopt;
     return Frame(guest, main, now_ms);
+}
+
+// fix-lizalfos-room-clear-guest-0152: the Dead output of a dead copy whose own death never raised it, set as our asker's
+// outputs are (until it reads 1 for kApplyFrames frames). The actor is found again in the game's list each frame.
+std::optional<CoopPuppet::Call> Setter::CountStep(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t now_ms) {
+    if (counts_.empty() || EventRunning(guest, main)) return std::nullopt;
+    Count& c = counts_.front();
+    const auto end = [&](const std::string& why) {
+        notes_.push_back("result: " + c.foe.event + ": the dead " + c.foe.name + " here: " + why);
+        counts_.pop_front();
+    };
+    if (c.until_ms == 0) c.until_ms = now_ms + kTryMs;
+    if (now_ms > c.until_ms) {
+        end("its Dead did not stay 1 (" + std::to_string(c.sets) + " set-bools): our asker's result comes instead");
+        return std::nullopt;
+    }
+    const std::string_view names[] = {c.foe.name};
+    const auto here = find_(guest, main, names, c.foe.at, kStandingDeadM);
+    if (std::find(here.begin(), here.end(), c.foe.actor) == here.end()) return std::nullopt;  // (gone, or not read)
+    const std::uint32_t key = coop::protocol::flag_hash("Dead");
+    const auto plug = CoopLogicSet::BoolPlug(guest, c.foe.actor, key);
+    if (!plug) return std::nullopt;
+    if (plug->value == std::uint8_t{1}) {
+        if (++c.ones >= kApplyFrames) end("its Dead is 1 (" + std::to_string(c.sets) + " set-bools)");
+        return std::nullopt;
+    }
+    c.ones = 0;
+    if (!CoopLogicSet::WriteNode(guest, block_, main, c.foe.actor, key)) return std::nullopt;
+    ++c.sets;
+    next_ = Next::execute;
+    return CoopLogicSet::Execute(main, block_);
 }
 
 std::optional<CoopPuppet::Call> Setter::Frame(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t now_ms) {
@@ -1535,6 +1642,7 @@ std::optional<CoopPuppet::Call> Setter::Frame(CoopPuppet::Guest& guest, std::uin
         t.ones = 0;
         t.sets = 0;
         t.zeros_after_set = 0;
+        t.finish_from_ms = 0;
         return std::nullopt;
     }
     if (now_ms > t.until_ms || lines.empty()) {
@@ -1598,6 +1706,26 @@ std::optional<CoopPuppet::Call> Setter::Frame(CoopPuppet::Guest& guest, std::uin
     if (t.output >= outputs.size()) {
         End(line->outputs.empty() ? "set (its performers' AS)" : "set (" + std::string(line->outputs) + ")", true);
         return std::nullopt;
+    }
+    if (!t.repulse && t.output > 0 && outputs[t.output] == "EventFinish" &&
+        (IsLockOnly(t.event) || IsEnemyClear(t.event))) {
+        // fix-lizalfos-room-clear-guest-0152: the doors get our EventBool for kFinishHoldMs before the finish deletes
+        // our asker.
+        if (t.finish_from_ms == 0) {
+            t.finish_from_ms = now_ms;
+            t.until_ms = std::max(t.until_ms, now_ms + kFinishHoldMs + kTryMs);
+        }
+        if (now_ms - t.finish_from_ms < kFinishHoldMs) {
+            for (std::size_t i = 0; i < t.output; ++i) {
+                const std::uint32_t kept = coop::protocol::flag_hash(outputs[i]);
+                const auto now_plug = CoopLogicSet::BoolPlug(guest, asker, kept);
+                if (!now_plug || now_plug->value != std::uint8_t{0}) continue;
+                if (!CoopLogicSet::WriteNode(guest, block_, main, asker, kept)) return std::nullopt;
+                next_ = Next::execute;
+                return CoopLogicSet::Execute(main, block_);
+            }
+            return std::nullopt;
+        }
     }
     const std::uint32_t key = coop::protocol::flag_hash(outputs[t.output]);
     const auto plug = CoopLogicSet::BoolPlug(guest, asker, key);

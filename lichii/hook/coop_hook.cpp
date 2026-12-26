@@ -1906,7 +1906,8 @@ public:
                                                        event_result_.GivenUp(result_held_events_, SteadyMs(),
                                                                              OurLinkInEvent(reading),
                                                                              CoopEventResult::AllDead(hold_scene_),
-                                                                             link_at),
+                                                                             link_at,
+                                                                             CoopEventResult::DeadCopiesOf(hold_scene_)),
                                                        fight);
                 const std::pair<std::size_t, std::size_t> waits{result_hold.waiting_keys.size(),
                                                                 result_hold.waiting.size()};

@@ -1394,7 +1394,7 @@ TEST_CASE("party hud: row 434, an older pack: primed once at alpha 0, lit from t
     CHECK(game.show_while_lit == 0);
     const std::vector<party::Block> one = {{"Saria", Quarters(11, 12)}};
     REQUIRE(hud.Step(game, one, 0.15, &log));   // first wanted: made visible at alpha 0, not lit yet
-    CHECK(game.pack_shows == 6);                 // (the dark band, 3 hearts, the part heart, the name line)
+    CHECK(game.pack_shows == 5);                 // (3 hearts, the part heart, the name line)
     CHECK_FALSE(game.Shown(HeartName(0, 0)));
     CHECK(game.shown[game.panes.at(HeartName(0, 0))] == 1);
     game.Frame();                                // (drawn once never calculated, at alpha 0; then calculated)
@@ -1406,11 +1406,11 @@ TEST_CASE("party hud: row 434, an older pack: primed once at alpha 0, lit from t
         REQUIRE(hud.Step(game, k % 2 ? one : std::vector<party::Block>{}, 0.15, &log));
         game.Frame();
     }
-    CHECK(game.pack_shows == 6);    // (once per pane per layout)
+    CHECK(game.pack_shows == 5);    // (once per pane per layout)
     CHECK(game.pack_hides == 0);
     CHECK(game.show_while_lit == 0);
     for (const auto& [pane, n] : game.show_calls) CHECK(n == 1);
-    CHECK(game.drawn_uncalculated == 6);   // (the one primed frame each, at alpha 0: an older pack only)
+    CHECK(game.drawn_uncalculated == 5);   // (the one primed frame each, at alpha 0: an older pack only)
     int said = 0;
     for (const auto& l : log) said += l.find("older pack stores our parts hidden") != std::string::npos;
     CHECK(said == 1);

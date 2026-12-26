@@ -17299,11 +17299,20 @@ TEST_CASE("objects: T1: Twinrova's sisters at life 0 before the merge are no dea
     CHECK(BossAliveKept({twin}, kTwinrova, last) == std::optional<bool>(true));
     CHECK(BossAliveKept({}, kTwinrova, last) == std::optional<bool>(true));
     CHECK_FALSE(BossReadDead({}, kTwinrova, last));
+    // Row 361: she is the boss our game made, though no sister lives (asked so by the respawn only).
+    CHECK(CoopObjects::BossMade({twin}, kSisters, kTwinrova, last) == std::optional<bool>(true));
+    // Off the walk without a delete: no move in, but away, so her fight goes on. Deleted with life left: neither.
+    CHECK(CoopObjects::BossMade({}, kSisters, kTwinrova, last) == std::optional<bool>(false));
+    CHECK(CoopObjects::BossAway({}, kTwinrova, last));
+    CoopObjects::BossLives deleted = last;
+    CoopObjects::NoteBossRemoved(0x980, deleted);
+    CHECK(CoopObjects::BossMade({}, kSisters, kTwinrova, deleted) == std::optional<bool>(false));
     // The fused Twinrova at 0: her death, on the walk and once she is gone.
     twin.life = coop::protocol::ObjectLife{0, 24};
     CoopObjects::NoteBossLives({twin}, last);
     CHECK(BossAliveKept({twin}, kTwinrova, last) == std::optional<bool>(false));
     CHECK(BossReadDead({twin}, kTwinrova, last));
+    CHECK(CoopObjects::BossMade({twin}, kSisters, kTwinrova, last) == std::optional<bool>(false));
     CoopObjects::NoteBossRemoved(0x980, last);
     CHECK(BossAliveKept({}, kTwinrova, last) == std::optional<bool>(false));
     CHECK(BossReadDead({}, kTwinrova, last));
@@ -17311,6 +17320,7 @@ TEST_CASE("objects: T1: Twinrova's sisters at life 0 before the merge are no dea
     const CoopObjects::BossLives none;
     CHECK(BossAliveKept({}, kTwinrova, none) == std::optional<bool>(false));
     CHECK_FALSE(BossReadDead({}, kTwinrova, none));
+    CHECK(CoopObjects::BossMade({}, kSisters, kTwinrova, none) == std::optional<bool>(false));  // never made here
 }
 
 // design-deku-scrubs-231-0144: the Deku Tree's three brothers (Banc places, about 5 m apart) are one group under the

@@ -50,6 +50,8 @@
 #include "coop_pvp.h"
 #include "coop_pvp_game.h"
 #include "coop_flags.h"
+#include "coop_quest.h"
+#include "coop_quests.h"
 #include "coop_live_events.h"
 #include "coop_svc.h"
 #include "coop_rogue_run.h"
@@ -61,6 +63,46 @@ namespace {
 // ArrivalWatch gave up (rows 289 + 329b): what the player can still do.
 constexpr const char* kNoArrivalLine =
     "teleport: your game did not arrive (black screen?); if it stays black, load your last save";
+
+// Whether our game has made the boss of that scene's boss room (CoopBoss::AppearBodies): there, or read dead since
+// (Twinrova's sisters after they merge, a boss in its outro). Nothing when not read, or the scene has no such room.
+std::optional<bool> BossMadeIn(std::string_view scene) {
+    const CoopBoss::Room* const room = CoopBoss::RoomOfScene(scene);
+    if (room == nullptr) {
+        return std::nullopt;
+    }
+    const auto appear = CoopBoss::AppearBodies(*room);
+    // (Away: Phantom Ganon in a painting with our Link in his room: his fight goes on here.)
+    if (CoopObjects::LastBossReadDead(appear) || CoopObjects::LastBossAway(CoopBoss::Bodies(*room))) {
+        return true;
+    }
+    return CoopObjects::LastBossMade(appear, CoopBoss::Bodies(*room));
+}
+
+// Our place's no-escape box, into `local`. Returned: the text for the log (BoxReport).
+std::string ReadFightBox(Core::System& system, std::uint64_t main_base, Local& local) {
+    if (main_base == 0 || !local.scene || !local.position) {
+        return {};
+    }
+    CoopHook::EmulatorMemory memory(system.ApplicationMemory(), main_base);
+    coop::host::GameFlags flags(memory);
+    const auto saved = [&](std::uint32_t h) { return flags.get_enum(h); };
+    const auto live = [&](std::uint32_t challenge) {
+        return CoopQuest::LiveStep(
+            [&](std::uint64_t at, void* out, std::size_t size) {
+                auto& guest = system.ApplicationMemory();
+                if (at < 0x1000 || !guest.IsValidVirtualAddressRange(at, size)) {
+                    return false;
+                }
+                guest.ReadBlockUnsafe(at, out, size);
+                return true;
+            },
+            main_base, challenge);
+    };
+    const auto& at = *local.position;
+    local.fight_box = CoopQuests::BoxAround(saved, *local.scene, at.x, at.y, at.z, live);
+    return CoopQuests::BoxReport(saved, *local.scene, at.x, at.y, at.z, live);
+}
 
 std::uint64_t SteadyUs() {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
@@ -1417,6 +1459,18 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<co
         want_entrance = std::exchange(g.want_entrance, false);
     }
 
+    if (want_entrance) {
+        // (NEXT2-306: which step was read, and where we lay, could not be told from the log)
+        const std::string report = ReadFightBox(system, main_base, local);
+        if (!report.empty()) {
+            LOG_INFO(Core, "coop: teleport: respawn: no-escape boxes here: {} (we lay at {:.1f} {:.1f} {:.1f})", report,
+                     local.position->x, local.position->y, local.position->z);
+        }
+    }
+    if (want_entrance && local.fight_box != nullptr) {
+        LOG_INFO(Core, "coop: teleport: in the no-escape box of {} {}: no move out of that fight", local.fight_box->scene,
+                 local.fight_box->step);
+    }
     // Down but not out's respawn: how its move goes (nothing: not known yet).
     std::optional<bool> respawn_moved;
     std::vector<Trip::Actions> all;
@@ -1432,19 +1486,40 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<co
         // The game's own respawn point: our scene again, at its entrance nearest us. Same scene, so a place move
         // (respawn-289: no load, no arrival event that can stay black); the map change event only when the move
         // cannot be asked.
-        const auto plan = PlanEntranceRespawn(local);
+        // (fix-respawn-no-escape: in our own fight up inside it, never past the game's NoEscape box)
+        const auto self = session != nullptr
+                              ? session->with_client([](coop::net::Client& c) { return c.player_number(); })
+                              : std::uint8_t{0};
+        const auto made = local.scene ? BossMadeIn(*local.scene) : std::nullopt;
+        const auto plan = PlanEntranceRespawn(local, local.scene ? CoopBoss::FightRoomIn(*local.scene) : nullptr, self,
+                                              made);
+        if (local.scene && CoopBoss::RoomOfScene(*local.scene) != nullptr) {
+            LOG_INFO(Core, "coop: teleport: respawn: the boss of {} in our game: {} ({})", *local.scene,
+                     !made ? "not read" : *made ? "made" : "not made",
+                     CoopBoss::BossName(*CoopBoss::RoomOfScene(*local.scene)));
+        }
+        const bool in_fight = plan && plan->kind != EntranceRespawn::Kind::entrance;
         // (row 289: a boss room runs inside its dungeon's scene, so the line says when our boss fight ran;
         // tools/seen_check.py keys on it)
         const char* const boss = local.fighting ? " in our boss fight" : "";
-        const auto start = plan ? std::optional<std::string>(plan->start) : std::nullopt;
+        const auto start = plan && !in_fight ? std::optional<std::string>(plan->start) : std::nullopt;
         bool placed = false;
         if (plan && plan->place && main_base != 0 && local.link && !local.loading_banc && !local.event &&
             !LoadReserved(local)) {
             placed = CoopBoss::MoveLink(system, main_base,
                                         CoopBoss::Vec{plan->place->x, plan->place->y, plan->place->z});
-            LOG_INFO(Core, "coop: teleport: respawn at the entrance {} of {}{}: place move to {:.1f} {:.1f} {:.1f}: {}",
-                     plan->start, plan->scene, boss, plan->place->x, plan->place->y, plan->place->z,
-                     placed ? "asked" : "NOT asked (LICHII_COOP_BOSS=0?): the map change event instead");
+            if (in_fight) {
+                LOG_INFO(Core, "coop: teleport: respawn inside our fight ({}) in {}{}: place move to {:.1f} {:.1f} "
+                               "{:.1f}: {}",
+                         plan->kind == EntranceRespawn::Kind::fight_arrival ? "its arrival spot" : "where we lay",
+                         plan->scene, boss, plan->place->x, plan->place->y, plan->place->z,
+                         placed ? "asked" : "NOT asked");
+            } else {
+                LOG_INFO(Core,
+                         "coop: teleport: respawn at the entrance {} of {}{}: place move to {:.1f} {:.1f} {:.1f}: {}",
+                         plan->start, plan->scene, boss, plan->place->x, plan->place->y, plan->place->z,
+                         placed ? "asked" : "NOT asked (LICHII_COOP_BOSS=0?): the map change event instead");
+            }
         }
         // (row 329: nor in the gap between the game's own map change event and its load: LoadReserved)
         if (placed) {
@@ -1455,7 +1530,8 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<co
             // in solo it waits for the menu: not asked, so the respawn says failed and falls back, never a false done)
             respawn_moved = false;
             LOG_INFO(Core, "coop: teleport: respawn at the entrance: not asked ({})",
-                     !start                ? "no start point known here"
+                     in_fight              ? "in our fight: no map change out of it"
+                     : !start              ? "no start point known here"
                      : !g.by_event         ? "no place move, and the map change event is off"
                      : main_base == 0      ? "no game"
                      : !local.link         ? "our Link's actor is missing"

@@ -1071,7 +1071,7 @@ std::optional<std::string> OwnLine(Event event, std::string_view by_name) {
                " and come back once no enemy is near (A: watch the next player)";
     case Event::respawned:
         if (by_name.empty()) {
-            return std::string("No teammate is near: you are back at the entrance");
+            return std::string("No teammate is near: you are back up");
         }
         return "No enemy is near: you are back beside " + std::string(by_name);
     case Event::wiped:

@@ -15,6 +15,7 @@
 #include "coop_boss.h"
 #include "coop_dungeon.h"
 #include "coop_kill_gate.h"
+#include "coop_quests.h"
 #include "coop_rooms.h"
 
 namespace CoopTeleport {
@@ -558,11 +559,42 @@ ArrivalWatch::Act ArrivalWatch::Tick(const std::optional<std::string>& reserved_
     return Again(now_us);
 }
 
-std::optional<EntranceRespawn> PlanEntranceRespawn(const Local& local) {
+namespace {
+
+// Our spot in the room, or the room's own when the no-escape box that holds us ends before ours; nothing: neither.
+std::optional<Vec> FightSpot(const Local& local, const CoopBoss::Room& room, std::uint8_t self) {
+    for (const CoopBoss::Vec& to : {CoopBoss::ArrivalFor(room, self), room.arrive}) {
+        if (local.fight_box == nullptr || local.fight_box->Inside(to.x, to.y, to.z)) return Vec{to.x, to.y, to.z};
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
+std::optional<EntranceRespawn> PlanEntranceRespawn(const Local& local, const CoopBoss::Room* fight_room,
+                                                   std::uint8_t self,
+                                                   std::optional<bool> boss_made) {
     if (!local.scene || !local.position) {
         return std::nullopt;
     }
-    const auto start = NearestStart(*local.scene, *local.position);
+    const CoopBoss::Room* const room = fight_room != nullptr && fight_room->scene == *local.scene ? fight_room
+                                       : local.fighting ? CoopBoss::RoomOfScene(*local.scene)
+                                                        : nullptr;
+    // In the fight: ours runs, or we lie in the room of one. Down outside the door is not in it: the entrance.
+    // Our game has not made the boss (`fighting` can be a guess by time): the arrival spot stands at the asker of its
+    // appear event and would start it (NEXT2-301), so where we lay in an armed no-escape
+    // box, else the entrance; Link walks in through the door, as MayMoveIn has it.
+    if (room != nullptr && CoopBoss::MayMoveIn(*room, boss_made) &&
+        (local.fighting ||
+         CoopBoss::StillInside(*room, CoopBoss::Vec{local.position->x, local.position->y, local.position->z}))) {
+        if (const auto to = FightSpot(local, *room, self)) {
+            return EntranceRespawn{EntranceRespawn::Kind::fight_arrival, *local.scene, {}, *to};
+        }
+    }
+    if (local.fight_box != nullptr) {
+        return EntranceRespawn{EntranceRespawn::Kind::in_place, *local.scene, {}, *local.position};
+    }
+    const auto start = NearestStart(*local.scene, *local.position, room);
     if (!start) {
         return std::nullopt;
     }

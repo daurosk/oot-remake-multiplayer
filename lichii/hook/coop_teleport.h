@@ -54,6 +54,10 @@ namespace CoopBoss {
 struct Room;
 }
 
+namespace CoopQuests {
+struct FightBox;
+}
+
 namespace CoopTeleport {
 
 struct Vec {
@@ -218,14 +222,24 @@ private:
 // start point nearest us (CoopBoss::MoveLink: the move loads Link's room), not a map change: no load, no arrival
 // event, nothing that can stay black (respawn-289; the map change it was before stayed black in boss stages, row
 // 289). The map change event is kept only as the fallback when the move cannot be asked.
+//
+// fix-respawn-no-escape: never out of our own fight. The game arms its NoEscape box there: a move to the entrance had
+// it ask OutOfNoEscapeArea ("Cannot exit right now.") and warp Link back into the room. So up inside it: at the boss
+// fight's arrival spot (as Unstuck), or where we lay when the fight has no room of ours (a mini-boss, the ship).
 struct EntranceRespawn {
+    enum class Kind : std::uint8_t { entrance, fight_arrival, in_place };
+    Kind kind = Kind::entrance;
     std::string scene;
-    std::string start;
+    std::string start;  // empty when not at the entrance: no map change as the fallback either
     std::optional<Vec> place;  // the start point's position: the place move
 };
 // Nothing when our scene, place or a start point of the scene is not known.
 struct Local;
-std::optional<EntranceRespawn> PlanEntranceRespawn(const Local& local);
+// fight_room: a fight's room in our scene (Director::FightRoomIn; null: none). self: our player number.
+// boss_made: our game has made that room's boss, dead since or not (nothing: not read).
+std::optional<EntranceRespawn> PlanEntranceRespawn(const Local& local, const CoopBoss::Room* fight_room = nullptr,
+                                                   std::uint8_t self = 0,
+                                                   std::optional<bool> boss_made = std::nullopt);
 
 // A chat line that is a command, not chat. "/teleport" alone lists players.
 struct Command {
@@ -264,6 +278,8 @@ struct Local {
     std::optional<coop::protocol::Age> age;
     bool event = false;     // an event (cutscene, talk) has control
     bool fighting = false;  // our boss fight runs (CoopBoss)
+    // The fight's NoEscape box that holds us (CoopQuests::BoxAround), or null: read for a respawn only.
+    const CoopQuests::FightBox* fight_box = nullptr;
     // The game's Sequence_ReservedNextBanc this frame (nothing: not read) and
     // Sequence_IsLoadingBanc (BeforeChangeBanc sets it while a scene loads).
     std::optional<std::string> reserved_banc;

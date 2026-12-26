@@ -288,6 +288,75 @@ std::uint32_t OutOfFight(std::uint32_t quest_hash, std::uint32_t value) {
     return ValueAt(*quest, Shown(*quest, *rank)).value_or(value);
 }
 
+// RSDB Challenge (IsMiniGame / IsBossBattle arm a step, by its ReplaceGameSafetySetting or else the quest's own
+// setting), GameSafetySetting (NoEscapeRangeAreaName), the box itself from the scene's Banc (NoEscapeRangeAreaBox).
+// Not here, their setting checks no area: Dark Link's Step07_00, SageOfForest Step06 and Step06_1_1, and the steps under
+// Common_DisableWarp (after a boss: GoToWarpPoint, EscapeDungeon, Step14, SageOfWater Step08 and the like). Defeat_Ganon names no setting.
+std::span<const FightBox> FightBoxes() {
+    static constexpr FightBox kBoxes[] = {
+        // Fights with no CoopBoss::Room: Big Octo, the way to Dead Hand and his fight, the ship, before Bongo Bongo.
+        {0x5bca02a6u, "Step12", "InsideJabuJabuBelly", -32.24f, 90.80f, -93.35f, 30.0f, 30.0f, 30.0f},
+        {0x7a5b9537u, "BeforeBossRoom", "BottomOfTheWell", -0.31f, 100.95f, -96.63f, 9.70f, 21.39f, 15.86f},
+        {0x7a5b9537u, "step04", "BottomOfTheWell", 0.0f, 96.17f, -103.92f, 24.57f, 11.63f, 23.01f},
+        {0x7a91dbd5u, "BattleOnShip", "ShadowTemple", 19.02f, 54.83f, -59.06f, 362.99f, 117.45f, 112.92f},
+        {0x7a91dbd5u, "BeforeBossRoom", "ShadowTemple", -138.51f, 24.17f, 31.59f, 28.96f, 72.60f, 23.66f},
+        // The boss rooms, from the first armed step on: a boss not made yet has no arrival spot (MayMoveIn).
+        // (the Deku Tree's lies a quarter turn round: its x and z sizes are swapped here)
+        {0x7d776b61u, "GoToBossRoom", "InsideTheDekuTree", 22.32f, 52.76f, 68.19f, 48.14f, 17.24f, 52.74f},
+        {0x7d776b61u, "DefeatBoss", "InsideTheDekuTree", 22.32f, 52.76f, 68.19f, 48.14f, 17.24f, 52.74f},
+        {0x1002b466u, "BossBattle", "DodongoCavern", 24.0f, 79.5f, -60.5f, 50.0f, 20.0f, 50.0f},
+        {0x5bca02a6u, "Step13_01", "InsideJabuJabuBelly", 41.78f, 108.72f, -112.64f, 44.0f, 20.0f, 47.0f},
+        {0xa9632ccau, "Step07", "ForestTemple", -0.17f, 78.21f, -59.37f, 37.59f, 42.06f, 43.51f},
+        {0xa9632ccau, "Step08", "ForestTemple", -0.17f, 78.21f, -59.37f, 37.59f, 42.06f, 43.51f},
+        // Volvagia: his room's logic sets the step as Link walks in, well before the asker that makes him.
+        {0xeea87aecu, "DefeatBoss", "FireTemple", -80.25f, 106.5f, 0.0f, 85.0f, 30.0f, 85.0f},
+        // Morpha: Step07_1_Safety is the step before her intro (NEXT2-306).
+        {0x560a64afu, "Step07_1_Safety", "WaterTemple", -4.5f, 133.23f, -91.23f, 56.99f, 39.16f, 55.12f},
+        {0x560a64afu, "Step07_2", "WaterTemple", -4.5f, 133.23f, -91.23f, 56.99f, 39.16f, 55.12f},
+        {0x7a91dbd5u, "DefeatBoss", "ShadowTemple", -139.01f, -40.79f, 28.42f, 196.86f, 111.29f, 187.89f},
+        // The Iron Knuckle (Step08) and the way on to Twinrova: one box with her fight.
+        {0x19189e9du, "Step08", "SpiritTemple", 1.05f, 160.72f, -135.59f, 86.04f, 55.70f, 124.47f},
+        {0x19189e9du, "Step09", "SpiritTemple", 1.05f, 160.72f, -135.59f, 86.04f, 55.70f, 124.47f},
+        {0x19189e9du, "Step09_01", "SpiritTemple", 1.05f, 160.72f, -135.59f, 86.04f, 55.70f, 124.47f},
+    };
+    return kBoxes;
+}
+
+const FightBox* BoxAround(const StepOf& value, std::string_view scene, float x, float y, float z, const StepOf& live) {
+    for (const FightBox& box : FightBoxes()) {
+        if (box.scene != scene || !box.Inside(x, y, z)) continue;
+        const std::uint32_t step = coop::host::flag_hash(box.step);
+        const Quest* quest = Find(box.quest);
+        if (value(box.quest) == step ||
+            (live && quest != nullptr && live(coop::host::flag_hash(quest->name)) == step)) {
+            return &box;
+        }
+    }
+    return nullptr;
+}
+
+std::string BoxReport(const StepOf& value, std::string_view scene, float x, float y, float z, const StepOf& live) {
+    std::string steps;
+    std::string in;
+    std::vector<std::uint32_t> seen;
+    for (const FightBox& box : FightBoxes()) {
+        if (box.scene != scene) continue;
+        if (box.Inside(x, y, z)) in += (in.empty() ? "" : ", ") + std::string(box.step);
+        const Quest* quest = Find(box.quest);
+        if (quest == nullptr || std::find(seen.begin(), seen.end(), box.quest) != seen.end()) continue;
+        seen.push_back(box.quest);
+        const auto name = [&](std::optional<std::uint32_t> v) -> std::string {
+            if (!v) return "not read";
+            const auto rank = Rank(*quest, *v);
+            return rank ? quest->steps[static_cast<std::size_t>(*rank)] : "unknown";
+        };
+        steps += (steps.empty() ? "" : "; ") + std::string(quest->name) + " saved " + name(value(box.quest)) +
+                 ", live " + name(live ? live(coop::host::flag_hash(quest->name)) : std::nullopt);
+    }
+    if (steps.empty()) return steps;
+    return steps + (in.empty() ? "; in no box" : "; in the box of " + in);
+}
+
 std::optional<std::uint32_t> ValueAt(const Quest& quest, std::int32_t rank) {
     if (rank < 0 || static_cast<std::size_t>(rank) >= quest.steps.size()) {
         return std::nullopt;

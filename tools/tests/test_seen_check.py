@@ -129,6 +129,9 @@ class SeenCheckTest(unittest.TestCase):
         self.assertTrue(got["forms form floor switch"].startswith("WRONG (L0 line 3:"))
 
     def test_respawn_outside_a_boss_fight_is_not_it(self):
+        got = verdicts(["[hos x] coop: teleport: respawn inside our fight (its arrival spot) in WaterTemple in our boss "
+                        "fight: place move to 1.0 2.0 3.0: asked"])
+        self.assertEqual(got["row 289 respawn in our boss fight"], "SEEN (1) WaterTemple")
         got = verdicts(["[hos x] coop: teleport: respawn at the entrance FireTemple of FireTemple",
                         "[hos x] coop: teleport: respawn at the entrance Start_00 of FireTemple: place move to 1.0 2.0 3.0: "
                         "asked"])

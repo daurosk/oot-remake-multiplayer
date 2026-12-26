@@ -308,6 +308,15 @@ std::optional<bool> BossMade(const std::vector<Seen>& walk, std::span<const std:
     return alive == true && !BossOnWalk(walk, bodies) ? std::optional<bool>(false) : alive;
 }
 
+std::optional<bool> BossMade(const std::vector<Seen>& walk, std::span<const std::string_view> appear,
+                             std::span<const std::string_view> bodies, const BossLives& last) {
+    const auto made = BossMade(walk, appear, last);
+    if (made == false && appear.size() > 1 && !bodies.empty() && BossMade(walk, bodies.first(1), last) == true) {
+        return true;  // merged: no sister is here any more, the fused Twinrova is
+    }
+    return made;
+}
+
 bool BossAway(const std::vector<Seen>& walk, std::span<const std::string_view> bodies, const BossLives& last) {
     if (BossOnWalk(walk, bodies) || BossAliveKept(walk, bodies, last) != true) return false;
     return std::any_of(bodies.begin(), bodies.end(), [&](std::string_view body) {

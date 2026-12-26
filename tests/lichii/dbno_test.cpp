@@ -1780,7 +1780,7 @@ TEST_CASE("dbno row 334: a lethal hit with nobody nearby: no downed wait, the en
     REQUIRE(g.sent.size() == 2);
     CHECK(g.sent[0].state == State::spectating);
     CHECK(g.sent[1] == proto::DbnoStatus{});
-    CHECK(CoopDbno::OwnLine(Event::respawned, "") == "No teammate is near: you are back at the entrance");
+    CHECK(CoopDbno::OwnLine(Event::respawned, "") == "No teammate is near: you are back up");
     CHECK_FALSE(CoopDbno::OwnLine(Event::alone, ""));
 }
 

@@ -136,7 +136,8 @@ LOBBY_DIFF = re.compile(r"coop: multiplayer tab: difficulty (asked|kept for the 
 ROOM_JOIN = re.compile(r'coop: join: room "[^"]+" found on the relay: connecting through it')
 LANDING = re.compile(r"coop: spawn: CoopShotTrail_(\w+): copy \d+ played its landing sound")
 # A boss room runs inside its dungeon's scene: the line says when our boss fight ran (coop_teleport_game.cpp Frame).
-RESPAWN = re.compile(r"coop: teleport: respawn at the entrance \S+ of ([^\s:]+) in our boss fight")
+RESPAWN = re.compile(r"coop: teleport: respawn (?:at the entrance \S+ of|inside our fight \([^)]*\) in) "
+                     r"([^\s:]+) in our boss fight")
 FORM_SWITCH = re.compile(r"coop: .*anchor: form body \S+ on entity layer Player .*: floor switches see the form")
 FORM_SWITCH_BAD = re.compile(r"coop: .*anchor: form body \S+ still on entity layer .*the layer change did not take")
 REWARD_GUARD = re.compile(r"had come: put back, not sent \(row 272\)")

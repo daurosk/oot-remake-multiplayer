@@ -14216,12 +14216,16 @@ std::optional<bool> LastBossAlive(std::span<const std::string_view> bodies) {
 }
 
 std::optional<bool> LastBossMade(std::span<const std::string_view> bodies) {
+    return LastBossMade(bodies, {});
+}
+
+std::optional<bool> LastBossMade(std::span<const std::string_view> appear, std::span<const std::string_view> bodies) {
     std::lock_guard lock(g_bosses_mutex);
     const std::uint64_t now = CoopEvery::NowUs();
     if (g_bosses_at == 0 || now < g_bosses_at || now - g_bosses_at > kBossesFreshUs) {
         return std::nullopt;
     }
-    return BossMade(g_bosses, bodies, g_boss_lives);
+    return BossMade(g_bosses, appear, bodies, g_boss_lives);
 }
 
 bool LastBossAway(std::span<const std::string_view> bodies) {

@@ -535,6 +535,10 @@ bool BossReadDead(const std::vector<Seen>& walk, std::span<const std::string_vie
 // this scene deleted since (or none read). BossAliveKept says "alive" for a boss removed alive (no death); this says he
 // is not there, so his room has to make him again. A body the game only took off its list (no delete) is not gone.
 bool BossGone(const std::vector<Seen>& walk, std::span<const std::string_view> bodies, const BossLives& last);
+// Row 361: whether our game has made the boss: one of the bodies its door's event makes (`appear`) lives, or, when those
+// are several (Twinrova's sisters), the one they merge into (`bodies`[0]) does. False for a boss read dead.
+std::optional<bool> BossMade(const std::vector<Seen>& walk, std::span<const std::string_view> appear,
+                             std::span<const std::string_view> bodies, const BossLives& last);
 // design-final-intro-late-0153: whether a body of that name (exact) is on this walk, whatever its life: he stands here
 // now. Not BossAliveKept: Ganon's first half, deleted at 1 % life, reads alive there for the rest of the scene.
 bool BossOnWalk(const std::vector<Seen>& walk, std::span<const std::string_view> bodies);

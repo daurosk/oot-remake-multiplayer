@@ -1004,6 +1004,101 @@ TEST_CASE("switch share: sync-holes p6: a torch lit for another player does not 
     CHECK(walk(true, false).empty());
 }
 
+TEST_CASE("switch share: timed-torch-seen: a torch that is not held is given to the look, never to the hold") {
+    const auto* t = Torch("DodongoCavern", "Obj_CandleStick_TimeExtinguish_A_01", {36.2f, 100.0f, -59.7f});
+    const auto* mine = Torch("DodongoCavern", "Obj_CandleStick_TimeExtinguish_A_01", {40.8f, 100.0f, -41.1f});
+    const std::vector<CoopTorchFlame::Torch> theirs{{0x20, t}};
+    Sharer b;
+    std::vector<proto::SwitchState> out;
+    std::vector<std::string> notes;
+    const auto tick = [&](bool my_torch, std::uint64_t now, std::set<std::uint8_t> away = {}) {
+        return b.Tick("DodongoCavern", {At(t, 0x20, false), At(mine, 0x40, my_torch)}, true, 2, now, out, notes, away);
+    };
+    CHECK(tick(false, 1000).empty());
+    CHECK(b.TakeTorchLooks().empty());
+    b.Receive(TorchState(t, 1, true), 1000);  // also what a player who comes in later hears: it is resent
+    CHECK(tick(false, 1100).empty());         // our asker is never raised
+    CHECK(b.TakeTorchLooks() == theirs);
+    CHECK(b.TakeFlames().empty());
+    CHECK(out.empty());
+    // The lighter's world stands still, then goes on.
+    CHECK(tick(false, 1200, {1}).empty());
+    CHECK(b.TakeTorchLooks().empty());
+    CHECK(tick(false, 1300).empty());
+    CHECK(b.TakeTorchLooks() == theirs);
+    // Our player lights another torch of the set: theirs is held and burns for real.
+    CHECK(tick(true, 1400).size() == 1);
+    CHECK(b.TakeTorchLooks().empty());
+    CHECK(b.TakeFlames() == theirs);
+    // Ours is out first: let go, shown again. The lighter leaves: out.
+    CHECK(tick(false, 1500).empty());
+    CHECK(b.TakeTorchLooks() == theirs);
+    b.Forget(1);
+    CHECK(tick(false, 1600).empty());
+    CHECK(b.TakeTorchLooks().empty());
+    // A statue's eye is no torch: nothing to look at.
+    const CoopRoomObjects::SwitchPlug* eye = nullptr;
+    for (const auto& line : CoopRoomObjects::SwitchPlugs()) {
+        if (line.plug == "IsOn_Xm" && CoopRoomObjects::OwnGuarded(line)) eye = &line;
+    }
+    REQUIRE(eye != nullptr);
+    b.Receive(TorchState(eye, 1, true), 1700);
+    b.Tick("GerudoTrainingGround", {At(eye, 0x60, false)}, true, 2, 1700, out, notes);
+    CHECK(b.TakeTorchLooks().empty());
+}
+
+TEST_CASE("switch share: the torches of a place with a child and an adult scene are shared by the running scene's name") {
+    // NEXT2-300 row 5: the table says GoronCity, the game runs GoronCity_Child: nothing was sent or taken there.
+    const std::array<float, 3> places[] = {{2.5f, 99.0f, -8.8f}, {7.0f, 99.0f, 1.8f}, {1.8f, 99.0f, 9.7f}, {-4.7f, 99.0f, 8.7f}};
+    for (const char* scene : {"GoronCity_Child", "GoronCity_Adult"}) {
+        for (const auto& at : places) Torch(scene, "Obj_CandleStick_TimeExtinguish_A_01", at);
+        Torch(scene, "Obj_CandleStick_A_02", {-2.7f, 102.2f, 22.1f});
+    }
+    Torch("ZoraDomain_Adult_Alternative", "Obj_CandleStick_TimeExtinguish_A_01", {-14.3f, 103.8f, 17.8f});
+    Torch("HyruleField_Child", "Obj_CandleStick_TimeExtinguish_A_01", {-220.0f, 97.9f, 445.9f});
+    Torch("HountedWasteland_Adult", "Obj_CandleStick_A_02", {12.7f, 86.9f, -98.5f});
+    CHECK(CoopRoomObjects::SwitchPlugsOf("GoronCityX", "Obj_CandleStick_A_02", {-2.7f, 102.2f, 22.1f}).empty());
+
+    const auto* t = Torch("GoronCity_Child", "Obj_CandleStick_TimeExtinguish_A_01", places[0]);
+    Sharer a, b;
+    std::vector<proto::SwitchState> out;
+    std::vector<std::string> notes;
+    a.Tick("GoronCity_Child", {At(t, 0x10, true)}, true, 1, 1000, out, notes);
+    REQUIRE(out.size() == 1);
+    CHECK(out[0].scene == "GoronCity_Child");
+    auto on = out[0];
+    on.player_number = 1;
+    out.clear();
+    const auto looks = [&](const char* scene, std::uint64_t now) {
+        CHECK(b.Tick(scene, {At(t, 0x20, false)}, true, 2, now, out, notes).empty());  // our asker: never held
+        return b.TakeTorchLooks().size();
+    };
+    // An adult in the same place is in another world: not lit there. Walking over to the child's scene shows it (the
+    // press came before our first walk there), and going back drops it.
+    b.Receive(on, 1000);
+    CHECK(looks("GoronCity_Adult", 1100) == 0);
+    b.Receive(on, 1200);
+    CHECK(looks("GoronCity_Adult", 1300) == 0);
+    CHECK(looks("GoronCity_Child", 1400) == 1);
+    CHECK(looks("GoronCity_Adult", 1500) == 0);
+    CHECK(out.empty());
+}
+
+TEST_CASE("switch share: both players light part of Goron City's torches: each holds the other's") {
+    const auto* t1 = Torch("GoronCity_Child", "Obj_CandleStick_TimeExtinguish_A_01", {2.5f, 99.0f, -8.8f});
+    const auto* t2 = Torch("GoronCity_Child", "Obj_CandleStick_TimeExtinguish_A_01", {7.0f, 99.0f, 1.8f});
+    Sharer b;
+    std::vector<proto::SwitchState> out;
+    std::vector<std::string> notes;
+    auto on = TorchState(t1, 1, true);
+    on.scene = "GoronCity_Child";
+    b.Receive(on, 1000);
+    const auto holds = b.Tick("GoronCity_Child", {At(t1, 0x31, false), At(t2, 0x32, true)}, true, 2, 1100, out, notes);
+    CHECK(holds == std::vector<Hold>{Hold{0x31, PlugKey("Burning")}});
+    REQUIRE(out.size() == 1);
+    CHECK(out[0].place == t2->place);
+}
+
 TEST_CASE("switch share: switch-look: a held plate is given to the look, and staying down is not our press") {
     Game g;
     g.self = 2;

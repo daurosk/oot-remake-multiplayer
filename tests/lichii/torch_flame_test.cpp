@@ -12,8 +12,10 @@
 #include "coop_logic_probe.h"
 #include "coop_logic_set.h"
 #include "coop_room_objects.h"
+#include "coop_puppet_sound.h"
 #include "coop_switch_share.h"
 #include "coop_torch_flame.h"
+#include "coop_torch_look.h"
 
 namespace {
 
@@ -331,6 +333,244 @@ TEST_CASE("torch flame: no memory for the node block: no flame, said once") {
     CHECK_FALSE(flame.Step(g, true, 0, 1000).has_value());
     CHECK_FALSE(flame.Step(g, false, 0, 1033).has_value());
     CHECK(flame.TakeNotes().size() == 1);
+}
+
+// --- timed-torch-seen: a torch that is not held shows its flame as a picture (coop_torch_look.h) ---
+
+namespace {
+
+namespace lk = CoopTorchLook;
+
+const CoopRoomObjects::SwitchPlug* Plain() {
+    return Line("SpiritTemple", "Obj_CandleStick_A_02", {-17.4f, 104.7f, -47.3f});
+}
+
+struct LookWorld {
+    FakeGuest g;
+    Torch t{g, kTorch};
+    lk::Look look;
+    std::uint64_t now = 1000;
+    std::vector<std::string> notes;
+    std::map<std::uint64_t, std::string> playing;  // by handle
+    std::uint32_t serial = 0;
+    bool no_key = false;
+    std::map<std::uint64_t, std::array<float, 12>> placed;  // by handle: the matrix the game was given for it
+    std::uint64_t to_place = 0;                              // an effect started and not placed yet
+    static constexpr std::uint64_t kEvents = 0x600000;       // the one pool of events, 0x200 each
+
+    LookWorld() {
+        g.Put<std::uint64_t>(kMain + CoopBurnLook::addr::kPoolBases, 0x5f0000);
+        g.Put<std::uint64_t>(kMain + CoopBurnLook::addr::kPoolStrides, 0x5f1000);
+        g.Put<std::uint64_t>(0x5f0000, kEvents);
+        g.Put<std::uint64_t>(0x5f1000, 0x200);
+        const std::array<float, 3> at{10.0f, 20.0f, 30.0f};
+        const std::array<float, 9> turn{0, 0, 1, 0, 1, 0, -1, 0, 0};  // a quarter turn
+        g.Put(kTorch + CoopPuppet::addr::kActorPosition, at);
+        g.Put(kTorch + CoopPuppet::addr::kActorRotation, turn);
+        namespace sa = CoopPuppetSound::addr;
+        g.Put<std::uint64_t>(t.Parts() + sa::kPartsXLink, 0x500000);
+        g.Put<std::uint64_t>(0x500000 + sa::kXLinkEffectUser, 0x510000);
+        g.Put<std::uint64_t>(0x510000 + sa::kUserResource, 0x520000);
+        g.Put<std::uint64_t>(0x520000 + sa::kResourceAccessor, 0x530000);
+    }
+    std::string Text(std::uint64_t at) {
+        std::string s;
+        for (char c = 0; (c = g.Get<char>(at)) != 0; ++at) s += c;
+        return s;
+    }
+    // A frame: "+Key" for each start and "-Key" for each stop of an effect that plays, as the game would run them.
+    std::string Frame(std::uint64_t ms = 33) {
+        now += ms;
+        std::string did;
+        auto call = look.Step(g, false, 0, now);
+        for (int i = 0; call && i < 32; ++i) {
+            std::uint64_t result = 0;
+            // The very next call places what was started: an effect with no matrix shows nothing at the torch.
+            const bool place = call->function == kMain + lk::addr::kSetMatrix;
+            CHECK(place == (to_place != 0));
+            if (place) {
+                CHECK(call->x[0] == to_place);
+                CHECK(call->x[2] + 0xc <= kBlock + lk::Look::kBlockSize);
+                CHECK(g.Get<std::array<float, 3>>(call->x[2]) == std::array<float, 3>{1, 1, 1});
+                placed[to_place] = g.Get<std::array<float, 12>>(call->x[1]);
+                if (playing.contains(to_place)) {
+                    g.Put(kEvents + 0x200 * g.Get<std::uint16_t>(to_place + 2) + lk::addr::kEventMatrix, placed[to_place]);
+                }
+                to_place = 0;
+            } else if (call->function == kMain + CoopLogicSet::addr::kMalloc) {
+                CHECK(call->x[0] == lk::Look::kBlockSize);  // all we write fits in what we asked
+                result = kBlock;
+            } else if (call->function == kMain + lk::addr::kStart) {
+                CHECK(call->x[2] + 0x10 <= kBlock + lk::Look::kBlockSize);
+                CHECK(call->x[0] == 0x500000);
+                CHECK(call->x[3] == 2);
+                CHECK(g.Get<std::uint16_t>(call->x[2] + 2) == 0xffff);  // empty handles, as the game's own
+                CHECK(g.Get<std::uint16_t>(call->x[2] + 0xa) == 0xffff);
+                const std::string key = Text(g.Get<std::uint64_t>(call->x[1]));
+                if (!no_key) {
+                    g.Put<std::uint8_t>(call->x[2], 0);
+                    ++serial;
+                    g.Put<std::uint16_t>(call->x[2] + 2, static_cast<std::uint16_t>(serial));
+                    g.Put<std::uint32_t>(call->x[2] + 4, serial);
+                    g.Put<std::uint32_t>(kEvents + 0x200 * serial + CoopBurnLook::addr::kEventSerial, serial);
+                    playing[call->x[2]] = key;
+                }
+                to_place = call->x[2];
+                did += "+" + key + " ";
+            } else {
+                CHECK(call->function == kMain + lk::addr::kStop);  // never an ignite: our asker would ask
+                if (playing.contains(call->x[0])) did += "-" + playing[call->x[0]] + " ";
+                playing.erase(call->x[0]);
+            }
+            call = look.Step(g, true, result, now);
+        }
+        CHECK_FALSE(call);
+        for (auto& n : look.TakeNotes()) notes.push_back(n);
+        return did;
+    }
+    void Want(const CoopRoomObjects::SwitchPlug* shown, const CoopRoomObjects::SwitchPlug* held = nullptr) {
+        std::vector<f::Torch> s, h;
+        if (shown != nullptr) s.push_back({kTorch, shown});
+        if (held != nullptr) h.push_back({kTorch, held});
+        look.Want(s, h, kMain, now);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("torch look: a timed torch another player lit burns as a picture and goes out with theirs") {
+    LookWorld w;
+    CHECK(w.Frame().empty());  // solo: nothing read, nothing asked
+    CHECK(w.look.Idle());
+    w.Want(Timed());
+    CHECK(w.Frame() == "+Ignite +Burn ");
+    CHECK(w.Frame().empty());
+    CHECK(f::Burns(w.g, kTorch) == std::optional<bool>(false));  // no fire: the plug and the asker see nothing
+    w.Want(nullptr);
+    CHECK(w.Frame() == "-Burn -Ignite +Extinguish ");
+    CHECK(w.Frame().empty());
+    CHECK(w.Frame(lk::kSmokeMs) == "-Extinguish ");
+    CHECK(w.look.Idle());
+    CHECK(w.playing.empty());
+}
+
+TEST_CASE("torch look: a plain torch and a Lens torch use the chemistry's own flame key") {
+    for (const auto* line : {Plain(), Line("ShadowTemple", "Obj_CandleStick_GlassTruth_A_02", {9.0f, 89.6f, 44.6f})}) {
+        LookWorld w;
+        w.Want(line);
+        CHECK(w.Frame() == "+Chemical_FireStart +Chemical_Fire ");
+        w.Want(nullptr);
+        CHECK(w.Frame() == "-Chemical_Fire -Chemical_FireStart ");
+        CHECK(w.look.Idle());
+    }
+}
+
+TEST_CASE("torch look: each effect is placed where the game itself puts it, and the log says where it plays") {
+    LookWorld timed;  // its AI: the actor's turn, the bottom of its capsule
+    timed.Want(Timed());
+    timed.Frame();
+    REQUIRE(timed.placed.size() == 2);
+    for (const auto& kv : timed.placed) {
+        const auto& m = kv.second;
+        CHECK(m[2] == 1.0f);
+        CHECK(m[8] == -1.0f);
+        CHECK(m[3] == doctest::Approx(10.0f));
+        CHECK(m[7] == doctest::Approx(21.2f));
+        CHECK(m[11] == doctest::Approx(30.0f));
+    }
+    timed.notes.clear();
+    timed.Want(Timed());
+    timed.Frame(lk::kCheckMs);
+    timed.Frame();
+    REQUIRE(timed.notes.size() == 1);
+    CHECK(timed.notes[0].ends_with("the flame plays at 10.00 21.20 30.00"));
+
+    LookWorld plain;  // the chemistry: no turn, the bottom of the same capsule
+    plain.Want(Plain());
+    plain.Frame();
+    REQUIRE(plain.placed.size() == 2);
+    for (const auto& kv : plain.placed) {
+        auto m = kv.second;
+        CHECK(m[7] == doctest::Approx(21.2f));
+        m[7] = 0;
+        CHECK(m == std::array<float, 12>{1, 0, 0, 10, 0, 1, 0, 0, 0, 0, 1, 30});
+    }
+    plain.notes.clear();
+    for (std::uint32_t i = 1; i <= plain.serial; ++i) {  // the game ended them
+        plain.g.Put<std::uint32_t>(LookWorld::kEvents + 0x200 * i + CoopBurnLook::addr::kEventSerial, 0);
+    }
+    plain.Want(Plain());
+    plain.Frame(lk::kCheckMs);
+    REQUIRE(plain.notes.size() == 1);
+    CHECK(plain.notes[0].ends_with("the flame shown for another player ended by itself"));
+}
+
+TEST_CASE("torch look: never two flames on one torch") {
+    LookWorld w;
+    w.t.Burn(true);  // our own player's burns there
+    w.Want(Timed());
+    CHECK(w.Frame().empty());
+    w.t.Burn(false);  // it goes out first, theirs still burns
+    CHECK(w.Frame() == "+Ignite +Burn ");
+    w.t.Burn(true);  // our player lights the same torch: the game's own flame alone, no smoke
+    CHECK(w.Frame() == "-Burn -Ignite ");
+    CHECK(w.Frame().empty());
+}
+
+TEST_CASE("torch look: a torch that becomes held keeps the picture until its real fire burns") {
+    LookWorld w;
+    w.Want(Timed());
+    CHECK(w.Frame() == "+Ignite +Burn ");
+    w.Want(nullptr, Timed());
+    CHECK(w.Frame().empty());
+    w.t.Burn(true);
+    CHECK(w.Frame() == "-Burn -Ignite ");
+    // Held from the start: the real flame's work alone.
+    LookWorld h;
+    h.Want(nullptr, Timed());
+    CHECK(h.Frame().empty());
+    CHECK(h.look.Idle());
+}
+
+TEST_CASE("torch look: the room's own drive, a load, a torch gone and a key that plays nothing") {
+    LookWorld w;
+    w.t.RoomDrives(true);
+    w.Want(Timed());
+    CHECK(w.Frame().empty());
+    w.t.RoomDrives(false);
+    CHECK(w.Frame() == "+Ignite +Burn ");
+    w.Frame(f::kWantMs + 100);  // no walk: a load
+    CHECK(w.playing.empty());
+    CHECK(w.look.Idle());
+
+    LookWorld gone;
+    gone.Want(Timed());
+    CHECK(gone.Frame() == "+Ignite +Burn ");
+    gone.g.Put<std::uint32_t>(kTorch + CoopFairy::addr::kActorState, 0);
+    CHECK(gone.Frame() == "-Burn -Ignite ");  // the handles' serials keep a stale stop harmless
+    CHECK(gone.look.Idle());
+
+    LookWorld none;
+    none.no_key = true;
+    none.Want(Timed());
+    CHECK(none.Frame() == "+Ignite +Burn ");
+    CHECK(none.Frame().empty());  // not asked again
+    CHECK(none.notes.size() == 1);
+}
+
+TEST_CASE("torch look: a set's torches show one by one") {
+    LookWorld w;
+    constexpr std::uint64_t kOther = 0x200000;
+    Torch other{w.g, kOther};
+    w.g.Put<std::uint64_t>(other.Parts() + CoopPuppetSound::addr::kPartsXLink, 0x500000);
+    w.Want(Timed());
+    CHECK(w.Frame() == "+Ignite +Burn ");
+    w.look.Want({{kTorch, Timed()}, {kOther, Timed()}}, {}, kMain, w.now);
+    CHECK(w.Frame() == "+Ignite +Burn ");
+    CHECK(w.playing.size() == 4);
+    w.look.Want({{kOther, Timed()}}, {}, kMain, w.now);
+    CHECK(w.Frame() == "-Burn -Ignite +Extinguish ");
+    CHECK(w.playing.size() == 3);
 }
 
 // fix-trial-torch-burns-shield-0153: another player's shield may take no fire in our game.

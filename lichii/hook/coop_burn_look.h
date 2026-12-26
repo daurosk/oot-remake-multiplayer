@@ -65,6 +65,8 @@ struct Facts {
     std::function<std::optional<bool>(std::uint64_t)> burning;    // its Condition bit 0 (none: unreadable)
     std::function<bool(std::uint64_t)> real_fire;                 // the chemistry's own flame plays on it (RealFire)
 };
+// The event a handle (its ELink or SLink half) names, 0 when it is empty or the event has ended. Reads only.
+std::uint64_t LiveEvent(CoopPuppet::Guest& guest, std::uint64_t handle, std::uint64_t main_base);
 // Whether the actor's chemistry has its own Chemical_Fire playing (its handle names a live event). Reads only.
 bool RealFire(CoopPuppet::Guest& guest, std::uint64_t actor, std::uint64_t main_base);
 using Say = std::function<void(const std::string&)>;

@@ -3,6 +3,8 @@
 
 #include <cstddef>
 
+#include "coop_hud_places.h"  // SceneBase
+
 namespace CoopRoomObjects {
 
 namespace {
@@ -365,11 +367,15 @@ std::vector<GuardFlag> GuardFlags(const SwitchPlug& line) {
 
 std::span<const GroupFlag> GroupFlags() { return kGroupFlags; }
 
+bool InScene(std::string_view table_scene, std::string_view running_scene) {
+    return table_scene == running_scene || table_scene == CoopHudPlaces::SceneBase(running_scene);
+}
+
 std::vector<const SwitchPlug*> SwitchPlugsOf(std::string_view scene, std::string_view name,
                                              const std::array<float, 3>& at) {
     std::vector<const SwitchPlug*> out;
     for (const SwitchPlug& s : kSwitchPlugs) {
-        if (s.scene != scene || s.name != name) continue;
+        if (!InScene(s.scene, scene) || s.name != name) continue;
         float d2 = 0.0f;
         for (std::size_t i = 0; i < 3; ++i) d2 += (s.place[i] - at[i]) * (s.place[i] - at[i]);
         if (d2 <= kSwitchMatchM * kSwitchMatchM) out.push_back(&s);
@@ -406,7 +412,7 @@ const Placement* Nearest(std::string_view scene, std::string_view name, const st
     const Placement* best = nullptr;
     float best_d2 = 0.0f;
     for (const Placement& p : kPlacements) {
-        if (p.scene != scene || p.name != name) continue;
+        if (!InScene(p.scene, scene) || p.name != name) continue;
         float d2 = 0.0f;
         for (std::size_t i = 0; i < 3; ++i) d2 += (p.place[i] - at[i]) * (p.place[i] - at[i]);
         if (best == nullptr || d2 < best_d2) {

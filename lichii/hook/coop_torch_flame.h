@@ -86,6 +86,8 @@ struct Torch {
 // Whether the actor's chemistry burns now, as the game reads it for the Burning plug; nothing when it has none (or the
 // component is not this actor's). Reads only.
 std::optional<bool> Burns(CoopPuppet::Guest& guest, std::uint64_t actor);
+// Whether the room's graph drives the torch now (its input ForceControl is on). Reads only.
+bool RoomDrives(CoopPuppet::Guest& guest, std::uint64_t actor);
 
 // Asks the game's own extinguish of each element of the actor's chemistry for its next update, so none of them catches
 // fire in it. The update forgets the request, so it is asked every frame for as long as the actor may take no fire

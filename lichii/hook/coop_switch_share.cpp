@@ -28,7 +28,7 @@ void Sharer::Receive(const coop::protocol::SwitchState& m, std::uint64_t now_ms)
         if (PlugKey(line->plug) != m.plug) continue;
         State& s = states_[line];
         if (m.on) {
-            s.remote[m.player_number] = Remote{true, now_ms + kRemoteHoldMs};
+            s.remote[m.player_number] = Remote{true, now_ms + kRemoteHoldMs, m.scene};
         } else {
             s.remote.erase(m.player_number);
         }
@@ -44,7 +44,9 @@ bool Sharer::RemoteOn(State& s, std::uint64_t now_ms, const std::set<std::uint8_
     std::erase_if(s.remote, [now_ms](const auto& r) { return !r.second.on || now_ms > r.second.until_ms; });
     // Row 164 follow-up: a presser whose world stands still is kept (its press comes back with it) but not held: its
     // switch's own timer stands still, so holding ours would keep the door or mover open the whole pause.
-    return std::any_of(s.remote.begin(), s.remote.end(), [&away](const auto& r) { return !away.contains(r.first); });
+    // A press in this place's other age (another running scene) is not ours to show or hold.
+    return std::any_of(s.remote.begin(), s.remote.end(),
+                       [&](const auto& r) { return r.second.scene == scene_ && !away.contains(r.first); });
 }
 
 std::vector<Hold> Sharer::Tick(const std::string& scene, const std::vector<Seen>& seen, bool others_here,
@@ -53,13 +55,21 @@ std::vector<Hold> Sharer::Tick(const std::string& scene, const std::vector<Seen>
     std::lock_guard lock(mutex_);
     if (scene != scene_) {
         // A new scene: nothing of the old one is held or owed. A press of this scene received before our first walk
-        // here is kept.
-        std::erase_if(states_, [&scene](const auto& kv) { return kv.first->scene != scene; });
+        // here is kept. By the running scene's name, not the line's: Goron City's child and adult scenes have the same
+        // lines, and a torch of the one is not lit in the other (they are two worlds: scene_place.hpp).
+        std::map<const CoopRoomObjects::SwitchPlug*, State> kept;
+        for (auto& [line, s] : states_) {
+            for (auto& [player, r] : s.remote) {
+                if (r.scene == scene) kept[line].remote[player] = std::move(r);
+            }
+        }
+        states_ = std::move(kept);
         scene_ = scene;
         repulses_.clear();
     }
     flames_.clear();
     looks_.clear();
+    torch_looks_.clear();
     std::vector<Hold> holds;
     ++tick_;
     // sync-holes p1 (kOwnGuard): the events one of our own player's torches burns for now. A torch's own state is read
@@ -67,7 +77,7 @@ std::vector<Hold> Sharer::Tick(const std::string& scene, const std::vector<Seen>
     // players lit stays ours and our other holds do not flap.
     std::set<std::string_view> own_events;
     for (const Seen& v : seen) {
-        if (v.line == nullptr || v.line->scene != scene || !CoopRoomObjects::OwnGuarded(*v.line)) continue;
+        if (v.line == nullptr || !CoopRoomObjects::InScene(v.line->scene, scene) || !CoopRoomObjects::OwnGuarded(*v.line)) continue;
         State& s = states_[v.line];
         // Another actor (the room loaded again) or the first sight after a walk without it: a torch our player lit on
         // the last visit is gone. Without this a torch still held at the reload kept it, and our asker asked again.
@@ -92,7 +102,7 @@ std::vector<Hold> Sharer::Tick(const std::string& scene, const std::vector<Seen>
         return false;
     };
     for (const Seen& v : seen) {
-        if (v.line == nullptr || v.line->scene != scene) continue;
+        if (v.line == nullptr || !CoopRoomObjects::InScene(v.line->scene, scene)) continue;
         State& s = states_[v.line];
         // A load guard (Seen::load_on) counts as it was at the room's load: the first sight of this switch actor, or
         // the first after a walk without it (a room reload or a save load makes a new one, maybe at the same address).
@@ -127,6 +137,7 @@ std::vector<Hold> Sharer::Tick(const std::string& scene, const std::vector<Seen>
         // g3-objects: a plug that also raises our event asker is held only once that asker cannot fire (armed);
         // until then another player's press is not ours to hold, and our own plug is still our own.
         const bool remote = remote_on && armed;
+        if (remote_on && !armed && v.line->plug == "Burning") torch_looks_.push_back({v.address, v.line});
         if (remote_on && !armed && !s.told_waiting) {
             s.told_waiting = true;
             if (CoopRoomObjects::OwnGuarded(*v.line)) {
@@ -145,7 +156,7 @@ std::vector<Hold> Sharer::Tick(const std::string& scene, const std::vector<Seen>
             // Issue 194 probe: every new press of another player, and how our room takes it.
             std::uint8_t by = 0;
             for (const auto& r : s.remote) {
-                if (!away.contains(r.first)) {
+                if (r.second.scene == scene_ && !away.contains(r.first)) {
                     by = r.first;
                     break;
                 }
@@ -216,7 +227,7 @@ std::vector<Hold> Sharer::Tick(const std::string& scene, const std::vector<Seen>
             // (Row 164 follow-up: a presser whose world stands still sends nothing, so it is no lower number here.)
             std::uint8_t lowest = 0;
             for (const auto& r : s.remote) {
-                if (!away.contains(r.first)) {
+                if (r.second.scene == scene_ && !away.contains(r.first)) {
                     lowest = r.first;
                     break;
                 }
@@ -298,6 +309,13 @@ std::vector<CoopTorchFlame::Torch> Sharer::TakeFlames() {
     return out;
 }
 
+std::vector<CoopTorchFlame::Torch> Sharer::TakeTorchLooks() {
+    std::lock_guard lock(mutex_);
+    std::vector<CoopTorchFlame::Torch> out;
+    out.swap(torch_looks_);
+    return out;
+}
+
 std::vector<CoopSwitchLook::Look> Sharer::TakeLooks() {
     std::lock_guard lock(mutex_);
     std::vector<CoopSwitchLook::Look> out;
@@ -318,6 +336,7 @@ void Sharer::Clear() {
     repulses_.clear();
     flames_.clear();
     looks_.clear();
+    torch_looks_.clear();
 }
 
 void Setter::Want(const std::vector<Hold>& holds, std::uint64_t main, std::uint64_t now_ms) {

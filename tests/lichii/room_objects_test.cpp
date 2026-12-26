@@ -80,6 +80,12 @@ TEST_CASE("room objects: one name, two placements: the nearest decides") {
     CHECK_FALSE(Driven("DodongoCavern", "Obj_DodongoCave_MoveFloor_A_01", {-10.5f, 99.0f, -23.0f}));
 }
 
+TEST_CASE("room objects: a place with a child and an adult scene is found by either running name") {
+    CHECK(Nearest("GerudoValley_Adult", "Land_GerudoValley_lift_A_01", {-7.4f, 100.9f, -11.6f}) != nullptr);
+    CHECK(Driven("Market_Child", "GroundControlActor_SimpleMoveTo", {-43.1f, 102.2f, 1.4f}));
+    CHECK(Nearest("GerudoValleyX", "Land_GerudoValley_lift_A_01", {-7.4f, 100.9f, -11.6f}) == nullptr);
+}
+
 TEST_CASE("room objects: row 164: only a player's own inputs make a mover the player's") {
     // A rider's lift or a player sensor: its own player moves it in each game.
     CHECK(PlayerDriven("RideOnPlayer"));

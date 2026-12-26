@@ -136,6 +136,9 @@ struct GuardFlag {
 std::vector<GuardFlag> GuardFlags(const SwitchPlug& line);
 // The lines of a live switch `name` at `at` in `scene` (its placement within kSwitchMatchM).
 inline constexpr float kSwitchMatchM = 1.5f;
+// These tables name a scene as its placement files do, without its age: "GoronCity" for the running GoronCity_Child and
+// GoronCity_Adult, "ZoraDomain" for ZoraDomain_Adult_Alternative too. A dungeon has one name for both.
+bool InScene(std::string_view table_scene, std::string_view running_scene);
 std::vector<const SwitchPlug*> SwitchPlugsOf(std::string_view scene, std::string_view name,
                                              const std::array<float, 3>& at);
 // A switch name some line has (any scene): the objects walk keeps these actors.

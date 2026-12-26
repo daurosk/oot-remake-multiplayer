@@ -46,25 +46,29 @@ bool FreshHandles(CoopPuppet::Guest& guest, std::uint64_t at) {
 
 }  // namespace
 
-bool RealFire(CoopPuppet::Guest& guest, std::uint64_t actor, std::uint64_t main_base) {
-    const std::uint64_t parts = Read64(guest, actor + sa::kActorParts);
-    const std::uint64_t chem = parts != 0 ? Read64(guest, parts + addr::kPartsChemistry) : 0;
-    if (main_base == 0 || chem == 0 || Read64(guest, chem + addr::kChemActor) != actor) return false;
+std::uint64_t LiveEvent(CoopPuppet::Guest& guest, std::uint64_t handle, std::uint64_t main_base) {
     std::int8_t pool = -1;
     std::int16_t index = -1;
     std::uint32_t serial = 0, live = 0;
-    const std::uint64_t handle = chem + addr::kChemHandle;
+    if (main_base == 0) return 0;
     if (!Read(guest, handle, pool) || !Read(guest, handle + 2, index) || !Read(guest, handle + 4, serial) ||
         pool < 0 || index < 0) {
-        return false;
+        return 0;
     }
     const std::uint64_t at = 8 * static_cast<std::uint64_t>(pool);
     const std::uint64_t bases = Read64(guest, main_base + addr::kPoolBases);
     const std::uint64_t strides = Read64(guest, main_base + addr::kPoolStrides);
     const std::uint64_t base = bases != 0 ? Read64(guest, bases + at) : 0;
     const std::uint64_t stride = strides != 0 ? Read64(guest, strides + at) : 0;
-    return base != 0 && stride != 0 &&
-           Read(guest, base + stride * static_cast<std::uint64_t>(index) + addr::kEventSerial, live) && live == serial;
+    const std::uint64_t event = base + stride * static_cast<std::uint64_t>(index);
+    return base != 0 && stride != 0 && Read(guest, event + addr::kEventSerial, live) && live == serial ? event : 0;
+}
+
+bool RealFire(CoopPuppet::Guest& guest, std::uint64_t actor, std::uint64_t main_base) {
+    const std::uint64_t parts = Read64(guest, actor + sa::kActorParts);
+    const std::uint64_t chem = parts != 0 ? Read64(guest, parts + addr::kPartsChemistry) : 0;
+    if (main_base == 0 || chem == 0 || Read64(guest, chem + addr::kChemActor) != actor) return false;
+    return LiveEvent(guest, chem + addr::kChemHandle, main_base) != 0;
 }
 
 std::string_view SideName(Side s) {

@@ -4,6 +4,7 @@
 #include "coop_gold_mode.h"
 #include "coop_gs_item.h"
 #include "coop_pickups.h"
+#include "coop_room_objects.h"
 #include "coop_seen.h"
 #include "coop_shop_sale.h"
 #include "coop_show_delay.h"
@@ -1533,7 +1534,7 @@ std::optional<WorldSync::Sample> WorldSync::PoseAt(const Remote& r, std::uint64_
 namespace {
 bool IsSharedAnchor(std::string_view scene, const coop::protocol::Vec3& at) {
     for (const SharedAnchor& s : kSharedAnchors) {
-        if (s.scene == scene && Distance(at, {s.at[0], s.at[1], s.at[2]}) <= kSharedAnchorM) {
+        if (CoopRoomObjects::InScene(s.scene, scene) && Distance(at, {s.at[0], s.at[1], s.at[2]}) <= kSharedAnchorM) {
             return true;
         }
     }

@@ -149,6 +149,9 @@ public:
     void SetsPlugs(bool on);
     // Present thread, after Tick: the fire lines it holds, whatever their plug reads (sync-holes p6).
     std::vector<CoopTorchFlame::Torch> TakeFlames();
+    // The same, for the fire lines another player's fire is on but ours is not held (timed-torch-seen): their flame is
+    // shown as a picture (coop_torch_look.h), so our asker is not raised.
+    std::vector<CoopTorchFlame::Torch> TakeTorchLooks();
     // The same for the switches it holds, or only waits for, that can look pressed (coop_switch_look.h).
     std::vector<CoopSwitchLook::Look> TakeLooks();
 
@@ -158,6 +161,7 @@ private:
     struct Remote {
         bool on = false;
         std::uint64_t until_ms = 0;
+        std::string scene;  // the presser's running scene: one line serves a place's child and adult scenes
     };
     struct State {
         std::map<std::uint8_t, Remote> remote;  // by player
@@ -191,6 +195,7 @@ private:
     std::map<const CoopRoomObjects::SwitchPlug*, State> states_;
     std::vector<Repulse> repulses_;
     std::vector<CoopTorchFlame::Torch> flames_;
+    std::vector<CoopTorchFlame::Torch> torch_looks_;
     std::vector<CoopSwitchLook::Look> looks_;
     bool sets_plugs_ = true;
 };

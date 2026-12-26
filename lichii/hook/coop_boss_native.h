@@ -879,13 +879,25 @@ constexpr bool RollIsDone(std::string_view name, std::string_view shown, std::st
            (shown.starts_with(turn) || owner_shown.starts_with(turn) ||
             (!owner_shown.empty() && !coop::protocol::anim::IsRoll(owner_shown)));
 }
-// ... and his guard is to be closed when he is made ours playing `shown` (Table::TakeBoardPuts).
-constexpr bool KingGuardCloses(std::string_view name, std::string_view shown) {
-    return name == "Enemy_DungeonBoss_Dodongo" && !shown.starts_with("Inhale");
+// ... and a boss's guards are to be put at rest when it is made ours playing `shown` (Table::TakeBoardPuts): every actor
+// of CoopBrainState::kGuards (fix-boss-guards-follow-owner-0152), King Dodongo not in his inhale.
+constexpr bool GuardCloses(std::string_view name, std::string_view shown) {
+    if (name == "Enemy_DungeonBoss_Dodongo") {
+        return !shown.starts_with("Inhale");
+    }
+    return name == "Enemy_DungeonBoss_BongoBongo" || name == "Enemy_DungeonBoss_BongoBongo_LeftHand" ||
+           name == "Enemy_DungeonBoss_BongoBongo_RightHand" || name == "Enemy_MiddleBoss_BigOcto";
 }
-// ... his bomb's stun, from the eating to the end of his 'Down' (his interrupt, whose chance time leaves him open).
-constexpr bool KingStunned(std::string_view shown) {
-    return shown.starts_with("BombEat") || coop::protocol::anim::IsStun(shown);
+// ... but not a hand of Bongo Bongo's whose own AI goes on in the move its body runs (MadeOurs::resume): that move wrote
+// its guards once at its start (hidden while he lies down) and puts them back itself at its end.
+constexpr bool GuardKeptByMove(std::string_view name, bool goes_on) {
+    return goes_on && name.starts_with("Enemy_DungeonBoss_BongoBongo_");
+}
+// ... the stun whose chance time leaves it open: King Dodongo's bomb, from the eating to the end of his 'Down'; Bongo
+// Bongo's 'Down', and 'Damage', which a hit in it plays.
+constexpr bool GuardStunned(std::string_view name, std::string_view shown) {
+    return shown.starts_with("BombEat") || coop::protocol::anim::IsStun(shown) ||
+           (name == "Enemy_DungeonBoss_BongoBongo" && shown == "Damage");
 }
 
 // fix-phantom-ride-handover-0152: 'Run' in one place is his normal wait for the next painting (coop_painting_ride.h):
@@ -1477,9 +1489,9 @@ public:
     // chooses again (since the last call): their lock flag is to be cleared (CoopBrainState::Table::ClearLock). The
     // brain verb waits kUnlockWaitSteps for it, so the flag goes in first.
     std::vector<std::uint64_t> TakeLockClears();
-    // fix-king-dodongo-roll-hits-0152: what our blackboard table puts in for King Dodongo made ours (since the last call;
-    // CoopBrainState::Table::PutAfter). `close`: made ours outside his inhale, whose own Leave closes him: his guard may
-    // still stand open from his old owner's stun. `corner`: made ours after his old owner's roll (RollIsDone), and our own
+    // fix-king-dodongo-roll-hits-0152: what our blackboard table puts in for a boss made ours (since the last call;
+    // CoopBrainState::Table::PutAfter). `close` (GuardCloses): its guard may still stand open from its old owner's stun;
+    // not in King Dodongo's inhale, whose own Leave closes him. `corner`: made ours after his old owner's roll (RollIsDone), and our own
     // roll module, ended by the re-choice, is over now (his next move plays): the corner it may have chosen is undone.
     // After an EndSession only `close` comes (no walk watches him then).
     struct BoardPut {

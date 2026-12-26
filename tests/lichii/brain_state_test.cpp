@@ -14,6 +14,7 @@
 #include <variant>
 #include <vector>
 
+#include "coop_boss_native.h"
 #include "coop_brain_state.h"
 #include "coop_cct_gate.h"
 #include "coop_move_probe.h"
@@ -1482,6 +1483,119 @@ TEST_CASE("fix-king-dodongo-roll-hits-0152: a copy of King Dodongo opens and clo
     }
 }
 
+TEST_CASE("fix-boss-guards-follow-owner-0152: a copy's guard is its owner's at every frame's start, never handed over, at rest when made ours") {
+    constexpr std::uint64_t kBoss = 0x10000000;
+    constexpr std::uint64_t kBossBoard = 0x11000000;
+    std::size_t tried = 0;
+    for (const Guard& guard : kGuards) {
+        if (!guard.each_frame) {
+            continue;  // (King Dodongo: the case above)
+        }
+        ++tried;
+        const auto key = std::find_if(kKeys.begin(), kKeys.end(), [&guard](const Key& k) {
+            return k.boss == guard.actor && k.id == guard.key;
+        });
+        REQUIRE(key != kKeys.end());
+        const std::string actor(guard.actor);
+        const std::string name(key->name);
+        CAPTURE(actor);
+        CAPTURE(name);
+        CHECK(CoopBossNative::GuardCloses(actor, "Wait"));  // (the boss table asks its rest: the two lists agree)
+        const bool rest = guard.rest != 0;
+        const auto board = [&](FakeGuest& g) {
+            g.Blackboard(kBoss, kBossBoard, {}, {{"Other", rest ? 0 : 1}, {name, rest ? 1 : 0}});
+            // Its change counters, one per key.
+            g.Put<std::int32_t>(kBossBoard + addr::kBoolChangeCount, 2);
+            g.Put<std::uint64_t>(kBossBoard + addr::kBoolChanges, kBossBoard + 0x90000);
+        };
+        const auto says = [&guard](bool v) { return State({{guard.key, v ? 1 : 0}}); };
+        const Member theirs = Theirs(kBoss, actor.c_str());
+        const Member ours = Ours(kBoss, actor.c_str());
+        FakeGuest g;
+        board(g);
+        Table t;
+        Publish(t, theirs);
+        t.Receive(kBoss, says(rest));
+        (void)Frame(t, g);
+        CHECK(g.Bool(kBossBoard, 1) == rest);
+        CHECK(t.GetCounts().guard_puts == 0);
+        // Opened in its owner's game: here at the next frame's start, and at every one after it, though the copy's own AI
+        // writes its own value on every frame (the reader sees one value, no flicker).
+        t.Receive(kBoss, says(!rest));
+        for (std::uint64_t i = 1; i <= 3 * kCopyBackFrames; ++i) {
+            (void)Frame(t, g);
+            CHECK(g.Bool(kBossBoard, 1) == !rest);
+            CHECK(t.GetCounts().guard_puts == i);
+            CHECK(g.Get<std::uint8_t>(kBossBoard + 0x90001) == i);  // (counted as the game's setter counts)
+            g.SetBool(kBossBoard, 1, rest);
+        }
+        CHECK(g.sets.empty());
+        CHECK(g.Bool(kBossBoard, 0) == !rest);  // (its neighbour is left alone)
+        (void)Frame(t, g);
+        REQUIRE(g.Bool(kBossBoard, 1) == !rest);
+        SUBCASE("closed in its owner's game: closed here") {
+            t.Receive(kBoss, says(rest));
+            (void)Frame(t, g);
+            CHECK(g.Bool(kBossBoard, 1) == rest);
+        }
+        SUBCASE("the copy runs its own changes: its own AI's value stays") {
+            Member own = theirs;
+            own.runs_own = true;
+            Publish(t, own);
+            g.SetBool(kBossBoard, 1, rest);
+            Frame(t, g);
+            CHECK(g.Bool(kBossBoard, 1) == rest);
+        }
+        SUBCASE("made ours: not handed over, put at rest once, then our own AI's") {
+            Publish(t, ours);
+            CHECK(t.PutAfter(kBoss, true, false));
+            // In at the hand-over's own frame, before the boss table's caller starts a move of ours in it: what that
+            // move writes once (a hand's shield) stays.
+            CHECK(Frame(t, g).size() == 1);
+            for (std::uint64_t i = 0; i < 3; ++i) {
+                CHECK(g.Bool(kBossBoard, 1) == rest);
+                (void)Frame(t, g);
+            }
+            CHECK(t.TakeChanged().empty());
+            g.SetBool(kBossBoard, 1, !rest);
+            for (std::uint64_t i = 0; i <= kCopyBackFrames + 1; ++i) {
+                (void)Frame(t, g);
+            }
+            CHECK(g.Bool(kBossBoard, 1) == !rest);
+        }
+        SUBCASE("made ours at rest: the old owner's open guard is not put in") {
+            g.SetBool(kBossBoard, 1, rest);
+            Publish(t, ours);
+            (void)Frame(t, g);
+            CHECK(g.Bool(kBossBoard, 1) == rest);
+        }
+        SUBCASE("the session ends: at rest, then left alone") {
+            CHECK(t.PutAfter(kBoss, true, false));
+            t.Publish({});
+            (void)Frame(t, g);
+            CHECK(g.Bool(kBossBoard, 1) == rest);
+            g.SetBool(kBossBoard, 1, !rest);
+            (void)Frame(t, g);
+            CHECK(g.Bool(kBossBoard, 1) == !rest);
+        }
+        SUBCASE("an owner of an older build sends no guard, or our own boss: ours stays") {
+            FakeGuest g2;
+            board(g2);
+            Table t2;
+            Publish(t2, theirs);
+            t2.Receive(kBoss, State({{KeyId("Some_Other_Key"), 1}}));
+            (void)Frame(t2, g2);
+            CHECK(g2.Bool(kBossBoard, 1) == rest);
+            Publish(t2, ours);
+            g2.SetBool(kBossBoard, 1, !rest);
+            (void)Frame(t2, g2);
+            CHECK(g2.Bool(kBossBoard, 1) == !rest);
+            CHECK(t2.GetCounts().guard_puts == 0);
+        }
+    }
+    CHECK(tried == 7);
+}
+
 // design-boss-sync-adult1 Phase 1 (r7-r9, review-r9 CHANGES 1): a copy's put-backs readable from the log.
 namespace {
 
@@ -1744,19 +1858,20 @@ TEST_CASE("boss-sync-adult1 r8 L4: two entries' summaries are each their own, th
 namespace {
 
 // design-boss-sync-adult2: Bongo Bongo's blackboard: the attack he is forced to (s32 0), each hand's last order (s32 1
-// left, s32 2 right), and his weak point (bool 0, a watched key: no row).
+// left, s32 2 right), his weak point (bool 0, a guard: kGuards), and his forced model (bool 1, a watched key: no row).
 constexpr std::uint64_t kBongo = 0x8000000;
 constexpr std::uint64_t kBongoBoard = 0x9000000;
 constexpr char kBongoName[] = "Enemy_DungeonBoss_BongoBongo";
 constexpr char kLeftHand[] = "Enemy_DungeonBoss_BongoBongo_LeftHandState";
 constexpr char kRightHand[] = "Enemy_DungeonBoss_BongoBongo_RightHandState";
 constexpr char kWeakpoint[] = "Enemy_DungeonBoss_BongoBongo_IsWeakpointEnable";
+constexpr char kForceModel[] = "Enemy_DungeonBoss_BongoBongo_IsForceModelVisible";
 BrainValue L(std::int32_t order) { return {KeyId(kLeftHand), order}; }
 BrainValue Rh(std::int32_t order) { return {KeyId(kRightHand), order}; }
 void Bongo(FakeGuest& g, std::int32_t left, std::int32_t right, bool weakpoint) {
     g.Blackboard(kBongo, kBongoBoard,
                  {{"Enemy_DungeonBoss_BongoBongo_ForceAttackCommand", 0}, {kLeftHand, left}, {kRightHand, right}},
-                 {{kWeakpoint, weakpoint ? 1 : 0}});
+                 {{kWeakpoint, weakpoint ? 1 : 0}, {kForceModel, 1}});
 }
 
 // design-boss-sync-adult2 P2: Twinrova's blackboard: her element streak (s32 0), her last element (s32 1), and the
@@ -1780,7 +1895,7 @@ bool Has(const std::string& text, const std::string& part) { return text.find(pa
 
 }  // namespace
 
-TEST_CASE("design-boss-sync-adult2 P1: Bongo Bongo's hand orders are s32 rows, his weak point only watched") {
+TEST_CASE("design-boss-sync-adult2 P1: Bongo Bongo's hand orders are s32 rows, his weak point and his look while down are guards") {
     const std::vector<Key> keys = KeysOf(kBongoName);
     for (const char* name : {kLeftHand, kRightHand}) {
         const auto it = std::find_if(keys.begin(), keys.end(), [name](const Key& k) { return k.name == name; });
@@ -1788,11 +1903,11 @@ TEST_CASE("design-boss-sync-adult2 P1: Bongo Bongo's hand orders are s32 rows, h
         CHECK(it->kind == Kind::s32);
         CHECK(it->id == KeyId(name));
     }
-    CHECK(keys.size() == 7);  // (forced attack, three forced flags, two hand orders, the CCT move state)
+    CHECK(keys.size() == 9);  // (forced attack, three forced flags, two hand orders, two guards, the CCT move state)
     const std::vector<Key> watch = WatchKeysOf(kBongoName);
-    CHECK(watch.size() == 2);
-    CHECK(std::none_of(keys.begin(), keys.end(), [](const Key& k) { return k.name == kWeakpoint; }));
-    CHECK(std::any_of(watch.begin(), watch.end(), [](const Key& k) { return k.name == kWeakpoint; }));
+    CHECK(watch.size() == 1);  // (IsForceModelVisible)
+    CHECK(std::any_of(keys.begin(), keys.end(), [](const Key& k) { return k.name == kWeakpoint; }));
+    CHECK_FALSE(HandedOver(KeyId(kWeakpoint)));
     // A hand's order its copy wrote by itself is put back to the owner's after kCopyBackFrames.
     std::map<std::uint32_t, std::uint64_t> differ;
     CHECK(CopyPlan(keys, State({L(2), Rh(1)}), State({L(3), Rh(1)}), differ, 5).empty());
@@ -1821,7 +1936,7 @@ TEST_CASE("design-boss-sync-adult2 P1: a copy's hand order is put back, and a ga
     (void)Frame(t, g);
     CHECK(g.S32(kBongoBoard, 1) == 2);
     CHECK(g.S32(kBongoBoard, 2) == 4);
-    CHECK_FALSE(g.Bool(kBongoBoard, 0));  // (a watched key is never put in)
+    CHECK_FALSE(g.Bool(kBongoBoard, 0));  // (a guard is never put in)
 }
 
 TEST_CASE("design-boss-sync-adult2 P2: Twinrova's element streak and last element are s32 rows, the streak's most only watched") {
@@ -1896,7 +2011,8 @@ TEST_CASE("design-boss-sync-adult2 P0: the fight line names each row, each watch
     REQUIRE(lines.size() == 1);  // (an actor with no row and no watched key in a blackboard: no line)
     CHECK(Has(lines[0], std::string(kBongoName) + " copy p2: rows "));
     CHECK(Has(lines[0], std::string(kLeftHand) + "=3"));
-    CHECK(Has(lines[0], "; watch " + std::string(kWeakpoint) + "=1"));
+    CHECK(Has(lines[0], std::string(kWeakpoint) + "=1"));
+    CHECK(Has(lines[0], "; watch " + std::string(kForceModel) + "=1"));
     CHECK(Has(lines[0], "; back -"));
     for (std::uint64_t i = 0; i < kCopyBackFrames; ++i) {
         (void)Frame(t, g);
@@ -1908,7 +2024,8 @@ TEST_CASE("design-boss-sync-adult2 P0: the fight line names each row, each watch
     REQUIRE(lines.size() == 1);
     CHECK(Has(lines[0], std::string(kLeftHand) + "=2"));
     CHECK(Has(lines[0], "; back " + std::string(kLeftHand) + "=1"));
-    CHECK(g.Bool(kBongoBoard, 0));  // (the watched weak point stays the copy's own)
+    CHECK(g.Bool(kBongoBoard, 0));  // (this owner sent no weak point: the copy's own stays)
+    CHECK(g.Bool(kBongoBoard, 1));  // (a watched key is never put in)
     const std::vector<std::string> notes = t.TakeNotes();  // (the lines are not notes)
     CHECK(std::none_of(notes.begin(), notes.end(), [](const std::string& n) { return Has(n, "; watch "); }));
 }
@@ -2062,12 +2179,13 @@ TEST_CASE("bsc-miniboss-rows: each proven mini-boss key is a row of its own acto
         CHECK(keys.size() == static_cast<std::size_t>(rows) + 1);
     }
     // Not rows: Big Octo's way round and front count, Dark Link's armor, the thief's arrest (per player), Meg's
-    // appear wait; Big Octo has no row at all, the Lizalfos pair's calls are no plain Lizalfos's.
+    // appear wait; Big Octo's one row is his weak point, the Lizalfos pair's calls are no plain Lizalfos's.
     const auto has = [](std::string_view actor, std::string_view key) {
         const std::vector<Key> keys = KeysOf(actor);
         return std::any_of(keys.begin(), keys.end(), [key](const Key& k) { return k.name == key; });
     };
-    CHECK(KeysOf("Enemy_MiddleBoss_BigOcto").size() == 1);
+    CHECK(KeysOf("Enemy_MiddleBoss_BigOcto").size() == 2);
+    CHECK(has("Enemy_MiddleBoss_BigOcto", "Enemy_MiddleBoss_IsWeakPointOpen"));
     CHECK_FALSE(has("Enemy_MiddleBoss_BigOcto", "RotateFrontCount"));
     CHECK_FALSE(has("Enemy_MiddleBoss_BigOcto", "IsLogicRotate"));
     CHECK_FALSE(has("Enemy_MiddleBoss_DarkLink", "IsEnabledArmor"));

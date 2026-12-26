@@ -4211,6 +4211,7 @@ TEST_CASE("objects: a boss copy's place stands still while its owner's delay gro
         auto s = EnemySample(id, t, "Walk", static_cast<float>(i));
         s.state.position = Enemy(0x100, 0x11, 2, 0.0f, name).position;  // (not below its room)
         copy.Receive(s);
+        Tick(copy, t, {Enemy(0x200, 0x11, 2, 0.0f, name)}, 2);
         // (its samples come 60 ms later than before from the 100th on)
         CoopCopyDelay::Instance().Bones(1, t, t + (i >= 100 && i % 2 == 0 ? 60 * kMs : 0), t - 33 * kMs);
         std::vector<CoopObjects::PoseWrite> poses;

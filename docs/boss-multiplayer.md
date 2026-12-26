@@ -98,11 +98,18 @@ except the split shots below.
   fight after its start (joined or reconnected mid-fight). A mini-boss's line has no intro/outro/beaten fields (no
   events of its own). The host's log has `boss end: <dungeon> (boss N): players N intro N outro N beaten N`, with
   ` away N` for players out of the room at the death (walked out, died out of it, passed through): they are never
-  "missing". A `missing ... from player N` line names a player who was in the fight and did not get that scene.
+  "missing". A `missing ... from player N` line names a player who was in the fight and whose game did not say that
+  scene. The line waits while such a player is still in a cutscene (one player skips the death scene, another watches
+  all of it, about 47 s for Queen Gohma), at most 5 minutes after the death. A missing outro says what that game did
+  show: `(no cutscene there since the death)` = that player probably got no ending; `(a cutscene ran there after the
+  death, its end was not said)` = the scene ran, the message is what is missing; `(still in a cutscene)` = it hangs or
+  is very long. `, dead` and `, loading` are added when that player was so at that moment.
 - **0.15.0 removes three false alarms** of the 0.14.1/0.14.2 reports (892, 896, 898, 959, 973, 999): a game that heard
   another game's defeat first never said its own fight was over ("missing beaten"); a player who had left the room was
   judged ("missing intro, outro, beaten"); a boss let go as its death began was logged "end left". No intro or death
   event name was proven missing, so the scene table (coop_boss_scenes.cpp) is unchanged.
+- **Up to 0.15.1 a `missing outro` line (also with `beaten`) is no proof of a lost ending**: the fight was closed 30 s
+  after the first player's end, before the end of a player who watched the whole scene could come.
 
 ## Tools we have or can build
 

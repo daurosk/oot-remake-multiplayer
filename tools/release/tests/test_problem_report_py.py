@@ -243,7 +243,7 @@ class Masking(unittest.TestCase):
                      "[hos host] coop: boss: Dm_Deku_BossOut: our game asked it again, not taken (its death cutscene is not over)",
                      "[hos host] coop: native player: our held Link's own PreAbyss (x) not taken: lift",
                      "[hos host] coop: host: refused a connection, reason 7: wrong thing",
-                     "boss end: InsideTheDekuTree (boss 0): missing outro from player 3",
+                     "boss end: InsideTheDekuTree (boss 0): missing outro from player 3 (no cutscene there since the death)",
                      "boss watch: BossGoma end win: drifts anim=2 verb=0 life=0 parts=0 worst=anim 40 ms"]:
             self.assertTrue(pr.is_problem(line), line)
         self.assertFalse(pr.is_problem("boss end: InsideTheDekuTree (boss 0): players 2 intro 2 outro 2 beaten 2"))

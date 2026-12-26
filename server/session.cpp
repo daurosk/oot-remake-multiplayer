@@ -5035,13 +5035,17 @@ void Session::ledger_take(const Connection& c, const Message& message, std::uint
     it = boss_ledger_.emplace(boss, BossLedger{}).first;
   }
   BossLedger& l = it->second;
-  BossLedger::Mark& mark = l.players[c.number];
+  const auto [player, fresh] = l.players.try_emplace(c.number);
+  BossLedger::Mark& mark = player->second;
   if (room != nullptr) {
     if (!l.room) l.scene = room->scene;  // the dungeon's name, over a BOSS_SCENE's
     l.room = true;
     mark.room = true;
     // In the room or out of it, as of before the death (after it, the warp and the walk out change nothing).
+    // First heard of after the death (a player who came in or came back then): not in the fight either, unless its
+    // game says it ran the fight's end.
     if (l.close_at == 0) mark.away = room->state == BossState::left;
+    else if (fresh) mark.away = room->state != BossState::defeated;
     if (room->state == BossState::intro_start || room->state == BossState::intro_end) mark.intro = true;
     if (room->state == BossState::defeated) mark.beaten = true;
     return;
@@ -5056,7 +5060,8 @@ void Session::ledger_take(const Connection& c, const Message& message, std::uint
     case BossSceneKind::outro_end:
       mark.outro = true;
       if (l.close_at == 0) {
-        l.close_at = stamp(now_us) + kLedgerOutroMaxUs;
+        l.death_at = stamp(now_us);
+        l.close_at = l.death_at + kLedgerOutroMaxUs;
       }
       if (scene->kind == BossSceneKind::outro_end) l.close_at = std::min(l.close_at, now_us + kLedgerAfterEndUs);
       break;
@@ -5065,15 +5070,39 @@ void Session::ledger_take(const Connection& c, const Message& message, std::uint
 
 void Session::ledger_close(std::uint64_t now_us) {
   for (auto it = boss_ledger_.begin(); it != boss_ledger_.end();) {
-    const BossLedger& l = it->second;
-    if (l.close_at == 0 || now_us < l.close_at) {
+    BossLedger& l = it->second;
+    if (l.close_at == 0) {
+      ++it;
+      continue;
+    }
+    // What each player's game says of itself now (PLAYER_STATUS), for the wait below and the "missing" line.
+    std::map<std::uint8_t, std::uint8_t> says;
+    for (const auto& [id, c] : connections_) {
+      const auto m = l.players.find(c.number);
+      if (m == l.players.end()) continue;
+      says[c.number] = c.status;
+      if ((c.status & status::in_cutscene) != 0) m->second.scene_seen = true;
+    }
+    if (now_us < l.close_at) {
       ++it;
       continue;
     }
     // bsc-scenes-fix-close-0144: with a room, only the players in the fight at its death are judged (Mark::away).
     const auto in_fight = [&l](const BossLedger::Mark& m) { return !l.room || m.outro || (m.room && !m.away); };
     std::size_t players = 0;
-    for (const auto& [number, m] : l.players) players += in_fight(m) ? 1 : 0;
+    bool still_plays = false;  // a player whose death scene still runs: its game says the end only once it is over
+    for (const auto& [number, m] : l.players) {
+      if (!in_fight(m)) continue;
+      ++players;
+      still_plays = still_plays || ((!m.outro || (l.room && !m.beaten)) && (says[number] & status::in_cutscene) != 0);
+    }
+    // fix-deku-tree-missing-outro-0152: one player skips the death scene (8 s), another watches it (47 s): the 30 s
+    // after the first end were over before the second end could come, and the line called it missing.
+    if (players >= 2 && still_plays && now_us < l.death_at + kLedgerSceneMaxUs) {
+      l.close_at = now_us + kLedgerSettleUs;
+      ++it;
+      continue;
+    }
     if (players >= 2) {
       std::size_t intro = 0, outro = 0, beaten = 0;
       for (const auto& [number, m] : l.players) {
@@ -5095,7 +5124,18 @@ void Session::ledger_close(std::uint64_t now_us) {
         if (l.room && !m.intro) add("intro");
         if (!m.outro) add("outro");
         if (l.room && !m.beaten) add("beaten");
-        if (!missing.empty()) log(head + ": missing " + missing + " from player " + std::to_string(number));
+        if (missing.empty()) continue;
+        std::string why;  // for a missing outro: whether that player saw a scene at all
+        if (!m.outro) {
+          const std::uint8_t now = says[number];
+          why = (now & status::in_cutscene) != 0 ? " (still in a cutscene"
+                : m.scene_seen                   ? " (a cutscene ran there after the death, its end was not said"
+                                                 : " (no cutscene there since the death";
+          if ((now & status::dead) != 0) why += ", dead";
+          if ((now & status::loading) != 0) why += ", loading";
+          why += ")";
+        }
+        log(head + ": missing " + missing + " from player " + std::to_string(number) + why);
       }
     }
     boss_ledger_closed_.insert(it->first);

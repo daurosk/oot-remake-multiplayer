@@ -11467,7 +11467,7 @@ TEST_CASE("bsc-scenes-ledger: one boss end line per fight, a missing line per pl
   h.run(2 * 1'000'000);
   REQUIRE(ends().size() == 2);
   CHECK(ends()[0] == "boss end: InsideTheDekuTree (boss 0): players 3 intro 3 outro 2 beaten 3");
-  CHECK(ends()[1] == "boss end: InsideTheDekuTree (boss 0): missing outro from player 3");
+  CHECK(ends()[1] == "boss end: InsideTheDekuTree (boss 0): missing outro from player 3 (no cutscene there since the death)");
   // The fight is closed: a late end or a new room message of that boss adds nothing.
   h.receive(3, BossScene{0, "InsideTheDekuTree", 0, BossSceneKind::outro_end, {}}, kChannelSession);
   h.receive(3, BossRoom{0, "InsideTheDekuTree", 0, BossState::in_room}, kChannelSession);
@@ -11572,8 +11572,77 @@ TEST_CASE("bsc-scenes-fix-close-0144: back in the room before the death counts, 
   REQUIRE(ends.size() == 4);
   CHECK(ends[0] == "boss end: InsideTheDekuTree (boss 0): players 3 intro 0 outro 2 beaten 1");
   CHECK(ends[1] == "boss end: InsideTheDekuTree (boss 0): missing intro from player 1");
-  CHECK(ends[2] == "boss end: InsideTheDekuTree (boss 0): missing intro, outro, beaten from player 2");
+  CHECK(ends[2] == "boss end: InsideTheDekuTree (boss 0): missing intro, outro, beaten from player 2 (no cutscene there since the death)");
   CHECK(ends[3] == "boss end: InsideTheDekuTree (boss 0): missing intro, beaten from player 3");
+}
+
+TEST_CASE("fix-deku-tree-missing-outro-0152: a player who still watches the death scene is waited for") {
+  std::vector<std::string> lines;
+  SessionConfig config = quiet_config();  // players stay while the clock runs
+  config.log = [&lines](const std::string& line) { lines.push_back(line); };
+  Harness h(config);
+  h.join(1, "Link");
+  h.join(2, "Zelda");
+  h.join(3, "Saria");
+  const auto ends = [&lines] {
+    std::vector<std::string> out;
+    for (const auto& l : lines) {
+      if (l.rfind("boss end: ", 0) == 0) out.push_back(l);
+    }
+    return out;
+  };
+  // A run's Phantom Ganon (room 3): the owner (2) skips its death scene after 8 s, the host (1) watches it for 47 s.
+  for (std::uint8_t p = 1; p <= 2; ++p) {
+    h.receive(p, BossRoom{0, "ForestTemple", 3, BossState::intro_end}, kChannelSession);
+  }
+  h.receive(2, BossScene{0, "ForestTemple", 3, BossSceneKind::outro_start, {}}, kChannelSession);
+  h.receive(2, BossRoom{0, "ForestTemple", 3, BossState::defeated}, kChannelSession);
+  h.receive(1, PlayerStatus{0, status::in_cutscene}, kChannelSession);
+  h.run(8 * 1'000'000);
+  h.receive(2, BossScene{0, "ForestTemple", 3, BossSceneKind::outro_end, {}}, kChannelSession);
+
+  SUBCASE("its end comes after the 30 s: nothing is missing") {
+    h.run(39 * 1'000'000);
+    CHECK(ends().empty());
+    h.receive(1, PlayerStatus{0, 0}, kChannelSession);  // the status first, its messages a moment later
+    h.run(1 * 1'000'000);
+    CHECK(ends().empty());
+    h.receive(1, BossScene{0, "ForestTemple", 3, BossSceneKind::outro_end, {}}, kChannelSession);
+    h.receive(1, BossRoom{0, "ForestTemple", 3, BossState::defeated}, kChannelSession);
+    h.run(6 * 1'000'000);
+    REQUIRE(ends().size() == 1);
+    CHECK(ends()[0] == "boss end: ForestTemple (boss 3): players 2 intro 2 outro 2 beaten 2");
+  }
+  SUBCASE("its scene ended and no end was said: the line says so") {
+    h.run(39 * 1'000'000);
+    h.receive(1, PlayerStatus{0, 0}, kChannelSession);
+    h.run(6 * 1'000'000);
+    REQUIRE(ends().size() == 2);
+    CHECK(ends()[1] == "boss end: ForestTemple (boss 3): missing outro, beaten from player 1 "
+                       "(a cutscene ran there after the death, its end was not said)");
+  }
+  SUBCASE("a scene that never ends is not waited for without end") {
+    h.run(280 * 1'000'000);
+    CHECK(ends().empty());
+    h.run(20 * 1'000'000);
+    REQUIRE(ends().size() == 2);
+    CHECK(ends()[1] == "boss end: ForestTemple (boss 3): missing outro, beaten from player 1 (still in a cutscene)");
+  }
+  SUBCASE("it leaves while its scene runs: no one is waited for") {
+    h.session.disconnected(1, h.now);
+    h.run(31 * 1'000'000);
+    CHECK(ends().empty());  // one player left in it: no line, as before
+    h.run(300 * 1'000'000);
+    CHECK(ends().empty());
+  }
+  SUBCASE("a player first heard of in the room after the death was not in the fight") {
+    h.receive(3, BossRoom{0, "ForestTemple", 3, BossState::in_room}, kChannelSession);
+    h.receive(1, BossScene{0, "ForestTemple", 3, BossSceneKind::outro_end, {}}, kChannelSession);
+    h.receive(1, BossRoom{0, "ForestTemple", 3, BossState::defeated}, kChannelSession);
+    h.run(31 * 1'000'000);
+    REQUIRE(ends().size() == 1);
+    CHECK(ends()[0] == "boss end: ForestTemple (boss 3): players 2 intro 2 outro 2 beaten 2 away 1");
+  }
 }
 
 TEST_CASE("a boss never goes to a game whose boss has not begun its fight (unready), by hit or by being near") {

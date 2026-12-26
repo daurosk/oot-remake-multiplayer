@@ -2318,15 +2318,22 @@ class Session {
     struct Mark {
       bool intro = false, outro = false, beaten = false;
       bool room = false;  // a BOSS_ROOM of it came from this player
-      bool away = false;  // its last BOSS_ROOM before the death was "left"
+      bool away = false;  // its last BOSS_ROOM before the death was "left", or its first came after the death
+      bool scene_seen = false;  // its game said it was in a cutscene since the death
     };
     std::string scene;          // BOSS_ROOM's dungeon, else BOSS_SCENE's scene
     bool room = false;          // a BOSS_ROOM of it came
     std::uint64_t close_at = 0;  // 0: no proven death yet
+    std::uint64_t death_at = 0;  // the first outro_start (or outro_end) heard
     std::map<std::uint8_t, Mark> players;  // by player number
   };
   static constexpr std::uint64_t kLedgerAfterEndUs = 30'000'000;
   static constexpr std::uint64_t kLedgerOutroMaxUs = 120'000'000;
+  // fix-deku-tree-missing-outro-0152: a player's game says its end when its own death scene is over, so the fight is
+  // not closed while a player with something missing is still in a cutscene (PLAYER_STATUS), nor in the settle time
+  // after it (its messages are on their way; kGoneSettleUs of the hook is 2 s), at most kLedgerSceneMaxUs.
+  static constexpr std::uint64_t kLedgerSettleUs = 5'000'000;
+  static constexpr std::uint64_t kLedgerSceneMaxUs = 300'000'000;
   static constexpr std::size_t kMaxLedgers = 16;
   static constexpr std::uint8_t kLedgerRooms = 8;  // BOSS_ROOM rooms that are BOSS_SCENE's boss index
   void ledger_take(const Connection& c, const protocol::Message& message, std::uint64_t now_us);

@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -154,6 +155,9 @@ void CarryPvpHit(std::uint8_t player);
 // whole copy of the record it took (Life+0x1b20.., CoopHitReplay::ReadTakenCopy), read now.
 // Returns our replay id newly taken, else 0xffffffff.
 std::uint32_t ReplayStepRan(std::uint64_t life, const CoopHitReplay::TakenCopy& taken_copy);
+// fix-boss-core-hookshot-0152: right after it, with its answer (Replayer::StepList).
+void ReplayStepList(std::uint64_t life, std::uint32_t taken, const std::function<bool(std::uint64_t, void*, std::size_t)>& read,
+                    const std::function<bool(std::uint64_t, const void*, std::size_t)>& write);
 // Any thread: our replay id the step of `life` has taken (Replayer::TakenId; 0xffffffff: none), and the replay last
 // written's own id (Replayer::ReplayedId), and the Fingerprint of its copy once taken (Replayer::Print).
 std::uint32_t ReplayTakenId(std::uint64_t life);

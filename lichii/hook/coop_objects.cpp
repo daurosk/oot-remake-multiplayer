@@ -1144,6 +1144,13 @@ public:
     u32 StepRan(u64 life, const CoopHitReplay::TakenCopy& taken_copy) {
         return replayer_.StepRan(life, taken_copy);
     }
+    // ... and right after it (Replayer::StepList).
+    void StepList(u64 life, u32 taken, const std::function<bool(std::uint64_t, void*, std::size_t)>& read,
+                  const std::function<bool(std::uint64_t, const void*, std::size_t)>& write) {
+        if (replayer_.StepList(life, taken, read, write)) {
+            LOG_INFO(Core, "coop: objects: a hookshot's replay taken by the Life {:#x}, listed for its AI", life);
+        }
+    }
     // Any thread: hits written into this Life component so far (row 371, GivePvp).
     u32 ReplayWrites(u64 life) {
         return replayer_.Writes(life);
@@ -11787,8 +11794,9 @@ private:
             // stun their copy took while ours was open goes in through the invincibility too.
             // (a stun is replayed kStunReplayUs after its DAMAGE came: the look back is that much longer)
             // (a judged shot did not wait: design-boss-weak-points-0153)
-            if (!late_open_off && sync_.OpenLately(w.address, w.hitter, share_now_us_,
-                                                   w.judged ? 0 : CoopObjects::Sync::kStunReplayUs)) {
+            // (the end of a hook's pull: the hooker's copy, guarded as ours is, took it: fix-boss-core-hookshot-0152)
+            if (w.drawn || (!late_open_off && sync_.OpenLately(w.address, w.hitter, share_now_us_,
+                                                               w.judged ? 0 : CoopObjects::Sync::kStunReplayUs))) {
                 guard = ReadHitGuard(r, w.address);  // only a boss keeps a guard history: no read for the rest
                 through_guard = guard.read && guard.TakesNoHit();
             }
@@ -11876,6 +11884,7 @@ private:
                 h.at = {(*w.hit_at)[0], (*w.hit_at)[1], (*w.hit_at)[2]};
                 h.exact = true;
             }
+            h.hookshot = w.hookshot;  // fix-boss-core-hookshot-0152
             h.way = w.way;  // design-boss-weak-points-0153: the way a judged shot flew
             h.record = w.record;  // protocol 14: the hit that happened there (kHitTemplate when not sent)
             h.from = r.Get<std::array<float, 3>>(player + kActorPosition).value_or(h.at);
@@ -12487,6 +12496,7 @@ private:
             b.behind_us = w.behind_us;
         }
         world_.Poses(now_us, poses);
+        sync_.TakePullPlaces(now_us, poses);  // fix-boss-core-hookshot-0152: ours that another player's hook draws
         sync_.TakeTakeoverPlaces(now_us, poses);  // design-boss-owner-model-0144 P1c: a boss handed to us, at its old owner's place
         {
             // design-boss-owner-model-0144 P2: each boss copy held unhittable while its owner's is (CoopBossGuard).
@@ -12808,6 +12818,26 @@ private:
                     ++bp->second.left;
                 }
                 return leaves;
+            });
+            // fix-boss-core-hookshot-0152: a boss or part copy our own hookshot draws goes where the hook takes it.
+            const bool shooting = CoopPuppet::OurLinkMainVerb() == std::optional<s32>(CoopLiftPlayer::verb::kHookshotShoot);
+            std::erase_if(wish, [&](const Mover::Pose& p) {
+                if (p.asleep || (!shooting && !sync_.HookActive(p.actor, now_us))) {
+                    return false;
+                }
+                const auto name = names_.find(p.actor);
+                const auto at = r.Get<std::array<float, 3>>(p.actor + kActorPosition);
+                if (name == names_.end() || !IsBossOrPart(name->second.first) || !at) {
+                    return false;
+                }
+                std::optional<u32> state;
+                const auto table = r.Ptr(p.actor + CoopHookPull::kActorComponents);
+                const auto liftable = table ? r.Ptr(*table + CoopHookPull::kComponentLiftable) : std::nullopt;
+                if (liftable && *liftable != 0 && r.Get<u8>(*liftable + CoopHookPull::kLiftableValid).value_or(0) != 0) {
+                    state = r.Get<u32>(*liftable + CoopHookPull::kLiftableState);
+                }
+                return sync_.NoteHook(p.actor, shooting, state, *at, {p.transform[0], p.transform[1], p.transform[2]},
+                                      now_us);
             });
             std::erase_if(plays, [&](const PlayWish& p) { return runs_own(p.address); });
             // design-enemy-status-looks P1 (U2): a copy we froze holds its pose by the game's own freeze; its owner's
@@ -14130,6 +14160,10 @@ void CarryPvpHit(std::uint8_t player) {
 
 std::uint32_t ReplayStepRan(std::uint64_t life, const CoopHitReplay::TakenCopy& taken_copy) {
     return TheMover().StepRan(life, taken_copy);
+}
+void ReplayStepList(std::uint64_t life, std::uint32_t taken, const std::function<bool(std::uint64_t, void*, std::size_t)>& read,
+                    const std::function<bool(std::uint64_t, const void*, std::size_t)>& write) {
+    TheMover().StepList(life, taken, read, write);
 }
 std::uint32_t ReplayTakenId(std::uint64_t life) {
     return TheMover().TakenId(life);

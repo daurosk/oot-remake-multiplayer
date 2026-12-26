@@ -48,6 +48,7 @@
 #include "coop_boss_mirror.h"
 #include "coop_boss_watch.h"
 #include "coop_digest.h"
+#include "coop_hook_pull.h"
 #include "coop_npc_anim.h"
 #include "coop_obstacle_end.h"
 #include "coop_guard.h"
@@ -440,6 +441,10 @@ struct LifeWrite {
     // way it flew. Its guard's look back is not stretched by kStunReplayUs: it was not kept waiting.
     bool judged = false;
     std::optional<coop::protocol::Vec3> way{};
+    // fix-boss-core-hookshot-0152 (with `stun`): a hookshot's hit on our boss or part (Hit::hookshot); `drawn`: at the end
+    // of a pull, taken through its no-hit time (the hooker's copy, guarded as ours is, took it there).
+    bool hookshot = false;
+    bool drawn = false;
     // fix-boss-life-late-parts-0152: `life` is what the copy's owner's game says it has: past our game's own life stops
     // (CoopActorEvents::PassStops), a death or not.
     bool owner_life = false;
@@ -2214,6 +2219,13 @@ public:
     // at `address`, another player's: DAMAGE amount 0 with the area cause of condition `type` to its owner with the next
     // Tick (dropped if it is not a copy then). False: not in the walk, or no area condition.
     bool SendAreaCond(std::uint64_t address, int type);
+    // fix-boss-core-hookshot-0152 (coop_hook_pull.h; the walk's thread, each frame a boss or part copy would be put). True:
+    // our hook holds it, or just let it go: it is not put, its place is our game's. Its owner hears of it with the next Tick.
+    bool NoteHook(std::uint64_t address, bool shooting, std::optional<std::uint32_t> liftable,
+                  const coop::protocol::Vec3& ours, const coop::protocol::Vec3& owners, std::uint64_t now_us);
+    bool HookActive(std::uint64_t address, std::uint64_t now_us) const;
+    // Our own bosses and parts another player's hook draws: where each goes this frame.
+    void TakePullPlaces(std::uint64_t now_us, std::vector<PoseWrite>& out);
     // P-A: the rally returns other games sent us, the owner (by the boss's address and who sent it), since the last
     // call.
     struct RallyIn {
@@ -2709,6 +2721,13 @@ private:
         std::uint64_t picture_die_at = 0;  // row 175: our copy's own death here went to its owner (PictureDeathHere)
         bool picture_kill_due = false;     // row 175: that kill is still to send
         std::vector<std::pair<coop::protocol::RallyReturn, bool>> rally_out;  // P-A: our returns still to send (SendRallyReturn)
+        // fix-boss-core-hookshot-0152: a copy our hook draws, its words still to send and its hit's record; one of ours that
+        // another player's hook draws, and whether the stun waiting (stun_in_*) is that hook's hit.
+        CoopHookPull::Copy hook{};
+        std::vector<std::pair<bool, coop::protocol::Vec3>> hook_out{};  // (it let go, the place)
+        std::optional<coop::protocol::HitRecord> hook_record{};
+        CoopHookPull::Owned pulled{};
+        bool stun_in_hook = false;
         std::uint8_t area_out = 0;  // the area conditions still to ask its owner (SendAreaCond; bit = the type)
         std::string picture_die;           // row 175: its own death animation then (played again if cut off)
         bool picture_cut = false;          // row 175: something else showed after it (cut off, or finished)

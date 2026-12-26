@@ -646,6 +646,22 @@ class GameFileTest(unittest.TestCase):
             self.assertEqual(len(size_guard.grown_files(self.dicts, GAME, game_table, mod, game_table)), 1)
 
 
+@unittest.skipUnless(glob.glob(os.path.join(GAME, "Effect", "static.*")) if GAME else [], "COOP_TEST_ROMFS: the game's romfs")
+class BurstTableTest(unittest.TestCase):
+    def test_every_burst_set_is_in_the_always_loaded_file(self):
+        """lichii/hook/coop_rogue_bursts.h: a burst asks for no file, so its set and its spare must be there in every scene."""
+        from puppet_pack import byml
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+        with open(os.path.join(root, "lichii", "hook", "coop_rogue_bursts.h"), encoding="utf-8") as f:
+            rows = re.findall(r'^    \{"(\w+)", "(\w+)", "(\w+)"', f.read(), re.M)
+        self.assertGreaterEqual(len(rows), 15)
+        with open(glob.glob(os.path.join(GAME, "Effect", "static.*"))[0], "rb") as f:
+            sets = {str(s) for s in byml.loads(zs.Dicts.from_romfs(GAME).decompress(f.read()))["Esets"]}
+        for name, own, spare in rows:
+            self.assertIn(own, sets, name)
+            self.assertIn(spare, sets, name)
+
+
 class GridTest(unittest.TestCase):
     def test_grid_cells_found_and_wrong_size_refused(self):
         head = struct.pack("<10i", 5, 0, 1, 0, 0, 0, 0, 0, 0, 0x01020000)   # (counts 2 x 1)

@@ -14,11 +14,16 @@
 #include <vector>
 
 #include "coop/protocol/messages.hpp"
+#include "coop_rogue_fx.h"
 
 namespace CoopRogueFxGame {
 
-// The chat's /rogue fx <element> (the caller checks the dev switch): the answer; nothing: not this command.
+// The chat's /rogue fx <element> and /rogue fx burst <name> [count] (the caller checks the dev switch): the answer; nothing: not this command.
 std::optional<std::string> OnChat(std::string_view text);
+
+// One burst of the table (coop_rogue_bursts.h) at a foe's or Link's feet, `scale` times its size; any thread. A picture on
+// this screen only: each game shows the others' bursts from what it knows itself. The very first one waits for Frame.
+void Burst(CoopRogueFx::BurstId id, const CoopRogueFx::Vec3& at, float scale = 1.0f);
 
 // Another player's wave (the network thread): flown here from the next frame.
 void OnWave(const coop::protocol::RogueWave& wave);

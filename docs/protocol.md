@@ -707,7 +707,7 @@ design-hv-setup-menu-0144 (protocol 27): the host's `heroes_villains = on` stage
 
 ### Sword waves (`ROGUE_WAVE`)
 
-Trial of Courage: with an element sword power (Frost, Flame or Storm Blade), a sword swing while locked on an enemy 2.4 to 14 m away throws the element at it (`lichii/hook/coop_rogue_fx.{h,cpp}`, `coop_rogue_fx_game.cpp`).
+Trial of Courage: with an element sword power (Frost, Flame or Storm Blade), a sword swing while locked on an enemy 2.4 to 14 m away throws the element at it, and one with no lock throws it 8 m straight ahead, as a picture with no condition (`lichii/hook/coop_rogue_fx.{h,cpp}`, `coop_rogue_fx_game.cpp`).
 
 - The thrower's game sends start and end once, at most one every 340 ms. Every game flies the same five-point band from its own arrival time; the flight time follows from the distance and the element's speed (storm 30, frost 23, flame 20 m/s).
 - The band leans as the blade did when the swing began: `lean` is the blade's angle from level, seen along the flight, 128 level, more with the side to the thrower's left up when seen from behind. 0: the blade pointed along the flight, so the band keeps its usual tilt.

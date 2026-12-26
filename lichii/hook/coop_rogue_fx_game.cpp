@@ -49,6 +49,8 @@ std::atomic<bool> g_waves{false};  // an element sword power is owned
 std::atomic<std::size_t> g_players{1};
 std::atomic<std::uint64_t> g_main{0};
 std::atomic<bool> g_held{false};
+std::atomic<bool> g_wanted{false};  // a burst was asked before the caller was registered (Frame does that)
+std::atomic<std::uint32_t> g_dev_burst{0};  // the dev command's: its BurstId << 8 | how many
 
 fx::Bands& TheBands() {
     static fx::Bands b;
@@ -113,11 +115,13 @@ struct Foe {
     std::uint64_t actor = 0;
     fx::Vec3 at{};
 };
-std::optional<Foe> LockedFoe(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t link, std::uint64_t frame) {
+std::optional<Foe> LockedFoe(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t link, std::uint64_t frame,
+                             bool* locked = nullptr) {
     static CoopFairy::IdActor find;  // (the calc thread only)
     const auto read = [&guest](std::uint64_t a, void* o, std::size_t n) { return guest.Read(a, o, n); };
     const auto id =
         CoopFormAnchor::LiveLock(CoopFairy::OwnLockingOn(), CoopNaviState::NaviTarget(read, main, {}).navi_id);
+    if (locked != nullptr) *locked = id.has_value();
     if (!id) return std::nullopt;
     Foe f;
     f.id = *id;
@@ -128,6 +132,27 @@ std::optional<Foe> LockedFoe(CoopPuppet::Guest& guest, std::uint64_t main, std::
     }
     f.at[1] += kFoeUp;
     return f;
+}
+
+// Where our Link's +Z axis points; nothing: not read.
+std::optional<fx::Vec3> FacingOf(CoopPuppet::Guest& guest, std::uint64_t link) {
+    std::array<float, 9> rows{};
+    if (!guest.Read(link + CoopPuppet::addr::kActorRotation, rows.data(), sizeof rows)) return std::nullopt;
+    return fx::Vec3{rows[2], rows[5], rows[8]};
+}
+
+// The dev command's bursts: 3 m before our Link, side by side, half a metre apart.
+void DevBurst(CoopPuppet::Guest& guest, std::uint64_t link) {
+    const std::uint32_t ask = g_dev_burst.exchange(0, std::memory_order_acq_rel);
+    fx::Vec3 at{};
+    const auto facing = ask != 0 ? FacingOf(guest, link) : std::nullopt;
+    if (!facing || !guest.Read(link + CoopPuppet::addr::kActorPosition, at.data(), sizeof at)) return;
+    const std::uint32_t count = ask & 0xff;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const float side = 0.5f * (static_cast<float>(i) - 0.5f * static_cast<float>(count - 1));
+        TheBands().Burst(static_cast<fx::BurstId>(ask >> 8), {at[0] + 3.0f * (*facing)[0] + side * (*facing)[2], at[1],
+                                                              at[2] + 3.0f * (*facing)[2] - side * (*facing)[0]});
+    }
 }
 
 // The element's number in ROGUE_WAVE, and back (nothing: one this build does not know).
@@ -181,23 +206,28 @@ void Waves(CoopPuppet::Guest& guest, const fx::In& in, std::uint64_t frame) {
     const auto blade = DrawnSword(guest, in.link, &weapon);
     const auto wave = blade ? CoopRogueItemsGame::WaveOf(weapon) : std::nullopt;
     const auto element = wave ? ElementOf(wave->row->element) : std::nullopt;
-    const auto foe = element ? LockedFoe(guest, in.main, in.link, frame) : std::nullopt;
+    bool locked = false;
+    const auto foe = element ? LockedFoe(guest, in.main, in.link, frame, &locked) : std::nullopt;
     const std::string name = foe ? NameOf(guest, foe->actor) : std::string{};
     auto flight = name.starts_with("Enemy_") && CoopDifficulty::IsEnemy(name, false)
                             ? fx::Plan(*blade, foe->at, fx::LookOf(*element).speed)
                             : std::nullopt;
+    if (element && !locked) {  // straight ahead: a picture, with no foe to ask a condition of
+        if (const auto facing = FacingOf(guest, in.link)) flight = fx::Ahead(*blade, *facing, fx::LookOf(*element).speed);
+    }
     const auto serial = flight ? caster.Cast(in.now_ms) : std::nullopt;
     if (!serial) return;
     flight->lean = fx::LeanOf(*blade, *flight);
     TheBands().Throw(0, *element, *flight);
-    const bool lands = CoopRogueItems::Roll(CoopRogueItems::Seed(in.now_ms | 1, 0, foe->actor, *serial),
-                                            0x77617665, wave->chance);
+    const bool lands = foe && CoopRogueItems::Roll(CoopRogueItems::Seed(in.now_ms | 1, 0, foe->actor, *serial),
+                                                   0x77617665, wave->chance);
     if (lands) {
         landing.push_back({in.now_ms + static_cast<std::uint64_t>(flight->seconds * 1000.0f), foe->id, foe->actor,
                            wave->row->on_hit.cond_type, wave->row->id});
     }
     if (++said <= 20 || said % 100 == 0) {
-        LOG_INFO(Core, "coop: rogue: wave {} of {} at {} ({:.1f} m){}", static_cast<unsigned>(*serial), wave->row->id, name,
+        LOG_INFO(Core, "coop: rogue: wave {} of {} at {} ({:.1f} m){}", static_cast<unsigned>(*serial), wave->row->id,
+                 foe ? std::string_view(name) : std::string_view("no lock, ahead"),
                  fx::Distance(flight->from, flight->to), lands ? ", its condition with it" : "");
     }
     if (g_players.load(std::memory_order_acquire) > 1) {
@@ -213,7 +243,10 @@ std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest, bool after_call, 
     static fx::In in;  // (the calc thread only: one frame's, kept for its later questions)
     static std::uint64_t frames = 0, link = 0;
     if (!after_call) {
-        if (!TheBands().Busy() && !g_waves.load(std::memory_order_acquire)) return std::nullopt;
+        if (!TheBands().Busy() && !g_waves.load(std::memory_order_acquire) &&
+            g_dev_burst.load(std::memory_order_acquire) == 0) {
+            return std::nullopt;
+        }
         in = {};
         in.main = g_main.load(std::memory_order_acquire);
         in.held = g_held.load(std::memory_order_acquire);
@@ -230,6 +263,7 @@ std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest, bool after_call, 
             in.blade = DrawnSword(guest, link);
             if (const auto foe = LockedFoe(guest, in.main, link, frames)) in.foe = foe->at;
         }
+        if (link != 0 && !in.held) DevBurst(guest, link);  // (typed in the chat box: once that is closed)
         Waves(guest, in, frames);
         if (!TheBands().Busy()) return std::nullopt;
     }
@@ -257,8 +291,18 @@ std::optional<std::string> OnChat(std::string_view text) {
     if (!command) return std::nullopt;
     if (command->bad) return fx::Usage();
     TurnOn();
+    if (command->burst) {
+        g_dev_burst.store(static_cast<std::uint32_t>(*command->burst) << 8 | static_cast<std::uint32_t>(command->count),
+                          std::memory_order_release);
+        return "rogue: fx burst " + std::string(fx::BurstOf(*command->burst).name) + " x" + std::to_string(command->count);
+    }
     TheBands().Ask(command->element, SteadyMs());
     return "rogue: fx " + std::string(fx::LookOf(command->element).name) + ": lock a foe with your sword drawn";
+}
+
+void Burst(CoopRogueFx::BurstId id, const CoopRogueFx::Vec3& at, float scale) {
+    g_wanted.store(true, std::memory_order_release);
+    TheBands().Burst(id, at, scale);
 }
 
 void OnWave(const coop::protocol::RogueWave& wave) {
@@ -279,12 +323,14 @@ std::vector<coop::protocol::RogueWave> TakeWaves() {
 void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, bool event, bool menu, std::size_t players) {
     using It = CoopRogueArsenal::Item;
     const bool waves = (CoopRogueItemsGame::LookBits(It::sword) & CoopWeaponLook::kElementBits) != 0;
-    if (waves) TurnOn();
+    if (waves || g_wanted.load(std::memory_order_acquire)) TurnOn();
     g_waves.store(waves, std::memory_order_release);
     if (!g_on.load(std::memory_order_acquire)) return;
     static std::optional<std::string> last;  // (the present thread only)
+    static bool seen = false;
+    const bool first = !std::exchange(seen, true);  // (just turned on: what was asked is of this scene)
     if (scene != last) {
-        TheBands().Forget();
+        if (!first) TheBands().Forget();
         last = scene;
     }
     g_players.store(players, std::memory_order_release);

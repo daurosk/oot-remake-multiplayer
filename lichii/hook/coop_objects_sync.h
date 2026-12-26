@@ -2583,6 +2583,7 @@ private:
         // A copy: the newest sample taken (its epoch, its owner's time). OBJECT_SAMPLE may come out of order: one
         // at most kLateSampleUs behind it is late and not taken.
         std::pair<std::uint16_t, std::uint64_t> newest_sample{};
+        mutable std::uint64_t shown_to = 0;  // design-boss-copies-0152 P2 (ShownTime): shown up to here (a new owner: 0)
         bool boss_native = false;  // a bsa came for it once: its AI runs (never held), across owners
         coop::protocol::Vec3 velocity{};
         std::uint64_t seen_at = 0;
@@ -2948,7 +2949,10 @@ private:
     // passed over while there is a real one). ShownState: that sample for a boss or part copy's verbs, orders and look;
     // nullptr: the newest state (`*_in`) is the one to take. OwnerAnimationLike: the name of an owner's animation `like`
     // says yes to that the copy still shows or is to show, else the newest one's (empty: none).
-    static std::uint64_t ShownTime(std::uint8_t owner, std::uint64_t now_us);
+    // ShownTime: of a boss or part it never goes back under one owner (its delay grows in steps, the server clock is
+    // set right): shown again, an older sample would play the animation before again, and the order tables would take
+    // its lower count for a new owner's and put the newest orders in twice.
+    std::uint64_t ShownTime(const Object& o, std::uint8_t owner, std::uint64_t now_us) const;
     static std::size_t ShownAt(const Object& o, std::uint64_t t);
     bool OnShownTime(const Object& o) const;
     const Received* ShownState(const Object& o, std::uint8_t owner, std::uint64_t now_us) const;

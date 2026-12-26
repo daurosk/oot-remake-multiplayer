@@ -2648,9 +2648,16 @@ bool Sync::BossShownTimeOn() {
     return on;
 }
 
-std::uint64_t Sync::ShownTime(std::uint8_t owner, std::uint64_t now_us) {
+std::uint64_t Sync::ShownTime(const Object& o, std::uint8_t owner, std::uint64_t now_us) const {
     const std::uint64_t behind = ShownDelayUs(owner);
-    return now_us > behind ? now_us - behind : 0;
+    const std::uint64_t t = now_us > behind ? now_us - behind : 0;
+    if (!OnShownTime(o)) {
+        return t;
+    }
+    if (t < o.shown_to && o.shown_to - t <= kLateSampleUs) {
+        return o.shown_to;
+    }
+    return o.shown_to = t;  // (further back: the clock started again)
 }
 
 std::size_t Sync::ShownAt(const Object& o, std::uint64_t t) {
@@ -2676,7 +2683,7 @@ const Sync::Received* Sync::ShownState(const Object& o, std::uint8_t owner, std:
     if (!OnShownTime(o) || o.received.empty()) {
         return nullptr;
     }
-    const std::uint64_t t = ShownTime(owner, now_us);
+    const std::uint64_t t = ShownTime(o, owner, now_us);
     // The newest sample's own time is reached (it may have had no place, so it is not among `received`), or its owner's
     // clock was set back (`received` waits for that clock to pass its newest): the newest state.
     if (o.newest_sample.second <= t || o.newest_sample.second < o.received.back().time) {
@@ -2692,7 +2699,7 @@ std::string Sync::OwnerAnimationLike(const Object& o, std::uint8_t owner, std::u
     if (o.received.empty() || !OnShownTime(o) || like(newest)) {
         return newest;
     }
-    for (std::size_t i = ShownAt(o, ShownTime(owner, now_us)); i < o.received.size(); ++i) {
+    for (std::size_t i = ShownAt(o, ShownTime(o, owner, now_us)); i < o.received.size(); ++i) {
         if (const auto& a = o.received[i].animation; a && like(a->name)) {
             return a->name;
         }
@@ -7183,6 +7190,7 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             o->rally_done_in.reset();
             o->shots_in.reset();
             o->newest_sample = {};  // (the new owner, and a forgotten object, start anew)
+            o->shown_to = 0;
             // design-copy-most-life-0142 P0: a difference was with the old owner's most; the new owner's (or ours)
             // starts anew, so a hand-over does not leave it in the count's "never level".
             o->owner_max.reset();
@@ -8755,7 +8763,7 @@ void Sync::Looks(std::uint64_t now_us, std::vector<LookWant>& out) const {
         if (copy && !o.received.empty() && now_us >= o.received.back().time &&
             now_us - o.received.back().time <= kPoseStaleUs) {
             // The sample shown now (as late as its pose): the newest at or before that time, else the oldest.
-            const Received& shown = o.received[ShownAt(o, ShownTime(owner->second.player, now_us))];
+            const Received& shown = o.received[ShownAt(o, ShownTime(o, owner->second.player, now_us))];
             // design-enemy-sync phase 4: the owner's look always (one red flash, the owner's, also for our own hit;
             // before, it was held back kReactHoldUs after our hit for the copy's own flash).
             w.look = shown.look.value_or(proto::ObjectLook{});
@@ -8777,7 +8785,7 @@ void Sync::Statuses(std::uint64_t now_us, std::vector<StatusWant>& out) const {
                 now_us - o.received.back().time <= kPoseStaleUs) {
                 // The sample shown now (as late as its pose, as Looks), so the ice breaks with its own break-out.
                 w.from = 0;
-                w.status = o.received[ShownAt(o, ShownTime(owner->second.player, now_us))].status;
+                w.status = o.received[ShownAt(o, ShownTime(o, owner->second.player, now_us))].status;
             }
         }
         out.push_back(std::move(w));
@@ -8918,7 +8926,7 @@ void Sync::Plays(std::uint64_t now_us, std::vector<PlayWish>& out) const {
         // (put on as it came, a move started ~80 ms before the body did, and the next sample set its frame back).
         // Plain enemies and townspeople: the newest, run back by the delay.
         const bool on_time = OnShownTime(o);
-        const std::size_t at = on_time ? ShownAt(o, ShownTime(owner->second.player, now_us)) : o.received.size() - 1;
+        const std::size_t at = on_time ? ShownAt(o, ShownTime(o, owner->second.player, now_us)) : o.received.size() - 1;
         const Received& last = o.received[at];
         const Received* const before = at > 0 ? &o.received[at - 1] : nullptr;
         const auto& wanted = last.animation;

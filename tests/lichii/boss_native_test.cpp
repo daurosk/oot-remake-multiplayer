@@ -4227,6 +4227,112 @@ TEST_CASE("native boss: row 361: King Dodongo made ours mid-roll rolls on: nothi
     }
 }
 
+TEST_CASE("native boss: fix-king-dodongo-roll-hits-0152: made ours in the turn after his roll, no second corner is chosen") {
+    // Owner rc-0152-4 (profileB log 9358-9820): player 1's game loaded in his 'Rolling_End_Turn' (corner 0 chosen, he
+    // stood at corner 1). Ours went on in its own roll module, still before 'Rolling_End': it chose corner 3, and his next
+    // roll went from there across the lava pit for good. Made ours in that turn, his AI chooses again instead.
+    using CoopBossNative::MadeOurs;
+    using CoopBossNative::RollIsDone;
+    constexpr char kKing[] = "Enemy_DungeonBoss_Dodongo";
+    CHECK(RollIsDone(kKing, "Rolling_End_Turn", ""));
+    CHECK(RollIsDone(kKing, "Rolling_End_Turn", "Rolling_End_Turn"));
+    CHECK(RollIsDone(kKing, "Rolling_End", "Rolling_End_Turn"));  // (our copy shows him late)
+    CHECK(RollIsDone(kKing, "Rolling_End", "Walk_Loop"));
+    CHECK_FALSE(RollIsDone(kKing, "Rolling_End", "Rolling_End"));  // (its corner is not chosen yet)
+    CHECK_FALSE(RollIsDone(kKing, "Rolling_Loop", "Rolling_Loop"));
+    CHECK_FALSE(RollIsDone(kKing, "Rolling_Loop", ""));
+    CHECK_FALSE(RollIsDone(kKing, "Walk_Loop", "Walk_Loop"));
+    CHECK_FALSE(RollIsDone("Enemy_DungeonBoss_Barinade", "Rolling_End_Turn", ""));
+    CHECK(CoopBossNative::KingGuardCloses(kKing, "Down"));
+    CHECK_FALSE(CoopBossNative::KingGuardCloses(kKing, "Inhale_Loop"));  // (its own Leave closes him)
+    CHECK_FALSE(CoopBossNative::KingGuardCloses("Enemy_DungeonBoss_Gohma", "Down"));
+    for (const bool attacking : {false, true}) {
+        for (const bool own_same : {false, true}) {
+            CHECK(PlanMadeOurs(true, attacking, true, own_same, true, false, false, true, false, true) ==
+                  MadeOurs::rechoose);
+        }
+    }
+
+    FakeGuest g;
+    const std::int32_t brain = 12;
+    g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    auto roll = ActionFromRequest(GameRequest(117, 0));
+    REQUIRE(roll);
+    roll->flags = 0;
+    struct Case {
+        const char* shown;
+        const char* owner_shown;
+        bool done;
+    };
+    for (const Case& c : {Case{"Rolling_End_Turn", "Rolling_End_Turn", true}, Case{"Rolling_End", "Rolling_End_Turn", true},
+                          Case{"Rolling_End", "Rolling_End", false}, Case{"Rolling_Loop", "Rolling_Loop", false}}) {
+        for (const bool session_ends : {false, true}) {
+            CAPTURE(std::string(c.shown));
+            CAPTURE(std::string(c.owner_shown));
+            CAPTURE(session_ends);
+            Table t;
+            t.SetOn(true, true);
+            t.SetTurns(true);
+            Boss copy{kActor, kBsa, Role::copy, kKing, 2};
+            copy.animation = c.shown;
+            copy.owner_animation = c.owner_shown;
+            copy.attacking = true;  // (as the log: the roll's verb 117 is an attack there)
+            t.Publish({copy});
+            CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(1, kNode), true, false));
+            t.Receive(kActor, BossBsa{3, 12, roll, {}});
+            (void)t.OnActionVerb(kBsa, GameRequest(117, kNode), true, false);  // its own AI is in the roll too
+            REQUIRE(t.Step(g, false, 0, kMain));
+            REQUIRE(t.Step(g, true, kBlock, kMain));
+            CHECK_FALSE(t.Step(g, true, 0, kMain));
+            t.Publish({copy});
+            (void)t.TakeNotes();
+            g.bytes.erase(kBlock + addr::kReqVerb);
+            if (session_ends) {
+                (void)t.EndSession();
+            } else {
+                Boss ours = copy;
+                ours.role = Role::owner;
+                ours.owner_animation.clear();
+                t.Publish({ours});
+                CHECK(t.Totals().made_ours_roll_done == (c.done ? 1u : 0u));
+                CHECK(t.Totals().made_ours_mid_roll == (c.done ? 0u : 1u));
+            }
+            const auto call = t.Step(g, false, 0, kMain);
+            CHECK_FALSE(g.bytes.contains(kBlock + addr::kReqVerb));  // the roll is never started over
+            if (c.done) {
+                REQUIRE(call);
+                CHECK(call->function == kMain + addr::kSetBrainVerb);
+                CHECK(call->x[0] == kBsa);
+            } else {
+                CHECK_FALSE(call);
+            }
+            // His guard is closed at the take-over; the corner goes in again once his next move plays, not before.
+            auto puts = t.TakeBoardPuts();
+            REQUIRE(puts.size() == 1);
+            CHECK(puts[0].actor == kActor);
+            CHECK(puts[0].close);
+            CHECK_FALSE(puts[0].corner);
+            if (!session_ends) {
+                Boss ours = copy;
+                ours.role = Role::owner;
+                ours.animation = "Rolling_End_Turn";
+                t.Publish({ours});
+                CHECK(t.TakeBoardPuts().empty());
+                ours.animation = "Rolling_Start";
+                t.Publish({ours});
+                puts = t.TakeBoardPuts();
+                CHECK(puts.size() == (c.done ? 1u : 0u));
+                if (c.done && !puts.empty()) {
+                    CHECK(puts[0].corner);
+                    CHECK_FALSE(puts[0].close);
+                }
+                t.Publish({ours});
+                CHECK(t.TakeBoardPuts().empty());
+            }
+        }
+    }
+}
+
 TEST_CASE("native boss: fix-kd-down-stall-0144: made ours in its old owner's stun, its AI chooses again") {
     // Rows 1114 1116 1138 1139: King Dodongo 'Down' (brain 12, action 117) 25 s at one life, until the stall check's
     // re-choice. His 'Down' is his owner's own interrupt (the bomb: interruptweakpointhit, its chance time counter);

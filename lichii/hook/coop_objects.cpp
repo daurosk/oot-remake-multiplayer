@@ -4040,6 +4040,9 @@ public:
                             LOG_INFO(Core, "coop: boss: sister {:#x} not on our boss brain list (gone or loading): lock "
                                            "flag not cleared at the session's end", sister);
                         }
+                        for (const auto& p : bosses.TakeBoardPuts()) {  // (fix-king-dodongo-roll-hits-0152)
+                            (void)CoopBrainState::TheTable().PutAfter(p.actor, p.close, p.corner);
+                        }
                         for (auto& p : bosses.TakeStartPlays()) {  // (a resumed boss's refused)
                             TheMover().PlayStart(p.actor, std::move(p.command), p.slot, std::move(p.over), p.given_back);
                         }
@@ -4776,6 +4779,7 @@ public:
                 names.push_back(s.name);
                 places.push_back(s.position);
             }
+            const std::vector<std::pair<std::uint64_t, std::string>> boss_shows = sync_.BossOwnerAnimations();
             for (const Seen& s : seen) {
                 if (s.bsa_component == 0) {
                     continue;
@@ -4803,6 +4807,11 @@ public:
                                            s.animation ? s.animation->name : std::string{}, life,
                                            s.position, s.attacking, s.own_attack};
                     if (*owner != self) {
+                        const auto shows = std::find_if(boss_shows.begin(), boss_shows.end(),
+                                                        [&s](const auto& a) { return a.first == s.address; });
+                        if (shows != boss_shows.end()) {
+                            b.owner_animation = shows->second;  // (fix-king-dodongo-roll-hits-0152: RollIsDone)
+                        }
                         // build-enemy-copy-asleep-0145: whether our game updates the copy (its actor state), and how
                         // far it is from our Link: one asleep is asked nothing until it wakes (Table::StepOne).
                         b.actor_state = r.Get<u32>(s.address + kActorState);
@@ -4949,6 +4958,9 @@ public:
                 for (const std::uint64_t sister : CoopBossSisters::DeliverLockClears(board, bosses.TakeLockClears())) {
                     LOG_INFO(Core, "coop: boss: sister {:#x} not on our boss brain list (gone or loading): lock flag not cleared",
                              sister);
+                }
+                for (const auto& p : bosses.TakeBoardPuts()) {  // (fix-king-dodongo-roll-hits-0152)
+                    (void)board.PutAfter(p.actor, p.close, p.corner);
                 }
                 // fix-twinrova-hostquit-koume-hangs-0144 F2: a take-over's copied move ended by its own start play.
                 for (auto& p : bosses.TakeStartPlays()) {
@@ -9510,6 +9522,9 @@ private:
     static std::optional<coop::protocol::HitRecord> ReadHitRecord(Reader& r, u64 life) {
         auto rec = r.Get<coop::protocol::HitRecord>(life + kHitRecord);
         if (rec) {
+            // (what the step took, not the waiting record, which the game has often reset by now: TakenRecord)
+            *rec = CoopHitReplay::TakenRecord(
+                *rec, r.Get<CoopHitReplay::TakenCopy>(life + CoopHitReplay::kLifeTakenCopy));
             (*rec)[0] = (*rec)[1] = 0;
             (*rec)[3] = 0;
         }

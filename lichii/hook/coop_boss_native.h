@@ -601,6 +601,8 @@ struct Boss {
     std::optional<std::uint32_t> actor_state = std::nullopt;
     std::optional<float> apart = std::nullopt;
     SleepRead sleep{};  // build-enemy-copy-awake-p0a-0145: why it sleeps (the line; copies only)
+    // A boss copy's: its owner's newest animation (Sync::BossOwnerAnimations; "": none came), for RollIsDone.
+    std::string owner_animation = {};
 };
 
 // build-enemy-copy-asleep-0145: whether our game updates a copy whose actor state (+0x2c) reads `state`: only state 4
@@ -716,6 +718,9 @@ constexpr const char* TakeoverPlanName(TakeoverPlan plan) {
 // the corner after the one the leg was heading for) and can cross the lava pit, where no wall ends it. Its roll goes
 // on instead, to the place its old owner's roll was heading for (CoopBrainState: put into our Target slot in the
 // frame of the hand-over, before this table's caller); the next leg goes on from the carried corner.
+// fix-king-dodongo-roll-hits-0152 (`roll_done`, RollIsDone): in the turn after that roll its next corner is chosen and
+// carried: gone on, our own module would choose a second one. Its AI chooses again: he stands at a wall, and his next
+// roll goes to the carried corner.
 // fix-kd-down-stall-0144 (`in_stun`: its body in its old owner's stun, anim::IsStun, not one of our own game: the
 // callers' own-time check comes first): a boss's stun is its old owner's own AI's interrupt (King Dodongo's bomb:
 // DungeonBossDodongo.action.interruptweakpointhit.module, whose chance time counter ends his 'Down' after 180 frames,
@@ -724,7 +729,10 @@ constexpr const char* TakeoverPlanName(TakeoverPlan plan) {
 // Neither go on nor start that move over: its AI chooses again (rows 1114 1116 1138 1139, 'Down' 25 s at one life).
 constexpr MadeOurs PlanMadeOurs(bool turns, std::optional<bool> attacking, bool put_action, bool own_ask_same,
                                 bool own_node, bool own_ask_other = false, bool in_ride = false,
-                                bool in_roll = false, bool in_stun = false) {
+                                bool in_roll = false, bool in_stun = false, bool roll_done = false) {
+    if (roll_done) {
+        return MadeOurs::rechoose;
+    }
     if (put_action && in_roll) {
         return MadeOurs::roll_on;
     }
@@ -822,6 +830,23 @@ inline constexpr std::uint64_t kLongWanderSteps = 600;
 // Row 361: a boss whose roll rolls straight to the place its own game set and ends at a wall (King Dodongo).
 constexpr bool RollsOnToItsWall(std::string_view name, std::string_view animation) {
     return name == "Enemy_DungeonBoss_Dodongo" && coop::protocol::anim::IsRoll(animation);
+}
+// fix-king-dodongo-roll-hits-0152 (owner rc-0152-4: he rolled in the middle of the arena for good): such a roll is over
+// for its old owner. His spinattack module is a sequence: the legs and 'Rolling_End', then the next corner's choice
+// ([96]/[87]: the way round, CurrentTargetCornerNum, Target slot 1), then 'Rolling_End_Turn'. A game made his owner in
+// that turn has the NEXT roll's corner carried in already, but its own module, behind (it played 'Rolling_End' again),
+// chooses once more: he stands at one corner with the number of the one across, and his next roll goes over the lava
+// pit, where no wall ends it. `shown`: what our game plays; `owner_shown`: his old owner's newest animation (ahead of
+// what we show by the copy's delay; "": not known): in the turn, or in no roll any more, the choice is made too.
+constexpr bool RollIsDone(std::string_view name, std::string_view shown, std::string_view owner_shown) {
+    constexpr std::string_view turn = "Rolling_End_Turn";
+    return RollsOnToItsWall(name, shown) &&
+           (shown.starts_with(turn) || owner_shown.starts_with(turn) ||
+            (!owner_shown.empty() && !coop::protocol::anim::IsRoll(owner_shown)));
+}
+// ... and his guard is to be closed when he is made ours playing `shown` (Table::TakeBoardPuts).
+constexpr bool KingGuardCloses(std::string_view name, std::string_view shown) {
+    return name == "Enemy_DungeonBoss_Dodongo" && !shown.starts_with("Inhale");
 }
 
 // fix-phantom-ride-handover-0152: 'Run' in one place is his normal wait for the next painting (coop_painting_ride.h):
@@ -967,6 +992,7 @@ struct Counts {
     std::uint64_t refused_plays_given = 0;  // a resumed boss's own refused play handed out (NoteRefusedPlay)
     std::uint64_t idle_stuck = 0;      // design-boss-owner-model-0144 P1c: still kIdleStillSteps with no hit: re-chosen
     std::uint64_t throne_stood = 0;    // design-boss-softlocks-0144 P3: a knuckle of ours seated past its partner's death: stood up
+    std::uint64_t made_ours_roll_done = 0;  // fix-king-dodongo-roll-hits-0152: made ours in the turn after a roll
     std::uint64_t made_ours_mid_stun = 0;  // fix-kd-down-stall-0144: made ours in its old owner's stun: re-chosen
     // ... and of those, chosen again at the roll's end (its own AI's last ask was another move).
     std::uint64_t mid_roll_rechosen = 0;
@@ -1409,6 +1435,17 @@ public:
     // chooses again (since the last call): their lock flag is to be cleared (CoopBrainState::Table::ClearLock). The
     // brain verb waits kUnlockWaitSteps for it, so the flag goes in first.
     std::vector<std::uint64_t> TakeLockClears();
+    // fix-king-dodongo-roll-hits-0152: what our blackboard table puts in for King Dodongo made ours (since the last call;
+    // CoopBrainState::Table::PutAfter). `close`: made ours outside his inhale, whose own Leave closes him: his guard may
+    // still stand open from his old owner's stun. `corner`: made ours after his old owner's roll (RollIsDone), and our own
+    // roll module, ended by the re-choice, is over now (his next move plays): the corner it may have chosen is undone.
+    // After an EndSession only `close` comes (no walk watches him then).
+    struct BoardPut {
+        std::uint64_t actor = 0;
+        bool close = false;
+        bool corner = false;
+    };
+    std::vector<BoardPut> TakeBoardPuts();
     struct StartPlay {
         std::uint64_t actor = 0;
         std::string command;
@@ -1936,6 +1973,7 @@ private:
         // (skipped, answered as taken: its brain may wait for that move's end): it chooses again once the roll is
         // over (its animation no Rolling* any more), from the wall it stopped at.
         bool roll_rechoose = false;
+        bool corner_again = false;  // fix-king-dodongo-roll-hits-0152: made ours after his roll: BoardPut::corner to come
         // Row 222: per slot, the owner's move (verb) the copy's own AI last asked itself, and the step it did.
         std::map<std::int32_t, std::pair<std::int32_t, std::uint64_t>> own_moves;
         // fix-enemy-late-move-busy-0141: per slot, the newest ask of its own AI the game ran (verb, step): a copy's
@@ -1970,6 +2008,7 @@ private:
         // boss-3p G1: what the walk read of it last (Publish), for EndSession's made-ours plan; `released`: kept by
         // EndSession until its one re-choice or restart is made (since `released_at`), then forgotten.
         std::string seen_animation;
+        std::string owner_animation;  // a copy's: its owner's newest (Boss::owner_animation), kept for its take-over
         std::optional<bool> seen_attacking;
         std::optional<coop::protocol::Vec3> seen_position;  // build-twinrova-idle-2-0144 B2 (StateLine)
         bool released = false;
@@ -2152,6 +2191,7 @@ private:
     bool Dying(std::string_view name) const;
     static bool FightRuns(const Entry& e, bool not_begun);
     std::vector<std::uint64_t> lock_clears_;  // (TakeLockClears)
+    std::vector<BoardPut> board_puts_;        // (TakeBoardPuts)
     std::vector<StartPlay> start_plays_;  // (TakeStartPlays)
     std::uint64_t sister_attacks_ = 0;        // (TakeSisterAttackStarts)
     std::vector<std::string> not_begun_;  // the bodies whose fight has not begun here (SetNotBegun)

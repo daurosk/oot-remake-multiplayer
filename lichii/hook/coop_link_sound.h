@@ -101,6 +101,7 @@ inline constexpr std::size_t kNameMax = 55;            // = coop::protocol::kMax
 inline constexpr std::size_t kCaughtMax = 32;          // kept between two frames, then dropped
 inline constexpr std::uint64_t kRepeatMs = 80;         // the same name again this soon: not sent
 inline constexpr std::uint32_t kSendPerSecond = 20;    // per player sent
+inline constexpr std::uint32_t kSendVoicePerSecond = 10;  // and this many voice keys (VoiceKey) with that full of steps
 inline constexpr float kHearDistance = 30.0f;          // game units (about metres)
 inline constexpr std::size_t kHeardMax = 6;            // waiting per player; the oldest goes
 inline constexpr std::uint64_t kHeardStaleMs = 400;    // older than this when it could play: dropped
@@ -191,7 +192,8 @@ inline constexpr std::array<std::string_view, 1> kBoomKeys{"SleepParalysis_Mashi
 inline bool BoomKey(std::string_view name) {
     return std::find(kBoomKeys.begin(), kBoomKeys.end(), name) != kBoomKeys.end();
 }
-inline constexpr std::size_t kBodyUsersMax = 48;          // shown bodies at once (players, donors, twins)
+inline constexpr std::size_t kBodyUsersMax = 96;          // live bodies at once (16 players: real Player, puppet,
+                                                          // donor, spare; their fairies)
 inline constexpr std::uint64_t kBodyUserStaleMs = 5000;  // a body user not noted again for this long is gone
 inline constexpr std::size_t kBodyNamesSaidMax = 64;     // a body's own emit names said once each, at most
 // The Director, each pass over a shown body of another player: its sound user (0: nothing). Any thread.
@@ -435,7 +437,8 @@ std::string NameAt(std::uint64_t asset_cell, const Read& read);
 
 // The sender's rule: the same name again within kRepeatMs is dropped (the
 // game starting one sound twice in a frame), and at most kSendPerSecond
-// names go out in any second.
+// names go out in any second. A voice key (VoiceKey) past that still goes, kSendVoicePerSecond more: the others' bodies
+// say no voice of their own (fix-puppet-voices-0152), so one held back behind the steps and the cloth would be missing.
 class Limiter {
 public:
     bool Allow(std::string_view name, std::uint64_t now_ms);

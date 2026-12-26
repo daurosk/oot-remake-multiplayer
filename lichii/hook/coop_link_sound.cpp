@@ -1454,7 +1454,7 @@ bool Limiter::Allow(std::string_view name, std::uint64_t now_ms) {
     if (last != last_ms_.end() && now_ms - last->second < kRepeatMs) {
         return false;
     }
-    if (sent_ms_.size() >= kSendPerSecond) {
+    if (sent_ms_.size() >= kSendPerSecond + (VoiceKey(name) ? kSendVoicePerSecond : 0)) {
         return false;
     }
     if (last_ms_.size() > 256) {

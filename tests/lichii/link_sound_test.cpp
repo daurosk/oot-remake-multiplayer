@@ -495,6 +495,18 @@ TEST_CASE("link sound: the sender drops a quick repeat and keeps to kSendPerSeco
     CHECK(r.Allow("later", 6000));  // the first of that second has gone
 }
 
+TEST_CASE("fix-puppet-voices-0152: a voice key is not held back behind a second full of steps") {
+    Limiter l;
+    for (std::uint32_t i = 0; i < kSendPerSecond; ++i) CHECK(l.Allow("FootStep" + std::string(i + 1, 'x'), 5000 + i));
+    CHECK_FALSE(l.Allow("FootStep", 5100));
+    CHECK(l.Allow("Damage_B_01", 5100));
+    CHECK_FALSE(l.Allow("Damage_B_01", 5100 + kRepeatMs - 1));  // a quick repeat: still not sent
+    std::uint32_t voices = 1;
+    for (int i = 10; i < 60; ++i) voices += l.Allow("SwordAttack_S_" + std::to_string(i), 5200) ? 1 : 0;
+    CHECK(voices == kSendVoicePerSecond);
+    CHECK_FALSE(l.Allow("FootStep", 5200));
+}
+
 TEST_CASE("link sound: heard only near our Link") {
     const std::array<float, 3> from{100.0f, 0.0f, 0.0f};
     CHECK_FALSE(InHearing(std::nullopt, from));

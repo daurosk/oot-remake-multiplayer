@@ -101,6 +101,7 @@
 #include "coop_native_guard.h"        // design-rogue-bosses B0: an actor's starter key (kActorUnit, kActorId)
 #include "coop_rogue_director.h"      // Trial of Courage P1: the run's waves (design-rogue-hordes phase 1)
 #include "coop_rogue_elite.h"         // Trial of Courage P2: an elite's percents
+#include "coop_story_elite.h"         // elites in the story: the pick, their percents
 #include "coop_rogue_arena.h"         // Trial of Courage field arena F1: the circle's edge rule, rolls as run enemies
 #include "coop_time.h"                // field arena F2: the night swap reads the game's clock (ClockSeconds)
 #include "coop_teleport.h"            // Grounded: where our Link stood on the floor (the rogue's learned points)
@@ -387,6 +388,9 @@ static_assert(IsRogueEnemyKey(kRaiseEnemyKey | 5) && IsRaiseEnemyKey(kRaiseEnemy
 // never has such a key (its counter stays far under it), and no other test takes it.
 constexpr u64 kRoguePropKey = kRogueEnemyKey | u64{1} << 54;
 constexpr bool IsRoguePropKey(u64 key) { return (key >> 54) == (kRoguePropKey >> 54); }
+// The story elites' own hearts (coop_story_elite.h), in the props' slots.
+constexpr u64 kStoryHeartKey = kRogueEnemyKey | u64{1} << 53;
+constexpr bool IsStoryHeartKey(u64 key) { return (key >> 53) == (kStoryHeartKey >> 53); }
 static_assert(IsRogueEnemyKey(kRoguePropKey | 5) && IsRoguePropKey(kRoguePropKey | 5) &&
                   !IsRaiseEnemyKey(kRoguePropKey | 5) && !IsRoguePropKey(kRaiseEnemyKey | 5) &&
                   !IsRoguePropKey(kRogueEnemyKey | 5),
@@ -1647,6 +1651,18 @@ public:
                             }
                             LOG_INFO(Core, "coop: objects: {}", *line);
                         }
+                    }
+                }
+                // coop_story_elite.h: the Captain's death stagger, the game's own stun started and ended.
+                if (CoopStoryElite::TheStaggers().Pending()) {
+                    for (const auto& act : CoopStoryElite::TheStaggers().Due(SteadyNowMs())) {
+                        u64 vtable = 0;
+                        if (!guest.Read(act.actor, &vtable, sizeof vtable) || vtable != act.vtable) continue;
+                        const bool done = CoopStatus::RequestBit(
+                            guest, act.actor, act.start ? CoopStatus::kStartRequest : CoopStatus::kHealRequest,
+                            CoopCondProofs::kStun);
+                        LOG_INFO(Core, "coop: elite: stagger {} at {:x}{}", act.start ? "on" : "off", act.actor,
+                                 done ? "" : " (no Condition component)");
                     }
                 }
                 // design-enemy-status-looks P3: a form's status hit on us starts the game's own condition on our
@@ -3970,7 +3986,60 @@ public:
 
     // The flag may still hold another number than 1 (the setter queue was full, or its data was not there in a load):
     // tried again until it is 1, with no session too. Nothing owed: nothing is read.
+    unsigned story_elite_players_ = 1;  // coop_story_elite.h (StoryElitePlayers)
+    CoopDifficulty::Preset story_elite_level_ = CoopDifficulty::Preset::normal;
+    std::vector<CoopSpawn::Director::Tell> story_elite_tells_;  // this walk's
+    std::set<u64> story_elite_said_;                            // log line once per placement
+    std::map<u64, std::string> story_elite_names_;              // this walk's: actor -> short name (the Board)
+    CoopStoryElite::Deaths story_elite_deaths_;
+    CoopStoryElite::Hearts story_elite_hearts_;
+    // An elite of ours died (seen alive, then no life): its heart, and the Captain's pack of its kind staggers.
+    void StoryEliteDied(Reader& r, u64 actor, std::string_view name, u64 hash, const coop::protocol::Vec3& at,
+                        u64 now) {
+        story_elite_hearts_.Add({at[0], at[1], at[2]}, now);
+        unsigned staggered = 0;
+        for (const auto& [other, entry] : names_) {
+            if (other == actor || entry.first != name) continue;
+            if (const auto owner = sync_.OwnerOf(other); owner != 0 && owner != sync_.Self()) continue;
+            coop::protocol::Vec3 p{};
+            for (std::size_t i = 0; i < 3; ++i) p[i] = r.Get<float>(other + kActorPosition + 4 * i).value_or(0.0f);
+            if (Apart(p, at) > CoopStoryElite::kStaggerM) continue;
+            if (const u64 vtable = r.Get<u64>(other).value_or(0); vtable != 0) {
+                CoopStoryElite::TheStaggers().Ask(other, vtable);
+                ++staggered;
+            }
+        }
+        LOG_INFO(Core, "coop: elite: {} {:016x} died: a heart of our own, {} of its kind stagger {} ms", name, hash,
+                 staggered, CoopStoryElite::kStaggerMs);
+    }
+    // coop_story_elite.h: the players in the session (1: alone, or no session), and the host's level. Before Collect.
+    void StoryElitePlayers(coop::host::Session* session) {
+        unsigned players = 1;
+        if (session != nullptr && !RogueOn()) {
+            const u8 self = CoopBossAim::TheBoard().Self();
+            session->with_client([&](coop::net::Client& c) {
+                for (const auto& p : c.players()) {
+                    players += p.number != 0 && p.number != self ? 1 : 0;
+                }
+                return 0;
+            });
+        }
+        story_elite_players_ = players;
+        story_elite_level_ = CoopDifficulty::Get().choice.preset;
+        story_elite_tells_.clear();
+    }
+    // The percents of `name` placed with `hash` when it is the area's elite now, else nothing.
+    std::optional<u64> StoryElite(std::string_view name, u64 hash) {
+        if (!CoopStoryElite::IsElite(name, hash, story_elite_level_, story_elite_players_)) {
+            return std::nullopt;
+        }
+        return CoopStoryElite::Percents(name, hash, CoopDifficulty::Now(), extras_.NoSpot(hash));
+    }
     void OweFightCount(Core::System& system) {
+        CoopSpawn::TheDirector().SetTells(main_, {});  // (no session walk: no story elite's tell is asked)
+        CoopStoryElite::TheBoard().Set({});
+        story_elite_deaths_.Reset();
+        story_elite_hearts_.Reset();
         if (fight_writer_.Raised() && Ready(system) && main_ != 0) {
             CoopHook::EmulatorMemory memory(system.ApplicationMemory(), main_);
             WriteFightCount(memory, 1);
@@ -4206,6 +4275,7 @@ public:
         std::vector<Seen> seen;
         CoopFrameTop::Here("objects-share-start");  // fix-283: the part that just ran (coop_frame_top.h)
         collect_scene_ = &*scene;  // (fix-title-stuck-quiet-0144: the made count's scene, Collect)
+        StoryElitePlayers(session);
         const bool collected = Collect(r, seen);
         collect_scene_ = nullptr;
         if (!collected) {
@@ -8459,8 +8529,23 @@ private:
                 // Difficulty: an attacker (a boss, one with its copies' weight folded in, or plain).
                 // A no-spot enemy folds by its own missing extras (FoldCount), keyed by its placement.
                 const bool no_spot = extras_.NoSpot(known.second);
-                CoopDifficulty::TheKinds().Mark(a, CoopDifficulty::AttackerKind(known.first, known.second, no_spot),
-                                                no_spot ? known.second : 0);
+                if (const auto elite = StoryElite(known.first, known.second)) {
+                    // The elite's own percents in the key, as a run's enemy (Kind::rogue_enemy).
+                    CoopDifficulty::TheKinds().Mark(a, CoopDifficulty::Kind::rogue_enemy, *elite);
+                    const auto key = CoopRogueElite::TellKey(known.first);
+                    story_elite_names_[a] = std::string(CoopStoryElite::ShortName(known.first));
+                    if (const u64 vtable = r.Get<u64>(a).value_or(0); key && vtable != 0) {
+                        story_elite_tells_.push_back({known.second, a, vtable, std::string(*key)});
+                        if (story_elite_said_.insert(known.second).second) {
+                            LOG_INFO(Core, "coop: elite: {} {:016x} is this area's elite ({} players): life {}%, tell {}",
+                                     known.first, known.second, story_elite_players_,
+                                     CoopDifficulty::RogueHpPct(*elite), *key);
+                        }
+                    }
+                } else {
+                    CoopDifficulty::TheKinds().Mark(a, CoopDifficulty::AttackerKind(known.first, known.second, no_spot),
+                                                    no_spot ? known.second : 0);
+                }
             } else {
                 CoopDifficulty::TheKinds().Forget(a);  // difficulty: a reused address (our bomb where a Keese was)
             }
@@ -9047,9 +9132,17 @@ private:
                             s.life_component = *component;
                             if (CoopDifficulty::IsEnemy(s.name, false)) {  // difficulty: its hits are scaled
                                 const bool no_spot = extras_.NoSpot(s.hash);
-                                CoopDifficulty::TheKinds().Mark(*component,
-                                                                CoopDifficulty::LifeKind(s.name, s.hash, no_spot),
-                                                                no_spot ? s.hash : 0);
+                                if (const auto elite = StoryElite(s.name, s.hash)) {
+                                    CoopDifficulty::TheKinds().Mark(*component, CoopDifficulty::Kind::rogue_enemy_life,
+                                                                    *elite);
+                                    if (story_elite_deaths_.Step(s.hash, *life)) {
+                                        StoryEliteDied(r, a, s.name, s.hash, s.position, SteadyNowMs());
+                                    }
+                                } else {
+                                    CoopDifficulty::TheKinds().Mark(*component,
+                                                                    CoopDifficulty::LifeKind(s.name, s.hash, no_spot),
+                                                                    no_spot ? s.hash : 0);
+                                }
                             } else {
                                 CoopDifficulty::TheKinds().Forget(*component);  // (a reused address)
                             }
@@ -9107,6 +9200,8 @@ private:
         // Row 270: the walk is whole: the addresses it no longer marks, and the Life components it no longer sees
         // (but for one a kept give still waits on: StaleGiven), free their slots.
         CoopDifficulty::TheKinds().Sweep();
+        CoopSpawn::TheDirector().SetTells(main_, story_elite_tells_);
+        CoopStoryElite::TheBoard().Set(std::exchange(story_elite_names_, {}));
 #ifdef COOP_HOOKSHOT
         CoopActorEvents::TheLifeTable().Sweep([this](u64 component) {
             return life_components_.contains(component) ||
@@ -10933,6 +11028,27 @@ private:
         }
         // Our own pickups are never told to the others (published before the director is asked for a new one).
         std::vector<CoopDrops::LocalPickup> pickups;
+        {
+            const u64 steady = SteadyNowMs();
+            const auto live = CoopSpawn::TheDirector().Live();
+            for (const auto& [key, actor] : live) {
+                if (IsStoryHeartKey(key)) story_elite_hearts_.Bound(key & ~kStoryHeartKey, actor);
+            }
+            for (const CoopStoryElite::Heart& h : story_elite_hearts_.Step(steady)) {
+                pickups.push_back({h.address, "Obj_Heart", {h.at[0], h.at[1], h.at[2]}});
+                if (steady - h.since_ms >= CoopStoryElite::kHeartReleaseMs) continue;
+                CoopSpawn::Copy c;
+                c.key = kStoryHeartKey | h.number;
+                c.actor = "Obj_Heart";
+                c.position = {h.at[0], h.at[1], h.at[2]};
+                c.act = h.address != 0 ? CoopSpawn::Act::release : CoopSpawn::Act::show;
+                c.place = false;  // it falls and is picked up by the game's own physics
+                c.remakes = 0;
+                c.real = true;
+                c.prop = true;
+                list.push_back(std::move(c));
+            }
+        }
         for (CoopRogueProp::Prop& p : CoopRoguePropGame::TheProps().LocalPickups()) {
             pickups.push_back({p.address, std::move(p.actor), {p.at[0], p.at[1], p.at[2]}});
         }

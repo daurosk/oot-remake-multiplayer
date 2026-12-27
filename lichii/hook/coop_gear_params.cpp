@@ -266,4 +266,76 @@ std::size_t Dresser::Frame(const Game& game, std::uint64_t cell, const std::vect
     return c.calls;
 }
 
+std::size_t Tint::Frame(const Game& game, std::uint64_t cell, const std::vector<std::uint64_t>& actors,
+                        std::uint32_t rgb, std::uint64_t now_ms,
+                        const std::function<void(const std::string&)>& say) {
+    if (cell == 0 || !game.read || !game.write || !game.call || now_ms < retry_ms_) return 0;
+    if (cell != cell_) {
+        cell_ = cell;
+        named_ = false;
+    }
+    if (!named_) {
+        constexpr char kParam[] = "ns_param_color0";
+        if (!game.write(cell + kCellPartNames, kParam, sizeof kParam)) return 0;
+        named_ = true;
+    }
+    for (const std::uint64_t actor : actors) {
+        const bool known = std::any_of(worn_.begin(), worn_.end(), [&](const Worn& w) { return w.actor == actor; });
+        if (!known && actor != 0) worn_.push_back(Worn{.actor = actor});
+    }
+    Calls c(game, cell, kCallsPerFrame);
+    for (auto it = worn_.begin(); it != worn_.end();) {
+        Worn& w = *it;
+        const bool wanted = std::find(actors.begin(), actors.end(), w.actor) != actors.end();
+        if (!CoopCharColours::ActorUsable(game, w.actor)) {
+            it = wanted ? it + 1 : worn_.erase(it);
+            continue;
+        }
+        const auto units = Units(c, w.actor);
+        if (units != w.units) {  // (its model made again: looked up anew)
+            w.looked_up = false;
+            w.on = false;
+        }
+        if (!w.looked_up && wanted && !units.empty()) {
+            w.slots.clear();
+            for (const std::uint64_t unit : units) {
+                if (unit == 0 || c.R64(unit) == 0 || c.Stopped()) continue;
+                const auto count = c.Call(c.Virtual(unit, CoopCharColours::kUnitMaterialCount), {unit});
+                if (!count) break;
+                const auto materials = static_cast<std::uint32_t>(*count & 0xFFFFFFFFu);
+                for (std::uint32_t m = 0; m < std::min(materials, kMostMaterials) && !c.Stopped(); m++) {
+                    const auto mat = static_cast<std::int16_t>(m);
+                    const std::int16_t param =
+                        c.ByName(unit, CoopCharColours::kUnitParamByName, cell + kCellPartNames, mat);
+                    if (param >= 0) w.slots.push_back({unit, mat, param});
+                }
+            }
+            if (!c.Stopped()) {
+                w.looked_up = true;
+                w.units = units;
+                if (say) {
+                    say("elite: gold: " + c.Name(w.actor) + " has " + std::to_string(w.slots.size()) +
+                        " material(s) with ns_param_color0 in " + std::to_string(units.size()) + " model unit(s)");
+                }
+            }
+        }
+        const bool due = wanted ? !w.on || now_ms - w.at_ms >= kAgainMs : w.on;
+        if (w.looked_up && due && !c.Stopped()) {
+            for (const Slot& s : w.slots) {
+                c.SetFloats(s.unit, s.material, s.param, wanted ? std::optional(Linear(rgb)) : std::nullopt);
+            }
+            if (!c.failed) {
+                w.on = wanted;
+                w.at_ms = now_ms;
+            }
+        }
+        if (c.failed) {
+            retry_ms_ = now_ms + kAgainMs;
+            break;
+        }
+        it = !wanted && !w.on ? worn_.erase(it) : it + 1;
+    }
+    return c.calls;
+}
+
 }  // namespace CoopGearParams

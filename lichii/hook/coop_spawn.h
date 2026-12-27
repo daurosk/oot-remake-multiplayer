@@ -816,7 +816,7 @@ public:
     // never written again with another name).
     static constexpr std::uint64_t kNameCell = 0x40;
     static constexpr std::size_t kNameCells = 32;
-    static constexpr std::uint64_t kBlockSize = kSlots * kSlotSize + kNameCells * kNameCell;
+    static constexpr std::uint64_t kBlockSize = kSlots * kSlotSize + kNameCells * kNameCell + kSlotSize;  // (+ the tells')
     // A create the game gave no request for in this much PLAY (our Link in the world, frames a short step apart) is
     // given up (row 622: wall time ran out over a load, before our game could make any actor).
     static constexpr std::uint64_t kCreateTimeoutMs = 3000;
@@ -858,6 +858,16 @@ public:
     // CoopFormCopy_* (Copy::real). Keys have bit 58 set (kFormCopyKeyBit).
     static constexpr std::uint64_t kFormCopyKeyBit = 1ull << 58;
     void SetFormCopies(std::uint64_t main_base, std::vector<Copy> copies);
+    // Present thread (coop_story_elite.h): the game's own actors that wear a lasting effect key of their own ELink
+    // user. Each is played once per body (the game's own search and emit): another actor under the same id, after a
+    // load or a scene change, gets it again.
+    struct Tell {
+        std::uint64_t id = 0;     // its placement hash
+        std::uint64_t actor = 0;  // its body now
+        std::uint64_t vtable = 0;
+        std::string key;
+    };
+    void SetTells(std::uint64_t main_base, std::vector<Tell> tells);
     // Present thread: enemy shots of copy enemies to delete (Sync::Doom).
     // Each is deleted once, with the game's delete request, only if it is
     // still on the actor list with the same vtable and is none of ours.
@@ -974,7 +984,7 @@ private:
         std::uint64_t loading_said_ms = 0;  // played_ms at which "still loading" is said next
         bool link_gap = false;             // our Link left the world (same scene) while it was being made
     };
-    enum class Pending { none, malloc, create, take, drop, remove, search, emit, launch };
+    enum class Pending { none, malloc, create, take, drop, remove, search, emit, launch, tell_search, tell_emit };
 
     void NewFrame(CoopPuppet::Guest& guest, std::uint64_t now_ms);
     std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest, std::uint64_t now_ms);
@@ -1030,6 +1040,15 @@ private:
     std::uint64_t next_rogue_base_ = 0;      // guarded
     std::vector<Copy> next_rogue_;           // guarded
     std::map<std::uint64_t, std::uint64_t> live_;  // guarded
+    std::uint64_t next_tell_base_ = 0;       // guarded
+    std::vector<Tell> next_tells_;           // guarded
+    std::vector<Tell> tells_;
+    std::map<std::uint64_t, std::uint64_t> told_;  // id -> the body its tell was asked for
+    std::optional<Tell> telling_;            // the search/emit under way is a tell's
+    bool tell_found_ = false;
+    std::optional<CoopPuppet::Call> NextTell(CoopPuppet::Guest& guest);
+    std::optional<CoopPuppet::Call> TellEmit(CoopPuppet::Guest& guest);
+    std::uint64_t TellBase() const { return block_ + kSlots * kSlotSize + kNameCells * kNameCell; }
     std::map<std::uint64_t, std::uint8_t> pose_of_;  // guarded: anim-sync-all P2, Copy::pose_of by key (SetInput)
 
     std::uint64_t base_ = 0;

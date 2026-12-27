@@ -417,6 +417,8 @@ bool ScalesAsBoss(std::string_view name);
 Kind AttackerKind(std::string_view name, std::uint64_t hash, bool no_spot = false);
 Kind LifeKind(std::string_view name, std::uint64_t hash, bool no_spot = false);
 Treatment TreatmentOf(std::string_view name, std::uint64_t hash);
+// A placement a rail, shutter, event, group or set drop uses (coop_difficulty_placements.inc).
+bool IsDesigned(std::uint64_t hash);
 // Why TreatmentOf said what it said, for the log and the tests ("rail",
 // "puzzle: Armos statues", "boss", ...); empty for copies.
 std::string_view TreatmentWhy(std::string_view name, std::uint64_t hash);

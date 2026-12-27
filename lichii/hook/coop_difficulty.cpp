@@ -731,6 +731,8 @@ Kind LifeKind(std::string_view name, std::uint64_t hash, bool no_spot) {
     return no_spot || TreatmentOf(name, hash) == Treatment::fold ? Kind::folded_enemy_life : Kind::enemy_life;
 }
 
+bool IsDesigned(std::uint64_t hash) { return DesignedOf(hash) != nullptr; }
+
 Treatment TreatmentOf(std::string_view name, std::uint64_t hash) {
     if (!name.starts_with("Enemy_")) {
         return Treatment::as_placed;

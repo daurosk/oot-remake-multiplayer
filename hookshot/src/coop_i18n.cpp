@@ -455,6 +455,7 @@ constexpr Entry kzh_Hans[] = {
     {"Your friend's router blocks the way in: send them this answer code (it is copied already); they paste it on their Host page.",
      "朋友的游戏被路由器挡住了：把这个邀请码发给他（已复制），他粘贴到自己的「创建房间」页。"},
     
+    {"Elite", "精英"},
     {"You", "你"},
     {"You are down", "你倒下了"},
     {"is reviving you", "正在救你"},
@@ -1778,6 +1779,7 @@ constexpr Entry kzh_Hant[] = {
     {"Your friend's router blocks the way in: send them this answer code (it is copied already); they paste it on their Host page.",
      "朋友的遊戲被路由器擋住了：把這個邀請碼發給他（已複製），他貼到自己的「建立房間」頁。"},
     
+    {"Elite", "精英"},
     {"You", "你"},
     {"You are down", "你倒下了"},
     {"is reviving you", "正在救你"},

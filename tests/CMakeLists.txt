@@ -309,6 +309,7 @@ add_executable(coop_tests
   lichii/rogue_pick_test.cpp
   lichii/rogue_waves_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_rogue_waves.cpp
   lichii/rogue_elite_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_rogue_elite.cpp
+  lichii/story_elite_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_story_elite.cpp
   lichii/rogue_boss_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_rogue_boss.cpp
   lichii/rogue_spawn_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_rogue_spawn.cpp
   lichii/rogue_chest_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_rogue_chest.cpp

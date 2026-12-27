@@ -308,10 +308,11 @@ struct Foe {
     std::vector<int> hearts;   // quarters filled in each (CoopEnemyHp::HeartQuarters)
     int per = 1;               // life points a quarter: > 1 -> the line says "x<per>"
     std::uint32_t id = 0;      // the target's actor id (another target: no glow or ease carried over)
+    std::string elite{};       // a story elite's name line ("Elite ReDead"), "" for every other enemy
 };
 inline constexpr float kFoeRowY = -154.0f;                              // the game's own first row of hearts
 inline constexpr float kFoeClearX = 206.0f + 78.0f * 9.5f + kStepX / 2.0f;   // right of the game's own row of 10
-std::string FoeText(int per);
+std::string FoeText(int per, const std::string& elite = {});
 // The block top HeartAt takes for the foe (its first row at kFoeRowY), and its first heart's left edge.
 float FoeTop();
 float FoeLeft(int hearts, const ParentFrame& frame = {});

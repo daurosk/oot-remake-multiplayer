@@ -94,4 +94,34 @@ private:
     bool said_failed_ = false;
 };
 
+// Actors whose every material with a colour multiplier gets one colour (coop_story_elite.h: the story elites' gold).
+// The game's parameter ns_param_color0 (1, 1, 1 on a textured material), by the same calls as the parts above; a
+// material without it is left alone, and an actor no longer listed gets the file's values back. Calc thread.
+class Tint {
+public:
+    static constexpr std::uint64_t kAgainMs = 500;
+    static constexpr std::size_t kCallsPerFrame = 48;
+    static constexpr std::uint32_t kMostMaterials = 16;  // a unit's materials looked at
+    std::size_t Frame(const CoopCharColours::Game& game, std::uint64_t cell, const std::vector<std::uint64_t>& actors,
+                      std::uint32_t rgb, std::uint64_t now_ms, const std::function<void(const std::string&)>& say);
+
+private:
+    struct Slot {
+        std::uint64_t unit = 0;
+        std::int16_t material = -1, param = -1;
+    };
+    struct Worn {
+        std::uint64_t actor = 0;
+        std::vector<std::uint64_t> units{};  // when they were looked up
+        std::vector<Slot> slots{};
+        bool looked_up = false;
+        bool on = false;
+        std::uint64_t at_ms = 0;
+    };
+    std::vector<Worn> worn_;
+    std::uint64_t cell_ = 0;
+    bool named_ = false;
+    std::uint64_t retry_ms_ = 0;
+};
+
 }  // namespace CoopGearParams

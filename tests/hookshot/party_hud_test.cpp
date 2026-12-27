@@ -1702,6 +1702,8 @@ TEST_CASE("party hud: no foe given, the HUD makes exactly the calls it made befo
     CHECK(game.Frame("Pa_CoopFoeGauge_0/GlowState") == 0.0f);
     CHECK(party::FoeText(1).empty());
     CHECK(party::FoeText(20) == "x20");
+    CHECK(party::FoeText(1, "Elite ReDead") == "Elite ReDead");
+    CHECK(party::FoeText(20, "Elite Gibdo") == "Elite Gibdo x20");
 }
 
 TEST_CASE("party health bar: the fill is life over most life, full at 0 and empty at the last frame") {

@@ -199,6 +199,14 @@ TEST_CASE("rando schema: presets match their own values, Custom otherwise, and t
     CHECK(Summary(s, hidden) == "Default");
 }
 
+TEST_CASE("rando schema: a Triforce Hunt that ends without Ganon") {
+    CHECK_FALSE(HuntAlone(Defaults(Real())));
+    CHECK(HuntAlone({{"triforce_hunt", Flag(true)}}));
+    CHECK(HuntAlone({{"triforce_hunt", Flag(true)}, {"triforce_hunt_ganon", Flag(false)}}));
+    CHECK_FALSE(HuntAlone({{"triforce_hunt", Flag(true)}, {"triforce_hunt_ganon", Flag(true)}}));
+    CHECK_FALSE(HuntAlone({{"triforce_hunt_ganon", Flag(true)}}));
+}
+
 TEST_CASE("rando schema: values as the website words them, and compact JSON") {
     const Schema& s = Real();
     CHECK(ValueLabel(*s.Find("enemy_health"), Num(50)) == "0.5x");

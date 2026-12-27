@@ -54,6 +54,17 @@ TEST_CASE("enemy set: the kit's list") {
     CHECK(set::Parse("coop-enemies 1\nbits 6\nbuilt " + kBuilt + "\nextra -\n")->bits == set::bits::enhanced);
 }
 
+TEST_CASE("enemy set: a manifest of a newer format gives no set and is known as such") {
+    const std::string newer = "coop-enemies 1\r\nsource randomizer-1\r\nunknown foundation\r\n";
+    CHECK_FALSE(set::Parse(newer));
+    CHECK(set::SaysUnknown(newer));
+    CHECK_FALSE(set::SaysUnknown(File("")));
+    CHECK_FALSE(set::SaysUnknown("coop-enemies 2\nunknown foundation\n"));
+    CHECK_FALSE(set::SaysUnknown(""));
+    set::Load("");
+    CHECK_FALSE(set::Unknown());
+}
+
 TEST_CASE("enemy set: what HELLO says of it") {
     set::Put(std::nullopt);
     CHECK_FALSE(set::ForHello());

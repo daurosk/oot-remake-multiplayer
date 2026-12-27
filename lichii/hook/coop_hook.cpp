@@ -188,6 +188,7 @@
 #include "coop_scrub_sale.h"
 #include "coop_bean_spots.h"
 #include "coop_shop_sale.h"
+#include "coop_rando_modes.h"
 #include "coop_silver_count.h"
 #include "coop_scrub_talk.h"
 #include "coop_sites.h"
@@ -719,7 +720,14 @@ void MendStory(EmulatorMemory& memory, MendClocks& clocks, bool idle, std::strin
         const auto& floor = CoopStory::StepFloors()[i];
         auto& since = clocks.floors[i];
         const auto at = flags.get_enum(floor.quest);
-        auto raise = idle ? CoopStory::StepFloorDue(floor, at, flags.get_bool(floor.proof)) : std::nullopt;
+        const bool moved = floor.boss >= 0 &&
+                           CoopBossBeaten::Moved(static_cast<std::uint8_t>(floor.boss),
+                                                 [&](std::uint32_t hash) -> std::optional<std::uint32_t> {
+                                                     const auto v = flags.get_bool(hash);
+                                                     return v ? std::optional<std::uint32_t>(*v ? 1u : 0u)
+                                                              : std::nullopt;
+                                                 }) != nullptr;
+        auto raise = idle ? CoopStory::StepFloorDue(floor, at, flags.get_bool(floor.proof), moved) : std::nullopt;
         if (raise) {
             const auto taken = raising.begin() + static_cast<std::ptrdiff_t>(raising_n);
             if (std::find(raising.begin(), taken, floor.quest) != taken) {
@@ -926,6 +934,15 @@ public:
         if (CoopEnemySet::Load(EnvString(CoopEnemySet::kEnv))) {
             for (const std::string& line : CoopEnemySet::Lines()) LOG_INFO(Core, "coop: enemies: {}", line);
         }
+        if (CoopEnemySet::Unknown()) {
+            LOG_WARNING(Core, "coop: notice: {}", CoopEnemySet::kUnknownSays);
+            chat_.Add(CoopEnemySet::kUnknownSays, true);
+        }
+        if (const auto& hunt = CoopRandoModes::TheHunt(); hunt.read && hunt.on && !hunt.ganon) {
+            // (coop_rando.h kHuntAloneLine refuses to make such a seed in co-op; this one was made alone)
+            LOG_WARNING(Core, "coop: notice: {}", CoopRandoModes::kHuntAloneSays);
+            chat_.Add(CoopRandoModes::kHuntAloneSays, true);
+        }
         config.hello.enemies = CoopEnemySet::ForHello();
         // build-sync-net-lanes-0144 P1: the send cap (coop/net/lanes.hpp), KB/s; 0 none.
         config.send_cap_bytes_per_second = coop::net::send_cap_from_kbs(std::getenv("LICHII_COOP_NET_SEND_KBS"));
@@ -983,6 +1000,12 @@ public:
             LOG_INFO(Core, "coop: gifts: randomizer: sharing {} paid flags and {} quest ends (diving game, Treasure "
                            "Chest Game, 100 tokens, Lost Dog, Lake Hylia's sun, potion shop) and {} tracker marks",
                      CoopShopSale::kSeedGifts.size(), ends, marks);
+        }
+        // The randomizer's next modes (coop_rando_modes.h): souls and what the Triforce pieces open. Only in a seed.
+        if (flag_error.empty() && seed_gifts_) {
+            const std::size_t modes = CoopRandoModes::Merge(session.shared);
+            LOG_INFO(Core, "coop: randomizer: sharing {} soul and Triforce flags (unread in a seed without them){}", modes,
+                     CoopRandoModes::TheHunt().on ? "; Triforce pieces count for the group" : "");
         }
         if (flag_error.empty() && shop_sale_) {
             const std::size_t added = CoopShopSale::Merge(session.shared);
@@ -1333,6 +1356,7 @@ public:
             for (const auto& f : CoopShopSale::kSeedMarks) {  // done once, marked in everyone's tracker
                 session_->share_pickup_named(coop::protocol::FlagKey(f.hash, std::uint16_t{0}));
             }
+            for (const auto& key : CoopRandoModes::PickupFlags()) session_->share_pickup_named(key);
         }
         if (item_pickups_) {  // issue 89: every Gold Skulltula's key, and the token count guarded by them
             std::vector<coop::protocol::FlagKey> skulltulas;
@@ -3385,6 +3409,14 @@ public:
             for (const auto& line : silver_count_.Frame(*game_store,
                                                         reading.has_value() && load_mend_.ready() && !OurLinkInEvent(reading),
                                                         CoopEvery::NowUs())) {
+                LOG_INFO(Core, "coop: {}", line);
+            }
+        }
+        // The randomizer's Triforce Hunt: what the group's number of pieces opens (coop_rando_modes.h).
+        if (world != nullptr && game_store && sharing_ && once_.items) {
+            for (const auto& line : piece_count_.Frame(*game_store, CoopRandoModes::TheHunt(),
+                                                       reading.has_value() && load_mend_.ready() && !OurLinkInEvent(reading),
+                                                       CoopEvery::NowUs())) {
                 LOG_INFO(Core, "coop: {}", line);
             }
         }
@@ -5443,6 +5475,7 @@ private:
     std::uint32_t samples_seq_ = 0;
     std::uint64_t presents_ = 0;
     coop::host::LoadMend load_mend_;  // issue 138: when ItemFlagStore grants and mends
+    CoopRandoModes::PieceCounter piece_count_;  // a seed's Triforce pieces (coop_rando_modes.h)
     CoopSilverCount::Counter silver_count_;  // a seed's silver rupee rooms (coop_silver_count.h)
     bool own_file_told_ = false;           // fix-own-save-host-flags-0153: what the client was told (set_own_file)
     CoopPickupShare::Share pickup_share_;  // design-shared-pickups-0143: item pickups shared (the host's rule)

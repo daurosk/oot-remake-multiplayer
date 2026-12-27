@@ -6237,7 +6237,8 @@ class EnemySetTest(unittest.TestCase):
         self.assertFalse(os.path.exists(self.out))
 
     def test_a_manifest_the_kit_does_not_know_is_said_and_not_used(self):
-        for bad in (self.manifest(foundation_version=2), self.manifest(foundation_version=True), "{", "[]", "[" * 100000,
+        for bad in (self.manifest(foundation_version=None), self.manifest(foundation_version=0),
+                    self.manifest(foundation_version=True), "{", "[]", "[" * 100000,
                     self.manifest(built_files_sha256="a"), self.manifest(extra_behaviors_sha256=""),
                     self.manifest(projectiles={}), self.manifest(custom=1), self.manifest(skipped=[1])):
             with self.subTest(bad=str(bad)[:60]):
@@ -6247,6 +6248,18 @@ class EnemySetTest(unittest.TestCase):
                 self.assertFalse(self.run_it())
                 self.assertIn("not used", self.lines[0])
                 self.assertFalse(os.path.exists(self.out))
+
+    def test_a_newer_foundation_leaves_the_word_for_the_player_and_no_list(self):
+        self.put(self.manifest())
+        self.assertTrue(self.run_it())
+        self.put(self.manifest(foundation_version=2))
+        for _ in range(2):   # (written, then found as it is)
+            self.assertFalse(self.run_it())
+            self.assertIn("foundation version 2, this kit knows 1", self.lines[0])
+            self.assertEqual(self.text(), ["coop-enemies 1", "source randomizer-1", "unknown foundation"])
+        self.put(self.manifest())
+        self.assertTrue(self.run_it())
+        self.assertNotIn("unknown foundation", self.text())
 
     def test_projectile_rows(self):
         shot = {"actor": "S", "maker": "Enemy_A", "sync": "per_player"}

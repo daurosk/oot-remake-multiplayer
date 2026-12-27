@@ -4,6 +4,7 @@
 
 #include "coop/protocol/mod_world.hpp"
 #include "coop_pickups.h"
+#include "coop_rando_modes.h"
 #include "coop_child_env.h"
 
 #include <algorithm>
@@ -453,6 +454,11 @@ bool SeedSilverRupees(std::string_view text) {
     // Basement)", ...}}: only shuffle_silver_rupees places the item (a location such as "Shadow Temple Early Silver
     // Rupee Chest" is in every seed, never inside quotes right after "Silver Rupee (").
     return text.find("\"Silver Rupee (") != std::string_view::npos;
+}
+
+bool HuntAlone(std::string_view settings) {
+    const CoopRandoModes::Hunt hunt = CoopRandoModes::HuntOf(settings);
+    return hunt.read && hunt.on && !hunt.ganon;
 }
 
 bool SeedShops(std::string_view text) {
@@ -2768,6 +2774,14 @@ void Rando::Check() {
         const std::lock_guard lock(mutex_);
         if (!tell_.empty() && (!seed_locked || !loader_.HostValuesSet() || want.seed != tell_seed_)) tell_.clear();
     }
+    if (!hooks_.in_coop || !hooks_.in_coop()) {
+        // A seed refused only for co-op is made once the player is alone again.
+        const std::lock_guard lock(mutex_);
+        if (failed_why_ == kHuntAloneLine) {
+            last_failed_.clear();
+            failed_why_.clear();
+        }
+    }
     bool due = false;
     bool want_on = want.on;
     {
@@ -3099,6 +3113,11 @@ void Rando::Build(const Plan& plan, const Want& want) {
         fs::remove(spoiler, ec);
         return fail(std::string(kSilverRupeesLine), "the host's Settings string has Silver Rupee shuffle on");
     }
+    if (!refresh && hooks_.in_coop && hooks_.in_coop() && HuntAlone(SeedSettings(ReadAll(seed_file)))) {
+        fs::remove(seed_file, ec);
+        fs::remove(spoiler, ec);
+        return fail(kHuntAloneLine, "the host's Triforce Hunt does not require beating Ganon");
+    }
     // Built in a stage beside the other mods' size tables (StageSizeTables), then moved in. ('_': Longshot never
     // loads it, if a closed game leaves it behind)
     const fs::path stage = control / "_seed-build";
@@ -3297,6 +3316,11 @@ std::optional<std::string> Rando::PlacementAt(std::string_view location) const {
 bool Rando::SeedTokensElsewhere() const {
     std::lock_guard lock(mutex_);
     return SeedTokensOffSkulltulas(seed_text_);
+}
+
+std::string Rando::PlayedSettings() const {
+    std::lock_guard lock(mutex_);
+    return SeedSettings(seed_text_);
 }
 
 bool Rando::SeedShufflesTrade() const {

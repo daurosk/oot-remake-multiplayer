@@ -171,7 +171,7 @@ std::uint32_t bits(std::int32_t v) { return static_cast<std::uint32_t>(v); }
 
 TEST_CASE("game items: every name hashes to its hash, sorted, each once") {
   const auto items = item_flags();
-  CHECK(items.size() == 323);  // IsGet.Item_Bottle and IsGet.Item_Bottle_Letter (issue 58), 14 dungeons' EnteredFloorBit (issue 146), 5 silver rupee numbers
+  CHECK(items.size() == 324);  // the randomizer's Triforce pieces, IsGet.Item_Bottle and IsGet.Item_Bottle_Letter (issue 58), 14 dungeons' EnteredFloorBit (issue 146), 5 silver rupee numbers
   std::uint32_t last = 0;
   for (const auto& item : items) {
     CAPTURE(item.name);
@@ -187,7 +187,8 @@ TEST_CASE("game items: every name hashes to its hash, sorted, each once") {
                               !item.name.ends_with(".SmallKeyTotalNum") && !floors;
     if (item.name.starts_with("IsGet.") || dungeon_bool)
       CHECK((item.kind == K::boolean && item.rule == ItemRule::any));
-    CHECK(item.on);  // every rule is on, counts included
+    // Every rule is on, counts included; the Triforce pieces only in a hunt seed (rando_modes_test.cpp).
+    CHECK(item.on == (item.name != "OOTRR_TriforcePieceNum"));
   }
   CHECK(find_item(0) == nullptr);
   CHECK(find_item(kWorldInt) == nullptr);
@@ -242,7 +243,7 @@ TEST_CASE("game items: the shared list") {
   CHECK(all.contains(FlagKey{kForestKeys, 0}));
   CHECK(all.contains(FlagKey{kMaxLife, 0}));
   CHECK_FALSE(all.contains(FlagKey{kRupees, 0}));
-  CHECK(all.size() == 323 - 15);  // the Deku Shield is shared again (issue 130)
+  CHECK(all.size() == 324 - 15);  // the Deku Shield is shared again (issue 130); with the Triforce pieces, off here
 }
 
 TEST_CASE("game items: merge rules") {

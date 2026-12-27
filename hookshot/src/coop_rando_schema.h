@@ -99,6 +99,8 @@ std::string CountLine(const Schema& schema);
 
 // Two JSON values alike (an object's members in any order, numbers by value).
 bool Same(const Json& a, const Json& b);
+// Triforce Hunt on and "Also requires beating Ganon" off: the last piece ends the game (coop_rando.h kHuntAloneLine).
+bool HuntAlone(const Values& now);
 // A value as compact JSON (a request body).
 std::string Compact(const Json& value);
 // An object's members as Values (empty when it is no object).

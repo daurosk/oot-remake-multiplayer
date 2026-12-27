@@ -1006,6 +1006,10 @@ struct HelpAt {
 };
 // The English help the - page shows there, "" none (the help hidden).
 std::string MinusHelp(const HelpAt& at);
+// A page's note (View::gold: "Applied: ...", a refusal, "Kicking Saria.") over the help of what is selected, in the help
+// box. The - page has no line of its own for it, so a note was drawn in the window only and never seen here. Not added
+// when the help starts with it already (the Mods list's restart line, Tab::ListNotice). A long one pages (HelpPager).
+std::string HelpWithNote(const std::string& note, const std::string& help);
 // The Lobby's player hearts (pause_menu.py's Pa_CoopHeart_00..03), beside the rows a player can be on.
 inline constexpr int kHeartRows = 4;   // (kRows - 1: the rows a player can be on)
 // The help as the game's own captions are (a few short lines): broken at spaces (Chinese anywhere) into lines of at most

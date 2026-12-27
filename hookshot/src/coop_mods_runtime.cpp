@@ -37,6 +37,7 @@
 #include "coop_enemy_forms.h"
 #include "coop_forms_switch.h"
 #include "coop_rando.h"
+#include "coop_rando_modes.h"
 #include "coop_rando_tool.h"
 #include "coop_shop_sale.h"
 #include "coop_story.h"
@@ -749,6 +750,7 @@ void Start() {
     };
     // (chat goes to every player: the host's chat shows this guest's name with the line)
     rando.tell_others = [](const std::string& line) { return CoopHook::SendChat(line); };
+    rando.in_coop = [] { return CoopModShare::Now().connected; };
     // (row 281: back in the host's game after it)
     rando.restart_for_host = [](bool due) { CoopPause::RejoinAfterRestart(due); };
     // (row 288: whose Characters tab the game's code makes, for the layouts it needs)
@@ -790,6 +792,9 @@ void Start() {
     CoopShopSale::SetPlaysSeed(g_rando->PlaysSeed());  // fix-rando-once-gifts-0152: kSeedGifts, SeedQuests
     CoopShopSale::SetSeedHasShops(g_rando->SeedHasShops());  // docs/items.md "One-time sales": read at Host/Join
     CoopShopSale::SetSeedTradeShuffle(g_rando->SeedShufflesTrade());  // OOTRR >= 0.9.0: the trade step is OOTRR's own
+    // The randomizer's Triforce Hunt (coop_rando_modes.h); a seed whose file is not read may have it.
+    CoopRandoModes::SetHunt(g_rando->PlaysSeed() ? CoopRandoModes::HuntOf(g_rando->PlayedSettings())
+                                                 : CoopRandoModes::Hunt{});
     {
         // Row 331 (docs/items.md, "Randomizer tokens"): a seed that places a token off a Skulltula (or one whose
         // placements are not read: a hand-put folder) lets another one-time pickup pay for a token gain first.

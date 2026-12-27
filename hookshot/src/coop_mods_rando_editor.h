@@ -46,7 +46,9 @@ public:
         std::string preset;            // the stored preset
         std::vector<Preset> offered;   // what the Settings row offers (the presets the installed OOTRR builds)
         bool locked = false;           // a guest's: the host's settings, read only
-        bool session = false;          // co-op is on: the Apply question says everyone restarts
+        // Co-op is on now (asked each time, so it follows a join or a leave while the page is open): the Apply question
+        // says everyone restarts, and a hunt without Ganon is refused. Not set: no co-op.
+        std::function<bool()> session;
         // One Set of the randomizer's setting "key" (the Loader's); false with the reason when refused.
         std::function<bool(const std::string& key, const std::string& value, std::string* problem)> set;
     };
@@ -65,6 +67,8 @@ public:
     bool open() const { return open_; }
     void Open(Context context);
     void Close();  // the draft is dropped (the tab is left, the menu closes, B)
+    // The context it was opened with (a guest's "locked" is watched: Tab::Poll).
+    const Context& context() const { return ctx_; }
     void Poll();   // OOTRR's answers (every frame the tab shows)
     std::vector<Line> Lines() const;
     // The page's title: "Customize settings" (ours: own false) or a page's / setting's label (OOTRR's: own true).

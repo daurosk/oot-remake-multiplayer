@@ -292,6 +292,14 @@ std::string CountLine(const Schema& schema) {
            std::to_string(schema.presets.size()) + " presets";
 }
 
+bool HuntAlone(const Values& now) {
+    const auto on = [&](const char* id) {
+        const auto at = now.find(id);
+        return at != now.end() && at->second.kind == Json::Kind::Bool && at->second.boolean;
+    };
+    return on("triforce_hunt") && !on("triforce_hunt_ganon");
+}
+
 bool Same(const Json& a, const Json& b) {
     if (a.kind != b.kind) return false;
     switch (a.kind) {

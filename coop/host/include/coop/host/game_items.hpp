@@ -62,6 +62,10 @@ struct ItemFlag {
 std::span<const ItemFlag> item_flags();
 // The entry for `hash`, or null when it is not an item flag.
 const ItemFlag* find_item(std::uint32_t hash);
+// Whether the item is shared now: its own `on`, and for a randomizer seed's Triforce pieces (OOTRR_TriforcePieceNum,
+// a flag only such a seed has) what the module's start said about the seed (lichii/hook/coop_rando_modes.h).
+bool item_on(const ItemFlag& item);
+void share_triforce_pieces(bool on);
 
 // The flags to share: every entry that is on and not per player. With
 // `with_off`, also the shared ones not on yet (for tests and trials).

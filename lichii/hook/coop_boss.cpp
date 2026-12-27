@@ -279,12 +279,13 @@ struct OwnFight {
     std::string_view appear;
     std::string_view beaten;
     std::string_view death_flow;
+    std::string_view moved_dead;  // a randomizer seed with Boss Shuffle: the moved boss's own flag (coop_boss_beaten.h)
 };
 constexpr std::array<OwnFight, 2> kOwnFights{{
     {"DodongoCavern_BossGroundChange", "Enemy_DungeonBoss_Dodongo_BossAppear",
-     "HavePlayedEvent.Get_StoneOfFire_DefeatBoss", "HavePlayedEvent.Dm_DodongoCave_BossOut"},
+     "HavePlayedEvent.Get_StoneOfFire_DefeatBoss", "HavePlayedEvent.Dm_DodongoCave_BossOut", "OOTRR_BossDodongo_Dead"},
     {"FireTemple_BossGroundChange", "Enemy_DungeonBoss_Volvagia_BossAppear",
-     "HavePlayedEvent.SageOfFire_DefeatBoss", "HavePlayedEvent.Dm_FireTemple_BossOut"},
+     "HavePlayedEvent.SageOfFire_DefeatBoss", "HavePlayedEvent.Dm_FireTemple_BossOut", "OOTRR_BossVolvagia_Dead"},
 }};
 
 // A boss room whose logic deletes its appear asker once the intro flow is played: FireTemple_Level_Room_26's
@@ -298,10 +299,11 @@ struct IntroMend {
     std::string_view appear;
     std::string_view beaten;
     std::string_view death_flow;
+    std::string_view moved_dead;
 };
 constexpr IntroMend kIntroMends[] = {
     {"HavePlayedEvent.Dm_FireTemple_BossIn", "Enemy_DungeonBoss_Volvagia_BossAppear",
-     "HavePlayedEvent.SageOfFire_DefeatBoss", "HavePlayedEvent.Dm_FireTemple_BossOut"},
+     "HavePlayedEvent.SageOfFire_DefeatBoss", "HavePlayedEvent.Dm_FireTemple_BossOut", "OOTRR_BossVolvagia_Dead"},
 };
 
 // A boss's appear flag an older build shared: set in the save of a player who never met the boss, so the room makes it
@@ -360,7 +362,8 @@ std::vector<std::string_view> StaleBossFlags::Check(const std::optional<std::str
     for (const std::string_view name : CoopDungeon::NotShared()) {
         const auto own = std::find_if(kOwnFights.begin(), kOwnFights.end(),
                                       [&](const OwnFight& o) { return o.flag == name; });
-        if (own != kOwnFights.end() && (is_set(own->appear) || is_set(own->beaten) || is_set(own->death_flow))) {
+        if (own != kOwnFights.end() && (is_set(own->appear) || is_set(own->beaten) || is_set(own->death_flow) ||
+                                       is_set(own->moved_dead))) {
             continue;  // our own fight is on in this save, or the boss is beaten in it: its floor stays
         }
         if (is_set(name)) {
@@ -369,7 +372,8 @@ std::vector<std::string_view> StaleBossFlags::Check(const std::optional<std::str
     }
     if (session) {
         for (const IntroMend& m : kIntroMends) {
-            if (is_set(m.played) && !is_set(m.appear) && !is_set(m.beaten) && !is_set(m.death_flow)) {
+            if (is_set(m.played) && !is_set(m.appear) && !is_set(m.beaten) && !is_set(m.death_flow) &&
+                !is_set(m.moved_dead)) {
                 out.push_back(m.played);
             }
         }

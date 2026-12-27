@@ -1,6 +1,7 @@
 #include "coop/host/game_items.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <initializer_list>
 #include <limits>
 #include <utility>
@@ -100,6 +101,7 @@ constexpr ItemFlag kItems[] = {
   {"IsGet.Weapon_Sword_Kokiri", 0x405d8a0f, K::boolean, R::any, true},
   {"PouchData.Item_Arrow_Ice.StockNum", 0x40735a8d, K::int32, R::max, true},
   {"PouchData.Armor_Adult_Gauntlet_Gold.StockNum", 0x40ae1183, K::int32, R::max, true},
+  {"OOTRR_TriforcePieceNum", 0x40d642ee, K::int32, R::count, false},  // on only in a seed: item_on
   {"PouchData.Item_StickBag_Medium.StockNum", 0x41db7ab5, K::int32, R::max, true},
   {"DungeonInfo.ForestTemple.IsGetBossKey", 0x427333a0, K::boolean, R::any, true},
   {"IsGet.Item_Ocarina_Fairy", 0x42bd296f, K::boolean, R::any, true},
@@ -464,6 +466,17 @@ const ItemFlag* find_item(std::uint32_t hash) {
   return it != std::end(kItems) && it->hash == hash ? &*it : nullptr;
 }
 
+namespace {
+constexpr std::uint32_t kTriforcePieces = 0x40d642ee;  // OOTRR_TriforcePieceNum
+std::atomic<bool> g_triforce_pieces{false};
+}  // namespace
+
+void share_triforce_pieces(bool on) { g_triforce_pieces.store(on, std::memory_order_relaxed); }
+
+bool item_on(const ItemFlag& item) {
+  return item.on || (item.hash == kTriforcePieces && g_triforce_pieces.load(std::memory_order_relaxed));
+}
+
 std::span<const std::uint64_t> gold_skulltula_keys() { return kGoldSkulltulas; }
 
 std::span<const std::uint32_t> gold_race_flags() {
@@ -479,7 +492,7 @@ SharedFlags item_shared_flags(bool with_off) {
   std::vector<FlagKey> keys;
   for (const auto& item : kItems) {
     if (item.rule == ItemRule::per_player) continue;
-    if (!item.on && !with_off) continue;
+    if (!item_on(item) && !with_off) continue;
     keys.push_back(FlagKey{item.hash, 0});
   }
   return SharedFlags(std::move(keys));
@@ -1040,7 +1053,7 @@ bool ItemFlagStore::write_exact(const protocol::FlagEntry& entry) {
 bool ItemFlagStore::is_count(FlagKey key) {
   if (key.kind != protocol::FlagKeyKind::named || key.index != 0) return false;
   const ItemFlag* item = find_item(key.hash);
-  return item != nullptr && item->on && item->rule == ItemRule::count;
+  return item != nullptr && item_on(*item) && item->rule == ItemRule::count;
 }
 
 bool ItemFlagStore::is_max(FlagKey key) {

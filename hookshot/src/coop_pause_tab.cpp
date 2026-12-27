@@ -1043,6 +1043,11 @@ std::string MinusHelp(const HelpAt& at) {
     return at.menu;
 }
 
+std::string HelpWithNote(const std::string& note, const std::string& help) {
+    if (note.empty() || help.compare(0, note.size(), note) == 0) return help;
+    return help.empty() ? note : note + "\n" + help;
+}
+
 namespace {
 // The letter at `i` of `t`: its bytes, how wide it shows (CoopNativeUi::Width: the game's font) and whether a line may
 // break before or after it (a Chinese letter or a full-width mark).

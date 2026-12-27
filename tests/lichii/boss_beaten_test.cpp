@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <array>
 #include <functional>
 #include <iterator>
 #include <map>
@@ -117,6 +118,7 @@ TEST_CASE("boss beaten: Dodongo's and Volvagia's sets hold the flag their rooms 
                     return b.value ? 1u : 0u;
                 }
             }
+            if (hash != floor) return std::nullopt;   // (no such flag in the game: a randomizer's)
             return 0u;
         });
         REQUIRE(writes.size() == 1);
@@ -1773,4 +1775,76 @@ TEST_CASE("boss beaten: A256: the manager is asked out once, and Try Again is pu
         mend.Loaded(true);
         CHECK(mend.List(io, live).empty());
     }
+}
+
+TEST_CASE("boss beaten: Boss Shuffle, a moved boss's death never ends its home dungeon") {
+    for (std::uint8_t room = 0; room < 8; ++room) {
+        const BeatenSet* set = CoopBossBeaten::ForRoom(room);
+        REQUIRE(set != nullptr);
+        CAPTURE(set->boss);
+        Flags f = Alive(*set);
+        CHECK(CoopBossBeaten::Moved(room, std::ref(f)) == nullptr);  // not moved: the generated set, as ever
+        const std::vector<Write> home = CoopBossBeaten::GiveNow(room, std::ref(f));
+        CHECK(EnumWrite(home, set->quest) != nullptr);
+
+        // The randomizer's flags are in this save: the boss moved.
+        const std::string tag = std::array{"Gohma", "Dodongo", "Barinade", "PhantomGanon", "Volvagia", "Morpha",
+                                           "BongoBongo", "Twinrova"}[room];
+        const auto dead = coop::protocol::flag_hash("OOTRR_Boss" + tag + "_Dead");
+        const auto done = coop::protocol::flag_hash("OOTRR_Boss" + tag + "_Done");
+        f.v[dead] = f.v[done] = 0;
+        const std::vector<Write> w = CoopBossBeaten::GiveNow(room, std::ref(f));
+        // Its _Dead and its room's own flags, never the home quest or the home dungeon's flags.
+        const auto is_home = [](std::string_view n) {
+            return n == "Gohma_DefeatBoss" || n == "HavePlayedEvent.Dm_DodongoCave_BossOut" ||
+                   n == "SageOfForest_IsBefore_Step08";
+        };
+        REQUIRE_FALSE(w.empty());
+        CHECK(w.back().hash == dead);
+        CHECK(w.back().value == 1);
+        for (const Write& x : w) CHECK((!x.is_enum && !is_home(x.name)));
+        for (const Write& x : home) {
+            if (x.is_enum || is_home(x.name)) continue;
+            CHECK(std::any_of(w.begin(), w.end(), [&](const Write& y) { return y.hash == x.hash && y.value == x.value; }));
+        }
+        const auto bit = static_cast<std::uint16_t>(1u << room);
+        CHECK((CoopBossBeaten::AliveInSave(std::ref(f)).alive & bit) != 0);
+        for (const Write& x : w) f.v[x.hash] = x.value;
+        f.v[dead] = f.v[done] = 1;
+        CHECK(CoopBossBeaten::GiveNow(room, std::ref(f)).empty());
+        const auto beaten = CoopBossBeaten::AliveInSave(std::ref(f));
+        CHECK((beaten.known & bit) != 0);
+        CHECK((beaten.alive & bit) == 0);
+
+        // The host loaded a save where it lives: its own two flags go back, no quest does (shared quests or not).
+        for (const bool quests_shared : {true, false}) {
+            Apply a;
+            a.HostAlive(bit, bit, quests_shared);
+            const auto back = a.Check(std::string(CoopBoss::RoomByIndex(room)->scene), true, {}, std::ref(f), kAway);
+            CHECK(back.size() >= 2);
+            for (const Write& x : back) CHECK((!x.is_enum && x.value == 0 && x.revert && !is_home(x.name)));
+            for (const auto h : {dead, done, coop::protocol::flag_hash("Morpha_DeleteWater"),
+                                 coop::protocol::flag_hash("Volvagia_TemporaryDelete")}) {
+                const bool held = f(h).value_or(0) != 0;
+                CHECK(std::any_of(back.begin(), back.end(), [&](const Write& x) { return x.hash == h; }) == held);
+            }
+        }
+    }
+}
+
+TEST_CASE("boss beaten: Boss Shuffle, the put-back of a moved boss waits while the flags are unread") {
+    const BeatenSet* set = CoopBossBeaten::ForRoom(0);
+    REQUIRE(set != nullptr);
+    Flags f = Alive(*set);
+    const auto dead = coop::protocol::flag_hash("OOTRR_BossGohma_Dead");
+    const auto done = coop::protocol::flag_hash("OOTRR_BossGohma_Done");
+    f.v[dead] = f.v[done] = 0;
+    for (const Write& x : CoopBossBeaten::GiveNow(0, std::ref(f))) f.v[x.hash] = x.value;
+    f.v[dead] = f.v[done] = 1;
+    const std::string scene(CoopBoss::RoomByIndex(0)->scene);
+    Apply a;
+    a.HostAlive(1, 1, true);
+    Flags unread;
+    CHECK(a.Check(scene, true, {}, std::ref(unread), kAway).empty());
+    CHECK(a.Check(scene, true, {}, std::ref(f), kAway).size() >= 2);  // still waiting, given once they are read
 }

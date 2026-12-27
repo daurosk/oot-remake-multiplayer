@@ -1831,3 +1831,20 @@ TEST_CASE("boss beaten: Boss Shuffle, a moved boss's death never ends its home d
         }
     }
 }
+
+TEST_CASE("boss beaten: Boss Shuffle, the put-back of a moved boss waits while the flags are unread") {
+    const BeatenSet* set = CoopBossBeaten::ForRoom(0);
+    REQUIRE(set != nullptr);
+    Flags f = Alive(*set);
+    const auto dead = coop::protocol::flag_hash("OOTRR_BossGohma_Dead");
+    const auto done = coop::protocol::flag_hash("OOTRR_BossGohma_Done");
+    f.v[dead] = f.v[done] = 0;
+    for (const Write& x : CoopBossBeaten::GiveNow(0, std::ref(f))) f.v[x.hash] = x.value;
+    f.v[dead] = f.v[done] = 1;
+    const std::string scene(CoopBoss::RoomByIndex(0)->scene);
+    Apply a;
+    a.HostAlive(1, 1, true);
+    Flags unread;
+    CHECK(a.Check(scene, true, {}, std::ref(unread), kAway).empty());
+    CHECK(a.Check(scene, true, {}, std::ref(f), kAway).size() >= 2);  // still waiting, given once they are read
+}

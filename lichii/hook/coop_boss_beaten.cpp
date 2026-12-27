@@ -371,7 +371,11 @@ std::vector<Write> Apply::Check(const std::optional<std::string>& scene, bool pl
             continue;
         }
         if (Has(moved_only_, room) && Moved(room, read) == nullptr) {
-            it = rewinds_.erase(it);  // not moved, and its quest is shared: HostReset's put-back
+            if (read(set->quest)) {
+                it = rewinds_.erase(it);  // not moved, and its quest is shared: HostReset's put-back
+            } else {
+                ++it;  // flags not read yet: a moved boss reads the same as none
+            }
             continue;
         }
         if (room == 8 || room == 9) {

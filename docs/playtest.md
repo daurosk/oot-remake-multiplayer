@@ -846,7 +846,7 @@ Not proven in a game yet: the map change event in free play, `MaxLife` (the game
    check read them. A bridge takes one client at a time, so `oot-pair` replaces `oot-p1` and `oot-p2`: never
    register both (`kit_doctor` fails an `.mcp.json` that has both, or an `oot-pair` without `--pair` or with a
    `--player`).
-3. The tester follows [AGENTS.md](../AGENTS.md), "Play-testing the game", and runs [tests/scenarios.md](../tests/scenarios.md)
+3. The tester follows [playtest-agents.md](playtest-agents.md) and runs [tests/scenarios.md](../tests/scenarios.md)
    in order.
 
 After a scenario, `python -I tools/autotest/desync_check.py <log dir> --clients` gives the same answer as the

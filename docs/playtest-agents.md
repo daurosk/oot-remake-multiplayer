@@ -24,6 +24,10 @@ calls you wrote. `tools/check_content.py` enforces it and must pass; never bypas
   `--session` outside the repository when you can, and **add only your `tools/playtest/` file** (`git add
   tools/playtest/...`), never `git add -A` or `git add .`.
 
+- **Never edit the mod's source during a test run.** Report; do not fix. Fixing is a separate session, so a test run
+  cannot quietly hide what it was meant to catch.
+The scenarios are in [tests/scenarios.md](../tests/scenarios.md). Everything in [AGENTS.md](../AGENTS.md) still holds.
+
 ## 1. Start
 
 1. **Check the setup.** `python -I tools/autotest/kit_doctor.py --lane N` prints one `OK`, `WARN` or `FAIL` line per

@@ -61,6 +61,7 @@ Start with [CONTRIBUTING.md](../CONTRIBUTING.md) (AI coding agents: [AGENTS.md](
 
 | Page | Read it when |
 |---|---|
+| [contributing-agents.md](contributing-agents.md) | You are an AI agent with a crash, desync, bug or feature from a user, are about to push, or look for which doc holds what |
 | [plan.md](plan.md) | You need the direction, or want to know whether a feature is planned |
 | [agent-state.md](agent-state.md) | You start work and want the current picture: done, open, waited on |
 | [agent-handoff.md](agent-handoff.md) | You work on objects, bosses or dungeons: offsets and game behaviour found in test runs |

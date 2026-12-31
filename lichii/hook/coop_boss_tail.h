@@ -11,8 +11,11 @@
 #ifndef COOP_BOSS_TAIL_H
 #define COOP_BOSS_TAIL_H
 
+#include "coop_pvp_native.h"
+
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -106,6 +109,19 @@ State TailNow();
 // What a hit takes of `hurt`: nothing when the tail is closed and the hit struck it.
 constexpr std::int32_t Taken(State state, std::uint32_t parts, std::int32_t hurt) {
     return state == State::closed && hurt > 0 && (parts & kTailPart) != 0 ? 0 : hurt;
+}
+
+// The guard word on Ganon's Life, in his own Life step: what to write over `found`, or nothing. A blade reads it in our
+// Link's step BEFORE our hook there (main+0x49d9a0, the hook main+0x49dcb0), so it is held on him while closed. His own
+// guard move for it is left out by the action wrap (coop_boss_native.cpp).
+inline std::optional<CoopPvpNative::GuardWord> TailWord(CoopPvpNative::HeldWord& held, std::uint64_t his_life,
+                                                        State state, const CoopPvpNative::GuardWord& found) {
+    if (state == State::closed) return held.Hold(his_life, found, CoopPvpNative::kGuardSuccessRepelAttacker);
+    if (!held.Held() || held.Life() != his_life) return std::nullopt;
+    // Back to the game's own; a word the game wrote itself stays.
+    const bool ours = found.type == CoopPvpNative::kGuardSuccessRepelAttacker;
+    const auto saved = held.Release(found);
+    return ours ? saved : std::nullopt;
 }
 
 }  // namespace CoopBossTail

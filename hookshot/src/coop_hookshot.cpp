@@ -5367,8 +5367,7 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
                 tail_closed_ours = seen.ours;
                 if (CoopPvpNative::GuardWord found; read_guard_word(&found)) {
                     const bool first = tail_word.Life() != a;
-                    const CoopPvpNative::GuardWord ours =
-                        tail_word.Hold(a, found, CoopPvpNative::kGuardSuccessRepelAttacker);
+                    const CoopPvpNative::GuardWord ours = *CoopBossTail::TailWord(tail_word, a, state, found);
                     const bool wrote = found == ours || write_guard_word(ours);
                     static std::atomic<std::uint32_t> rewrites{0};
                     if (first || (found != ours && rewrites.fetch_add(1, std::memory_order_relaxed) < 4)) {
@@ -5380,9 +5379,8 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
                 }
             } else if (tail_word.Held() && tail_word.Life() == a) {
                 if (CoopPvpNative::GuardWord found; read_guard_word(&found)) {
-                    const bool still_ours = found.type == CoopPvpNative::kGuardSuccessRepelAttacker;
-                    const auto saved = tail_word.Release(found);
-                    if (saved && still_ours && write_guard_word(*saved)) {
+                    const auto saved = CoopBossTail::TailWord(tail_word, a, state, found);
+                    if (saved && write_guard_word(*saved)) {
                         LOG_INFO(Core, "coop: boss tail: guard type on Ganon {} -> {} (put back)", found.type,
                                  saved->type);
                     }

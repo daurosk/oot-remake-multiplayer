@@ -200,3 +200,32 @@ TEST_CASE("ganon tail: the owner leaves in the middle, and it still opens by its
     f.See();
     CHECK(f.Is() == State::open);
 }
+
+// ganon-stands-still-580, the order in the game: in a Life step the blade reads the other's guard word BEFORE our hook
+// (main+0x49d9a0, our hook main+0x49dcb0). So the word must already be on Ganon when our Link's step begins: written in
+// his step's hook and left there.
+TEST_CASE("ganon tail: the bounce word is on him at every blade's read while closed") {
+    using CoopPvpNative::GuardWord;
+    using CoopPvpNative::HeldWord;
+    constexpr std::uint64_t kLife = 0x1000;
+    HeldWord held;
+    GuardWord word{CoopPvpNative::kGuardTypeNotSet, 0x01};  // the game's own, as the Life has it
+    const auto his_step = [&](State state) {
+        if (const auto w = TailWord(held, kLife, state, word)) word = *w;
+    };
+    his_step(State::closed);
+    for (int frame = 0; frame < 3; ++frame) {
+        // Our Link's step: the blade's read comes first.
+        CHECK(word.type == CoopPvpNative::kGuardSuccessRepelAttacker);
+        CHECK((word.flags & CoopPvpNative::kDefenderWordBit) != 0);
+        his_step(State::closed);
+    }
+    his_step(State::open);
+    CHECK(word.type == CoopPvpNative::kGuardTypeNotSet);
+    CHECK(word.flags == 0x01);
+    // A word the game wrote itself stays.
+    his_step(State::closed);
+    word = GuardWord{CoopPvpNative::kGuardSuccess, 0x01};
+    his_step(State::game);
+    CHECK(word.type == CoopPvpNative::kGuardSuccess);
+}

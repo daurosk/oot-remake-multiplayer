@@ -15,6 +15,7 @@
 
 #include "../../lichii/hook/coop_morpha_ride.h"
 #include "coop_boss_native.h"
+#include "coop_boss_tail.h"
 #include "coop_boss_watch.h"
 #include "coop_hit_window.h"
 
@@ -13734,3 +13735,35 @@ TEST_CASE("Phantom Ganon's painting ride is known by its move: 'Wait' in it is n
         CHECK((t.Totals().takeover_stuck != 0) == k.freed);
     }
 }
+
+// ganon-stands-still-580: the bounce word on him makes his own Life step ask InterruptGuard again and again, which cut
+// his attacks. That one ask is left out while his tail is closed; nothing else, and not at any other time.
+TEST_CASE("native boss: Ganon's guard move is left out only while his tail is closed") {
+    const auto now_ms = [] {
+        return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                              std::chrono::steady_clock::now().time_since_epoch())
+                                              .count());
+    };
+    for (const Role role : {Role::owner, Role::copy}) {
+        CoopBossTail::TheTail().Forget();
+        Table t;
+        t.SetOn(true, true);
+        Boss ganon = Gohma(role);
+        ganon.name = std::string{CoopBossTail::kBoss};
+        t.Publish({ganon});
+        const auto ask = [&](std::int32_t verb, std::uint64_t* answer) {
+            return t.OnActionVerb(kBsa, GameRequest(verb, kNode), true, false, std::nullopt, nullptr, answer);
+        };
+        std::uint64_t answer = addr::kActionSlotBusy;
+        if (role == Role::owner) CHECK_FALSE(ask(addr::kInterruptGuard, &answer));  // no fight of ours: the game's own
+        CoopBossTail::Tail::Look look{0x1000, 0x2000, 36, false, false, false, true, true};
+        CoopBossTail::TheTail().See(look, now_ms());
+        REQUIRE(CoopBossTail::TailNow() == CoopBossTail::State::closed);
+        CHECK(ask(addr::kInterruptGuard, &answer));
+        CHECK(answer == addr::kActionTaken);
+        if (role == Role::owner) CHECK_FALSE(ask(114, &answer));  // his jump attack
+        CoopBossTail::TheTail().Forget();
+        if (role == Role::owner) CHECK_FALSE(ask(addr::kInterruptGuard, &answer));
+    }
+}
+

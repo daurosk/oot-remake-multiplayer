@@ -428,7 +428,8 @@ off: the game's own fight. Not proven in game yet.
   (`coop_boss_tail.h`, every number in its `Numbers`). The game itself lets the tail take every hit at any time in stage 1.
   With the change it is closed until his light-arrow down: a hit on it takes nothing (blades, arrows, bombs, hammer) and
   a blade bounces off, by the game's own guard type on his Life (the one a shield gives: recoil, spark, clang), in the
-  hitter's own game. The down opens it for 6 s or 10 life, whichever is first; then it closes and his owner's game asks
+  hitter's own game. The same word makes him start a guard move over and over, which cut his attacks, so that one move
+  is left out while the tail is closed. The down opens it for 6 s or 10 life, whichever is first; then it closes and his owner's game asks
   one jump attack of his when he is up. 60 s without an opening: it opens by itself once for the same 6 s, so no light
   arrows is no dead end. A game that came in later counts those 60 s from another moment than his owner: its tail opens too
   with the first life he loses there, and whoever owns him next goes on with its own count. The lock-on point on the tail (`Tail_Attention`) is there only while it is open, by the game's

@@ -231,6 +231,7 @@ inline constexpr std::uint16_t kReqInterrupt = 0x1;
 // fix-phantom-ganon-rally-0152: ActionVerb InterruptWeakPointHit (the game's enum): the fall of Phantom Ganon
 // ('DownTimeReaction_*') and Ganondorf ('LightBallDamage_*') when a returned ball hits them.
 inline constexpr std::int32_t kInterruptWeakPointHit = 139;
+inline constexpr std::int32_t kInterruptGuard = 142;  // a defender's guard reaction (the game's ActionVerb enum)
 inline constexpr std::int32_t kInterruptDie = 141;  // its death's move: never held for a knock-down
 inline constexpr std::size_t kReqNode = 0x58;     // the asking AI node
 // Row 222 part 2: our request block holds the request, then a pool of the owner's variation names (plug strings,
@@ -1849,6 +1850,7 @@ private:
         std::uint64_t own_starts = 0;
         bool start_noted = false;  // (3.1's line, once per entry)
         bool refuse_noted = false;  // (rca-brain-root-null-c9a58-0144: its refused set, said once per entry)
+        bool guard_left_out = false;  // ganon-stands-still-580: said once
         std::vector<std::int32_t> verbs_noted;
         // Row 524 (3.3): owner's states in a row with a seq lower than wanted's (its game started again?)
         int seq_back = 0;

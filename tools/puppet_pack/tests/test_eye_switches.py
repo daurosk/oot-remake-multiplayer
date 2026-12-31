@@ -107,6 +107,21 @@ class ClassifyTest(unittest.TestCase):
                   2: wire(results=[("flag", "W", "clear"), ("actor", "X", ("BootUp", ()))])}
         self.assertEqual(eye_switches.two_way_flags(wiring), {"W"})
 
+    def test_trigger_guards_module_input_that_cannot_raise_and_own_eye(self):
+        # #611: the Forest Temple bow room's door. Its trigger is our eye switch AND (the chest flag OR the chest
+        # module's EventFinish); the module reads the Stalfos' Dead, which its EventFinish does not come from.
+        dead = ("actor", "Enemy_Stalfos_Weak", 5, "Dead", False, 2, (0, 0, 0), ())
+        eye = ("actor", "Obj_EyeSwitch_A_02", 6, "OnState", False, 0, (0, 0, 0), ())
+        chest = ("flag", "Chest", 0, "Bool", False, 2, (), ())
+        key = ("Door", "Temple", (0.0, 0.0, 0.0))
+        askers = {key: {"trigger": [dead, eye, chest], "raises": [eye, chest]}}
+        guards, _ = eye_switches.trigger_guards(askers, None, {"Chest"}, set(), set(), {})
+        self.assertEqual(set(guards), set())
+        # no eye: the flag can raise it, so it is guarded; a kill on the asker's own way still is
+        askers = {key: {"trigger": [dead, chest], "raises": [dead, chest]}}
+        guards, _ = eye_switches.trigger_guards(askers, None, {"Chest"}, set(), set(), {})
+        self.assertEqual({g[0] for g in guards}, {"flag", "kill"})
+
     def test_asker_guards(self):
         # g3-objects: the saved flags that stop ONE asker: (kind, what, plug, negated, under an OR)
         sw = ("actor", {"Gyaml": "Obj_StepSwitch_A_01"}, "OnState", False, False)

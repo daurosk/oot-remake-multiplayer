@@ -6852,6 +6852,7 @@ public:
     static constexpr u64 kLandedHoldUs = 8'000'000;
     std::map<u64, std::pair<u64, u64>> landed_hold_;  // address -> (safety cap, placement hash)
     std::set<u64> keeper_addresses_;                          // this walk's keepers (Place skips their removes)
+    std::set<u64> harmless_said_;                             // #611: the held copies last logged
     std::string keeper_scene_;
     // fix-owner-dodongo-lizalfos-chest-0152 (log only): what was said this visit of each enemy clear's kill actor
     // (CoopEventResult::EnemyClearFoes), by placement hash.
@@ -7069,9 +7070,35 @@ public:
         }
         std::set<std::uint64_t> keepers;
         if (flags) {
+            // #611: which copies' kills are here already: coming (this walk, kept, or said dead by its owner) or
+            // landed. The last enemy standing is the one to hold, not the first one killed.
+            std::set<u64> coming = kept_here;
+            for (const Seen& s : seen) {
+                if (sync_.OwnerSaysDead(s.address)) coming.insert(s.hash);
+            }
+            for (const LifeWrite& w : writes) {
+                if (w.life > 0 || w.heal || w.test_kill) continue;
+                if (const auto at = hash_at.find(w.address); at != hash_at.end()) coming.insert(at->second);
+            }
+            std::set<u64> landed;
+            for (const auto& [address, held] : landed_hold_) landed.insert(held.second);
+            const auto state = [&](std::uint64_t h) {
+                return landed.contains(h)   ? CoopEventResult::KillState::landed
+                       : coming.contains(h) ? CoopEventResult::KillState::coming
+                                            : CoopEventResult::KillState::standing;
+            };
             keepers = CoopEventResult::KillKeepers(
                 scene, [&alive](std::uint64_t h) { return alive.contains(h); }, played,
-                [&owned](std::uint64_t h) { return owned.contains(h); });
+                [&owned](std::uint64_t h) { return owned.contains(h); }, state);
+            for (const LifeWrite& w : writes) {
+                if (w.life > 0 || w.heal || w.test_kill || landed_hold_.contains(w.address)) continue;
+                const auto at = hash_at.find(w.address);
+                if (at == hash_at.end() || keepers.contains(at->second) || owned.contains(at->second)) continue;
+                const auto e = CoopEventResult::KillEventOf(scene, at->second);
+                if (!e || played(std::string(*e)) || CoopEventResult::IsEnemyClear(*e)) continue;
+                LOG_INFO(Core, "coop: dungeon: trigger: another game's kill of {:#x} lands: not the last enemy standing "
+                               "of its room event", at->second);
+            }
         }
         keeper_addresses_.clear();
         for (const auto& [a, h] : hash_at) {
@@ -7207,6 +7234,18 @@ public:
             }
         }
         TheKeptShield().Want(std::move(want), std::move(lives));
+        // #611: and it hurts nobody while its kill waits (its AI runs on here: it is dead only for its owner).
+        std::set<u64> harmless;
+        for (const auto& [address, kept] : trigger_kept_) {
+            if (keeper_addresses_.contains(address)) harmless.insert(address);
+        }
+        if (harmless != harmless_said_) {
+            harmless_said_ = harmless;
+            if (!harmless.empty()) {
+                LOG_INFO(Core, "coop: dungeon: trigger: {} enemies whose kill waits can hurt nobody here", harmless.size());
+            }
+        }
+        CoopEventResult::TheHarmlessActors().Set(harmless, CoopEvery::NowUs());
     }
     // Row 97: the event's partners wait wherever they are (Sync::EventPartner).
     CoopGuard::Local GuardLocal(u64 now_us) const {

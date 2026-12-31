@@ -927,7 +927,7 @@ TEST_CASE("event result: the trigger table covers silver rupees, kills and share
             if (t.kind == CoopEventResult::Trigger::key) counter = counter || t.id == kGtg02Counter;
             if (t.kind == CoopEventResult::Trigger::token && t.group == kGtg02Counter) tokens.insert(t.id);
         }
-        if (t.kind == CoopEventResult::Trigger::flag && t.name == "ForestTemple_After_Appearance_TreasureChest") flag = true;
+        if (t.kind == CoopEventResult::Trigger::flag && t.name == "Gimmick_Insidejabujabu_Updown_MoveWater") flag = true;
         // fix-eye-switches-invert-bool-0153: read through an inverter, these only lower their trigger: no line
         CHECK(t.name != "ForestTemple_AmyPuzzleBoxCleard");
         CHECK(t.name != "ForestTemple_DefeatAmy");
@@ -980,13 +980,13 @@ TEST_CASE("event result: shared silver rupees never complete our counter before 
 }
 
 TEST_CASE("event result: a shared trigger flag waits until our game played the event, also once our result is set") {
-    const auto chest = coop::protocol::flag_hash("ForestTemple_After_Appearance_TreasureChest");
+    const auto water = coop::protocol::flag_hash("Gimmick_Insidejabujabu_Updown_MoveWater");
     bool played = false;
-    const auto is_played = [&](const std::string& e) { return played && e == "ForestTemple_Room17_ShutterOpen"; };
-    CHECK(CoopEventResult::HoldFor("ForestTemple", {}, is_played).Waits(chest));
-    CHECK_FALSE(CoopEventResult::HoldFor("DodongoCavern", {}, is_played).Waits(chest));
+    const auto is_played = [&](const std::string&) { return played; };  // the flag has more than one reader: all of them played
+    CHECK(CoopEventResult::HoldFor("InsideJabuJabuBelly", {}, is_played).Waits(water));
+    CHECK_FALSE(CoopEventResult::HoldFor("DodongoCavern", {}, is_played).Waits(water));
     played = true;
-    CHECK_FALSE(CoopEventResult::HoldFor("ForestTemple", {}, is_played).Waits(chest));
+    CHECK_FALSE(CoopEventResult::HoldFor("InsideJabuJabuBelly", {}, is_played).Waits(water));
     // Owner option A: an enemy clear's trigger flag (Amy's defeat for room 25's shutter) never waits: it lands live and
     // our own asker plays the clear.
     REQUIRE(CoopEventResult::IsEnemyClear("ForestTemple_Room25_CandleLight_ShutterOpen"));
@@ -1295,7 +1295,7 @@ TEST_CASE("event result: row 160: a whole room killed in this visit is killed ag
     for (const auto& t : CoopEventResult::Triggers()) {
         if (t.kind == CoopEventResult::Trigger::kill) events[{t.scene, t.event}].insert(t.id);
     }
-    CHECK(events.size() >= 44);  // 44 kill events in 11 dungeons (ff54edf6)
+    CHECK(events.size() >= 43);  // 43 kill events: the bow room's door waits for no kill (#611)
     for (const auto& [key, ids] : events) {
         CAPTURE(key.second);
         const std::set<std::uint64_t> one_kept{*ids.rbegin()};
@@ -1719,4 +1719,95 @@ TEST_CASE("fix-lizalfos-room-clear-guest-0152: a lock room's doors have our Even
     for (int f = 0; f < 90; ++f) cave.Frame(s, now += 16);
     CHECK(cave.Value(1) == 1);
     CHECK(s.Applied().contains(clear));
+}
+
+namespace {
+// #611: the Forest Temple bow room's two Stalfos (D is the larger placement hash, the one that was held).
+constexpr std::uint64_t kBowE = 0x551f0ba3582714eaULL;
+constexpr std::uint64_t kBowD = 0xd8eddfbe6a1d8c7bULL;
+struct BowRoom {
+    std::set<std::uint64_t> alive{kBowE, kBowD}, mine, coming, landed;
+    std::set<std::string> played;
+    std::set<std::uint64_t> Keepers() const {
+        return CoopEventResult::KillKeepers(
+            "ForestTemple", [this](std::uint64_t h) { return alive.contains(h); },
+            [this](const std::string& e) { return played.contains(e); },
+            [this](std::uint64_t h) { return mine.contains(h); },
+            [this](std::uint64_t h) {
+                return landed.contains(h)   ? CoopEventResult::KillState::landed
+                       : coming.contains(h) ? CoopEventResult::KillState::coming
+                                            : CoopEventResult::KillState::standing;
+            });
+    }
+};
+}  // namespace
+
+TEST_CASE("event result: #611: the bow room's door needs an eye shot, so no kill and no chest flag waits for it") {
+    for (const auto& t : CoopEventResult::Triggers()) {
+        if (t.event != "ForestTemple_Room17_ShutterOpen") continue;
+        CHECK(t.kind != CoopEventResult::Trigger::kill);
+        CHECK(t.kind != CoopEventResult::Trigger::flag);
+    }
+    // the chest's event played (its flags came): nothing of the Stalfos waits, whether or not the door is open
+    BowRoom room;
+    room.played = {"ForestTemple_Room17_BigTBoxAppear"};
+    room.coming = {kBowD};
+    CHECK_FALSE(room.Keepers().contains(kBowD));
+    CHECK_FALSE(CoopEventResult::HoldFor("ForestTemple", {}, [](const std::string&) { return false; })
+                    .Waits(coop::protocol::flag_hash("ForestTemple_After_Appearance_TreasureChest")));
+}
+
+TEST_CASE("event result: #611: another player kills both, one each: the last one standing waits, not the first killed") {
+    BowRoom room;  // a game that owns neither
+    // D dies first: E still stands, so D is not the last one and its kill lands
+    room.coming = {kBowD};
+    CHECK(room.Keepers() == std::set<std::uint64_t>{kBowE});
+    // then E: the last one, its kill waits for the chest's event (D has landed or is gone)
+    room.landed = {kBowD};
+    room.coming = {kBowE};
+    CHECK(room.Keepers() == std::set<std::uint64_t>{kBowE});
+    room.alive.erase(kBowD);
+    CHECK(room.Keepers() == std::set<std::uint64_t>{kBowE});
+    // the event's flags came: it lands
+    room.played = {"ForestTemple_Room17_BigTBoxAppear"};
+    CHECK(room.Keepers().empty());
+    // the other order, and both in one walk: exactly one waits
+    BowRoom other;
+    other.coming = {kBowE};
+    CHECK(other.Keepers() == std::set<std::uint64_t>{kBowD});
+    other.coming = {kBowE, kBowD};
+    CHECK(other.Keepers() == std::set<std::uint64_t>{kBowD});
+}
+
+TEST_CASE("event result: #611: a late joiner finds one Stalfos dead for its owner and one standing") {
+    BowRoom room;
+    room.coming = {kBowD};  // the joiner's copy: the owner said it died before it came
+    CHECK_FALSE(room.Keepers().contains(kBowD));
+}
+
+TEST_CASE("event result: #611: crossing kills still keep one in each game, and one game plays") {
+    BowRoom a;  // owns E, killed it; D is the other's kill
+    a.mine = {kBowE};
+    a.alive = {kBowD};
+    a.coming = {kBowD};
+    CHECK(a.Keepers() == std::set<std::uint64_t>{kBowD});
+    CHECK(CoopEventResult::CrossingKillLands("ForestTemple", kBowD, CoopEventResult::kCrossingUs, 1, std::uint8_t{2},
+                                             [](std::uint64_t h) { return h == kBowE; }));
+    CHECK_FALSE(CoopEventResult::CrossingKillLands("ForestTemple", kBowE, CoopEventResult::kCrossingUs, 2,
+                                                   std::uint8_t{1}, [](std::uint64_t h) { return h == kBowD; }));
+}
+
+TEST_CASE("event result: #611: a kept kill's copy hurts nobody while it is kept") {
+    CoopEventResult::HarmlessActors held;
+    const auto by = [](std::uint64_t who) { return [who] { return who; }; };
+    CHECK(held.Taken(4, 100, by(7)) == 4);
+    held.Set({7, 9}, 100);
+    CHECK(held.Taken(4, 200, by(7)) == 0);
+    CHECK(held.Taken(4, 200, by(9)) == 0);
+    CHECK(held.Taken(4, 200, by(8)) == 4);
+    CHECK(held.Taken(4, 200, by(0)) == 4);
+    CHECK(held.Taken(-4, 200, by(7)) == -4);  // a heal
+    CHECK(held.Taken(4, 100 + CoopEventResult::kHarmlessUs, by(7)) == 4);  // not renewed: the session or scene ended
+    held.Set({}, 300);
+    CHECK(held.Taken(4, 300, by(7)) == 4);
 }

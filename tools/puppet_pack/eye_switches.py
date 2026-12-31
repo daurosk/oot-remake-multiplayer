@@ -222,7 +222,7 @@ def switch_events(romfs, dicts=None, wiring=None, askers=None, world=None, perfo
             by_id = {(_prefix(r["Path"]), r["Id"]): by_hash[_int(r["Reference"])]
                      for r in refs if "Reference" in r and _int(r["Reference"]) in by_hash}
 
-            def leaves(pre, g_, src, outp, depth, seen, neg=False, under_or=False, once=False, anded=False):
+            def leaves(pre, g_, src, outp, depth, seen, neg=False, under_or=False, once=False, anded=False, exact=False):
                 """[(kind, actor or flag name, plug, negated, under an OR)], kind "actor", "flag" or "node"; a flag
                 behind a gate whose UpdateOnce input is 1 (the game reads it once, when the room loads: the Deku
                 Tree ladder's RoomC_Cleared) is kind "flag-once": it carries no live result. "under an OR" is 0 (no
@@ -234,7 +234,7 @@ def switch_events(romfs, dicts=None, wiring=None, askers=None, world=None, perfo
                 if src <= -100:
                     found = []
                     for a, b in multi(-100 - src, outp):
-                        found += leaves(pre, g_, a, b, depth + 1, seen, neg, under_or, once, anded)
+                        found += leaves(pre, g_, a, b, depth + 1, seen, neg, under_or, once, anded, exact)
                     return found
                 if src < 0 or src >= len(nodes) or depth > 12 or (id(g_), src, outp) in seen:
                     return []
@@ -259,11 +259,28 @@ def switch_events(romfs, dicts=None, wiring=None, askers=None, world=None, perfo
                                 if call["type"] == mtype and call["imm"].get("InstanceName") == minst:
                                     for name, a, b in call["in"]["bool"]:
                                         if name == node["imm"]["Name"]:
-                                            found += leaves(ppre, parent, a, b, depth + 1, seen, neg, under_or, once, anded)
+                                            found += leaves(ppre, parent, a, b, depth + 1, seen, neg, under_or, once, anded, exact)
                     return found
                 if node["type"].startswith("HoldGameDataGetBool"):
                     name = node["sdef"].get("GameDataNameBool", "")
                     return [("flag-once" if once else "flag", name, plug, neg, alone)] if name else []
+                # A module call's output: only what drives THAT output inside the called module, never every input
+                # of the call (#611: the door's chest module reads the two Stalfos on its EventRequestTrigger; its
+                # EventFinish does not, so their deaths alone cannot raise the door's event).
+                if exact and node["type"].endswith(".module"):
+                    for mpre, logic, minst in mods:
+                        if minst != inst or mpre == pre or not mpre.startswith(pre):
+                            continue
+                        if os.path.basename(str(logic))[: -len(".ain")] != node["type"]:
+                            continue
+                        inner = graph(logic)
+                        ports = [p for p in inner[0] if not p["type"] and p["imm"].get("Name") == plug] if inner else []
+                        if ports:
+                            found = []
+                            for port in ports:
+                                for _, a, b in port["in"]["bool"]:
+                                    found += leaves(mpre, inner, a, b, depth + 1, seen, neg, under_or, once, anded, exact)
+                            return found
                 if not node["in"]["bool"]:
                     return [("node", node["type"], plug, neg, alone)]
                 # A gate, or a module call: its False output, or an inverter (INVERTERS), negates.
@@ -276,7 +293,7 @@ def switch_events(romfs, dicts=None, wiring=None, askers=None, world=None, perfo
                 found = []
                 for name, a, b in node["in"]["bool"]:
                     if name != "UpdateOnce":
-                        found += leaves(pre, g_, a, b, depth + 1, seen, neg != flip, under_or or is_or, once, anded)
+                        found += leaves(pre, g_, a, b, depth + 1, seen, neg != flip, under_or or is_or, once, anded, exact)
                 return found
 
             def calls(pre, name, inner):
@@ -425,10 +442,11 @@ def switch_events(romfs, dicts=None, wiring=None, askers=None, world=None, perfo
                     event = (asker or {}).get("Dynamic", {}).get("RequestEventName") if asker else None
                     if not event:
                         continue
-                    trigger, delete = [], []
+                    trigger, delete, raises = [], [], []
                     for name, a, b in node["in"]["bool"]:
                         if name == "EventRequestTrigger":
                             trigger = leaves(pre, g_, a, b, 0, set())
+                            raises = leaves(pre, g_, a, b, 0, set(), exact=True)
                         elif name == "Logic_Delete":
                             delete = leaves(pre, g_, a, b, 0, set())
                     if askers is not None:
@@ -450,7 +468,8 @@ def switch_events(romfs, dicts=None, wiring=None, askers=None, world=None, perfo
                             "delete": sorted({w for k, w, _, ng, _ in delete if k == "flag" and not ng}),
                             "module_delete": sorted({w for k, w, _, ng, _ in module_deletes(pre)
                                                      if k == "flag" and not ng}),
-                            "trigger": sorted({_leaf(k, w, plug, ng, uo) for k, w, plug, ng, uo in trigger})}
+                            "trigger": sorted({_leaf(k, w, plug, ng, uo) for k, w, plug, ng, uo in trigger}),
+                            "raises": sorted({_leaf(k, w, plug, ng, uo) for k, w, plug, ng, uo in raises})}
                     switches = [t for t in trigger if t[0] == "actor" and SWITCH.match(str(t[1].get("Gyaml", ""))) and t[2]]
                     if not switches:
                         continue
@@ -895,7 +914,22 @@ def trigger_guards(askers, keep, shared, keys, one_way, plugs, world=None):
         event, scene, _ = key
         if keep is not None and (event, scene) not in keep:
             continue
-        for kind, name, hash_, plug, neg, _, place, links in askers[key].get("trigger", []):
+        trigger = askers[key].get("trigger", [])
+        raises = askers[key].get("raises")
+        raising = None if raises is None else {(t[0], t[1], t[2], t[3]) for t in raises}
+        # #611: an eye our own player must hit, on every way to the asker (not under an OR): each game's own, unless the
+        # switch share holds it.
+        own_eye = any(t[0] == "actor" and t[1].startswith("Obj_EyeSwitch") and t[3] == "OnState" and not t[4]
+                      and not t[5] and (scene, t[1]) not in plugs for t in trigger)
+        for kind, name, hash_, plug, neg, under, place, links in trigger:
+            if raising is not None and plug in KILL_PLUGS and (kind, name, hash_, plug) not in raising:
+                proofs.add((event, scene, f"{name}.{plug}: read only by another event's module, whose output here does "
+                                          "not come from it: it cannot raise this trigger"))
+                continue
+            if own_eye and kind == "flag" and under == 2 and not neg:
+                proofs.add((event, scene, f"flag {name}: the trigger also needs our own player's eye switch "
+                                          "(our own play, no replay)"))
+                continue
             if kind in ("flag", "flag-once"):
                 if name not in shared:
                     proofs.add((event, scene, f"flag {name}: not shared (each game's own)"))

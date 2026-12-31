@@ -58,6 +58,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -265,9 +266,31 @@ Hold HoldFor(std::string_view scene, const std::set<std::string>& applied,
 // kept (it is the group's death of it: the remote player's last hit, landed through our game), and while one of the
 // event's live kill actors is ours, no copy is the last one here, so nothing of that event is kept. The game that
 // owns the event's last enemy plays the event; every other game keeps that one kill until the event's flags come.
+// The keeper is only needed for the LAST one (#611): among the event's live copies one whose kill has not come
+// (`state` standing) is chosen before one whose kill waits or is coming, and that before one whose kill already landed
+// here. So the first of two kills lands at once, and the last enemy standing is the one that is held. With no `state`
+// every one counts as standing.
+enum class KillState : std::uint8_t { landed, coming, standing };
 std::set<std::uint64_t> KillKeepers(std::string_view scene, const std::function<bool(std::uint64_t)>& alive,
                                     const std::function<bool(const std::string&)>& played,
-                                    const std::function<bool(std::uint64_t)>& ours = nullptr);
+                                    const std::function<bool(std::uint64_t)>& ours = nullptr,
+                                    const std::function<KillState(std::uint64_t)>& state = nullptr);
+
+// #611: a kept kill's copy is dead for its owner and only stands here until the event is played: what it still does to
+// anyone takes nothing (the Life step drops a hit whose attacker it is). The object sync sets the actors each walk; a
+// set not renewed within kHarmlessUs is over (the session or the scene ended).
+inline constexpr std::uint64_t kHarmlessUs = 1'000'000;
+class HarmlessActors {
+public:
+    void Set(const std::set<std::uint64_t>& actors, std::uint64_t now_us);
+    // What the game takes of `sum`. Any game thread; `attacker` is read only while something is held.
+    std::int32_t Taken(std::int32_t sum, std::uint64_t now_us, const std::function<std::uint64_t()>& attacker) const;
+
+private:
+    std::array<std::atomic<std::uint64_t>, 8> actors_{};
+    std::atomic<std::uint64_t> until_us_{0};
+};
+HarmlessActors& TheHarmlessActors();
 
 // Crossing last kills (review-dc-0118): two owners each kill their own last enemy of an event within one round trip,
 // so each game has no owned enemy alive when the other's kill lands, and both keep it (nobody plays the event). The

@@ -128,6 +128,7 @@
 #include "coop_hv_mode.h"
 #include "coop_hv_spirit_game.h"
 #include "coop_race_clock_game.h"
+#include "coop_event_result.h"
 #include "coop_rogue_levels.h"
 #include "coop_rogue_module.h"
 #include "coop_rogue_pick_ui.h"
@@ -5405,7 +5406,7 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
         // Trial of Courage P0a (coop_rogue_effects_game.h): after it, a hit of the Effect Runner's own bomb (the
         // record's attacker) takes the row's percent on an enemy and is dropped on our Link; one load while unarmed.
         // P1 (coop_rogue_levels.h): while my pick of a run is open, an enemy's hit on our Link is 0; one load otherwise.
-        const std::int32_t own = CoopRogueLevels::Shield(
+        const std::int32_t unheld = CoopRogueLevels::Shield(
             a,
             CoopRogueEffectsGame::LifeStep(
                 a,
@@ -5425,6 +5426,9 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
                     return kind;
                 }),
             [a] { return CoopHitReplay::ResolveLifeAttacker(a, CoopRuntimeRead); });
+        // #611: an enemy whose kill waits for its room event hurts nobody (coop_event_result.h HarmlessActors).
+        const std::int32_t own = CoopEventResult::TheHarmlessActors().Taken(
+            unheld, CoopEvery::NowUs(), [a] { return CoopHitReplay::ResolveLifeAttacker(a, CoopRuntimeRead); });
         t_life_pass = 0;
         t_life_dead = 0;
         bool judged = false;

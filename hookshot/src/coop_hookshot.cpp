@@ -6861,8 +6861,9 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
             const auto camera = CoopCamera::Now();
             const auto on = camera ? CoopEnemyForms::StickOnGround(camera->clip_from_world, stick->x, stick->y)
                                    : std::nullopt;
-            if (on) {
-                ground = CoopDbno::Body::Crawl::Ground{on->yaw, on->length};
+            const auto ahead = on ? CoopEnemyForms::StickOnGround(camera->clip_from_world, 0.0f, 1.0f) : std::nullopt;
+            if (ahead) {
+                ground = CoopDbno::Body::Crawl::Ground{on->yaw, on->length, ahead->yaw};
             }
         }
         if (const auto turned = crawl.TurnAxis(actor, state, axis, ground, now_us)) {

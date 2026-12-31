@@ -10760,10 +10760,12 @@ private:
                 [](float x, float y) -> std::optional<CoopDbno::Body::Crawl::Ground> {
                     const auto camera = CoopCamera::Now();
                     const auto on = camera ? CoopEnemyForms::StickOnGround(camera->clip_from_world, x, y) : std::nullopt;
-                    if (!on) {
+                    const auto ahead =
+                        on ? CoopEnemyForms::StickOnGround(camera->clip_from_world, 0.0f, 1.0f) : std::nullopt;
+                    if (!ahead) {
                         return std::nullopt;
                     }
-                    return CoopDbno::Body::Crawl::Ground{on->yaw, on->length};
+                    return CoopDbno::Body::Crawl::Ground{on->yaw, on->length, ahead->yaw};
                 });
             CoopSvc::AddCaller(kDbnoBodyCallerOrder, [](CoopPuppet::Guest& guest, bool after_call,
                                                         std::uint64_t result, std::uint64_t now_ms) {

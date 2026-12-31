@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <numbers>
 #include <utility>
 
 namespace CoopDbno::Body {
@@ -487,6 +488,9 @@ void Crawl::Want(const Wanted& w) {
         pick_receiver_.store(0, std::memory_order_release);  // (the game's own pick from this frame on: its get-up)
         turn_actor_.store(0, std::memory_order_release);  // (the game's own axis from this frame on)
         turn_noted_ = turn_camera_noted_ = false;
+        spin_noted_ = false;
+        turn_push_.End();
+        steer_push_.End();
         steer_noted_ = steer_camera_noted_ = still_noted_ = false;
         camera_miss_noted_ = camera_unwrapped_noted_ = false;
         steer_heading_.reset();  // (a new down starts its own heading: crawl-44-turn)
@@ -589,6 +593,37 @@ std::optional<Crawl::Steer> Crawl::SteerAlong(std::optional<std::array<float, 3>
     return s;
 }
 
+bool Crawl::PushTurn::Step(float heading, const Ground& ground) {
+    const auto between = [](float from, float to) {
+        return std::remainder(to - from, 2.0f * std::numbers::pi_v<float>);
+    };
+    stick = between(ground.yaw, ground.view);  // (yaw grows to the left)
+    if (!on) {
+        on = true;
+        turned = view_turned = 0;
+        stick_start = stick;
+    } else {
+        turned += between(last_heading, heading);
+        view_turned += between(last_view, ground.view);
+    }
+    last_heading = heading;
+    last_view = ground.view;
+    return std::abs(turned) > kSpinRad;
+}
+
+void Crawl::NoteSpin(const PushTurn& push) {
+    if (std::exchange(spin_noted_, true)) {  // (once a down)
+        return;
+    }
+    const auto degrees = [](float rad) {
+        return std::to_string(std::lround(rad * 180.0f / std::numbers::pi_v<float>));
+    };
+    Note(std::string("our downed ") + (want_.adult ? "adult" : "child") + " Link turned " + degrees(push.turned) +
+         " degrees in one push of the stick; the camera turned " + degrees(push.view_turned) +
+         " meanwhile; the stick from the camera's ahead (right positive): " + degrees(push.stick_start) +
+         " at the start, " + degrees(push.stick) + " now");
+}
+
 std::optional<CoopPuppet::Call> Crawl::StepSteer(CoopPuppet::Guest& guest, std::uint64_t main_base,
                                                  std::uint64_t now_us) {
     // (the lock is held; the block exists) Rows 44 + 337, patch 0056: our Link held lying is moved and turned along
@@ -617,6 +652,7 @@ std::optional<CoopPuppet::Call> Crawl::StepSteer(CoopPuppet::Guest& guest, std::
                     steer_heading_.reset();  // (another held Link: his own heading)
                     steer_heading_actor_ = held;
                     steer_heading_us_ = 0;
+                    steer_push_.End();
                 }
                 const double dt_s = steer_heading_us_ != 0 && now_us > steer_heading_us_
                                         ? static_cast<double>(now_us - steer_heading_us_) / 1e6
@@ -624,11 +660,17 @@ std::optional<CoopPuppet::Call> Crawl::StepSteer(CoopPuppet::Guest& guest, std::
                 move = SteerAlong(steer_heading_, ground->yaw, ground->length, dt_s);
                 if (move) {
                     steer_heading_us_ = now_us == 0 ? 1 : now_us;
+                    if (steer_push_.Step(std::atan2(move->dir[0], move->dir[2]), *ground)) {
+                        NoteSpin(steer_push_);
+                    }
                 }
             } else if (!std::exchange(steer_camera_noted_, true)) {  // (once a down)
                 Note("our downed Link held lying: no camera or stick this frame: he is not moved");
             }
         }
+    }
+    if (!move) {
+        steer_push_.End();
     }
     const std::uint64_t dir_at = block_ + addr::kBlockDir;
     // adult-slide-0130: held lying (with the wrap), his mover is ours every frame. The stick let go, our call is the
@@ -995,6 +1037,7 @@ std::optional<std::array<float, 3>> Crawl::TurnAxis(std::uint64_t actor, std::ui
     if (actor != want_.actor || !want_.lying || want_.event || want_.adult || !crawling_ ||
         !game_crawl_.load(std::memory_order_relaxed) || state != kCrawlMoveState) {
         turn_last_us_ = 0;  // (the next move starts its own step)
+        turn_push_.End();
         return std::nullopt;
     }
     if (!ground) {
@@ -1002,6 +1045,7 @@ std::optional<std::array<float, 3>> Crawl::TurnAxis(std::uint64_t actor, std::ui
             Note("our downed Link: the crawl's turn has no camera or stick this frame: the game's own straight crawl");
         }
         turn_last_us_ = 0;
+        turn_push_.End();
         return std::nullopt;
     }
     const double dt_s = turn_last_us_ != 0 && now_us > turn_last_us_
@@ -1009,6 +1053,12 @@ std::optional<std::array<float, 3>> Crawl::TurnAxis(std::uint64_t actor, std::ui
                             : 0.0;
     turn_last_us_ = now_us == 0 ? 1 : now_us;
     const std::optional<std::array<float, 3>> turned = TurnedAxis(axis, ground->yaw, ground->length, dt_s);
+    const std::array<float, 3>& now = turned ? *turned : axis;
+    if (!(ground->length >= kCrawlTurnDeadZone)) {
+        turn_push_.End();
+    } else if (turn_push_.Step(std::atan2(now[0], now[2]), *ground)) {
+        NoteSpin(turn_push_);
+    }
     if (!turned || *turned == axis) {
         return std::nullopt;
     }

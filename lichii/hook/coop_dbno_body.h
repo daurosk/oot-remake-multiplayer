@@ -657,7 +657,25 @@ public:
     struct Ground {
         float yaw = 0;
         float length = 0;
+        float view = 0;  // the camera's own yaw (the stick straight ahead): the log's (PushTurn)
     };
+    // Issue 620 (a downed Link seen spinning on the spot): how far he and the camera turned during one push of the
+    // stick. Both are summed step by step, since a camera that went once round shows the angle it began with. Turned
+    // past kSpinRad while the camera turned as well: the stick, read against that camera, never came to rest. Past it
+    // with the camera still: the player's thumb went round. Only the log reads this. Pure.
+    struct PushTurn {
+        bool on = false;
+        float last_heading = 0;
+        float last_view = 0;
+        float turned = 0;       // radians, signed, since the push began
+        float view_turned = 0;
+        float stick_start = 0;  // the stick from the camera's ahead, right positive
+        float stick = 0;
+        // One frame of a push with his heading (yaw) after its turn: true once he is past kSpinRad.
+        bool Step(float heading, const Ground& ground);
+        void End() { on = false; }
+    };
+    static constexpr float kSpinRad = 6.28318531f;
     std::optional<std::array<float, 3>> TurnAxis(std::uint64_t actor, std::uint32_t state,
                                                  const std::array<float, 3>& axis, std::optional<Ground> ground,
                                                  std::uint64_t now_us);
@@ -848,6 +866,10 @@ private:
     std::atomic<std::uint64_t> stick_at_us_{0};                     // ... and when (0: never)
     std::uint64_t turn_last_us_ = 0;  // TurnAxis's last call that turned or held (0: none this crawl)
     bool turn_noted_ = false;         // TurnAxis's first turn of this down noted
+    PushTurn turn_push_;              // issue 620: the crawl's turn in this push (TurnAxis)
+    PushTurn steer_push_;             // ... and the held steer's (StepSteer)
+    bool spin_noted_ = false;         // a push past kSpinRad noted in this down (either)
+    void NoteSpin(const PushTurn& push);
     bool turn_camera_noted_ = false;  // ... and its first "no camera"
     // Patch 0056 (StepSteer): our held Link's work while we steer him (SkipMove's compare), our direction's
     // address (block_ + kBlockDir: our own call passes it), whether the hello saw the wrap.

@@ -1481,8 +1481,19 @@ SaveWait::Tick SaveWait::Step(std::uint64_t now_ms, const Input& in) {
     Tick t;
     const std::uint64_t dt = std::min<std::uint64_t>(now_ms >= last_ms_ ? now_ms - last_ms_ : 0, kStepGapMs);
     last_ms_ = now_ms;
-    if ((in.in_game || in.hosting) && (watching() || told())) {
-        phase_ = Phase::kDone;   // (Link is in: the host's save, or a file the player chose; or no other host's save now)
+    if (in.in_game && (watching() || told())) {
+        phase_ = Phase::kDone;   // (Link is in: the host's save, or a file the player chose)
+        return t;
+    }
+    if (in.hosting) {
+        // Nobody chose to host: the server made this game the host because the host went (the player's own Host stops
+        // the wait first). A wait for its save that has seen the session with another host says that it went. One that
+        // has not is the join that hosts itself (a dedicated server's first player: nobody left). Every other line ends.
+        if (waiting()) {
+            phase_ = live_seen_ ? Phase::kHostGone : Phase::kDone;
+        } else if (phase_ != Phase::kHostGone && (watching() || told())) {
+            phase_ = Phase::kDone;
+        }
         return t;
     }
     if (in.session_live) {

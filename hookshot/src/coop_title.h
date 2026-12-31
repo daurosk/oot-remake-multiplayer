@@ -71,6 +71,9 @@ inline constexpr std::uint64_t kTrialPageMs = 60000;
 bool AskTrialPage();
 // Co-op stopped: the title's line goes.
 void StopSaveWait();
+// The host ended the session and co-op leaves by itself: as StopSaveWait, but a wait for its save becomes the line that
+// its game ended.
+void HostEndedSaveWait();
 // A join with a file loaded went back to the title (CoopPauseTab::ToTitle): once the host's save is in and the title's
 // menu is up, its Continue is chosen for the player (the host's save loads), within kAutoLoadMs. Any thread.
 inline constexpr std::uint64_t kAutoLoadMs = 180000;

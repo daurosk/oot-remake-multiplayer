@@ -2120,6 +2120,9 @@ void WatchHostSave(bool title) {
         }
         if (const std::string now = g_wait.Line(); now != before && !g_wait.chose()) {
             LOG_INFO(Core, "coop: title: host's save: {}", now.empty() ? "done" : now);
+            if (in.hosting && g_wait.told()) {
+                LOG_INFO(Core, "coop: title: host's save: this game was made the host as the host went: the line stays");
+            }
         }
     }
 }
@@ -2439,6 +2442,18 @@ void StopSaveWait() {
     g_wait.Stop();
     g_wait_stopped = true;
     g_auto_load_until = 0;
+}
+
+void HostEndedSaveWait() {
+    std::lock_guard lock(g_mutex);
+    const std::string before = g_wait.Line();
+    g_wait.HostEnded();
+    g_wait_stopped = true;
+    g_auto_load_until = 0;
+    if (const std::string now = g_wait.Line(); now != before) {
+        LOG_INFO(Core, "coop: title: host's save: the host ended the session, co-op's own leave keeps the line: {}",
+                 now.empty() ? "done" : now);
+    }
 }
 
 bool MenuMouseHeld() {

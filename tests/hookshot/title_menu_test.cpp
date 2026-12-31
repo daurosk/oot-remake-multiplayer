@@ -637,22 +637,119 @@ TEST_CASE("title menu: no line about the host's save outlives the session or a c
     CHECK(none.Line() == "Saria has no save yet: New Game starts one, Continue plays your own.");
     none.Step(300, off);
     CHECK(none.Line().empty());
-    // the host left and this game hosts now: nothing comes from Saria any more, in any state
+    // this game is made the host because Saria's went: whatever still said "load Saria's save" ends
     SaveWait::Input host = Look(false, true);
     host.hosting = true;
-    SaveWait wait;
-    wait.Start(0, "Saria", false);
-    Run(wait, 100, 1000, Look(false, true));
-    wait.Step(1000, host);
-    CHECK_FALSE(wait.waiting());
-    CHECK(wait.Line().empty());
-    SaveWait gone;
-    gone.Start(0, "Saria", false);
-    gone.Step(100, Look(false, true));
-    gone.Step(200, off);
-    REQUIRE(gone.told());
-    gone.Step(300, host);
-    CHECK(gone.Line().empty());
+    SaveWait ready;
+    ready.Start(0, "Saria", false);
+    ready.Step(100, Look(true, true));
+    ready.Step(200, host);
+    CHECK(ready.Line().empty());
+    CHECK_FALSE(ready.watching());
+}
+
+TEST_CASE("title menu: the host goes while the title waits: the line stays, whichever is seen first (NEXT2-463)") {
+    const std::string gone = "Saria's game ended before the save came: Continue plays your own save, New Game starts "
+                             "a new one.";
+    SaveWait::Input off = Look(false, true);
+    off.session_live = false;
+    SaveWait::Input host = Look(false, true);
+    host.hosting = true;   // (the server makes this game the host as the real one leaves)
+    // the session is off for one look (the save folder is chosen again), then on with this game as host, then over
+    SaveWait a;
+    a.Start(0, "Saria", false);
+    a.Step(100, Look(false, true));
+    a.Step(200, off);
+    a.Step(300, host);
+    CHECK(a.Line() == gone);
+    a.Step(400, off);
+    CHECK(a.Line() == gone);
+    // no look in between: hosting is seen first
+    SaveWait b;
+    b.Start(0, "Saria", false);
+    b.Step(100, Look(false, true));
+    b.Step(200, host);
+    CHECK_FALSE(b.waiting());
+    CHECK(b.Line() == gone);
+    b.Step(300, off);
+    CHECK(b.Line() == gone);
+    // until they load or start a game
+    b.Step(400, Look(false, false, false, true));
+    CHECK(b.Line().empty());
+    CHECK_FALSE(b.told());
+}
+
+TEST_CASE("title menu: a join that is itself the host: nobody's game ended, no line (a dedicated server's first player)") {
+    SaveWait::Input off = Look(false, true);
+    off.session_live = false;
+    SaveWait::Input host = Look(false, true);
+    host.hosting = true;   // (on and hosting come in one look: the folder's choice already knows who hosts)
+    SaveWait at_once;
+    at_once.Start(0, "");
+    at_once.Step(100, host);
+    CHECK(at_once.Line().empty());
+    CHECK_FALSE(at_once.watching());
+    CHECK_FALSE(at_once.told());
+    SaveWait later;   // still connecting for some looks first
+    later.Start(0, "");
+    later.Step(100, off);
+    later.Step(200, off);
+    later.Step(300, host);
+    CHECK(later.Line().empty());
+    CHECK_FALSE(later.told());
+    // a wait begun again forgets the earlier one's guest looks
+    SaveWait again;
+    again.Start(0, "Saria");
+    again.Step(100, Look(false, true));
+    again.Start(200, "");
+    again.Step(300, host);
+    CHECK(again.Line().empty());
+}
+
+TEST_CASE("title menu: the host ended the session, co-op leaves by itself: the line stays (NEXT2-463)") {
+    const std::string gone = "Saria's game ended before the save came: Continue plays your own save, New Game starts "
+                             "a new one.";
+    SaveWait waiting;   // the automatic Leave comes before the title's next look
+    waiting.Start(0, "Saria", false);
+    waiting.Step(100, Look(false, true));
+    waiting.HostEnded();
+    CHECK(waiting.Line() == gone);
+    waiting.HostEnded();
+    CHECK(waiting.Line() == gone);
+    SaveWait late;
+    late.Start(0, "Saria");
+    Run(late, 100, SaveWait::kWaitSaveMs + 2000, Look(false, true));
+    late.HostEnded();
+    CHECK(late.Line() == gone);
+    CHECK_FALSE(late.active());
+    // nothing was waited for: every other line ends with the session, as a Leave ends it
+    SaveWait ready;
+    ready.Start(0, "Saria");
+    ready.Step(100, Look(true, true));
+    ready.HostEnded();
+    CHECK(ready.Line().empty());
+    SaveWait none;
+    none.Start(0, "Saria");
+    none.NoSave();
+    none.HostEnded();
+    CHECK(none.Line().empty());
+    SaveWait own;
+    own.Start(0, "Saria");
+    own.OwnSaves();
+    own.HostEnded();
+    CHECK(own.Line().empty());
+    SaveWait chose;
+    chose.Start(0, "Saria");
+    chose.PlayerChose();
+    chose.HostEnded();
+    CHECK_FALSE(chose.chose());
+    CHECK(chose.Line().empty());
+    SaveWait never;
+    never.HostEnded();
+    CHECK(never.Line().empty());
+    // the player's own act takes the line away (Stop: Leave, Host, Join)
+    waiting.Stop();
+    CHECK(waiting.Line().empty());
 }
 
 TEST_CASE("Same network or VPN: the addresses a friend can use, and the line Join takes") {

@@ -961,7 +961,7 @@ std::string ShareCode(const HosCoopStatus& st, bool copied, bool steam) {
 // What follows from co-op's state, whether the tab is shown or not: the code to give friends on the clipboard once
 // there is one (ShareCode; a guest's answer code too), the message logged, a connected join remembered and the host's
 // save loaded.
-void Leave(bool to_title = false);      // (below)
+void Leave(bool to_title = false, bool host_ended = false);   // (below)
 void StepLeaveTrip();                  // (below)
 void SetEndNote(std::vector<std::string> lines);   // (below)
 void SaySaveInChat();                  // (below)
@@ -1202,7 +1202,7 @@ void Follow(const HosCoopStatus& st) {
         } else if (f.turned_away && g_doing == "joined" && !seen.connected && !g_coop_on && seen.host_ended) {
             // (defaults-0130: the host's own stop is no refusal: said plainly, and auto-rejoin makes no tries)
             LOG_INFO(Core, "coop: multiplayer tab: the host ended the session: co-op stopped, no rejoin tries");
-            Leave();
+            Leave(false, true);
             SetEndNote({CoopPauseTab::kHostEndedSays});
             if (!g_native || !CoopTitle::Up()) SayOnPage(CoopPauseTab::kHostEndedSays);
         } else if (f.turned_away && g_doing == "joined" && !seen.connected && !g_coop_on) {
@@ -1319,6 +1319,7 @@ bool Host(const CoopTitleMenu::Options& o, bool test, bool local = false) {
         return false;
     }
     CoopHookshot::HostMenu().LeaveSoon();   // (a failed start: clear it)
+    CoopTitle::StopSaveWait();   // (the player's own Host: nothing of the last host's save is said any more)
     CoopFiles::SetCoopEnvironment(o);
     CoopGoldMode::SetChoice(o.gold_own ? CoopGoldMode::Mode::own : CoopGoldMode::Mode::shared);   // (row 63)
     CoopRaceMode::SetChoice(o.race);
@@ -1633,6 +1634,7 @@ bool Join(const std::string& text_in, bool keeps_game, const std::string& asker)
         g_menu.SetNote({"Co-op is on already in this game: stop it first, or start the game again."});
         return false;
     }
+    if (!g_auto_join) CoopTitle::StopSaveWait();   // (the player's own Join: the last host's line goes)
     // steam-opt-in-0151: a Steam code while Use Steam is not on: asked first (the player's own join only). The code is
     // the line's first word: the host's copied line and a Friends row are "S-<code> <password>" (review of
     // fix-steam-code-tab-join-0151: those got HostMenu's "turn on Use Steam" refusal, not the question); Yes joins
@@ -1832,7 +1834,8 @@ void StepLeaveTrip() {
 
 // `to_title`: the player's own Leave as a guest in the friend's save (LeaveWalks). An end they did not ask for never
 // walks: the note says where they are, with the Title screen row.
-void Leave(bool to_title) {
+// `host_ended`: not the player's Leave, the host stopped the session: the title keeps what it says of that.
+void Leave(bool to_title, bool host_ended) {
     Fresh();
     g_unsaved.reset();
     if (g_save_first) {   // (a join that waits for its save: nothing of it has started)
@@ -1850,7 +1853,11 @@ void Leave(bool to_title) {
     g_join_planned = g_join_keeps = false;
     g_room_fallback.clear();
     LOG_INFO(Core, "coop: multiplayer tab: {}", g_doing == "hosting" ? "stop hosting" : "leave the friend's game");
-    CoopTitle::StopSaveWait();   // (A303: before the client goes, or the title says that the host's game ended)
+    if (host_ended) {
+        CoopTitle::HostEndedSaveWait();
+    } else {
+        CoopTitle::StopSaveWait();   // (A303: before the client goes, or the title says that the host's game ended)
+    }
     // (co-op that came with the game's start has no session of HostMenu's to stop: its client is ended here, the server
     // and the other players go on; fix-leave-config-session-0152: the menu's Leave left it running)
     const bool from_start = g_coop_on;

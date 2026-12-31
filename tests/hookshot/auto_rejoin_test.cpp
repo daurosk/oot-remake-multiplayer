@@ -499,10 +499,11 @@ TEST_CASE("co-op ended: every note goes through SetEndNote, and the chat has the
     CHECK(count("SetNote({\"Co-op stopped") == 0);
     CHECK(count("    SaySaveInChat();") == 3);   // (Leave, the tries given up, the walk not there)
     // guest-leave-to-title-0153: only the player's own Leave and the Title screen row walk; the three ends nobody asked
-    // for (the link loop, the host ended, turned away) call Leave() as it is.
+    // for never walk: the link loop and turned away call Leave() as it is, the host ended says so to the title.
     CHECK(count("Leave(LeaveWalks());") == 1);
     CHECK(count("Leave(true);") == 1);
-    CHECK(count("            Leave();\n") == 3);
+    CHECK(count("            Leave();\n") == 2);
+    CHECK(count("            Leave(false, true);\n") == 1);
     CHECK(count("return WalkToTitle();") == 1);   // (Leave)
     CHECK(count("return g_doing != \"hosting\" && CoopSave::PlaysCoopSave() && !CoopRaceMode::InForce();") == 1);
 }
@@ -517,7 +518,7 @@ TEST_CASE("leave: the menu's Leave also ends co-op that came with the game's sta
         return pause.substr(at, pause.find("\n}\n", at) - at);
     };
     // the one Leave every row, page and window asks for ends the start's client, before the walk to the title returns
-    const std::string leave = body("void Leave(bool to_title)");
+    const std::string leave = body("void Leave(bool to_title, bool host_ended)");
     const auto ends = leave.find("EndLauncher(\"the player left\", true);");
     REQUIRE(ends != std::string::npos);
     CHECK(ends < leave.find("return WalkToTitle();"));
@@ -562,8 +563,12 @@ TEST_CASE("our own Leave on the title: the wait for the host's save stops before
         return pause.find("CoopTitle::StopSaveWait();", from) < goes;
     };
     CHECK(stops_first("\nvoid EndLauncher(const char* why, bool keep_ini = false) {", "CoopHook::End();"));   // (the launcher's session)
-    CHECK(stops_first("\nvoid Leave(bool to_title) {", "HostMenu().LeaveSoon();"));    // (the menu's own)
-    CHECK(stops_first("\nvoid Leave(bool to_title) {", "EndLauncher(\"the player left\", true);"));
+    CHECK(stops_first("\nvoid Leave(bool to_title, bool host_ended) {", "HostMenu().LeaveSoon();"));    // (the menu's own)
+    // (the host ended the session: co-op's own leave is not the player's, the title keeps what it says, NEXT2-463)
+    const auto ended = pause.find("the host ended the session: co-op stopped, no rejoin tries");
+    REQUIRE(ended != std::string::npos);
+    CHECK(pause.find("Leave(false, true);", ended) < pause.find("SetEndNote(", ended));
+    CHECK(stops_first("\nvoid Leave(bool to_title, bool host_ended) {", "EndLauncher(\"the player left\", true);"));
 }
 
 TEST_CASE("auto-rejoin: the host ended the session: no reconnect tries, with reconnect on and Auto-rejoin on or off") {

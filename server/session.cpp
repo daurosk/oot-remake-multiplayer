@@ -4150,6 +4150,9 @@ void Session::on_damage(ConnectionId id, Connection& c, Damage& d, std::uint64_t
 
   if (o.ask || o.root || o.projectile || o.fish || busy(c) || !has_loaded(id, o)) return;
   if (puzzle_root(o)) return;  // design-deku-scrubs-231-0144: a stun never moves an order puzzle (its owner's manager)
+  // One that holds its owner's Link stays there: a friend's hit frees that player in the game that holds them
+  // (coop_friend_frees.h).
+  if (o.grabbed.contains(*o.owner)) return;
   const std::uint64_t cooldown_us = d.amount == 0 ? config_.stun_handover_cooldown_us : config_.handover_cooldown_us;
   if (o.changed_at != 0 && now_us - o.changed_at < cooldown_us) return;
   auto owner = connections_.find(*o.owner);

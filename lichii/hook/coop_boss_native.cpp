@@ -996,7 +996,8 @@ void Table::Publish(const std::vector<Boss>& bosses) {
             // again, once, within kPlainWatchSteps of the hand-over. Out of that window, as before (never judged).
             if (b.role == Role::owner && e.made_ours_at != 0 && steps_ - e.made_ours_at <= kPlainWatchSteps &&
                 !e.dying) {
-                Hold(e, b, member_waits(b), kPlainStallSteps, kMaxPlainStallRechoices);
+                // (one that holds our Link is at work, not stuck)
+                Hold(e, b, member_waits(b) || b.holding, kPlainStallSteps, kMaxPlainStallRechoices);
             }
         } else {
             // Probe 3 run 20261123-092928: Twinrova's sisters died here (life 0, their owner's death) mid-fight, no
@@ -5603,6 +5604,16 @@ bool Table::FightRuns(std::uint64_t actor) const {
     std::lock_guard lock(mutex_);
     const Entry* e = FindActor(actor);
     return e != nullptr && FightRuns(*e, NotBegun(e->name));
+}
+
+bool Table::LetGo(std::uint64_t actor) {
+    std::lock_guard lock(mutex_);
+    Entry* e = FindActor(actor);
+    if (e == nullptr || e->role != Role::owner || e->dying) {
+        return false;
+    }
+    e->rechoose = true;
+    return true;
 }
 
 bool Table::ChooseAgain(std::uint64_t actor, std::uint64_t wait) {

@@ -17,7 +17,9 @@ bool Screams(std::string_view name) {
            name == "Enemy_Gibdo";
 }
 
-bool Holds(std::string_view name) { return Screams(name) || name == "Enemy_DeadHand_Hand"; }
+bool Holds(std::string_view name) {
+    return Screams(name) || name == "Enemy_DeadHand_Hand" || name == "Enemy_LikeLike";
+}
 
 Rescue::Did Rescue::Walk(bool on, const std::vector<Holder>& holders, const std::optional<Point>& link, bool frozen,
                          std::uint64_t now_ms) {
@@ -26,11 +28,33 @@ Rescue::Did Rescue::Walk(bool on, const std::vector<Holder>& holders, const std:
     holders_ = holders;
     link_ = link;
     Did did;
-    if (!on || !link) {
-        screamer_ = freed_ms_ = freed_by_ = woke_ms_ = 0;
+    if (!link) {
+        screamer_ = freed_ms_ = freed_by_ = woke_ms_ = let_go_ = watched_ = hit_ = 0;
+        like_free_ = false;
         return did;
     }
-    if (!frozen) {
+    if (!on && !like_free_) {
+        freed_ms_ = freed_by_ = let_go_ = watched_ = 0;
+    }
+    if (!on) {
+        screamer_ = woke_ms_ = 0;
+    }
+    if (watched_ != 0) {
+        const auto h = std::find_if(holders_.begin(), holders_.end(),
+                                    [this](const Holder& x) { return x.address == watched_; });
+        if (h == holders_.end() || !Has(*h)) {
+            did.ended = std::exchange(watched_, 0);
+            did.by = by_;
+        } else if (now_ms >= freed_ms_ + kMercyMs) {
+            did.kept = std::exchange(watched_, 0);
+            did.by = by_;
+        }
+    }
+    if (let_go_ != 0) {
+        did.let_go = watched_ = std::exchange(let_go_, 0);
+        did.by = by_;
+    }
+    if (!on || !frozen) {
         screamer_ = 0;
     } else if (!Mercy(now_ms)) {
         if (screamer_ == 0) {
@@ -52,11 +76,12 @@ Rescue::Did Rescue::Walk(bool on, const std::vector<Holder>& holders, const std:
             if (h != holders_.end() && h->life < screamer_life_) {
                 freed_ms_ = now_ms;
                 freed_by_ = h->address;
+                like_free_ = false;
                 screamer_ = woke_ms_ = 0;
             }
         }
     }
-    if (frozen && Mercy(now_ms) && (woke_ms_ == 0 || now_ms - woke_ms_ >= kAgainMs)) {
+    if (on && frozen && Mercy(now_ms) && (woke_ms_ == 0 || now_ms - woke_ms_ >= kAgainMs)) {
         woke_ms_ = now_ms;
         did.wake = true;
     }
@@ -64,36 +89,49 @@ Rescue::Did Rescue::Walk(bool on, const std::vector<Holder>& holders, const std:
     return did;
 }
 
-bool Rescue::Grabs(std::uint64_t address) const {
-    std::lock_guard lock(mutex_);
-    return on_ && link_ && std::any_of(holders_.begin(), holders_.end(), [&](const Holder& h) {
-               return h.address == address && h.ours && h.verb == kGrab && Far(h.at, *link_) <= kHoldM;
+bool Rescue::Has(const Holder& h) const {
+    return h.like ? h.rides : h.verb == kGrab && link_ && Far(h.at, *link_) <= kHoldM;
+}
+
+bool Rescue::GrabsLocked(std::uint64_t address) const {
+    return link_ && std::any_of(holders_.begin(), holders_.end(), [&](const Holder& h) {
+               return h.address == address && h.ours && (on_ || h.like) && Has(h);
            });
 }
 
-void Rescue::Hit(std::uint64_t address, std::uint64_t now_ms) {
-    if (!Grabs(address)) return;
+bool Rescue::Grabs(std::uint64_t address) const {
     std::lock_guard lock(mutex_);
-    if (Mercy(now_ms)) return;  // (more hits do not make it longer)
+    return GrabsLocked(address);
+}
+
+void Rescue::Hit(std::uint64_t address, std::uint8_t by, std::uint64_t now_ms) {
+    std::lock_guard lock(mutex_);
+    if (!GrabsLocked(address) || Mercy(now_ms)) return;  // (more hits do not make it longer)
     freed_ms_ = now_ms;
-    freed_by_ = address;
+    let_go_ = hit_ = address;
+    by_ = by;
+    like_free_ = std::any_of(holders_.begin(), holders_.end(),
+                             [address](const Holder& h) { return h.address == address && h.like; });
 }
 
 Ask Rescue::On(std::uint64_t bsa, std::int32_t verb, std::int32_t running, std::uint64_t now_ms) const {
     if (verb != kGrab || bsa == 0) return Ask::leave;
     std::lock_guard lock(mutex_);
-    if (!Mercy(now_ms) || std::none_of(holders_.begin(), holders_.end(),
-                                       [bsa](const Holder& h) { return h.bsa == bsa && h.ours; })) {
+    const auto h = std::find_if(holders_.begin(), holders_.end(), [&](const Holder& x) {
+        return x.bsa == bsa && x.ours && (on_ || x.like);
+    });
+    if (!Mercy(now_ms) || h == holders_.end()) {
         return Ask::leave;
     }
     if (running != kGrab) return Ask::busy;
-    return now_ms >= freed_ms_ + kLetGoMs ? Ask::wait : Ask::leave;
+    // The one that was hit is asked to choose again: a grab it asks for now would start a new catch.
+    return h->address == hit_ || now_ms >= freed_ms_ + kLetGoMs ? Ask::wait : Ask::leave;
 }
 
 bool Rescue::Skips(std::int32_t link_verb, std::uint64_t now_ms) const {
     if (link_verb != kFrozen) return false;
     std::lock_guard lock(mutex_);
-    return Mercy(now_ms);
+    return on_ && Mercy(now_ms);
 }
 
 void Rescue::Reset() { Walk(false, {}, std::nullopt, false, 0); }

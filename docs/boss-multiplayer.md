@@ -506,11 +506,11 @@ Not run in a game yet. With "Multiplayer fights" on, two or more players near an
 
 ### A friend's hit frees you (multiplayer fights)
 
-Not run in a game yet. With "Multiplayer fights" on and another player near, a friend's hit on the ReDead or Gibdo whose scream froze you, or on the ReDead, Gibdo or Dead Hand's hand that holds you, frees you, and none of them freezes or grabs you again for 5 s. Mashing the buttons works as ever.
+Not run in a game yet. With "Multiplayer fights" on and another player near, a friend's hit on the ReDead or Gibdo whose scream froze you, or on the ReDead, Gibdo or Dead Hand's hand that holds you, frees you, and none of them freezes or grabs you again for 5 s. A Like Like that holds you needs no option ("A Like Like's hold in co-op"). A hit of 0 damage counts too. Mashing the buttons works as ever.
 
 - **It runs in the held player's game** (`CoopFriendFrees`, `lichii/hook/coop_friend_frees.{h,cpp}`): the Link is frozen there, and the enemy that grabs him is run there. No message of its own.
 - **The scream**: our Link runs InterruptSleepParalysis (239). The one that screamed is the nearest ReDead or Gibdo within 8 m, one playing `Shout` first. A frozen Link hits nothing, so when it loses life a friend hit it (a bomb he laid before counts too: any life it loses does; with several ReDeads near, the wrong one may be taken for the screamer). Our Link's Wait is asked, by the way that ends a stun (`CoopPvpStunGame::Wake`), again every 150 ms while he is still frozen, and with it the game's own heal of his SleepParalysis condition (210 frames), which would else keep him in that reaction. For 5 s his own 239 is answered as taken.
-- **The grab** (BasicAttack 112): the friend's hit goes in through the holder's invincibility if it has one, so its own reaction ends the grab. If it still grabs 250 ms later, its next ask becomes a Wait. For 5 s a new 112 is answered as a busy slot. All this also starts at one that runs its grab within 2.5 m and has not caught the player yet.
+- **The grab** (BasicAttack 112): the friend's hit goes in through the holder's invincibility if it has one, and its AI is asked to choose again (the game's own set of its brain verb, as for a stuck enemy), so the grab's own leaving step lets go. From the hit on, a grab ask of the one that was hit becomes a Wait at once (another holder's after 250 ms). For 5 s a new 112 is answered as a busy slot. All this also starts at one that runs its grab within 2.5 m and has not caught the player yet. A ReDead's or Gibdo's grab is not said to be "held here": a friend's hit may still hand it to the hitter, which also lets the held player go.
 - **To see in a game**: whether a holder takes no hit while it holds, whether its AI asks 112 again while it runs it (only then does the Wait come), whether the Wait ends the freeze at once, and how the let-go looks.
 
 ## Who each boss attack goes at (read-150-boss-aim-0141, issue #150, code read of dev 60c7d44af; sisters row after build-bpt-4, 6b9ec6c9f)
@@ -632,18 +632,25 @@ own death. Dark Link runs his own AI in each game (the mirror), so two co-op cas
 
 ### A Like Like's hold in co-op
 
-- **Freeing a friend:** any player's hit on it lets its catch go, the game's own way. The game whose Link it holds says
-  "held here" (`object_presence::grabbed_here`, as for a carried Cucco), so the server runs it in that game at once. This works with the
-  Multiplayer fights off too.
-- **It holds longer only while a friend is near (Multiplayer fights on; not yet seen in a game):** with two players who can act
-  within 30 m of it (not downed, away or gone), `GachaInputFrame` on its own `Enemy_LikeLike.action.BasicAttack.module`
-  board is 480 frames (8 s) instead of 330 (5.5 s). It lets go by itself then. The game reads the time as a hold
+- **Freeing a friend** (shown in a two-game run, both ways round): another player's hit on it, also one of 0 damage, lets its catch go.
+  A sword hit alone does not: while it eats, the game reads no hit. So the held player's game asks its AI to choose
+  again (the game's own set of its brain verb, as for a stuck enemy), and the catch's own leaving step lets go
+  (`CoopFriendFrees`, `coop_friend_frees.{h,cpp}`); it takes no new catch for 5 s of real time. The game whose Link it holds says
+  "held here" (`object_presence::grabbed_here`, as for a carried Cucco), so the server runs it in that game at once,
+  and no hit moves it to the hitter. It is not judged as stuck while it holds. This works with the
+  Multiplayer fights off too. The held player's own hits and presses are the game's own.
+- **It holds longer only while a friend is near (Multiplayer fights on):** with two players who can act
+  within 30 m of it (not downed, away or gone), `GachaInputFrame` of its `Enemy_LikeLike.action.BasicAttack.module`
+  is 480 frames instead of 330. It is about 8 s instead of about 5.5 (timed in two games
+  from the catch to the release: 7.3 to 9.5 s against 5.2 to 5.5 s; the times are loose, and why they differ from the
+  number's 8 s is not known). The value is not on the AI board: the board takes it from the
+  Like Like's `RestraintParam` file, and the bind's pointer (+0x8) says where. Going by the game's data, every Like
+  Like uses that one file, so while one has a friend near, all in that game hold longer. The last one puts it back. It lets go by itself then. The game reads the time as a hold
   starts, so a hold that has begun keeps its time when the friend leaves. Otherwise the game's own value
   (`coop_boss_pieces.h`; tests: `tests/lichii/boss_pieces_test.cpp`, `objects_test.cpp`).
 - **The one caught always gets free:** that module ends a hold by this one timer or by its catch being off it, and the
   timer runs out sooner with each press (`GachaTimeSpeed` 24), so a longer time only takes more presses.
-- **To check in the game:** the same data has `MaxRestraintFrame` (360, 6 s). That module does not read it, and what
-  does is not known; if it ends a hold, the 8 seconds stop at 6.
+- The same data has `MaxRestraintFrame` (360, 6 s). It does not end a hold: holds of 7.3 s were seen.
 
 ## Whole-game survey (2026-11-21): every enemy, room event and push puzzle
 

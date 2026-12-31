@@ -661,6 +661,8 @@ struct Boss {
     SleepRead sleep{};  // build-enemy-copy-awake-p0a-0145: why it sleeps (the line; copies only)
     // A boss copy's: its owner's newest animation (Sync::BossOwnerAnimations; "": none came), for RollIsDone.
     std::string owner_animation = {};
+    // It holds our Link now (coop_friend_frees.h): not judged by the stall check.
+    bool holding = false;
 };
 
 // build-enemy-copy-asleep-0145: whether our game updates a copy whose actor state (+0x2c) reads `state`: only state 4
@@ -1630,6 +1632,9 @@ public:
     // kUnlockWaitSteps). False: not so.
     static constexpr std::uint64_t kUnlockWaitSteps = 3;
     bool ChooseAgain(std::uint64_t actor, std::uint64_t wait = kUnlockWaitSteps);
+    // A friend's hit on one of ours that holds our Link (coop_friend_frees.h): its AI chooses again, a plain
+    // enemy's too, and its own leaving step lets go. False: not ours to run, dying, or not on the table.
+    bool LetGo(std::uint64_t actor);
     // build-twinrova-idle-2-0144 B (rca-twinrova-idle-2-0144; coop_boss_sisters.h): attack starts of Twinrova's
     // sisters while ours (Boss::attacking off -> on, the log's "attack starts"), since the last call.
     std::uint64_t TakeSisterAttackStarts();

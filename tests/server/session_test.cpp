@@ -14835,6 +14835,19 @@ TEST_CASE("row 232: the grab hand-over waits for the owner's attack to end, and 
   }
 }
 
+// friend-frees: one that holds its owner's Link is not handed to the player whose hit of 0 damage it got.
+TEST_CASE("friend frees: a stun on an enemy that holds its owner's Link leaves it with that player") {
+  OwnerHarness h;
+  h.receive(1, flagged_present("Field", {placed(7)}, object_presence::grabbed_here), kChannelOwnership);
+  h.receive(2, present_in("Field", {placed(7)}), kChannelOwnership);
+  h.stand(1, 4);
+  h.stand(2, 6);
+  h.clear();
+  h.receive(2, Damage{0, placed(7), 0, 0, 0, {}, {}}, kChannelOwnership);
+  CHECK(messages_to<HandoverAsk>(h, 1).empty());
+  CHECK(h.session.stats().stun_to_stunner == 0);
+}
+
 // Row 306: a Cucco another player's Link holds (grabbed_here on a non-boss) goes to that game at once, through the
 // owner's fight lock (its own carry or area claim, 12 s) and the hand-over cooldown; a chase (targeting) alone waits.
 TEST_CASE("row 306: a held non-boss goes to its holder at once, fight lock or not, not while its owner holds it") {

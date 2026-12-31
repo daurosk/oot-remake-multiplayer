@@ -9652,6 +9652,37 @@ TEST_CASE("build-sync-enemies-0144 P1: a plain enemy copy made ours chooses agai
     CHECK(t.Totals().owner_rechosen == 1);
 }
 
+TEST_CASE("friend frees: a plain enemy that holds our Link is not judged stuck, and LetGo has its AI choose again") {
+    FakeGuest g;
+    const std::int32_t brain = 4;
+    g.Write(kBsa + addr::kBsaBrainVerb, &brain, 4);
+    Table t;
+    t.SetOn(true, true);
+    t.Publish({Baba(Role::copy)});
+    t.Receive(kActor, BossBsa{3, 4, std::nullopt, {}});
+    while (t.Step(g, false, 0, kMain)) {
+        CHECK_FALSE(t.Step(g, true, 0, kMain));
+    }
+    Boss held = PlainOwnerIn("Attack", 4);
+    held.holding = true;
+    t.Publish({held});
+    REQUIRE(t.Step(g, false, 0, kMain));  // (the hand-over's own re-choice)
+    CHECK_FALSE(t.OnBrainVerb(kBsa, brain, true, true));
+    CHECK_FALSE(t.Step(g, true, 0, kMain));
+    for (std::uint64_t i = 0; i < Table::kPlainStallSteps * 2; ++i) {
+        CHECK_FALSE(t.OnActionVerb(kBsa, GameRequest(5, kNode), false, false));
+        t.Publish({held});
+        CHECK_FALSE(t.Step(g, false, 0, kMain));
+    }
+    CHECK(t.Totals().owner_stalls == 0);
+    CHECK_FALSE(t.LetGo(kActor + 0x1000));
+    REQUIRE(t.LetGo(kActor));
+    const auto c = t.Step(g, false, 0, kMain);
+    REQUIRE(c);
+    CHECK(c->function == kMain + addr::kSetBrainVerb);
+    CHECK(c->x[1] == 4);
+}
+
 TEST_CASE("build-sync-enemies-0144 P1: a plain enemy stuck in one move soon after it was made ours chooses again, once") {
     FakeGuest g;
     const std::int32_t brain = 4;

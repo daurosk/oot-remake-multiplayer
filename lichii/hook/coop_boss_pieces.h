@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Small things that fights played together get while the host's Enhancement option is on (docs/boss-multiplayer.md):
 // - Ganon's attacks play faster and hurt more, by how many players are in his fight (kGanonSteps).
-// - A Like Like holds its catch up to 8 seconds instead of 5.5 while a friend is near to free them.
+// - A Like Like holds its catch about 8 seconds instead of 5.5 (timed 7.3 to 9.5) while a friend is near to free them.
 // Solo, with the option off or with one player there, nothing is written: the game's own values.
 //
-// They are floats on the actor's own AI board (an AI graph's blackboard, coop_pivot.h `ai`), written per
-// actor, so nothing else in the game reads them. Each is put back by Tuner only while it is still what we wrote.
+// They are floats an AI graph's blackboard names (coop_pivot.h `ai`). A key is kept on the board itself (per actor) or,
+// as the Like Like's is, taken from a parameter file (RestraintParam): that value is in the file's object, one for every actor that uses the file, and stays when the actor is gone. So it is
+// changed once however many use it, and put back when the last one is done. Only while it is still what we wrote.
 #pragma once
 
 #include <array>
@@ -15,7 +16,9 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "coop_pivot.h"
@@ -98,7 +101,7 @@ private:
 inline constexpr std::string_view kLikeLike = "Enemy_LikeLike";
 // Enemy_LikeLike.action.BasicAttack.module: frames (60 a second) it keeps its catch; read as the hold starts.
 inline constexpr std::array<std::string_view, 1> kHoldKeys{"GachaInputFrame"};
-inline constexpr float kHoldFrames = 480.0f;  // 8 s (its own: 330)
+inline constexpr float kHoldFrames = 480.0f;  // 8 s by the number (its own: 330); timed 7.3 to 9.5 s against 5.2 to 5.5
 inline constexpr float kFriendNearM = 30.0f;  // a friend this near can come and hit it
 
 // ---- floats on an actor's AI boards ----
@@ -108,9 +111,23 @@ inline constexpr std::uint64_t kCount = 0x40;
 inline constexpr std::uint64_t kValues = 0x48;
 inline constexpr std::uint64_t kBindCount = 0xb0;
 inline constexpr std::uint64_t kBinds = 0xb8;
+inline constexpr std::uint64_t kBindParam = 0x8;   // in a bind: where the parameter file's value is; 0: none
+inline constexpr std::uint64_t kSharedF32 = 0x48;  // in [board + ai::kBoardShared]: a bit per float its setter leaves alone
 }  // namespace board
-// Where board `in` keeps its float `name` itself; none when it does not name it, takes it from another board, or a read fails.
+struct FloatPlace {
+    std::uint64_t at = 0;
+    bool param = false;  // in a parameter file's object: other actors read the same one
+};
+// Where the float `name` of board `in` is, as the game's own getter finds it; none when the board does not name it, takes
+// it from another board, or a read fails.
+std::optional<FloatPlace> FindFloat(const Read& read, std::uint64_t in, std::string_view name);
 std::optional<std::uint64_t> FloatAt(const Read& read, std::uint64_t in, std::string_view name);
+
+// What the game's own value of a key can be. Anything else is not that value: left alone, and said.
+struct Range {
+    float low = 0, high = 0;
+};
+inline constexpr Range kHoldRange{60.0f, 1800.0f};  // frames (the Like Like's file: 330)
 
 // The floats we changed, by actor, with what they were.
 class Tuner {
@@ -118,25 +135,49 @@ public:
     // Sets every key of `keys` on `actor`'s boards to `value`. Looks at the boards only when
     // the actor is new, ours were overwritten, or (nothing found) every kRetryMs. Answers how many floats it wrote now.
     std::size_t Set(std::uint64_t actor, const std::string_view* keys, std::size_t count, float value,
-                    std::uint64_t now_ms, const Read& read, const Write& write);
+                    Range range, std::uint64_t now_ms, const Read& read, const Write& write);
     std::size_t Restore(std::uint64_t actor, const Read& read, const Write& write);
     std::size_t RestoreAll(const Read& read, const Write& write);
     std::vector<std::uint64_t> Actors() const;
     bool Any() const { return !actors_.empty(); }
-    void Forget() { actors_.clear(); }
+    // For the log. What the last Set wrote: "GachaInputFrame 330 to 480, ...".
+    const std::string& Wrote() const { return wrote_; }
+    // The values the last Set found outside their range, each told once per actor until Forget; empty: none.
+    const std::string& Odd() const { return odd_; }
+    // Whether Set has looked for kMissMs and found none of the actor's keys: true once per actor until Forget.
+    bool Missed(std::uint64_t actor, std::uint64_t now_ms);
+    void Forget() {
+        missed_.clear();
+        odd_said_.clear();
+        actors_.clear();
+        params_.clear();
+    }
     static constexpr std::uint64_t kRetryMs = 500;
+    static constexpr std::uint64_t kMissMs = 5000;
 
 private:
     struct Entry {
         std::uint64_t board = 0, file = 0, at = 0;
         float was = 0, wrote = 0;
+        bool param = false;
+    };
+    struct Param {  // a parameter file's float we changed, by its address
+        float was = 0, wrote = 0;
+        std::set<std::uint64_t> users;
     };
     struct Actor {
         std::uint64_t looked_ms = 0;
+        std::uint64_t first_ms = 0;
+        bool found = false;  // a value of its keys was there, changed or not
         std::vector<Entry> entries;
     };
-    static bool Ours(const Entry& e, const Read& read);
+    bool Ours(const Entry& e, const Read& read) const;
+    bool PutBack(std::uint64_t actor, const Entry& e, const Read& read, const Write& write);
     std::map<std::uint64_t, Actor> actors_;
+    std::map<std::uint64_t, Param> params_;
+    std::string wrote_, odd_;
+    std::set<std::uint64_t> missed_;                               // told so already
+    std::set<std::pair<std::uint64_t, std::string>> odd_said_;     // (actor, key)
 };
 
 }  // namespace CoopBossPieces

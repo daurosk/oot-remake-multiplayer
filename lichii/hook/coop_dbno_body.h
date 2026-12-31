@@ -641,7 +641,8 @@ public:
     // A stick noted longer ago than this is not used (the pad stopped: a pause, a load).
     static constexpr std::uint64_t kCrawlStickFreshUs = 200'000;
     // Any thread (the downed pad, coop_dbno_game OnPad): our Link's left stick, -1..1 each (y up = forward).
-    void NoteStick(float x, float y, std::uint64_t now_us);
+    // `camera_stick`: the right stick is held, so the player turns the camera (issue 620).
+    void NoteStick(float x, float y, std::uint64_t now_us, bool camera_stick = false);
     struct StickNow {
         float x = 0;
         float y = 0;
@@ -657,7 +658,45 @@ public:
     struct Ground {
         float yaw = 0;
         float length = 0;
+        float view = 0;  // the camera's own yaw (the stick straight ahead): the log's (PushTurn)
     };
+    // Issue 620: one push of the stick on our downed Link, from leaving the dead zone to going back into it. Frames with
+    // no step between (his crawl held up at a wall or a friend, no camera) are the same push for kPushGapUs. Pure.
+    struct Push {
+        // This frame is of a push: the one before goes on, or a new one begins (let go, the gap, another `id`).
+        void Frame(const Ground& now, std::uint64_t now_us, std::uint32_t id);
+        void End() { on = false; }
+
+        // The steer. In child Link's crawl the low view turns with him, so a stick held to a side, read against the
+        // view drawn now, was never reached: he went round for as long as it was held (a play test: Link -362 degrees,
+        // the camera -350). So with `keep` the stick is read against the view the push began with. A stick moved more
+        // than kPushTurnRad from where it was then takes the view of now, and that place is where it is measured
+        // from next (never from the frame before: a slow roll takes it too). Not `keep`: the view drawn now.
+        Ground Steer(const Ground& now, bool keep);
+
+        // The log: how far he and the camera turned in this push. Both are summed step by step, since a camera that
+        // went once round shows the angle it began with. True once a push, when he is past kSpinRad with `heading`.
+        // The camera turned as well: the view went with him. It did not: the player's thumb went round.
+        bool Turned(float heading, const Ground& now);
+
+        bool on = false;
+        std::uint32_t push_id = 0;
+        std::uint64_t last_us = 0;
+        bool kept = false;      // `view` and `view_stick` are taken
+        float view = 0;         // the camera's yaw the stick is read against
+        float view_stick = 0;   // the stick from the camera's ahead when it was taken, right positive
+        bool summed = false;    // the log's: `last_heading` and `last_view` are this push's
+        float last_heading = 0;
+        float last_view = 0;
+        float turned = 0;       // radians, signed, since the push began
+        float view_turned = 0;
+        float stick_start = 0;
+        float stick = 0;
+        bool noted = false;     // this push has its line
+    };
+    static constexpr float kPushTurnRad = 0.523598776f;  // 30 degrees
+    static constexpr float kSpinRad = 6.28318531f;
+    static constexpr std::uint64_t kPushGapUs = 500'000;
     std::optional<std::array<float, 3>> TurnAxis(std::uint64_t actor, std::uint32_t state,
                                                  const std::array<float, 3>& axis, std::optional<Ground> ground,
                                                  std::uint64_t now_us);
@@ -848,6 +887,12 @@ private:
     std::atomic<std::uint64_t> stick_at_us_{0};                     // ... and when (0: never)
     std::uint64_t turn_last_us_ = 0;  // TurnAxis's last call that turned or held (0: none this crawl)
     bool turn_noted_ = false;         // TurnAxis's first turn of this down noted
+    Push push_;                       // issue 620: the push of the stick now (TurnAxis, StepSteer)
+    std::atomic<std::uint32_t> push_id_{0};     // counts each stick let go (NoteStick), also in a menu's short stay
+    std::atomic<bool> camera_stick_{false};     // the player turns the camera now (NoteStick)
+    bool KeepsView() const;
+    void NoteSpin();
+    void WorldMoves();                // a fall, water, the void: the world has him (airborne_), his push is over
     bool turn_camera_noted_ = false;  // ... and its first "no camera"
     // Patch 0056 (StepSteer): our held Link's work while we steer him (SkipMove's compare), our direction's
     // address (block_ + kBlockDir: our own call passes it), whether the hello saw the wrap.

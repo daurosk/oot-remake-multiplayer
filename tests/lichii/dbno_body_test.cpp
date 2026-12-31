@@ -3815,3 +3815,354 @@ TEST_CASE("dbno body (trial seats S2): seats up, or none: nothing is called") {
     CHECK(RunFrame(c, g, 1100).empty());
     CHECK(c.SeatHeldActor(1) == 0);
 }
+
+namespace {
+// A camera turned to `view` (yaw) on the ground: the stick right of its ahead is a smaller yaw, as in the game.
+Crawl::Ground SeenFrom(float view, float x, float y) {
+    const float yaw = std::remainder(view - std::atan2(x, y), 360 * kDeg);
+    return {yaw, std::hypot(x, y), view};
+}
+std::vector<std::string> SpinLines(Crawl& c) {
+    std::vector<std::string> out;
+    for (const auto& line : c.TakeNotes()) {
+        if (line.find("degrees in one push of the stick") != std::string::npos) {
+            out.push_back(line);
+        }
+    }
+    return out;
+}
+}  // namespace
+
+TEST_CASE("dbno body (issue 620): the turn of one push is summed, his and the camera's, and starts again with the next") {
+    Crawl::Push push;
+    std::uint64_t us = 1'000'000;
+    const auto step = [&](float heading, const Crawl::Ground& ground, std::uint64_t dt = 16'000, std::uint32_t id = 0) {
+        push.Frame(ground, us += dt, id);
+        return push.Turned(heading, ground);
+    };
+    // The camera turns with him, 10 degrees a step: past once round, both sums say so (the angles alone are the first).
+    float yaw = 0;
+    int steps = 0;
+    while (!step(yaw, SeenFrom(yaw, 1, 0)) && steps < 100) {
+        ++steps;
+        yaw = std::remainder(yaw - 10 * kDeg, 360 * kDeg);
+    }
+    CHECK(steps == 37);
+    CHECK(push.turned == doctest::Approx(-370 * kDeg));
+    CHECK(push.view_turned == doctest::Approx(-370 * kDeg));
+    CHECK(push.stick_start == doctest::Approx(90 * kDeg));
+    CHECK(push.stick == doctest::Approx(90 * kDeg));
+    CHECK_FALSE(step(yaw, SeenFrom(yaw, 1, 0)));  // once a push
+    // A new push starts at nothing.
+    push.End();
+    CHECK_FALSE(step(yaw, SeenFrom(yaw, -1, 0)));
+    CHECK(push.turned == 0.0f);
+    CHECK(push.view_turned == 0.0f);
+    CHECK(push.stick_start == doctest::Approx(-90 * kDeg));
+    // Left and right by turns: he never goes round, however long the push.
+    push.End();
+    for (int i = 0; i < 200; ++i) {
+        CHECK_FALSE(step((i % 20 < 10 ? i % 10 : 10 - i % 10) * 10 * kDeg, SeenFrom(0, 1, 0)));
+    }
+    CHECK(push.view_turned == 0.0f);
+    // Frames left out are the same push up to kPushGapUs; past it, or with the stick let go meanwhile, a new one.
+    push.End();
+    step(0, SeenFrom(0, 1, 0));
+    step(-10 * kDeg, SeenFrom(0, 1, 0), Crawl::kPushGapUs);
+    CHECK(push.turned == doctest::Approx(-10 * kDeg));
+    step(-20 * kDeg, SeenFrom(0, 1, 0), Crawl::kPushGapUs + 1);
+    CHECK(push.turned == 0.0f);
+    step(-30 * kDeg, SeenFrom(0, 1, 0));
+    CHECK(push.turned == doctest::Approx(-10 * kDeg));
+    step(-40 * kDeg, SeenFrom(0, 1, 0), 16'000, 1);
+    CHECK(push.turned == 0.0f);
+}
+
+TEST_CASE("dbno body (issue 620): a downed adult who goes round in one push of the stick is noted once a push") {
+    Guest g;
+    Crawl c;
+    float view = 0;
+    c.SetGroundOf([&view](float x, float y) -> std::optional<Crawl::Ground> { return SeenFrom(view, x, y); });
+    c.SetSteerWrapped(true);
+    SetState(g, 0x10u);  // (with the low crawl view too: only child Link's push keeps its view)
+    AdultHeld(c, g);
+    std::uint64_t t = 1116;
+    bool follows = false;
+    const auto push = [&](float x, float y, int frames) {
+        for (int i = 0; i < frames; ++i) {
+            c.NoteStick(x, y, t * 1000);
+            RunFrame(c, g, t);
+            t += 16;
+            if (follows) {
+                view = AxisYaw(SteerDir(g));
+            }
+        }
+    };
+    // The camera stands still: right for 6 s turns him 90 degrees, no line.
+    push(0, 1, 1);
+    push(1, 0, 375);
+    CHECK(SpinLines(c).empty());
+    // It turns with him: not a word before he is once round (3 s), then one line, however long the push.
+    push(0, 0, 1);
+    follows = true;
+    push(1, 0, 180);
+    CHECK(SpinLines(c).empty());
+    push(1, 0, 375);
+    const auto lines = SpinLines(c);
+    REQUIRE(lines.size() == 1);
+    INFO(lines[0]);
+    CHECK(lines[0].find("our downed adult Link turned -36") != std::string::npos);
+    CHECK(lines[0].find("the camera turned -") != std::string::npos);
+    CHECK(lines[0].find("(right positive): 90 at the start, 90 now") != std::string::npos);
+    // Short pushes, let go between them: each starts again, so they never add up. A long one after them has its line.
+    c.Want(Want(false, false, true, kActor));
+    RunFrame(c, g, t);
+    const std::uint64_t base = t;
+    AdultHeld(c, g, base);
+    t = base + 1116;
+    for (int i = 0; i < 5; ++i) {
+        push(1, 0, 100);
+        push(0, 0, 1);
+    }
+    CHECK(SpinLines(c).empty());
+    push(1, 0, 375);
+    CHECK(SpinLines(c).size() == 1);
+}
+
+TEST_CASE("dbno body (issue 620): a downed child whose crawl goes round in one push of the stick is noted once a push") {
+    Guest g;
+    Crawl c;
+    ChildDown(c, g, true, addr::kDoActionCrawl);
+    std::uint64_t t = 1000;
+    c.Skip(kBsa, Req(verb::kWait), false);
+    RunFrame(c, g, t += 16);
+    c.Skip(kBsa, Req(verb::kWait), false);
+    REQUIRE(Verbs(RunFrame(c, g, t += 16)) == std::vector<std::int32_t>{verb::kCrawl});
+    SetAs(g, "CrouchLockOnMove", 1.0f);
+    RunFrame(c, g, t += 16);
+    REQUIRE(c.TurnActor() == kActor);
+    std::array<float, 3> axis{0, 0, 1};
+    std::uint64_t us = 2'000'000;
+    const auto push = [&](bool follows, float x, float y, int frames) {
+        for (int i = 0; i < frames; ++i) {
+            const auto turned = c.TurnAxis(kActor, Crawl::kCrawlMoveState, axis,
+                                           SeenFrom(follows ? AxisYaw(axis) : 0.0f, x, y), us += 16'000);
+            axis = turned.value_or(axis);
+        }
+    };
+    push(false, 1, 0, 375);  // the camera stands still
+    push(true, 0, 0, 1);
+    push(true, 0, -1, 375);  // it turns with him, stick back: he backs up along his line
+    push(true, 0, 0, 1);
+    CHECK(SpinLines(c).empty());
+    push(true, 1, 0, 375);
+    const auto lines = SpinLines(c);
+    REQUIRE(lines.size() == 1);
+    CHECK(lines[0].find("our downed child Link turned -36") != std::string::npos);
+    // The next push in the same down has its own line, also when his crawl is held up for a moment every second (a wall,
+    // a friend beside him: another state of the crawl, or no camera).
+    push(true, 0, 0, 1);
+    for (int i = 0; i < 6; ++i) {
+        push(true, 1, 0, 60);
+        const Crawl::Ground right = SeenFrom(AxisYaw(axis), 1, 0);
+        CHECK_FALSE(c.TurnAxis(kActor, i % 2 == 0 ? 3 : Crawl::kCrawlMoveState, axis,
+                               i % 2 == 0 ? std::optional(right) : std::nullopt, us += 16'000));
+    }
+    CHECK(SpinLines(c).size() == 1);
+    // Forward first, then right in the same push: one line.
+    push(true, 0, 0, 1);
+    push(true, 0, 1, 300);
+    CHECK(SpinLines(c).empty());
+    push(true, 1, 0, 300);
+    CHECK(SpinLines(c).size() == 1);
+    SetAnchor(std::nullopt);
+}
+
+namespace {
+// Child Link in the game's crawl with the low view on, and a camera that turns with him (`lag_s` behind: 0 at once).
+struct ChildSteer {
+    Guest g;
+    Crawl c;
+    std::array<float, 3> axis{0, 0, 1};
+    float view = 0;
+    float turned = 0;  // summed, degrees
+    bool follows = true;
+    float lag_s = 0;
+    std::uint64_t t = 0;
+    std::uint64_t us = 2'000'000;
+
+    explicit ChildSteer(bool low_view = true) {
+        if (low_view) {
+            SetState(g, 0x10u);
+        }
+        t = ChildCrawling(c, g);
+        REQUIRE((c.CameraWant() != 0) == low_view);
+    }
+    ~ChildSteer() { SetAnchor(std::nullopt); }
+    // The stick `side` degrees right of ahead, for `frames`.
+    void Hold(float side, int frames, float length = 1.0f, bool camera_stick = false) {
+        const float x = length * std::sin(side * kDeg), y = length * std::cos(side * kDeg);
+        for (int i = 0; i < frames; ++i) {
+            us += 16'000;
+            c.NoteStick(x, y, us, camera_stick);
+            const float before = AxisYaw(axis);
+            axis = c.TurnAxis(kActor, Crawl::kCrawlMoveState, axis, SeenFrom(view, x, y), us).value_or(axis);
+            turned += std::remainder(AxisYaw(axis) - before, 360 * kDeg) / kDeg;
+            if (follows) {
+                const float left = std::remainder(AxisYaw(axis) - view, 360 * kDeg);
+                view += lag_s > 0 ? left * 0.016f / lag_s : left;
+            }
+        }
+    }
+    void LetGo() { Hold(0, 1, 0.0f); }
+};
+}  // namespace
+
+TEST_CASE("dbno body (issue 620): child Link's stick held to a side turns him to it once, though his camera turns with him") {
+    for (const float lag_s : {0.0f, 0.5f, 1.0f}) {
+        for (const float side : {90.0f, -90.0f, 45.0f, 20.0f}) {
+            CAPTURE(lag_s);
+            CAPTURE(side);
+            ChildSteer link;
+            link.lag_s = lag_s;
+            link.Hold(side, 375);  // 6 s
+            CHECK(link.turned == doctest::Approx(-side).epsilon(0.01));  // (right is a smaller yaw)
+            CHECK(SpinLines(link.c).empty());
+        }
+    }
+    // Let go and pushed again: from the camera of now, so right is right of where he faces.
+    ChildSteer link;
+    link.Hold(90, 200);
+    link.LetGo();
+    link.Hold(90, 200);
+    CHECK(link.turned == doctest::Approx(-180).epsilon(0.01));
+}
+
+TEST_CASE("dbno body (issue 620): child Link's stick ahead and straight back steer as before, and all of it with a still camera") {
+    for (const float side : {0.0f, 180.0f}) {
+        ChildSteer link;
+        link.Hold(side, 375);
+        CHECK(std::abs(link.turned) < 0.1f);  // on along his line, or the game's back crawl along it
+    }
+    for (const float side : {0.0f, 20.0f, 90.0f, 119.0f, 135.0f, 180.0f, -90.0f, -150.0f}) {
+        CAPTURE(side);
+        ChildSteer link;
+        link.follows = false;
+        std::array<float, 3> before = link.axis;
+        link.Hold(side, 1);  // (a move's first frame: no step)
+        for (int i = 0; i < 200; ++i) {
+            const Crawl::Ground g = SeenFrom(0, std::sin(side * kDeg), std::cos(side * kDeg));
+            before = Crawl::TurnedAxis(before, g.yaw, g.length, 0.016).value_or(before);
+            link.Hold(side, 1);
+            REQUIRE(AxisYaw(link.axis) == doctest::Approx(AxisYaw(before)).epsilon(1e-4));
+        }
+    }
+}
+
+TEST_CASE("dbno body (issue 620): a stick moved more than 30 degrees from where the push began takes the camera of now, a slow roll too") {
+    ChildSteer link;
+    link.Hold(90, 200);  // he and the camera are 90 degrees round
+    REQUIRE(link.turned == doctest::Approx(-90).epsilon(0.01));
+    // A slow roll, a tenth of a degree a frame: under 30 degrees it is still read against the push's first camera.
+    float side = 90;
+    for (; side > 62; side -= 0.1f) {
+        link.Hold(side, 1);
+    }
+    CHECK(link.turned == doctest::Approx(-62).epsilon(0.02));
+    // Past 30: against the camera of now (he faces -62), so 59 to the right of that.
+    for (; side > 59; side -= 0.1f) {
+        link.Hold(side, 1);
+    }
+    link.Hold(side, 200);
+    CHECK(link.turned == doctest::Approx(-62 - 60).epsilon(0.03));
+}
+
+TEST_CASE("dbno body (issue 620): the camera child Link's push began with is forgotten in a menu, an event, a fall and out of the low view") {
+    const auto turned_on = [](ChildSteer& link) {  // the same stick held on: how much further he turns
+        const float before = link.turned;
+        link.Hold(90, 200);
+        return link.turned - before;
+    };
+    {
+        ChildSteer link;
+        link.Hold(90, 200);
+        CHECK(std::abs(turned_on(link)) < 0.1f);  // (kept)
+        link.c.NoteStick(0.0f, 0.0f, link.us + 8'000);  // a menu up between two of his steps, however short
+        CHECK(turned_on(link) == doctest::Approx(-90).epsilon(0.01));
+    }
+    {
+        ChildSteer link;
+        link.Hold(90, 200);
+        link.c.Want(Want(true, true, false, kActor));  // carried, thrown, a cutscene
+        link.c.Want(Want(true, false, false, kActor));
+        RunFrame(link.c, link.g, link.t += 16);
+        REQUIRE(link.c.TurnActor() == kActor);
+        CHECK(turned_on(link) == doctest::Approx(-90).epsilon(0.01));
+    }
+    {
+        ChildSteer link;
+        link.Hold(90, 200);
+        link.c.Skip(kBsa, Req(verb::kFall), false);
+        SetAs(link.g, "Fall", 1.0f);
+        RunFrame(link.c, link.g, link.t += 16);
+        bool crawls = false;  // down on the ground again: the crawl is asked for and taken
+        for (int i = 0; i < 60 && !crawls; ++i) {
+            link.c.Skip(kBsa, Req(verb::kWait), false);
+            const auto asked = Verbs(RunFrame(link.c, link.g, link.t += 100));
+            crawls = asked == std::vector<std::int32_t>{verb::kCrawl};
+        }
+        REQUIRE(crawls);
+        SetAs(link.g, "CrouchLockOnMove", 1.0f);
+        RunFrame(link.c, link.g, link.t += 16);
+        REQUIRE(link.c.TurnActor() == kActor);
+        CHECK(turned_on(link) == doctest::Approx(-90).epsilon(0.01));
+    }
+    {
+        // Without the low crawl view: read against the camera drawn now, as before.
+        ChildSteer link(false);
+        link.Hold(90, 375);
+        CHECK(link.turned < -600);
+    }
+    {
+        // The camera stick held: the player turns the camera, and steers by it, as before. Let go: kept again.
+        ChildSteer link;
+        link.Hold(90, 200);
+        link.Hold(90, 60, 1.0f, true);
+        CHECK(link.turned < -200);
+        const float before = link.turned;
+        link.Hold(90, 200);
+        CHECK(link.turned - before == doctest::Approx(-90).epsilon(0.02));
+        CHECK(std::abs(turned_on(link)) < 0.1f);
+    }
+}
+
+TEST_CASE("dbno body (issue 620): child Link laid down turns to a stick held to a side once too") {
+    Guest g;
+    Crawl c;
+    SetWork(g);
+    SetState(g, 0x10u);
+    c.SetSteerWrapped(true);
+    float view = 0;
+    c.SetGroundOf([&view](float x, float y) -> std::optional<Crawl::Ground> { return SeenFrom(view, x, y); });
+    std::uint64_t t = ChildCrawling(c, g);
+    SetAs(g, "CrouchLockOnMoveEnd", 1.0f);
+    for (int i = 0; i < Crawl::kEndStallReads + 3; ++i) {
+        RunFrame(c, g, t += 16);
+    }
+    REQUIRE(c.LaidDown());
+    SetAs(g, "Crouch", 1.0f);
+    const auto hold = [&](float x, float y, int frames) {
+        for (int i = 0; i < frames; ++i) {
+            t += 16;
+            c.NoteStick(x, y, t * 1000);
+            RunFrame(c, g, t);
+            view = AxisYaw(SteerDir(g));
+        }
+    };
+    hold(0, 1, 2);
+    REQUIRE(c.Totals().steers > 0);
+    hold(1, 0, 375);
+    CHECK(AxisYaw(SteerDir(g)) == doctest::Approx(-90 * kDeg).epsilon(0.01));
+    CHECK(SpinLines(c).empty());
+    SetAnchor(std::nullopt);
+}

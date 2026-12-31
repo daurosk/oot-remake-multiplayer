@@ -1101,7 +1101,9 @@ Pad OnPad(const Pad& in, bool menu, bool page) {
             static_cast<float>(in.stick[0]) / kFullStick, static_cast<float>(in.stick[1]) / kFullStick,
             static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
                                            std::chrono::steady_clock::now().time_since_epoch())
-                                           .count()));
+                                           .count()),
+            std::hypot(static_cast<float>(in.stick[2]), static_cast<float>(in.stick[3])) >=
+                kFullStick * Body::Crawl::kCrawlTurnDeadZone);
     }
     return out;
 }

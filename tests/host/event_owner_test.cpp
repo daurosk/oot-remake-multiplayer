@@ -144,10 +144,11 @@ TEST_CASE("event owner: U13 round 2, a staged song event read as ocarina by the 
   const auto whose = t.Frame(true, true, std::string_view("EvtWait"));
   CHECK(t.FreePlayByRequest());
   CHECK(free_ocarina_out(true, whose, t.FreePlayByRequest()));
-  // A song's reaction taken in that run: a real event, no B.
+  // A song's reaction taken in that run: a real event, no B. Issue 621: a run changed by a request is never
+  // turned back into the free Ocarina by our Link's pose, so it is ours by membership.
   t.GameAsked("Npc_Bonooru_BlewOcarinaByPlayer");
-  CHECK(t.Frame(true, true, std::string_view("DemoOcarina")) == EventWhose::ocarina);  // the animation still says so
-  CHECK(t.Decided() == By::animation);
+  CHECK(t.Frame(true, true, std::string_view("DemoOcarina")) == EventWhose::ours);
+  CHECK(t.Decided() == By::member);
   CHECK_FALSE(t.FreePlayByRequest());
   t.Frame(false, false);
   CHECK_FALSE(t.FreePlayByRequest());
@@ -302,4 +303,101 @@ TEST_CASE("event owner: a door or passage is told from a boss's intro (carry-thr
   CHECK((coop::host::status_bits(0, r, false) & (st::in_cutscene | st::passage)) == (st::in_cutscene | st::passage));
   r.event_passage = false;
   CHECK((coop::host::status_bits(st::passage, r, false) & (st::in_cutscene | st::passage)) == st::in_cutscene);
+}
+
+TEST_CASE("event owner: issue 621, a played song's close-up is a cutscene of ours") {
+  using By = EventOwnerTracker::By;
+  EventOwnerTracker t;
+  t.Scene("KokiriForest_Child");
+  t.Frame(false, false);
+  // Free play: the notes are played in the open, the others stay shown (issue 86, unchanged).
+  t.GameAsked("Dm_SY_Ocarina");
+  CHECK(t.Frame(true, true, std::string_view("EvtWait")) == EventWhose::ocarina);
+  CHECK(t.Frame(true, true, std::string_view("DemoOcarina")) == EventWhose::ocarina);
+  CHECK(t.FreePlayByRequest());
+  CHECK_FALSE(local_event_hides(true, EventWhose::ocarina, std::string_view("DemoOcarina")));
+  // The song is recognised (its playback starts): the close-up "You played the ..." runs in the same run.
+  t.SongPlayed();
+  const auto whose = t.Frame(true, true, std::string_view("DemoOcarina"));
+  CHECK(whose == EventWhose::ours);
+  CHECK(t.Decided() == By::member);
+  CHECK_FALSE(t.FreePlayByRequest());  // a downed Link's B does not close the close-up
+  CHECK(local_event_hides(true, whose, std::string_view("DemoOcarina")));
+  CHECK((sent_flags(reading(true, whose)) & proto::status::in_cutscene) != 0);  // the others hold our Link
+  CHECK(event_blocks_revive(true, whose));
+  CHECK(our_link_in_event(true, whose));  // PvP does not hit in our own cutscene
+  // It stays ours for the rest of the run, whatever our Link's pose.
+  CHECK(t.Frame(true, true, std::string_view("DemoOcarina")) == EventWhose::ours);
+  CHECK(t.Frame(true, true, std::string_view("Wait")) == EventWhose::ours);
+  // The run ends: nothing is hidden any more, and the next free play starts as free play again.
+  CHECK(t.Frame(false, false) == EventWhose::ours);
+  CHECK(t.Decided() == By::none);
+  CHECK_FALSE(local_event_hides(false, EventWhose::ours, std::string_view("Wait")));
+  t.GameAsked("Dm_SY_Ocarina");
+  CHECK(t.Frame(true, true, std::string_view("DemoOcarina")) == EventWhose::ocarina);
+  t.Frame(false, false);
+}
+
+TEST_CASE("event owner: issue 621, everyone in the scene is hidden by our close-up, also one who comes in") {
+  EventOwnerTracker t;
+  t.Frame(false, false);
+  t.GameAsked("Dm_SY_Ocarina");
+  t.Frame(true, true, std::string_view("DemoOcarina"));
+  t.SongPlayed();
+  const auto whose = t.Frame(true, true, std::string_view("DemoOcarina"));
+  const bool hides = local_event_hides(true, whose, std::string_view("DemoOcarina"));
+  const std::optional<std::string_view> here("KokiriForest_Child");
+  // One decision for every other player in our scene, a player seen for the first time too (no status yet).
+  CHECK(visibility(here, hides, here, 0) == Visibility::hide);
+  CHECK(visibility(here, hides, here, proto::status::in_cutscene) == Visibility::hide);
+  // After the run: shown again.
+  t.Frame(false, false);
+  CHECK(visibility(here, local_event_hides(false, EventWhose::ours, std::nullopt), here, 0) == Visibility::show);
+}
+
+TEST_CASE("event owner: issue 621, a lesson or a song's reaction is never free play by our Link's pose") {
+  using By = EventOwnerTracker::By;
+  EventOwnerTracker t;
+  t.Frame(false, false);
+  // A lesson asked by its own setting: ours in every pose, the plain Ocarina one included.
+  t.GameAsked("Dm_MelodyGet_Saria");
+  CHECK(t.Frame(true, true, std::string_view("EvtWait")) == EventWhose::ours);
+  CHECK(t.Frame(true, true, std::string_view("DemoOcarina")) == EventWhose::ours);
+  CHECK(t.Decided() == By::member);
+  CHECK(t.Frame(true, true, std::string_view("DemoOcarinaMelodyGet_Saria")) == EventWhose::ours);
+  t.Frame(false, false);
+  // A song's reaction taken during free play: ours from its request on, in the Ocarina pose too.
+  t.GameAsked("Dm_SY_Ocarina");
+  CHECK(t.Frame(true, true, std::string_view("DemoOcarina")) == EventWhose::ocarina);
+  t.GameAsked("Npc_Bonooru_BlewOcarinaByPlayer");
+  CHECK(t.Frame(true, true, std::string_view("DemoOcarina")) == EventWhose::ours);
+  t.Frame(false, false);
+  // A run with no request seen (the emulator, where the wrap gives no name): the pose decides, as before.
+  EventOwnerTracker e;
+  CHECK(e.Frame(true, true, std::string_view("DemoOcarina")) == EventWhose::ocarina);
+  CHECK(e.Decided() == By::animation);
+}
+
+TEST_CASE("event owner: issue 621, a song heard with no run, or before a scene change, marks nothing") {
+  EventOwnerTracker t;
+  t.Scene("KokiriForest_Child");
+  // No run: dropped, the next free play is free play.
+  t.SongPlayed();
+  CHECK(t.Frame(false, false) == EventWhose::ours);
+  t.GameAsked("Dm_SY_Ocarina");
+  CHECK(t.Frame(true, true, std::string_view("DemoOcarina")) == EventWhose::ocarina);
+  t.Frame(false, false);
+  // Heard, then the scene changes before a frame used it (a load ends every event): dropped too.
+  t.SongPlayed();
+  t.Scene("LostWoods");
+  t.GameAsked("Dm_SY_Ocarina");
+  CHECK(t.Frame(true, true, std::string_view("DemoOcarina")) == EventWhose::ocarina);
+  t.Frame(false, false);
+  // A new free play asked in the same run after the song starts free play again.
+  t.GameAsked("Dm_SY_Ocarina");
+  t.Frame(true, true, std::string_view("DemoOcarina"));
+  t.SongPlayed();
+  CHECK(t.Frame(true, true, std::string_view("DemoOcarina")) == EventWhose::ours);
+  t.GameAsked("Dm_SY_Ocarina");
+  CHECK(t.Frame(true, true, std::string_view("DemoOcarina")) == EventWhose::ocarina);
 }

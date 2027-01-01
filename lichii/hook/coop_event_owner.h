@@ -34,6 +34,13 @@ inline void GameAsked(std::string_view name) {
     b.tracker.GameAsked(name);
 }
 
+// Issue 621: our own game started a song's playback (CoopOcarinaSound::Caught, not a puppet's replay).
+inline void SongPlayed() {
+    Box& b = The();
+    std::lock_guard lock(b.mutex);
+    b.tracker.SongPlayed();
+}
+
 // Our scene this frame, before Classify (a request still waiting for its run is dropped on a change).
 inline void Scene(std::string_view scene) {
     Box& b = The();

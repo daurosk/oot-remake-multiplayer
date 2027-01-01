@@ -16,6 +16,7 @@
 
 #include "coop/protocol/messages/player.hpp"
 #include "coop_ocarina_sound.h"
+#include "coop_event_owner.h"  // issue 621
 #include "coop_link_sound.h"  // build-sync-net-lanes-0144: the block's end
 #include "coop_puppet.h"
 #include "coop_puppet_sound.h"
@@ -742,6 +743,37 @@ TEST_CASE("the Ocarina list: notes 1 to 19, the twelve playbacks from 32, nothin
     CHECK(kSongFirst + kSongCount - 1 <= coop::protocol::kOcarinaSoundLast);
 }
 
+
+TEST_CASE("issue 621: a played song's close-up (Melody_<Song>) ends our free Ocarina") {
+    // The names: the twelve songs as Ocarina_<Song> and as Melody_<Song> (the close-up's, PR 632's test), nothing else.
+    for (std::uint8_t id = kSongFirst; id < kSongFirst + kSongCount; ++id) {
+        const std::string song = SoundName(id).substr(std::string("Ocarina_").size());
+        CHECK(SongPlayback("Ocarina_" + song));
+        CHECK(SongPlayback("Melody_" + song));
+    }
+    CHECK(SongPlayback("Melody_StormSong"));
+    CHECK_FALSE(SongPlayback("Ocarina_D"));               // a note
+    CHECK_FALSE(SongPlayback("ExampleMelody_StormSong"));  // the song book's example
+    CHECK_FALSE(SongPlayback("System_Ocarina_StormSong"));
+    CHECK_FALSE(SongPlayback("Melody_"));
+    CHECK_FALSE(SongPlayback("Melody_Storm"));
+    CHECK_FALSE(SongPlayback(""));
+    // What is sent to the others is unchanged: the close-up's name is not on the list.
+    CHECK(SoundId("Melody_StormSong") == 0);
+
+    using coop::host::EventWhose;
+    CoopEventOwner::Scene("spot00");
+    CoopEventOwner::Classify(false, false, std::nullopt);
+    CoopEventOwner::GameAsked("Dm_SY_Ocarina");
+    CHECK(CoopEventOwner::Classify(true, true, std::string_view("DemoOcarina")) == EventWhose::ocarina);
+    // A replay of another player's close-up (its cell in a puppet block) is never ours.
+    Caught("Melody_StormSong", 0x6000, true, 10);
+    CHECK(CoopEventOwner::Classify(true, true, std::string_view("DemoOcarina")) == EventWhose::ocarina);
+    // Our game starts the close-up's sound: from the next frame the run is ours.
+    Caught("Melody_StormSong", 0x6000, false, 20);
+    CHECK(CoopEventOwner::Classify(true, true, std::string_view("DemoOcarina")) == EventWhose::ours);
+    CoopEventOwner::Classify(false, false, std::nullopt);
+}
 TEST_CASE("the songs' session: the playing command opens it, a 12 s tail, a scene change, a form or down close it") {
     SessionRule r;
     CHECK_FALSE(r.Update(std::string("Wait"), "s", false, 0).open);

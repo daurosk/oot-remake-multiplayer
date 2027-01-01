@@ -63,6 +63,11 @@ bool Playing(std::string_view command);
 inline constexpr std::uint8_t kSongFirst = 32;
 inline constexpr std::size_t kSongCount = 12;
 std::uint8_t SoundId(std::string_view name);  // 0: not on the list
+// Issue 621: whether `name` is one of the twelve songs' playbacks our game started: Ocarina_<Song> or
+// Melody_<Song> (a played song's close-up, as the game named it in the kit's run of 2026-12-23 and in
+// the PR 632 game test).
+// Only for CoopEventOwner::SongPlayed; what is sent to the others stays SoundId's list.
+bool SongPlayback(std::string_view name);
 std::string SoundName(std::uint8_t id);       // "" for no listed id
 inline bool IsNote(std::uint8_t id) { return id >= 1 && id <= kNoteCount; }
 

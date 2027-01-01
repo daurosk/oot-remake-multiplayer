@@ -12,6 +12,7 @@
 
 #include "coop/host/game_memory.hpp"
 #include "coop/protocol/messages.hpp"
+#include "coop_event_owner.h"
 
 namespace CoopOcarinaSound {
 
@@ -65,6 +66,16 @@ std::uint8_t SoundId(std::string_view name) {
         if (rest == kSongs[i]) return static_cast<std::uint8_t>(kSongFirst + i);
     }
     return 0;
+}
+
+bool SongPlayback(std::string_view name) {
+    for (const std::string_view prefix : {std::string_view("Ocarina_"), std::string_view("Melody_")}) {
+        if (name.starts_with(prefix)) {
+            const std::string_view rest = name.substr(prefix.size());
+            return std::find(kSongs.begin(), kSongs.end(), rest) != kSongs.end();
+        }
+    }
+    return false;
 }
 
 std::string SoundName(std::uint8_t id) {
@@ -345,6 +356,10 @@ void Caught(const std::string& name, std::uint64_t user, bool replay, std::uint6
     const std::uint8_t id = SoundId(name);
     if (!replay && IsNote(id)) {
         g_own_user.store(user, std::memory_order_relaxed);
+    }
+    if (!replay && SongPlayback(name)) {
+        // Issue 621: a song our own game recognised; its close-up is a cutscene of ours (coop_event_owner.h).
+        CoopEventOwner::SongPlayed();
     }
     auto& s = TheSender();
     std::lock_guard lock(s.m);

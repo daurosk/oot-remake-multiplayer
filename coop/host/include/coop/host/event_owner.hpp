@@ -109,9 +109,12 @@ inline bool free_ocarina_out(bool event_running, EventWhose whose, bool by_reque
 }
 
 // local_event_hides with the owner: only our own event hides the others (not another player's
-// replayed here, not the Ocarina by its event or by our Link's animation).
+// replayed here, not the Ocarina). The free Ocarina is already `ocarina` by the tracker (its request,
+// or our Link's animation in a run with no request seen), so our Link's animation is not read again
+// here: a song's close-up or a lesson in the Ocarina's pose is ours and hides (issue 621).
 inline bool local_event_hides(bool event_running, EventWhose whose, const std::optional<std::string_view>& own_anim) {
-  return our_link_in_event(event_running, whose) && local_event_hides(true, own_anim);
+  (void)own_anim;
+  return our_link_in_event(event_running, whose);
 }
 
 // Once a frame (the hook's present thread): which kind the running event is. From the game's own
@@ -124,8 +127,9 @@ inline bool local_event_hides(bool event_running, EventWhose whose, const std::o
 //   AS command (the Ocarina's animation counts as the Ocarina where the wrap gives no name: the
 //   emulator).
 //   - our free Ocarina: the game's own request for it was the last one the manager took in this run
-//     (GameAsked), or our Link plays the Ocarina's animation. Checked first: the take-out makes our
-//     Link an event member too, but nothing is staged and our Link stands in the open.
+//     (GameAsked) and no song was played in it since (SongPlayed), or, in a run with no request seen
+//     at all, our Link plays the Ocarina's animation. Checked first: the take-out makes our Link an
+//     event member too, but nothing is staged and our Link stands in the open.
 //   - ours: our Link is an event member.
 //   - another player's: an event runs and our Link is not a member of it. Our game plays it (a
 //     replay the co-op layer asked for, a shared scene joined), or it is an event of the world
@@ -138,6 +142,15 @@ inline bool local_event_hides(bool event_running, EventWhose whose, const std::o
 //   the one that starts it (the wrap sees only taken requests). A request is used by the next
 //   Frame (the hook feeds the frame's requests first): by the run of that frame, or kept only until
 //   the next run starts when no event runs; never by a later run.
+// - SongPlayed (issue 621): our own game started one of the twelve song playbacks, Ocarina_<Song> or the
+//   close-up's Melody_<Song> (the game's own emit, CoopOcarinaSound::Caught and SongPlayback, not a
+//   puppet's replay). The song was recognised and its close-up ("You played the ...") plays in the same
+//   Dm_SY_Ocarina run with no new request (read so, not yet seen in a game): from then on the run is
+//   no longer the free Ocarina but decided by our Link's membership, so our own close-up hides the
+//   others as any cutscene of ours does. Used by the next Frame, as a request is; dropped with no run.
+// - Our Link's Ocarina animation decides only a run with no request seen (the emulator's case, where
+//   the wrap gave no name). A run started or changed by another request (a lesson, a song's reaction)
+//   is never turned into the free Ocarina by Link's pose (issue 621, cause 2).
 // Pure: tested in tests/host/event_owner_test.cpp.
 class EventOwnerTracker {
  public:
@@ -156,8 +169,11 @@ class EventOwnerTracker {
   // dropped: a load ends every event the manager held, so no run after it was started by that request
   // (review of e3542a8a: a taken request whose run never read as running stayed pending until any later
   // run, even minutes later, and could mark it our free Ocarina). A fact, not a clock.
+  // Issue 621: our own game started a song's playback (a recognised song): its close-up follows in this run.
+  void SongPlayed() { song_ = true; }
+
   void Scene(std::string_view scene) {
-    if (!scene_.empty() && scene != scene_) asked_ = false;
+    if (!scene_.empty() && scene != scene_) asked_ = false, song_ = false;
     scene_ = std::string(scene);
   }
 
@@ -167,6 +183,8 @@ class EventOwnerTracker {
       ocarina_ = false;
       free_play_ = false;
       passage_ = false;
+      requested_ = false;
+      song_ = false;  // a song with no run: nothing to end
       by_ = By::none;
       return EventWhose::ours;
     }
@@ -175,17 +193,25 @@ class EventOwnerTracker {
       ocarina_ = asked_ && asked_ocarina_;
       free_play_ = asked_ && asked_free_play_;
       passage_ = asked_ && asked_passage_;
+      requested_ = asked_;
     } else if (asked_) {  // taken in the run: a song's reaction ends the free play; a new free play starts one
       ocarina_ = asked_ocarina_;
       free_play_ = asked_free_play_;
       passage_ = asked_passage_;
+      requested_ = true;
     }
     asked_ = false;  // a request is used by the run of the frame it was taken in, or the run it starts
+    if (song_) {  // issue 621: the song was played, its close-up is a cutscene of ours (a new free play starts one)
+      ocarina_ = false;
+      free_play_ = false;
+      requested_ = true;
+      song_ = false;
+    }
     if (ocarina_) {
       by_ = By::request;
       return EventWhose::ocarina;
     }
-    if (activity_of(own_anim) == Activity::ocarina) {
+    if (!requested_ && activity_of(own_anim) == Activity::ocarina) {
       by_ = By::animation;
       return EventWhose::ocarina;
     }
@@ -215,6 +241,8 @@ class EventOwnerTracker {
   bool free_play_ = false;
   bool asked_passage_ = false;
   bool passage_ = false;
+  bool requested_ = false;  // this run was started or changed by a request the wrap saw (issue 621)
+  bool song_ = false;       // a song's playback started, for the next Frame (issue 621)
   By by_ = By::none;
 };
 

@@ -142,9 +142,10 @@ inline bool local_event_hides(bool event_running, EventWhose whose, const std::o
 //   the one that starts it (the wrap sees only taken requests). A request is used by the next
 //   Frame (the hook feeds the frame's requests first): by the run of that frame, or kept only until
 //   the next run starts when no event runs; never by a later run.
-// - SongPlayed (issue 621): our own game started one of the twelve song playbacks (the game's own emit,
-//   CoopOcarinaSound::Caught, not a puppet's replay). The song was recognised and its close-up ("You
-//   played the ...") plays in the same Dm_SY_Ocarina run with no new request: from then on the run is
+// - SongPlayed (issue 621): our own game started one of the twelve song playbacks, Ocarina_<Song> or the
+//   close-up's Melody_<Song> (the game's own emit, CoopOcarinaSound::Caught and SongPlayback, not a
+//   puppet's replay). The song was recognised and its close-up ("You played the ...") plays in the same
+//   Dm_SY_Ocarina run with no new request (read so, not yet seen in a game): from then on the run is
 //   no longer the free Ocarina but decided by our Link's membership, so our own close-up hides the
 //   others as any cutscene of ours does. Used by the next Frame, as a request is; dropped with no run.
 // - Our Link's Ocarina animation decides only a run with no request seen (the emulator's case, where

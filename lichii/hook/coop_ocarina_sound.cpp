@@ -68,6 +68,16 @@ std::uint8_t SoundId(std::string_view name) {
     return 0;
 }
 
+bool SongPlayback(std::string_view name) {
+    for (const std::string_view prefix : {std::string_view("Ocarina_"), std::string_view("Melody_")}) {
+        if (name.starts_with(prefix)) {
+            const std::string_view rest = name.substr(prefix.size());
+            return std::find(kSongs.begin(), kSongs.end(), rest) != kSongs.end();
+        }
+    }
+    return false;
+}
+
 std::string SoundName(std::uint8_t id) {
     if (IsNote(id)) return AssetName(id);
     if (id >= kSongFirst && id < kSongFirst + kSongCount) return std::string("Ocarina_") + kSongs[id - kSongFirst];
@@ -347,7 +357,7 @@ void Caught(const std::string& name, std::uint64_t user, bool replay, std::uint6
     if (!replay && IsNote(id)) {
         g_own_user.store(user, std::memory_order_relaxed);
     }
-    if (!replay && id >= kSongFirst && id < kSongFirst + kSongCount) {
+    if (!replay && SongPlayback(name)) {
         // Issue 621: a song our own game recognised; its close-up is a cutscene of ours (coop_event_owner.h).
         CoopEventOwner::SongPlayed();
     }

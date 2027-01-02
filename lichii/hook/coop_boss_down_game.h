@@ -12,13 +12,16 @@
 
 namespace CoopBossDown {
 
+// Who is in a boss's fight is not who he can aim at: a player close beside our own Link, with the shield up or swinging has
+// no body here he could go at (CoopPuppet::FightCandidatePlace), and fights him all the same. So both below go by the
+// places the others send, and by a body here only for one whose place is not known.
+// The object walk, while a boss stands in our scene: the others' places there.
+void NoteSentPlaces(std::map<std::uint8_t, coop::protocol::Vec3> places);
 // Another player who is not down is near him (CoopBossAim::kAreaM, as the rally counts them). Every game can tell,
 // the boss's owner or not, and a swimmer counts too.
 bool AnotherUpNear(const coop::protocol::Vec3& boss_at);
-// Everyone who is up near him, our Link too and a Villain not: bit n - 1, player n. `sent`: the others by the places
-// they send (Twinrova: she is not steered, so a player whose shield is up or who swings has no body she could aim at).
-std::uint16_t PlayersUpNear(const coop::protocol::Vec3& boss_at, const std::optional<coop::protocol::Vec3>& our_link,
-                            const std::map<std::uint8_t, coop::protocol::Vec3>* sent = nullptr);
+// Everyone who is up near him, our Link too and a Villain not: bit n - 1, player n.
+std::uint16_t PlayersUpNear(const coop::protocol::Vec3& boss_at, const std::optional<coop::protocol::Vec3>& our_link);
 // The animation of a hit he takes (a "Damage" one).
 bool IsHitReaction(std::string_view animation);
 

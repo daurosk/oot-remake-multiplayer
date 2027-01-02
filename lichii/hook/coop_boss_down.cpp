@@ -4,7 +4,29 @@
 #include <algorithm>
 #include <utility>
 
+#include "coop_boss_aim.h"
+
 namespace CoopBossDown {
+
+std::uint16_t UpNear(const coop::protocol::Vec3& boss_at, const std::map<std::uint8_t, coop::protocol::Vec3>& places,
+                     std::uint32_t out) {
+    std::uint16_t players = 0;
+    for (const auto& [player, at] : places) {
+        if (player >= 1 && player <= coop::protocol::kMaxPlayers && (out >> player & 1u) == 0 &&
+            CoopBossAim::Distance(at, boss_at) <= CoopBossAim::kAreaM) {
+            players |= static_cast<std::uint16_t>(1u << (player - 1));
+        }
+    }
+    return players;
+}
+
+std::map<std::uint8_t, coop::protocol::Vec3> OtherPlaces(std::map<std::uint8_t, coop::protocol::Vec3> sent,
+                                                         const std::map<std::uint8_t, coop::protocol::Vec3>& bodies,
+                                                         std::uint8_t self) {
+    sent.insert(bodies.begin(), bodies.end());
+    sent.erase(self);
+    return sent;
+}
 
 const Limit* LimitOf(std::string_view boss) {
     for (const Limit* l : {&kPhantomGanon, &kGanondorf}) {

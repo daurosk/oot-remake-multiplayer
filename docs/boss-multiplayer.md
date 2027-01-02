@@ -227,9 +227,12 @@ off: the game's own fight. Not proven in game yet.
   no boss can become unkillable that way. There is no idle rule: the host kicks. But an opening that came again three
   times with too few waits for nobody any more, so one player's missing hits never keep a boss alive for good: a
   standing host, or a guest's split-screen player, whose hits come as that guest's. The owner sends the count in
-  component 52, so a new owner goes on with it. At the fused Twinrova the others are counted by the places they send,
-  not by a body she could aim at: she is not steered, so a player whose shield is up has no such body. Not seen in a
-  game yet for her or Phantom Ganon.
+  component 52, so a new owner goes on with it.
+- **Who counts in a boss fight** (the limit per down, the group hits, Koume and Kotake): the players up within 40 m of
+  him, by the places they send, not by whom he can aim at. A player close beside our own Link, with the shield up or
+  swinging has no body he could aim at and counts all the same; a body decides only for one whose place is not known.
+  A player who left the session can still be counted for up to 5 s, as their last place is kept that long. The ball
+  rally still goes by bodies, since it has to aim. Not seen in a game yet.
 - **Koume and Kotake** (`coop_boss_sisters_hold.h`): no sister falls before half of the players up (rounded up) have
   each sent a beam back; until then she keeps 1 life and goes on attacking, and the server hands her on after each
   attack to a player who has not done it (`group_wait`). After the first falls the count starts again for the other.

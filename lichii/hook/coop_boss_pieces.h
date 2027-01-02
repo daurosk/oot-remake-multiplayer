@@ -40,8 +40,13 @@ struct GanonStep {
 };
 inline constexpr std::array<GanonStep, 3> kGanonSteps{{{2, 120, 125}, {3, 125, 140}, {4, 130, 150}}};
 inline constexpr std::uint16_t kGanonMostSpeed = 130;  // never faster, whatever the table says: he stays avoidable
+// Raid: his rage, from his third eye on to the end: that many points more, and never over this.
+inline constexpr std::uint16_t kGanonRageSpeed = 10;
+inline constexpr std::uint16_t kGanonMostRage = 140;
 // The row for `players`; under two players the game's own (100).
 GanonStep GanonStepFor(unsigned players);
+// The percent his attacks play at: the row's, in his rage more. Under two players 100, always.
+std::uint16_t GanonSpeedPct(unsigned players, bool rage);
 // The percent for his damage: the row's; with the host's "Scale with players" off, the first row's for any group.
 std::uint16_t GanonDamagePct(unsigned players, bool scales);
 // What he throws (his shockwave and ground shot), not one a Mirror Shield sent back. The boss rings are no hit of his:
@@ -59,12 +64,34 @@ std::optional<float> GanonRate(std::string_view command, float rate, std::uint16
 
 // Which of his bodies play their attacks faster now. The object walk writes it, the game's threads read it at each
 // play request; nothing in the game is changed but the request itself, so without an entry he is the game's own.
-class FastGanons {
+template <std::size_t Most>
+class FastActors {
 public:
-    static constexpr std::size_t kMost = 4;
+    static constexpr std::size_t kMost = Most;
     // This walk's bodies and percents (the ones not given are the game's own again). True: something changed.
-    bool Set(const std::map<std::uint64_t, std::uint16_t>& now);
-    std::uint16_t Of(std::uint64_t actor) const noexcept;  // 0: not one of them
+    bool Set(const std::map<std::uint64_t, std::uint16_t>& now) {
+        bool changed = false;
+        auto next = now.begin();
+        for (auto& row : rows_) {
+            std::uint64_t value = 0;
+            if (next != now.end()) {
+                value = next->first << 16 | next->second;
+                ++next;
+            }
+            changed = row.exchange(value, std::memory_order_relaxed) != value || changed;
+        }
+        any_.store(!now.empty(), std::memory_order_relaxed);
+        return changed;
+    }
+    std::uint16_t Of(std::uint64_t actor) const noexcept {  // 0: not one of them
+        for (const auto& row : rows_) {
+            const std::uint64_t value = row.load(std::memory_order_relaxed);
+            if (value != 0 && value >> 16 == actor) {
+                return static_cast<std::uint16_t>(value);
+            }
+        }
+        return 0;
+    }
     bool Any() const noexcept { return any_.load(std::memory_order_relaxed); }
 
 private:
@@ -72,6 +99,7 @@ private:
     std::array<std::atomic<std::uint64_t>, kMost> rows_{};
     std::atomic<bool> any_{false};
 };
+using FastGanons = FastActors<4>;
 FastGanons& TheFastGanons();
 
 // Ganon's fight under Multiplayer fights, per body (by its shared id). Asked as an open fight: a game that loads his
@@ -109,6 +137,15 @@ inline constexpr std::uint64_t kValues = 0x48;
 inline constexpr std::uint64_t kBindCount = 0xb0;
 inline constexpr std::uint64_t kBinds = 0xb8;
 }  // namespace board
+// Where the game reads board `in`'s float `name`, as its own getter goes (main+0x99fc70): by the name's bind (16 bytes: s8 +0
+// a caller's board, s16 +2 another graph's, +8 a pointer to a number kept elsewhere), else the board's own number.
+struct FloatPlace {
+    enum class Where : std::uint8_t { unknown, other_board, outside, own };
+    Where where = Where::unknown;
+    std::uint64_t at = 0;  // outside, own
+};
+inline constexpr std::uint64_t kBindPointer = 8;
+FloatPlace FindFloat(const Read& read, std::uint64_t in, std::string_view name);
 // Where board `in` keeps its float `name` itself; none when it does not name it, takes it from another board, or a read fails.
 std::optional<std::uint64_t> FloatAt(const Read& read, std::uint64_t in, std::string_view name);
 

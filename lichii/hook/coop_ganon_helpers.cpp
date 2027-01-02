@@ -35,11 +35,33 @@ std::optional<Kind> KindOf(std::string_view name) {
     return std::nullopt;
 }
 
-Amounts For(bool on, unsigned players) {
+Amounts For(bool on, unsigned players, Stage stage) {
     if (!on || players < 2) {
         return {};
     }
-    return kTable[std::min<std::size_t>(players - 2, kTable.size() - 1)];
+    const Table& table = stage == Stage::tail ? kTailTable : stage == Stage::arms ? kArmsTable : kEyeTable;
+    return table[std::min<std::size_t>(players - 2, table.size() - 1)];
+}
+
+unsigned WalkPct(bool on, unsigned players) { return !on || players < 2 ? 100 : kNumbers.walk_pct; }
+unsigned AttackPct(bool on, unsigned players) { return !on || players < 2 ? 100 : kNumbers.attack_pct; }
+
+bool IsHelperAttack(std::string_view command) {
+    static constexpr std::array<std::string_view, 6> kAttacks{"WeaponAttackChance", "WeaponTripleAttackChance", "JumpAttack",
+                                                              "Attack_Start", "Attack_Loop", "Attack_End"};
+    return std::find(kAttacks.begin(), kAttacks.end(), command) != kAttacks.end();
+}
+
+std::optional<float> HelperRate(std::string_view command, float rate, unsigned pct) {
+    if (rate != 1.0f || pct <= 100 || !IsHelperAttack(command)) {
+        return std::nullopt;
+    }
+    return static_cast<float>(pct) / 100.0f;
+}
+
+FastHelpers& TheFastHelpers() {
+    static FastHelpers fast;
+    return fast;
 }
 
 std::int32_t LifeOf(Kind k) {
@@ -73,25 +95,33 @@ void Trail::See(const Point& at) {
 void Helpers::Restart(std::uint64_t now_ms) {
     queue_.clear();
     was_open_ = started_ = false;
+    open_ms_ = 0;
     closed_ms_ = now_ms;
-    mob_next_ = mob_last_ = keese_next_ = step_next_ = spot_since_ = 0;
+    stage_ = Stage::tail;
+    keese_ms_ = stalfos_next_ = stalfos_last_ = all_due_ = step_next_ = spot_since_ = 0;
+}
+
+void Helpers::Enter(Stage stage, std::uint64_t now_ms) {
+    stage_ = stage;
+    queue_.clear();
+    started_ = true;  // (also for a game that saw no opening: one who joins now, a new owner)
+    if (stage == Stage::arms) {
+        stalfos_next_ = now_ms + kNumbers.second_half_ms;
+    } else if (stage == Stage::eye) {
+        all_due_ = now_ms + kNumbers.after_down_ms;
+    }
 }
 
 // One came, made here or seen: the clock goes by it.
 void Helpers::Came(Kind kind, std::uint64_t now_ms) {
     const Numbers& n = kNumbers;
     started_ = true;
-    if (kind == Kind::keese) {
-        keese_next_ = std::max(keese_next_, now_ms + n.keese_gap_ms);
-        return;
-    }
-    if (mob_last_ == 0 || now_ms - mob_last_ >= n.apart_after_ms) {  // the first of a wave
-        mob_next_ = std::max(mob_next_, now_ms + n.mob_gap_ms);
-        if (keese_next_ == 0) {
-            keese_next_ = now_ms + n.keese_first_ms;
+    if (stage_ == Stage::arms && kind == Kind::stalfos) {
+        if (stalfos_last_ == 0 || now_ms - stalfos_last_ >= n.stalfos_gap_ms / 2) {  // the first of a wave
+            stalfos_next_ = std::max(stalfos_next_, now_ms + n.stalfos_gap_ms);
         }
+        stalfos_last_ = now_ms;
     }
-    mob_last_ = now_ms;
 }
 
 // Of the ground known: the clear place nearest to the player who has the fewest helpers near them (a ReDead: the fewest
@@ -228,11 +258,12 @@ Helpers::Did Helpers::Walk(const Look& look, const std::vector<Seen>& seen, std:
         if (look.body != body_ || back) {
             if (look.fresh) {
                 Restart(now_ms);
-            } else if (started_) {  // his second half
-                mob_next_ = std::max(mob_next_, now_ms + n.second_half_ms);
             }
             body_ = look.body;
             closed_ms_ = now_ms;
+        }
+        if (look.stage > stage_) {  // (never back in one fight: a phase not read for a moment is no new one)
+            Enter(look.stage, now_ms);
         }
     }
     if (look.players >= 2) {
@@ -273,6 +304,7 @@ Helpers::Did Helpers::Walk(const Look& look, const std::vector<Seen>& seen, std:
         return std::none_of(seen.begin(), seen.end(), [&](const Seen& s) { return s.address == address; });
     };
     std::erase_if(told_, [&](const auto& t) { return gone(t.first); });
+    std::erase_if(again_, gone);
     std::erase_if(lost_, gone);
 
     if (over_) {
@@ -287,6 +319,7 @@ Helpers::Did Helpers::Walk(const Look& look, const std::vector<Seen>& seen, std:
             }
             const auto was = told_.find(s.address);
             if (was == told_.end() || now_ms - was->second >= n.again_ms) {
+                if (was != told_.end()) again_.insert(s.address);
                 told_[s.address] = now_ms;
                 did.go.push_back(s.address);
             }
@@ -294,7 +327,13 @@ Helpers::Did Helpers::Walk(const Look& look, const std::vector<Seen>& seen, std:
         return did;
     }
     if (!fight) {
+        open_ms_ = 0;
         return did;
+    }
+    if (look.event) {
+        open_ms_ = 0;
+    } else if (open_ms_ == 0) {
+        open_ms_ = now_ms;
     }
     for (const Point& p : look.up) {
         trail_.See(p);
@@ -306,20 +345,37 @@ Helpers::Did Helpers::Walk(const Look& look, const std::vector<Seen>& seen, std:
     } else if (was_open_) {
         was_open_ = false;
         closed_ms_ = now_ms;
-        if (!started_) {
-            started_ = true;
-            mob_next_ = now_ms + n.after_down_ms;
+        started_ = true;
+        if (stage_ == Stage::eye) {
+            all_due_ = now_ms + n.after_down_ms;
         }
+    }
+    if (!started_ && look.closed && open_ms_ != 0 && now_ms - open_ms_ >= n.first_ms) {
+        started_ = true;
     }
     Leash(look, seen, now_ms, did);
     for (const Seen& s : seen) {  // told, and still there
         if (const auto t = told_.find(s.address); !s.dead && s.ours && t != told_.end() && now_ms - t->second >= n.again_ms) {
             t->second = now_ms;
+            again_.insert(s.address);
             did.go.push_back(s.address);
+            did.why = "told before and still there";
         }
     }
 
-    Amounts want = For(true, look.players);
+    Amounts want = For(true, look.players, stage_);
+    for (const Seen& s : seen) {  // the stage before had them, this one does not
+        if (want.Of(s.kind) != 0 || told_.contains(s.address) || (s.dead && !before.contains(s.address))) {
+            continue;
+        }
+        if (!s.ours) {
+            lost_.insert(s.address);
+        } else if (!s.dead) {
+            told_[s.address] = now_ms;
+            did.go.push_back(s.address);
+            did.why = "this stage has none of them";
+        }
+    }
     want.keese = std::min(want.keese, n.keese_a_player * static_cast<unsigned>(look.up.size()));
     const auto count = [&](Kind k) {
         return static_cast<unsigned>(std::count_if(there.begin(), there.end(), [&](const Seen& s) {
@@ -350,6 +406,9 @@ Helpers::Did Helpers::Walk(const Look& look, const std::vector<Seen>& seen, std:
             }
         }
     }
+    if (count(Kind::keese) != 0) {
+        keese_ms_ = now_ms;
+    }
     if (!look.closed || !started_ || now_ms - closed_ms_ < n.after_down_ms || look.up.empty()) {
         return did;
     }
@@ -370,21 +429,30 @@ Helpers::Did Helpers::Walk(const Look& look, const std::vector<Seen>& seen, std:
         }
         return wave;
     };
+    if (look.rush && !rush_) {
+        stalfos_next_ = now_ms;
+    }
+    rush_ = look.rush;
     if (queue_.empty()) {
-        if (now_ms >= mob_next_) {
-            mob_next_ = now_ms + n.mob_gap_ms;
-            if (keese_next_ == 0) {
-                keese_next_ = now_ms + n.keese_first_ms;
+        if (stage_ == Stage::tail) {
+            // (a wave that is there is not filled up: the players clear it, then have the gap)
+            if (count(Kind::keese) == 0 && (keese_ms_ == 0 || now_ms - keese_ms_ >= n.keese_gap_ms)) {
+                queue_ = fill({Kind::keese});
+                did.what = "Fire Keese";
             }
-            queue_ = fill({Kind::stalfos, Kind::redead});
-            if (!queue_.empty()) {
-                mob_last_ = now_ms;
+        } else if (stage_ == Stage::arms) {
+            if (now_ms >= stalfos_next_) {
+                stalfos_next_ = now_ms + n.stalfos_gap_ms;
+                queue_ = fill({Kind::stalfos});
+                did.what = "Stalfos";
+                if (!queue_.empty()) {
+                    stalfos_last_ = now_ms;
+                }
             }
-        } else if (keese_next_ != 0 && now_ms >= keese_next_ && mob_next_ - now_ms > n.apart_before_ms &&
-                   (mob_last_ == 0 || now_ms - mob_last_ >= n.apart_after_ms)) {
-            keese_next_ = now_ms + n.keese_gap_ms;
-            queue_ = fill({Kind::keese});
-            did.keese = true;
+        } else if (all_due_ != 0 && now_ms >= all_due_) {
+            all_due_ = now_ms + n.rage_gap_ms;
+            queue_ = fill({Kind::stalfos, Kind::redead, Kind::keese});
+            did.what = "Stalfos, ReDeads and Fire Keese";
         }
         if (look.ours) {
             did.wave = static_cast<unsigned>(queue_.size());
@@ -408,6 +476,7 @@ Helpers::Did Helpers::Walk(const Look& look, const std::vector<Seen>& seen, std:
     if (!at) {
         if (now_ms - spot_since_ >= n.spot_wait_ms) {
             queue_.clear();
+            keese_ms_ = now_ms;  // (tail: tried again after the gap)
             did.dropped = true;
         }
         return did;
@@ -416,8 +485,8 @@ Helpers::Did Helpers::Walk(const Look& look, const std::vector<Seen>& seen, std:
     made_.push_back({next_key_++, next.kind, *at, next.drops, now_ms, 0, false});
     spot_since_ = now_ms;
     step_next_ = now_ms + (look.players >= n.many ? n.step_many_ms : n.step_ms);
-    if (IsMob(next.kind)) {
-        mob_last_ = now_ms;
+    if (stage_ == Stage::arms) {
+        stalfos_last_ = now_ms;
     }
     return did;
 }

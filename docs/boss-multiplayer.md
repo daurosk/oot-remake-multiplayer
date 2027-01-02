@@ -211,7 +211,7 @@ Only with the host's **Multiplayer fights** option on and another player up near
 off: the game's own fight. Not proven in game yet.
 - **What one down may take** (`coop_boss_down.h`). Life / most a down takes / downs: Phantom Ganon 42 / 14 / 3,
   Ganondorf 70 / 14 / 5, Gohma 21 / 7 / 3, King Dodongo 24 / 8 / 3, Barinade 15 / 4 / 4, Volvagia 60 / 12 / 5, Morpha
-  48 / 10 / 5, Bongo Bongo 56 / 14 / 4, Twinrova 48 / 14 / 4, Ganon 36 / 14 / 3, his second half 18 / 14 / 2. A down
+  48 / 10 / 5, Bongo Bongo 56 / 14 / 4, Twinrova 48 / 14 / 4, Ganon 36 / 14 / 3, his second half 18 / 6 / 3. A down
   that starts at its share or less is the last one and may kill. No final volley decides it (the volley stays off).
   A hit outside a down is the game's own, and a boss whose down is not read has no limit. The owner's game applies it in
   its Life step, to every hit alike; the hit keeps its sum, so the boss flinches. Koume and Kotake have no limit.
@@ -223,6 +223,10 @@ off: the game's own fight. Not proven in game yet.
   is the same opening again, the hits stay counted, and at the last opening the boss stays at 1 life at least.
   Ganondorf's and Ganon's last opening is all in one down: one miss and all go again; the first Ganon has no last
   opening. The banner says "King Dodongo: 1/2".
+- **Who counts as in the fight** (`CoopBossDown::UpNear`, every boss): whoever is up within the boss's area by the place
+  they send; the body they have here counts only while no place of theirs is known. Downed, away and Villain players do
+  not count. Who can be *aimed at* is a smaller list (not within 3 m of our own Link, for one): never count with it.
+  A player who left still counts for up to 5 s (`kSceneStaleUs`).
 - **Who is waited for:** players who are up in the room when the down begins. Down, gone or kicked: not waited for, so
   no boss can become unkillable that way. There is no idle rule: the host kicks. But an opening that came again three
   times with too few waits for nobody any more, so one player's missing hits never keep a boss alive for good: a
@@ -336,8 +340,9 @@ off: the game's own fight. Not proven in game yet.
   - **One ball after another**, not one for each player at the same moment: each next ball goes at a random player who
     has not sent one back, his owner's own Link last (that game sends its own Link's ball back at once, before our code
     sees it). A ball for everyone at once needs a look at whether his Shooter and AI take several.
-  - **Who is waited for:** the players in the room who are up. Down, gone or disconnected: not waited for from that
-    frame; up again, they count again. A miss keeps the count, his down state clears it, a new owner goes on with it
+  - **Who is waited for:** the players in the room who are up, by the place they send (`WaitedFor`), so also one close
+    beside our own Link, whom no ball can go at just then. Down: not waited for from that frame. Gone or
+    disconnected: within 5 s. Up again, they count again. A miss keeps the count, his down state clears it, a new owner goes on with it
     (component 44 `rally_done`). Alone: nothing is held.
   - **Heroes vs Villains:** a Villain is never waited for and never a ball's target, also when the Villain's game owns
     him. When no Hero is up there, his own AI picks.
@@ -428,8 +433,11 @@ off: the game's own fight. Not proven in game yet.
   (`coop_boss_tail.h`, every number in its `Numbers`). The game itself lets the tail take every hit at any time in stage 1.
   With the change it is closed until his light-arrow down: a hit on it takes nothing (blades, arrows, bombs, hammer) and
   a blade bounces off, by the game's own guard type on his Life (the one a shield gives: recoil, spark, clang), in the
-  hitter's own game. The down opens it for 6 s or 10 life, whichever is first; then it closes and his owner's game asks
-  one jump attack of his when he is up. 60 s without an opening: it opens by itself once for the same 6 s, so no light
+  hitter's own game. The same word makes him start a guard move over and over, which cut his attacks, so that one move
+  is left out while the tail is closed. The down opens it for 7 s or its share of his life (6 to 9, `coop_ganon_raid.h`), whichever is first; then it closes and his owner's game asks
+  one jump attack of his, which also gets him up if he still lies. The game itself keeps him down for 6 s without a hit but
+  only 2.2 s after the first one (up to 4.3 s), so in a group fight those times are written as 7 s into his own parameters, in
+  every game, and put back after it (`coop_ganon_down_time.h`; log `coop: ganon: a light arrow lays him down for`). 60 s without an opening: it opens by itself once for the same 7 s, so no light
   arrows is no dead end. A game that came in later counts those 60 s from another moment than his owner: its tail opens too
   with the first life he loses there, and whoever owns him next goes on with its own count. The lock-on point on the tail (`Tail_Attention`) is there only while it is open, by the game's
   own valid switch. Every game works open or closed out from his animation and life; what a hit takes is the owner's
@@ -437,6 +445,18 @@ off: the game's own fight. Not proven in game yet.
   stage 2 only and do nothing for the tail; in stage 2 the game itself keeps the tail shut until the end.
   While closed, a blade also bounces off his legs and body, which take no damage in stage 1 anyway.
   Log: `coop: boss tail:`. Test: `tests/lichii/boss_tail_test.cpp`.
+- **Light arrows of several players (Multiplayer fights on, another player up; stage 1; not yet seen in a game):** his down
+  takes a light arrow of half the players who are up, rounded up, at least 2, each from another player
+  (`coop_ganon_arrows.h`). They stay counted until he goes down, also past a new wave or a tail opened by its own clock. While
+  a helper of his lives, and for 2 s after the last one, an arrow does nothing. Every game switches the light shock off on its
+  own body of him, by the bit his AI has for it (`coop_ganon_shock.h`), so one arrow alone lays him down in none of them; the
+  last one lets it in and his owner's game starts it. The owner counts: its own player's arrows as they hit, the others' by the
+  stun they say to it (`DAMAGE` 0, cause light arrow). Who has hit goes with the owner's values as one more keyed value
+  (`Squadala_GanonLightArrows`; no new message), so a new owner goes on with it. Notices on the game's banner: "Light Arrow 1
+  of 2" for all, and to the player whose arrow did nothing "Ganon is protected: beat his helpers" or "another player must hit
+  him". A game says a stun to the owner at most once in 2 s, so an arrow within 2 s of a refused one of the same player is
+  not counted. Alone or with the option off: one arrow, as in the game. Log: `coop: ganon: light arrows are counted now`,
+  `ganon: P2's light arrow: counted (1 of 2)`. Test: `tests/lichii/ganon_arrows_test.cpp`.
 - **Stage 2 (sword lost):** same. His second half is a body of its own (`Enemy_DungeonBoss_Ganon_SecondHalfBattle`).
 - **Arms and third eye are broken for everyone (`coop_ganon_parts.h`; not yet seen in a game):** the game takes a hit off an
   arm's life only as the hit is made, so each game counts its own player's hits. An arm (or the eye) that breaks in one
@@ -447,14 +467,48 @@ off: the game's own fight. Not proven in game yet.
   A life of 0 alone is no break (`PartsMemory`): a copy claims a part only after it has read it whole on that body, and an
   owner sends a 0 only for a part it has read whole or that another game broke; such an arm stays broken when its own Enter
   fills it later. An owner whose sequence or arms are back for 60 frames is in a new fight: the copies go back with it.
-  Two players' hits on one arm do not add up: it breaks when one of them has done it alone.
+  Two players' hits on one arm add up (next point).
   Log: `his left arm broke here, said to P1`, `broke in P2's game: broken here too, for everyone`.
+- **His arms in a group (`coop_ganon_arms.h`; not yet seen in a game):** what a copy's own player takes off an arm is said to
+  his owner at the next walk (DAMAGE 0, `CoopGanonParts::CutRecord` in its hit record: the arm, the loss, how often it had
+  healed), so **everybody's hits on an arm count together**. With Multiplayer fights off they do not: a copy's hits are its
+  own game's, only a broken arm is broken for everyone (`Table::SetArmsTogether`). With them on and two players
+  up: each arm has 200% of the game's 12 life with 2 players, 330% with 4, 550% with 8, 900% with 16
+  (`CoopGanonRaid::kArmPct`), and **both are to be broken within 20 s of each other**: else the first one heals to half of its
+  life. The game itself writes its 12 into both arms as the arm phase begins, which comes after our raise (his intro still
+  runs then): that fall is no hit (a copy does not say it), and his owner's game puts back what the arms had (log: `the game
+  filled both arms anew as his arm phase began: put back to`). The banner says "Left arm broken! Break the other one!", and when it heals "His left arm healed! Break both arms
+  together!". The broken and the healed look are the game's own: his AI works both out of the arm's life each frame.
+  Only his owner heals (0.5 s later, for a hit still on its way); every game keeps the time, so a new owner goes on with it.
+  The other arm broken by another player in the 30 frames after a healing: both count as broken. While only one player is up
+  nothing heals; once another is back the 20 s start again. Healing goes the way of the eye's (`Table::Heal`, `kHealedKey`).
+  Log: `coop: ganon: arms: his left arm broke first`, `his arms at 200% of the game's life`, `P2's hits took 4 off his left
+  arm: 8 left`. Test: `tests/lichii/ganon_arms_test.cpp`, `brain_state_test.cpp`, `objects_test.cpp`.
+- **The sword moment (`coop_ganon_sword.h`; not yet seen in a game):** with Multiplayer fights on and two players there, as
+  both arms are broken every Link loses the Master Sword from the hand and the Stalfos of stage 2 come at once. His AI has a
+  step of its own here ("endure", `CurrentSequenceType` 1, 300 frames by `ForceSeqProgressCounter` on his board): every game
+  holds that float high until the wave is beaten (none alive for 3 s), then puts its old value back and he goes on. It is over
+  after 75 s anyway, after 20 s when no Stalfos came, and at once when one player is left, he is gone or the option goes off.
+  If he still endures 15 s later his owner's game puts him on to the next phase (log: `he still endured`).
+  The sword never leaves the pouch. What goes is the flag `PlayerStatus.EquipWeapon` and the piece on the body, by the game's own
+  call for it (`kRemovePiece`); it comes back by the flag and the game's own equip, also after a lost session. It is given
+  back only in the same try and only while it is in the pouch (`PouchData.Weapon_Sword_Master.StockNum`). Every load of a
+  save, Game Over's Try Again too, ends the moment and forgets what was taken (`CoopSave::SaveLoadStarts`). A save made
+  during it holds an empty sword hand, so after a load the hand is looked at once: an adult Link, the flag empty and the
+  sword in the pouch: the sword is put in the hand, unless his first body stands (there the game has taken it, and a
+  guest's load writes the group's pouch count back). In a session always (it may be another player's save); alone only on a
+  PC where it was taken once (`coop-ganon-sword.txt` beside `coop.ini`). Biggoron's Sword
+  stays in the hand. The Master Sword taken up from the menu meanwhile goes again; another sword taken up then stays until
+  the end, when the Master Sword comes back. Nothing is sent: every game
+  sees his step and the helpers and reckons alike. The banner says "Ganon knocked the Master Sword out of your hand! Beat his
+  Stalfos to get it back!" and "The Master Sword is back in your hand!". Alone: nothing of it. Log: `coop: ganon: sword:`.
+  Not known before a game run: whether that call takes the sheath along, and how the empty hand looks to the others.
 - Log only: our own first-half Ganon with two or more players up or down there and no attack for 10 s says so
   (`coop: ganon: first half, ours: no attack for ...`): what he plays, at whom he goes, and his tail's state.
 - Who he goes at, both stages: "Ganon's target" below.
 - **Attacks faster (Multiplayer fights on; not yet seen in a game):** with two or more players there (an open fight: a game
   that loads first is alone until the next is in, up to his first lost life) his attack animations play at 120 / 125 / 130% with
-  2 / 3 / 4 or more players in his fight, never faster (`kGanonSteps`, `kGanonMostSpeed` in `coop_boss_pieces.h`: the one
+  2 / 3 / 4 or more players in his fight, and 10 points faster in his last stage, his rage (`GanonSpeedPct`: 130 / 135 / 140%), never more (`kGanonSteps`, `kGanonMostSpeed`, `kGanonMostRage` in `coop_boss_pieces.h`: the one
   table to tune). Only the rate in the game's own play request is changed as an attack starts (main+0x2022a0 and
   main+0xace1b0, +0x14; `IsGanonAttack` has the names), in both stages; an attack already running keeps its rate. A copy
   plays its owner's rate. Stuns, falls, downs, turns, walking, running and the middle scene keep the game's speed, and
@@ -470,25 +524,50 @@ off: the game's own fight. Not proven in game yet.
   (`coop_boss_game.cpp`; the hit player's game scales nothing there). Life goes in quarter hearts and the parts are kept
   for the next hit: at 125% a first hit of 1 to 3 quarters costs no more, 4 costs 5, 8 costs 10, 16 costs 20, and four
   hits of 1 cost 5. The boss rings keep their own quarters.
+- **More hits with more players (Multiplayer fights on; not yet seen in a game):** his life counts for more with every player
+  (`coop_ganon_raid.h`, a row for each count; the count and the switch are his attack speed's), on top of the difficulty's
+  boss life, which grows with the players too. In all, on Normal:
+
+  | Players | 2 | 3 | 4 | 8 | 16 |
+  |---|---|---|---|---|---|
+  | Stage 1 (36 life) | 265% | 360% | 425% | 780% | 1600% |
+  | Last stage (18 life) | 400% | 540% | 640% | 1040% | 1600% |
+
+  One opening of his tail takes at most 9 of his 36 life with 2 to 4 players, 8 with 5 to 8, 6 with more: at least 4, 5 or
+  6 downs, and more for a group that does not take that much in the 7 s. With the host's "Scale with players" off: the row
+  of two players for any group. The shown life follows it (`Kinds::PctFor`). His arms and his third eye have lives of their
+  own, which this does not change. Solo or the option off: the game's own. Log: `coop: ganon: his life counts as`.
+- **Last stage: three downs (Multiplayer fights on, another player up; not yet seen in a game):** in the game his broken third
+  eye lays him down until he dies: that action has no time that ends it. In a group fight one down takes 6 of his 18 life at
+  most (`coop_boss_down.h`). After 7 s or those 6 his owner's game asks his jump attack, which gets him up; 2 s later his eye
+  is whole again in every game (`coop_ganon_final.h`, `Table::Heal`), to be broken for the next down. How often a part was
+  made whole goes with the owner's values as one more keyed value (`Squadala_GanonPartsHealed`; no new message): a part's
+  life may rise in another game only with it. If he does not get up after three asks, that down may take all of his life, so
+  the fight can always end. Another player up once in a down counts for all of it, as for the 6: the partner going down or
+  leaving meanwhile changes nothing. Log: `coop: ganon: last stage:`. Not known before a game run: whether all his hit places and
+  lock-on points are right again once he was got up.
 
 ### Ganon's helpers (multiplayer fights)
 
-Not run in a game yet. With "Multiplayer fights" on and two or more players in Ganon's last fight, Stalfos, ReDeads and Fire Keese come to help him, for every player, the one he faces too. All numbers are in one place: `kTable` and `kNumbers` in `lichii/hook/coop_ganon_helpers.h`.
+Helpers came in nine two-game runs, each time after his tail had opened by itself; the numbers by stage below, the first wave without a down and a wave after a light arrow's down are not seen in a game yet. With "Multiplayer fights" on and two or more players in Ganon's last fight, Stalfos, ReDeads and Fire Keese come to help him, for every player, the one he faces too. All numbers are in one place: `kTailTable`, `kArmsTable`, `kEyeTable` and `kNumbers` in `lichii/hook/coop_ganon_helpers.h`.
 
-| Players | Stalfos | ReDeads | Fire Keese |
+Each stage has its own (the numbers between are in the tables):
+
+| Players | Stage 1 (tail): Fire Keese | Stage 2 (arms): Stalfos | Last stage (eye): Stalfos / ReDeads / Fire Keese |
 |---|---|---|---|
-| 2 | 1 | 1 | 3 |
-| 3 | 2 | 1 | 4 |
-| 4 | 2 | 2 | 5 |
-| 8 | 5 | 3 | 9 |
-| 16 | 12 | 4 | 10 |
+| 2 | 6 | 3 | 2 / 1 / 4 |
+| 4 | 9 | 4 | 3 / 2 / 6 |
+| 8 | 14 | 8 | 6 / 3 / 10 |
+| 16 | 22 | 14 | 12 / 4 / 10 |
 
-- **When**: that many are the most alive too; a wave only fills up what is missing. The first Stalfos and ReDeads come once his first down is over, then a wave each 70 s. The first Keese come 35 s after the first wave, then each 45 s, never from 10 s before to 20 s after the others. One enemy at a time, 1.5 s apart (0.75 s from 8 players). None comes while he is down; a wave due then comes when he is up. The place where the opening of his tail is to be asked is `GanonTailOpen` in `coop_objects.cpp`; it says "he is down, or his tail is open".
+- **When**: that many are the most alive too. Stage 1: a wave 10 s after the fight is open with two players and no movie (`first_ms`), or once a down before that is over, the next one 15 s after the last Keese of a wave is gone, for every group (`keese_gap_ms`); a wave is not filled up while one of it lives. Stage 2: 10 s after it begins, then every 70 s what is missing. Last stage, his rage: all three kinds as it begins, and again after each down he gets up from, and every 35 s what is missing (`rage_gap_ms`, half the time of stage 2). As both arms break the Stalfos come at once (the sword moment, above). A kind the new stage does not have goes and leaves nothing. One enemy at a time, 1.5 s apart (0.75 s from 8 players). None comes while he is down; a wave due then comes when he is up.
 - **Where**: on ground a player has stood on in this fight, 8 m from every player and from him (5 m if there is no such place), not in a fire ring, ReDeads 6 m apart. Each comes with an effect of its own kind.
+- **Pace** (not seen in a game yet): a Stalfos and a ReDead walk, jog and run at 120% of their own speeds, a Fire Keese flies at 120% (`walk_pct`; `MovementParam`, as Gohma's larvae; a Fire Keese's is the plain Keese's, so that changes too while the fight lasts). Dash speed and the time between waves are the game's own. Every game in the fight sets it and puts it back. The log says for each kind `helpers walk at 120%: <actor> set`, or that it has no `MovementParam`.
+- **Attack speed** (not seen in a game yet): a Stalfos and a Fire Keese attack at 120% (`attack_pct`): the game that runs one asks for its attack animations at rate 1.2 (`HelperRate`, as Ganon's own attacks), so the hits come with the animation, and the copies play at the owner's rate. Not the Stalfos' jump through the air (`JumpAttack_St`, `_Lp`), which could land short. Their wait to the next attack is 83% of the game's own (`AttackInterval`), unless Ganon or a ReDead here shares it. A ReDead attacks and waits as in the game. The log says `helpers attack at 120%, wait 83%: <actor> ...` for each kind.
 - **Life**: 8 for a Stalfos (18 in the game) and a ReDead (12), taken off through the game's own Life step. A Keese has 1.
 - **Who they go at**: a Stalfos or Keese takes the player with the fewest helpers, any one on a tie, and keeps them until they are down or gone (`CoopBossAim::HelperShare`, `steady`). Each game shares out the helpers it runs. At most three Keese for each player who is up, and 1 s from the start of one Keese's dive at a player to the next one's: until then the ask for the dive is answered "slot busy" (`Dives`), a dive that runs is never cut. A player who is frozen (`FightStanceOf`), or at a ReDead that plays its attack (within 2.5 m: held), is spared while another one can be chosen (`CoopBossAim::SpareHelpless`); the Keese then stays with its new player. A ReDead takes whoever is near, as in the game.
 - **The leash**: a Keese 12 m from everyone, or with nobody in reach for 8 s, is given a player anew; 10 s later it goes and leaves nothing. A Stalfos or ReDead that far off for 15 s, or a Stalfos that does not move for as long, goes and another one comes.
-- **Drops**: one enemy of a wave may leave what the game rolls for it, the others leave nothing. One co-op takes away leaves nothing in any game: every game follows the same leash and end rules for the others' helpers too (`Helpers::Told`).
+- **Drops**: one enemy of a wave may leave what the game rolls for it, the others leave nothing. One co-op takes away leaves nothing in any game: every game follows the same leash and end rules for the others' helpers too (`Helpers::Told`). It goes by a hit; one that is still there 2 s later did not take it (a ReDead that sits takes none) and loses its life through the game's own Life step. One told to go no longer keeps the light arrows off him.
 - **The end**: when he dies, his fight ends, the option goes off or fewer than two players are left, each game takes off those it runs. When the session ends or the connection is lost with a Link still in the fight, that game takes off every helper it has (`GanonHelpersEnd`); one that was just being made then (under 1 s) may still come.
 - **A game with no Ganon** (its Link is still in his intro, or came late) ends nobody's helpers: only one that has seen him in this fight knows its end (`Helpers::met_`). It lists them unready (`Sync::SetGanonHere`), so the server leaves them with an owner who is down rather than give them to it.
 - **How it is shared**: the game that runs him makes them (key bit 51 under a rogue key, 26 slots of their own); they are ordinary shared enemies with the mark `kExtraBit` in their id, `kDropsBit` for the one that may leave something. No message of their own. Every game keeps the same clock by his downs and the helpers it sees, so a new owner goes on with it. The server lets one game have 32 made enemies alive outside a Trial for this (24 before).

@@ -170,11 +170,13 @@ std::vector<std::uint64_t> Brood::LetGo(const std::vector<Seen>& seen, bool over
         }
         if (out.empty() && (was == told_.end() || now_ms - was->second >= kAgainMs) &&
             (last_go_ms_ == 0 || now_ms - last_go_ms_ >= kGoGapMs)) {
+            if (was != told_.end()) again_.insert(s.address);
             told[s.address] = last_go_ms_ = now_ms;
             out.push_back(s.address);
         }
     }
     told_ = std::move(told);
+    std::erase_if(again_, [this](std::uint64_t a) { return !told_.contains(a); });
     return out;
 }
 
@@ -269,8 +271,8 @@ bool Scaler::Scale(std::uint64_t object, const Field* fields, std::size_t count,
     o.pct = pct;
     for (std::size_t i = 0; i < count; ++i) {
         const float was = Get<float>(read, object + fields[i].value);
-        if (Get<std::uint8_t>(read, object + fields[i].set) != 1 || !std::isfinite(was) || was <= 0.0f) {
-            continue;  // (not set here: the game takes its parent's)
+        if (Get<std::uint8_t>(read, object + fields[i].set) != 1 || !std::isfinite(was) || was <= 0.0f || was > kMostPlausible) {
+            continue;  // (not set here: the game takes its parent's; or no speed or wait at all)
         }
         const float to = was * static_cast<float>(pct) / 100.0f;
         if (write(object + fields[i].value, to)) {

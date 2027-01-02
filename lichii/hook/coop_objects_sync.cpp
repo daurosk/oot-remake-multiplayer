@@ -3,6 +3,7 @@
 #include "coop_boss_bones.h"  // design-boss-copies-0152 P5
 #include "coop_hit_window.h"  // P7
 #include "coop_boss_rally.h"  // fix-phantom-ganon-rally-0152: HasRally
+#include "coop_ganon_arrows.h"
 #include "coop_ganon_helpers.h"
 #include "coop_ganon_parts.h"  // fix-ganon-tail-arm-phase-0153
 #include "coop_boss_fights.h"  // boss-group-hits: whether the boss's fight has the multiplayer changes
@@ -3011,6 +3012,12 @@ void Sync::SetBrokenParts(std::uint64_t address, std::uint32_t parts) {
     }
 }
 
+void Sync::AddArmCut(std::uint64_t address, const CoopGanonParts::Cut& cut) {
+    if (const auto it = objects_.find(address); it != objects_.end() && it->second.arm_cuts.size() < 16) {
+        it->second.arm_cuts.push_back(cut);
+    }
+}
+
 void Sync::ReplayPart(const PartIn& in, std::uint64_t now_us) {
     const auto it = objects_.find(in.address);
     if (it == objects_.end() || !it->second.reacts || !it->second.life) {
@@ -4790,6 +4797,11 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                 o.record_seen_at = now_us;
             }
         }
+        if (s.own_hit && o.name == CoopGanonHelpers::kGanon &&
+            s.stun_cause == static_cast<std::uint8_t>(proto::DamageCause::light_arrow)) {
+            o.cause_seen = s.stun_cause;  // raid: a light arrow that takes life too is counted by his owner by its name
+            o.cause_seen_at = now_us;
+        }
         if (s.own_hit && (s.hit_cause != 0 || !s.hit_of.empty())) {
             // design-rogue-item-upgrades-0144 P2: our item's hit with a cond row of ours on it: on our own enemy our
             // owner path rolls it; on a copy its cause goes with our DAMAGE and the owner's game rolls it (a made
@@ -6113,6 +6125,19 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                 d.amount = 0;
                 d.position = o.position;
                 d.hit_record = CoopGanonParts::Claim(part);
+                send.emplace_back(d);
+            }
+        }
+        // Raid: our player's hits on his arms count in his owner's game too (not while he is being handed over: kept).
+        if (!o.arm_cuts.empty() && now_us >= o.handed_until) {
+            for (const CoopGanonParts::Cut& cut : std::exchange(o.arm_cuts, {})) {
+                if (!known || owner->second.player == self) break;
+                proto::Damage d;
+                d.id = o.id;
+                d.epoch = owner->second.epoch;
+                d.amount = 0;
+                d.position = o.position;
+                d.hit_record = CoopGanonParts::CutRecord(cut);
                 send.emplace_back(d);
             }
         }
@@ -8403,12 +8428,35 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                     }
                     continue;
                 }
+                if (const auto cut = CoopGanonParts::CutOf(o->name, *damage->hit_record); cut.loss > 0) {  // raid
+                    if (damage->player_number != self && parts_in_.size() < 64) {
+                        parts_in_.push_back({o->address, cut.part, damage->player_number, cut});
+                    }
+                    continue;
+                }
             }
             if (damage->player_number != self) {  // boss-group-hits: that player has hit our boss
                 CoopBossGroup::TheCounter().Hit(o->name, damage->player_number, damage->amount > 0,
                                                 CoopEvery::NowUs() / 1000);
                 CoopBossSistersHold::TheHold().Hit(o->name, damage->player_number, damage->amount > 0,
                                                    CoopEvery::NowUs() / 1000);
+            }
+            if (damage->player_number != self && o->name == CoopGanonHelpers::kGanon &&
+                CoopStunStart::CauseOf(damage->cause, damage->hit_record) ==
+                    static_cast<std::uint8_t>(proto::DamageCause::light_arrow)) {
+                // Raid (coop_ganon_arrows.h): another player's light arrow on our Ganon. Counted or the last one: it is
+                // replayed as any hit, so it is seen here; refused: nothing of it here, as in the hitter's game.
+                auto& fight = CoopGanonArrows::TheFight();
+                std::lock_guard lock(fight.mutex);
+                const auto answer = fight.arrows.Hit(damage->player_number, CoopEvery::NowUs() / 1000);
+                if (answer != CoopGanonArrows::Arrows::Answer::game) {
+                    notes_.emplace_back("ganon: P" + std::to_string(damage->player_number) + "'s light arrow: " +
+                                        std::string(CoopGanonArrows::NameOf(answer)) + " (" +
+                                        std::to_string(fight.arrows.Hits()) + " of " + std::to_string(fight.arrows.Needed()) + ")");
+                }
+                if (answer == CoopGanonArrows::Arrows::Answer::refused && damage->amount == 0) {
+                    continue;
+                }
             }
             if (damage->player_number != self && IsBossOrPart(o->name)) {
                 // design-boss-weak-points-0153: one hit, not two. Their shot was judged by our boss already (JudgeShots):
@@ -8941,6 +8989,11 @@ void Sync::ReplayStuns(std::uint8_t self, std::uint64_t now_us, std::vector<Life
         // a stun, nor again within kStunEveryUs (a record said twice, two players' stuns).
         if (StunShownBy(o).empty() && (o.stun_started_at == 0 || now_us - o.stun_started_at >= kStunEveryUs)) {
             w.condition = CoopStunStart::ConditionOfCause(cause);
+            if (w.condition && o.name == CoopGanonHelpers::kGanon) {
+                auto& fight = CoopGanonArrows::TheFight();
+                std::lock_guard fight_lock(fight.mutex);
+                if (fight.arrows.Held()) w.condition.reset();  // (one arrow of several: no light shock yet)
+            }
             if (w.condition) {
                 o.stun_started_at = std::max<std::uint64_t>(now_us, 1);
             }

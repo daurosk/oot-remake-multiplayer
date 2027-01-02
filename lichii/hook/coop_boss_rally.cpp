@@ -485,9 +485,21 @@ std::vector<std::uint8_t> Rally::StillToReturn(std::string_view boss, std::span<
     return left.empty() ? all : left;
 }
 
-void Rally::Fit(std::string_view boss, std::vector<std::uint8_t> fit) {
+std::vector<std::uint8_t> WaitedFor(std::span<const std::uint8_t> fit, std::uint16_t up, std::uint8_t self) {
+    std::vector<std::uint8_t> waited(fit.begin(), fit.end());
+    for (std::uint8_t n = 1; n <= 16; ++n) {
+        const std::uint8_t player = n == self ? std::uint8_t{0} : n;
+        if ((up >> (n - 1) & 1u) != 0 && std::find(waited.begin(), waited.end(), player) == waited.end()) {
+            waited.push_back(player);
+        }
+    }
+    return waited;
+}
+
+void Rally::Fit(std::string_view boss, std::vector<std::uint8_t> fit, std::optional<std::vector<std::uint8_t>> waited) {
     std::lock_guard lock(mutex_);
     if (const auto it = bosses_.find(boss); it != bosses_.end()) {
+        it->second.waited = waited ? std::move(*waited) : fit;
         it->second.fit = std::move(fit);
     }
 }
@@ -504,7 +516,7 @@ bool Rally::Hold(std::string_view boss, std::uint8_t from, std::uint64_t now_ms)
     return std::any_of(bosses_.begin(), bosses_.end(), [&](const auto& entry) {
         const State& s = entry.second;
         return std::string_view(entry.first).starts_with(boss) && now_ms - s.steered_ms <= kSteeredKeepMs &&
-               Waits(s, now_ms) && std::any_of(s.fit.begin(), s.fit.end(), [&s, from](std::uint8_t player) {
+               Waits(s, now_ms) && std::any_of(s.waited.begin(), s.waited.end(), [&s, from](std::uint8_t player) {
                    return player != from && !Done(s, player);
                });
     });

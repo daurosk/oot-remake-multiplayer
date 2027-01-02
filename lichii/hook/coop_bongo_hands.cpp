@@ -147,12 +147,14 @@ std::vector<std::uint64_t> Hands::LetGo(const std::vector<Seen>& seen, bool over
             told[s.address] = was->second;
         }
         if (due && (was == told_.end() || now_ms - was->second >= kAgainMs)) {
+            if (was != told_.end()) again_.insert(s.address);
             told[s.address] = now_ms;
             out.push_back(s.address);
         }
     }
     held_ = std::move(held);
     told_ = std::move(told);
+    std::erase_if(again_, [this](std::uint64_t a) { return !told_.contains(a); });
     return out;
 }
 

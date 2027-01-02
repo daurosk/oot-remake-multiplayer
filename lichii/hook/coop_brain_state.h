@@ -47,6 +47,7 @@
 #include "coop/protocol/messages/objects.hpp"
 #include "coop_caller_orders.h"
 #include "coop_every.h"
+#include "coop_ganon_parts.h"
 #include "coop_move_state.h"
 #include "coop_puppet.h"
 
@@ -765,14 +766,44 @@ std::uint32_t BrokenHere(std::string_view actor, const BrainState& theirs, const
 struct PartsMemory {
     std::uint64_t blackboard = 0;  // the body's: another one, another body (nothing is kept)
     bool owner = false;
+    bool together = true;     // everybody's hits on an arm count together (Table::SetArmsTogether)
     std::uint32_t whole = 0;  // parts read whole here, in their phase
     std::uint32_t known = 0;  // parts broken in the fight as another game knows it: his owner's values, or TakeBroken
     std::optional<std::int32_t> sequence;  // our own, as last read: it falls only when the fight begins again
     std::optional<std::int32_t> theirs;    // a copy: the furthest his owner's has been
     std::uint64_t back_since = 0;  // a copy: since when his owner's values are behind what they were (0: not)
     bool anew = false;             // ... for kAnewFrames: his fight began again there; ours follows until it is there too
+    // Raid: how often each part was made whole again in this fight (Table::Heal), 8 bits a part (CoopGanonParts::HealedOf).
+    // It goes with the owner's values (kHealedKey): a part's life may rise when its count did, and only then.
+    std::uint32_t healed = 0;
+    // A copy: how often his owner's game says so, also for a part that is broken there now (becoming his owner goes on
+    // from it); each arm's life as last read, what we put in since, and what our own player's hits took off it. Three places, as
+    // IndexOf has (the eye's stays unused here).
+    std::uint32_t healed_there = 0;
+    std::array<std::optional<std::int32_t>, 3> last{};
+    std::array<std::optional<std::int32_t>, 3> put{};
+    std::array<std::int32_t, 3> lost{};
+    std::array<std::uint64_t, 3> hurt_at{};
+    std::uint32_t heal = 0;      // parts to be made whole here now (the table puts it in and clears it)
+    std::array<std::int32_t, 3> full{};  // the most life each part was read with, as CoopGanonParts::kParts
+    // Raid: the arm phase's Enter writes the game's own full life into both arms, and it can run after we gave them more
+    // (it runs as his intro ends; the raise comes before that). No hit: both read just that life at once.
+    bool entered = false;                    // that Enter ran, or an arm was hit since (so it had run before)
+    std::array<std::int32_t, 3> refilled{};  // an owner: what each arm had before it (the table puts it back; 0: nothing)
 };
+// Not a key of his brain: a value of ours beside them. A build that does not know it leaves it out.
+inline constexpr std::uint32_t kHealedKey = KeyId("Squadala_GanonPartsHealed");
+// Ganon's first half: whose light arrows count (coop_ganon_arrows.h Pack). Not one of his own values either.
+inline constexpr std::uint32_t kArrowsKey = KeyId("Squadala_GanonLightArrows");
+// One more value in an owner's state, in its place by key.
+void PutExtra(BrainState& state, std::uint32_t key, std::int32_t value);
 inline constexpr std::uint64_t kAnewFrames = 60;
+// Raid: a copy's arm that is behind his owner's this long after our own player's last hit on it follows the owner's again.
+inline constexpr std::uint64_t kArmFollowFrames = 60;
+// The other arm broken by another player this soon after a healing: he had not seen it heal yet, so both are broken.
+inline constexpr std::uint64_t kHealBackFrames = 30;
+// One of the arms' lives was written by us (not a hit).
+void NotePartPut(PartsMemory& m, std::uint32_t key, std::int32_t value);
 // One frame of it: `ours` as read now, `theirs` a copy's owner's values (empty for an owner). Pure.
 void StepParts(PartsMemory& m, bool owner, std::uint64_t blackboard, const BrainState& ours, const BrainState& theirs,
                std::uint64_t frame);
@@ -972,6 +1003,25 @@ public:
     // ... and one of ours: `part` broke in player `from`'s game: broken here too, through the game's own setters at the
     // next Step. False: not listed, not ours, broken already, or not in that part's phase here (asked again by its game).
     bool TakeBroken(std::uint64_t actor, std::uint32_t part, std::uint8_t from);
+    // Raid: our Ganon's broken part is whole again with this percent of its full life, here and (by his values) in every
+    // game. False: not ours, not broken, or not its phase.
+    bool Heal(std::uint64_t actor, std::uint32_t part, unsigned percent);
+    // Raid: both arms of our Ganon have this percent of the game's life, once in a fight. False: not ours, not his arm
+    // phase, not filled yet, or done already (by an owner before us too).
+    bool RaiseArms(std::uint64_t actor, unsigned percent);
+    // Raid (coop_ganon_sword.h): ours still endures after his sword moment: on to his next phase, as his own AI would.
+    bool EndureOver(std::uint64_t actor);
+    // What our own player's hits took off the arms of copies since the last call, for their owner.
+    struct ArmCut {
+        std::uint64_t actor = 0;
+        CoopGanonParts::Cut cut;
+    };
+    std::vector<ArmCut> TakeArmCuts();
+    // Whether everybody's hits on an arm count together (Multiplayer fights on). Off: each game's arms are its own.
+    void SetArmsTogether(bool on);
+    // ... and one of player `from`'s on ours: taken off at the next Step.
+    enum class CutTaken : std::uint8_t { no, taken, broke };
+    CutTaken TakeCut(std::uint64_t actor, const CoopGanonParts::Cut& cut, std::uint8_t from);
     // boss-prebattle-0153: our session ends in her scene, told before the Publish({}) of it. Nobody is made her owner
     // then, but a copy goes on by our own AI all the same: her start step's calls are still to make. Such an entry is
     // kept alone (Step makes those calls and nothing else for it) until they are seen done, she is listed again or gone.
@@ -985,7 +1035,10 @@ public:
     // ... and the flag as the last Step read it (nothing: not read).
     std::optional<bool> LockRead(std::uint64_t actor) const;
     // Ours: one of its rows (kKeys) as the last Step read it. Nothing: a copy, no row of its, not listed or not read.
+    // (A copy: Ganon's second half only, whose parts are read in every game.)
     std::optional<std::int32_t> OwnValue(std::uint64_t actor, std::string_view key) const;
+    // The value of `key` (KeyId) that came last from another game that ran it.
+    std::optional<std::int32_t> CameValue(std::uint64_t actor, std::uint32_t key) const;
     // build-twinrova-idle-2-0144 B2: "main=1 pre=0 interval=? start-anime=0 lock=1" as the last Step read them (?: not
     // read or not found); "not listed" for an actor not on the list.
     std::string SisterStateRead(std::uint64_t actor) const;
@@ -1054,6 +1107,9 @@ private:
         bool copy_todo = false;
         std::uint32_t broke = 0;  // fix-ganon-tail-arm-phase-0153: a copy: PartsToSay as last read
         PartsMemory parts;        // ... Ganon's second half only
+        std::optional<BrainState> parts_read;  // ... a copy's own values, as WatchParts last read them
+        std::array<std::int32_t, 3> cut{};  // ours: what other players' hits take off each arm at the next Step
+        std::array<std::uint64_t, 3> arm_healed_at{};  // ... the frame each arm was last healed (Heal)
         std::map<std::uint32_t, std::uint64_t> differ;
         std::vector<BrainValue> left;
         // review-b213-2: our own value of each refused key when the game refused it. A change of it (the game's own
@@ -1135,6 +1191,9 @@ private:
     // twinrova-blast-twice: a stored blast emptied once it is spent, in every game, owner or copy (mutex_ held).
     void SpendBlast(CoopPuppet::Guest& guest, Entry& e);
     // fix-ganon-tail-arm-phase-0153 r2: Ganon's second half: its PartsMemory, what a copy says, what an owner keeps broken.
+    void PutWhole(Entry& e, std::uint32_t part, std::int32_t life);
+    // Raid: other players' hits on our arms into `after`, against the values as read this moment.
+    void PutCuts(Entry& e, const BrainState& now);
     void WatchParts(CoopPuppet::Guest& guest, Entry& e);
     // SH2: a copy's aim slots (kAimSlots) set to its owner's place (mutex_ held).
     void Aim(CoopPuppet::Guest& guest, std::uint64_t actor, Entry& e);
@@ -1158,6 +1217,7 @@ private:
     bool malloc_failed_ = false;
     enum class Pending : std::uint8_t { none, malloc, set, ask, merge, lock, var, after, start } pending_ = Pending::none;  // ask: ForceAsk's
     std::uint64_t pending_actor_ = 0;
+    bool arms_together_ = true;
     std::uint64_t frame_ = 0;  // Step's frames (a call of Step with after_call false), for CopyPlan
     // boss-copy-sync: the game's setter call for one s32 or bool value (the block written first). Nothing: no slot of
     // it in this blackboard (dropped from `todo`), or the block was not written.

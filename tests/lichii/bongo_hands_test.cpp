@@ -106,7 +106,9 @@ TEST_CASE("Bongo's small hands: a hold ends by itself, and all of ours go when h
     CHECK(h.LetGo({Hand(1, true, true), Hand(2), Hand(3, false, true)}, false, 4'999).empty());
     CHECK(h.LetGo({Hand(1, true, true), Hand(2), Hand(3, false, true)}, false, 5'000) == std::vector<std::uint64_t>{1});
     CHECK(h.LetGo({Hand(1, true, true)}, false, 5'100).empty());
+    CHECK_FALSE(h.ToldAgain(1));
     CHECK(h.LetGo({Hand(1, true, true)}, false, 7'000) == std::vector<std::uint64_t>{1});
+    CHECK(h.ToldAgain(1));  // (its life is taken off now, not by a hit)
     CHECK(h.LetGo({Hand(1), Hand(2), Hand(3, false)}, false, 7'100).empty());
     CHECK(h.LetGo({Hand(2), Hand(3, false)}, true, 7'200) == std::vector<std::uint64_t>{2});
 }

@@ -784,3 +784,32 @@ TEST_CASE("fix-rally-ball-waits-for-player-0152: only a player who is up and her
     CHECK_FALSE(rally.StillFit(kHim, 3));
     CHECK_FALSE(rally.StillFit(kHim, 0));  // our own Link: his ball is the game's alone
 }
+
+TEST_CASE("boss rally: the final volley waits for a player no ball can go at, close beside our own Link") {
+    using Players = std::vector<std::uint8_t>;
+    // We are player 1. Player 2 is up in his area, but stands beside our Link: no body of theirs to aim at.
+    const Players fit{0};
+    CHECK(CoopBossRally::WaitedFor(fit, 0b011, 1) == Players{0, 2});
+    CHECK(CoopBossRally::WaitedFor(Players{0, 2}, 0b011, 1) == Players{0, 2});  // (both lists name them: once)
+    CHECK(CoopBossRally::WaitedFor(fit, 0b001, 1) == Players{0});               // they went down or left
+    CHECK(CoopBossRally::WaitedFor(Players{2}, 0b010, 1) == Players{2});        // our own Link is down
+    Rally r;
+    r.See(kBoss, 1000);
+    r.Life(kBoss, 25, 100);
+    r.Fit(kBoss, fit, CoopBossRally::WaitedFor(fit, 0b011, 1));
+    // The ball goes at our Link, the only one it can go at; our return does not finish him before player 2 had theirs.
+    CHECK(r.StillToReturn(kBoss, fit, 1100) == Players{0});
+    CHECK_FALSE(r.StillFit(kBoss, 2));
+    CHECK(r.Hold(kBoss, 0, 1100));
+    CHECK(r.Returned(kBoss, 0, 1100));
+    // Player 2 steps away: the next ball is theirs, and reaches him.
+    const Players both{0, 2};
+    r.Fit(kBoss, both, CoopBossRally::WaitedFor(both, 0b011, 1));
+    CHECK(r.StillToReturn(kBoss, both, 1200) == Players{2});
+    CHECK_FALSE(r.Hold(kBoss, 2, 1200));
+    // They stay beside our Link and never return one: not for ever.
+    r.Fit(kBoss, fit, CoopBossRally::WaitedFor(fit, 0b011, 1));
+    CHECK(r.Hold(kBoss, 0, 1300));
+    r.See(kBoss, 1100 + CoopBossRally::kWaitForOthersMs + 1);
+    CHECK_FALSE(r.Hold(kBoss, 0, 1100 + CoopBossRally::kWaitForOthersMs + 1));
+}

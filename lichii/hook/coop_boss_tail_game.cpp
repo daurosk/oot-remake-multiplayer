@@ -10,6 +10,7 @@
 #include "coop_boss_native.h"
 #include "coop_boss_tail.h"
 #include "coop_every.h"
+#include "coop_ganon_final.h"
 #include "coop_lift_player.h"
 #include "coop_pvp_native.h"
 
@@ -25,6 +26,7 @@ struct Side {
     std::uint64_t block = 0;  // one request of the game's (kept: the slot may name it past the call)
     CoopPvpNative::CopyAim aim;  // the game's own valid switch, with our reason bit
     std::uint64_t held_point = 0;
+    bool final_ask = false;  // the ask under way is for his last stage's down
 };
 
 // The component of a live actor (0: none).
@@ -69,7 +71,9 @@ std::optional<CoopPuppet::Call> NextAim(CoopPuppet::Guest& guest, Side& s, std::
 
 std::optional<CoopPuppet::Call> NextAttack(CoopPuppet::Guest& guest, Side& s, std::uint64_t now_ms,
                                            std::uint64_t main_base) {
-    if (!TheTail().AttackDue(now_ms)) return std::nullopt;
+    // His last stage's down is over (coop_ganon_final.h), or his tail's opening (coop_boss_tail.h): the same attack.
+    const std::uint64_t lies = CoopGanonFinal::TheDowns().UpDue(now_ms);
+    if (lies == 0 && !TheTail().AttackDue(now_ms)) return std::nullopt;
     CoopPuppet::Call c;
     if (s.block == 0) {
         c.function = main_base + bn::addr::kMalloc;
@@ -77,7 +81,7 @@ std::optional<CoopPuppet::Call> NextAttack(CoopPuppet::Guest& guest, Side& s, st
         s.pending = Pending::malloc;
         return c;
     }
-    const std::uint64_t bsa = Component(guest, TheTail().Seen(now_ms).boss, bn::addr::kComponentBsa);
+    const std::uint64_t bsa = Component(guest, lies != 0 ? lies : TheTail().Seen(now_ms).boss, bn::addr::kComponentBsa);
     if (bsa == 0) return std::nullopt;
     // As the game's own node-less ask: his plain jump attack, in his main slot.
     coop::protocol::BossAction action;
@@ -86,7 +90,12 @@ std::optional<CoopPuppet::Call> NextAttack(CoopPuppet::Guest& guest, Side& s, st
     action.changed = true;
     const bn::Request r = bn::RequestFromAction(action, bn::addr::kNoNode);
     if (!guest.Write(s.block, r.data(), r.size())) return std::nullopt;
-    TheTail().AttackAsked(now_ms);
+    s.final_ask = lies != 0;
+    if (s.final_ask) {
+        CoopGanonFinal::TheDowns().Asked(now_ms);
+    } else {
+        TheTail().AttackAsked(now_ms);
+    }
     c.function = main_base + bn::addr::kRequestActionVerb;
     c.x[0] = bsa;
     c.x[1] = s.block;
@@ -112,7 +121,8 @@ std::optional<CoopPuppet::Call> Frame(CoopPuppet::Guest& guest, bool after_call,
         s.block = result;
         return result != 0 ? NextAttack(guest, s, now_ms, main_base) : std::nullopt;
     case Pending::attack:
-        LOG_INFO(Core, "coop: boss tail: asked Ganon's jump attack after the opening: answer {} ({})", result,
+        LOG_INFO(Core, "coop: boss tail: asked Ganon's jump attack after the {}: answer {} ({})",
+                 s.final_ask ? "down of his last stage" : "opening", result,
                  result == bn::addr::kActionTaken ? "taken" : "not taken");
         return std::nullopt;
     default:

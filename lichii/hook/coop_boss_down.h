@@ -16,7 +16,20 @@
 #include <string_view>
 #include <vector>
 
+#include "coop/protocol/messages.hpp"
+
 namespace CoopBossDown {
+
+// Who is in his fight: the players of `places` (by number, our own Link among them) within CoopBossAim::kAreaM of him, but
+// for those of `out` (bit n: player n is down, away or a Villain). Bit n - 1, player n. By place alone: a player who
+// cannot be aimed at (beside our own Link, a shield up, a swing) fights him all the same.
+std::uint16_t UpNear(const coop::protocol::Vec3& boss_at, const std::map<std::uint8_t, coop::protocol::Vec3>& places,
+                     std::uint32_t out);
+// Where each other player is: the place they send (`sent`), and the body they have here (`bodies`) only for one whose
+// place is not known.
+std::map<std::uint8_t, coop::protocol::Vec3> OtherPlaces(std::map<std::uint8_t, coop::protocol::Vec3> sent,
+                                                         const std::map<std::uint8_t, coop::protocol::Vec3>& bodies,
+                                                         std::uint8_t self);
 
 struct Limit {
     std::string_view boss;
@@ -39,7 +52,7 @@ inline constexpr Limit kRest[] = {
     {"Enemy_DungeonBoss_BongoBongo", 14, 4},
     {"Enemy_DungeonBoss_Twinrova", 14, 4},
     {"Enemy_DungeonBoss_Ganon", 14, 3},
-    {"Enemy_DungeonBoss_Ganon_SecondHalfBattle", 14, 2},
+    {"Enemy_DungeonBoss_Ganon_SecondHalfBattle", 6, 3},  // raid: a third each (coop_ganon_raid.h kLateShare)
 };
 
 // No down animation for this long: the down is over (his own knockdown goes from one animation into the next).
@@ -61,6 +74,7 @@ public:
         bool again = false;   // too few players hit in the last down: this one is it again (CoopBossGroup::Counter)
         bool reaction = false;  // he plays a hit reaction: a down under way goes on, none starts
         bool too_few = false;   // not enough players have hit at this opening: his floor stays between two downs too
+        bool lifted = false;    // he does not get up again (coop_ganon_final.h): this down may take all of it
     };
     // The object walk, each time.
     void See(std::string_view boss, const Look& look, std::uint64_t now_ms);

@@ -223,6 +223,14 @@ constexpr std::uint16_t WithExtra(std::uint16_t pct, std::uint16_t extra_pct) {
     const std::uint32_t both = std::uint32_t{pct} * extra_pct / 100;
     return static_cast<std::uint16_t>(both < coop::protocol::kMaxBossDamagePct ? both : coop::protocol::kMaxBossDamagePct);
 }
+// A boss's life percent with its own extra on top (Ganon's fight, coop_ganon_raid.h). It may pass kMaxBossHpPct, the
+// most the server sends (10 players and more do), up to kMostBossLifePct: room for 4 times that.
+inline constexpr std::uint32_t kMostBossLifePct = 6400;
+constexpr std::uint16_t WithLifeExtra(std::uint16_t pct, std::uint16_t extra_pct) {
+    if (extra_pct == 100) return pct;
+    const std::uint32_t both = std::uint32_t{pct} * extra_pct / 100;
+    return static_cast<std::uint16_t>(both < kMostBossLifePct ? both : kMostBossLifePct);
+}
 // The incoming hit's attacker actor is the one the game's Life step takes
 // from its record's handle (CoopHitReplay::ResolveLifeAttacker; the Life
 // component's +0x240 word is a handle, never the actor itself).
@@ -253,7 +261,8 @@ public:
 
     // False when the table has no room for it. `fold_key`: for the folded
     // kinds, FoldCount's key (0: the whole count). `extra_pct`: an attacker's hits on our Link take this percent on
-    // top (WithExtra; Ganon in a multiplayer fight, coop_boss_pieces.h kGanonSteps).
+    // top (WithExtra; Ganon in a multiplayer fight, coop_boss_pieces.h kGanonSteps). For a boss's life (boss_life):
+    // its life counts as this percent on top (WithLifeExtra).
     bool Mark(std::uint64_t address, Kind kind, std::uint64_t fold_key = 0, std::uint16_t extra_pct = 100) noexcept;
     // `address` holds no enemy (actor or Life component) now: marked none if
     // it was marked an enemy one (a reused address), else nothing.
@@ -352,7 +361,7 @@ private:
         const Kind kind = static_cast<Kind>(s.kind.load(std::memory_order_acquire));
         switch (kind) {
         case Kind::enemy_life: return values.hp_pct;
-        case Kind::boss_life: return values.boss_hp_pct;
+        case Kind::boss_life: return WithLifeExtra(values.boss_hp_pct, s.extra.load(std::memory_order_acquire));
         case Kind::rogue_enemy_life: return RogueHpPct(s.fold_key.load(std::memory_order_acquire));
         case Kind::folded_enemy_life:
             return Folded(values.hp_pct, FoldCount(s.fold_key.load(std::memory_order_acquire), values.count_pct));

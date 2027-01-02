@@ -64,7 +64,15 @@
 #include "coop_shield_shots.h"
 #include "coop_strike.h"
 #include "coop_enhance_game.h"
+#include "coop_ganon_arms.h"
+#include "coop_ganon_arrows.h"
+#include "coop_ganon_sword.h"
+#include "coop_ganon_down_time.h"
+#include "coop_ganon_endure.h"
+#include "coop_ganon_final.h"
 #include "coop_ganon_helpers.h"
+#include "coop_ganon_raid.h"
+#include "coop_ganon_shock.h"
 #include "coop_ganon_parts.h"
 #include "coop_boss_rings_game.h"
 #include "coop_bongo_hands.h"
@@ -280,8 +288,7 @@
 
 namespace CoopObjects {
 void NoteBosses(const std::vector<Seen>& seen, const std::vector<std::pair<u64, std::string>>& owned,
-                const std::string& scene, const std::optional<coop::protocol::Vec3>& link,
-                const std::map<std::uint8_t, coop::protocol::Vec3>& others);  // issue 109, below
+                const std::string& scene, const std::optional<coop::protocol::Vec3>& link);  // issue 109, below
 void NoteBossDeleted(std::uint64_t address);  // below: the game's delete request (row 114)
 void ForgetBosses();  // below: a new session, the title or a new game run
 void LiftGateStep(CoopPuppet::Guest& guest);  // row 419: our Link's Liftable bit 2 only during a co-op carry
@@ -1773,6 +1780,10 @@ public:
                     const auto out = CoopFormFreeze::Ours().Run(guest, body, alive, CoopStatus::BoardNowMs());
                     for (const auto& line : out.lines) LOG_INFO(Core, "coop: {}", line);
                     if (out.flinch) CoopEnemyFormsGame::AskReaction();
+                }
+                // Raid: Ganon's light shock off while several players' light arrows are needed (before the starts below).
+                for (const auto& line : CoopGanonArrows::TheShock().Run(guest, alive)) {
+                    LOG_INFO(Core, "coop: {}", line);
                 }
                 // fix-boss-guest-stun-0152: another player's item stun on ours starts the item's own condition.
                 for (const auto& line : CoopStunStart::TheStarts().Run(guest, SteadyMs(), alive)) {
@@ -4596,11 +4607,10 @@ public:
         // fix-527-boss K2: our room (coop_fairy publishes it), stamped on the same clock as the walk's deletes.
         sync_.SetOurRoom(TheOurRoom().load(), server_now_us);
         const auto owned_now = sync_.Owned();
-        // (the others' sent places: read only in the fused Twinrova's fight)
-        const bool fused = std::any_of(seen.begin(), seen.end(),
-                                       [](const Seen& s) { return s.name == CoopBossGroup::kTwinrova; });
-        NoteBosses(seen, owned_now, *scene, player_,
-                   fused ? sync_.OtherPlacesHere(server_now_us) : std::map<std::uint8_t, coop::protocol::Vec3>{});
+        if (std::any_of(seen.begin(), seen.end(), [](const Seen& s) { return s.name.starts_with("Enemy_DungeonBoss_"); })) {
+            CoopBossDown::NoteSentPlaces(sync_.OtherPlacesHere(server_now_us));
+        }
+        NoteBosses(seen, owned_now, *scene, player_);
         {  // design-trial-cool-abilities-0152 P1: published for IsAnothersEnemy (the Runner's area condition, any thread)
             std::set<u64> copies = sync_.Copies(server_now_us);
             AnothersEnemies& ae = TheAnothersEnemies();
@@ -5440,7 +5450,17 @@ public:
                 for (const auto& [address, parts] : board.Broken()) {
                     sync_.SetBrokenParts(address, parts);
                 }
+                board.SetArmsTogether(CoopBossFights::TheFights().On(CoopGanonHelpers::kGanonSecond));
+                for (const auto& [address, cut] : board.TakeArmCuts()) {  // raid: everybody's hits on an arm
+                    sync_.AddArmCut(address, cut);
+                }
                 for (const Sync::PartIn& in : sync_.TakePartsIn()) {
+                    if (in.cut.loss > 0) {
+                        if (board.TakeCut(in.address, in.cut, in.player) == CoopBrainState::Table::CutTaken::broke) {
+                            sync_.ReplayPart(in, server_now_us);
+                        }
+                        continue;
+                    }
                     if (board.TakeBroken(in.address, in.part, in.player)) {
                         sync_.ReplayPart(in, server_now_us);
                     }
@@ -5909,7 +5929,7 @@ public:
             PlanRaised(enemies);
             PlanBrood(r, *scene, self, server_now_us, seen, enemies);
             PlanHands(r, *scene, self, server_now_us, seen, enemies);
-            PlanGanonHelpers(*scene, self, server_now_us, seen, enemies);
+            PlanGanonHelpers(r, *scene, self, server_now_us, seen, enemies);
             PlanPieces(r, server_now_us, seen);
             CoopSpawn::TheDirector().SetEnemies(main_, std::move(enemies));
         }
@@ -7362,6 +7382,10 @@ private:
             horde_.Reset();
             brood_.Reset();
             brood_params_.Forget();
+            ganon_speed_.Forget();
+            ganon_wait_.Forget();
+            ganon_speed_said_.clear();
+            CoopGanonHelpers::TheFastHelpers().Set({});
             brood_over_ = false;
             hands_.Reset();
             hands_go_.clear();
@@ -7375,6 +7399,7 @@ private:
             ganon_fights_.Forget();
             CoopBossPieces::TheFastGanons().Set({});  // his attacks are the game's own again
             CoopBossPieces::TheGanonDamage().store(100);
+            CoopGanonRaid::ThePlayers().store(0);
             like_hold_.Forget();
             rogue_.Reset();  // Trial of Courage P0: the dev command's too
             CoopRoguePropGame::TheProps().Reset();
@@ -9682,7 +9707,14 @@ private:
                 }
                 // Row 149: its blackboard move state; row 287: its CCT move state (every actor the table lists: the
                 // bosses and parts, and the plain enemies of the brain path).
-                if (const auto brain = CoopBrainState::TheTable().OwnerBoard(a)) {
+                if (auto brain = CoopBrainState::TheTable().OwnerBoard(a)) {
+                    if (s.name == CoopGanonHelpers::kGanon) {  // raid: whose light arrows count goes with him
+                        auto& fight = CoopGanonArrows::TheFight();
+                        std::lock_guard lock(fight.mutex);
+                        if (fight.arrows.On()) {
+                            CoopBrainState::PutExtra(*brain, CoopBrainState::kArrowsKey, fight.arrows.State());
+                        }
+                    }
                     s.brain = CoopBrainState::ToKeyed(*brain);
                 }
                 s.parts_join = CoopBrainState::TheTable().PartsJoin(a);  // design-boss-part-targets 6a
@@ -9724,6 +9756,10 @@ private:
                     }
                     s.rally_done = CoopBossRally::TheRally().DoneMask(s.name, CoopBossAim::TheBoard().Self());
                     s.shots = CoopBossShots::TheTable().OwnerShots(a, CoopEvery::NowUs());  // PR #335: its shots, ours
+                    if (s.name == CoopGanonHelpers::kGanon && own_hit_life && s.boss_hit_ours.value_or(false) &&
+                        s.stun_cause == static_cast<std::uint8_t>(coop::protocol::DamageCause::light_arrow)) {
+                        NoteOwnGanonArrow();
+                    }
                     // boss-group-hits: who has hit him at this opening, our own Link too (his hit, or his shot's that
                     // moved no hit id).
                     s.boss_group = CoopBossGroup::TheCounter().Out(s.name);
@@ -9776,7 +9812,11 @@ private:
                                 } else {
                                     CoopDifficulty::TheKinds().Mark(*component,
                                                                     CoopDifficulty::LifeKind(s.name, s.hash, no_spot),
-                                                                    no_spot ? s.hash : 0);
+                                                                    no_spot ? s.hash : 0,
+                                                                    CoopBossPieces::IsGanon(s.name)
+                                                                        ? CoopGanonRaid::LifePct(CoopGanonRaid::ThePlayers().load(),
+                                                                                                 s.name == CoopGanonHelpers::kGanonSecond)
+                                                                        : std::uint16_t{100});
                                 }
                             } else {
                                 CoopDifficulty::TheKinds().Forget(*component);  // (a reused address)
@@ -11053,6 +11093,7 @@ private:
         std::set<u64> alive;
         std::map<u64, u16> fast;     // his bodies whose attacks play faster (coop_boss_pieces.h kGanonSteps)
         unsigned ganon_players = 0;  // the players of his fight
+        bool raging = false;         // he is in his last stage
         for (const Seen& s : seen) {
             const bool dead = s.life && s.life->life <= 0;
             if (!P::IsGanon(s.name) || dead) {
@@ -11072,8 +11113,13 @@ private:
                 CoopEnhance::ForFight({CoopEnhance::Kind::enemy, id->value}, coop::protocol::kMaxPlayers, true).players,
                 CoopDifficulty::BossPlayers());
             ganon_players = std::max(ganon_players, players);
-            if (const u16 speed = P::GanonStepFor(players).speed_pct; speed > 100) {
+            // (his rage: his last stage, by the step every game has of him)
+            const bool rage = s.name == CoopGanonParts::kBody &&
+                              CoopBrainState::TheTable().OwnValue(s.address, "CurrentSequenceType").value_or(0) >=
+                                  CoopGanonParts::kEyeSequence;
+            if (const u16 speed = P::GanonSpeedPct(players, rage); speed > 100) {
                 fast[s.address] = speed;
+                raging = raging || rage;
             }
         }
         // (A load ends the answers by itself, Fights::Scene. Not here at once: a scene not read for a frame, as in a
@@ -11083,14 +11129,21 @@ private:
             if (fast.empty()) {
                 LOG_INFO(Core, "coop: ganon: attacks at the game's own speed again (dead, gone or no group fight)");
             } else {
-                LOG_INFO(Core, "coop: ganon: attacks play at {}% speed ({} players, {} bodies)", fast.begin()->second,
-                         ganon_players, fast.size());
+                LOG_INFO(Core, "coop: ganon: attacks play at {}% speed ({} players, {} bodies{})", fast.begin()->second,
+                         ganon_players, fast.size(), raging ? ", his rage" : "");
             }
         }
         const u16 hurts = P::GanonDamagePct(ganon_players, ganon_players != 0 && CoopDifficulty::ScalesWithPlayers());
         if (P::TheGanonDamage().exchange(hurts) != hurts) {
             LOG_INFO(Core, "coop: ganon: his hits on players take {}% on top of the difficulty's ({} players)", hurts,
                      ganon_players);
+        }
+        const unsigned raid = CoopGanonRaid::Counted(ganon_players, CoopDifficulty::ScalesWithPlayers());
+        if (CoopGanonRaid::ThePlayers().exchange(raid) != raid) {
+            const CoopGanonRaid::Row row = CoopGanonRaid::For(raid);
+            LOG_INFO(Core, "coop: ganon: his life counts as {}%, his last stage's as {}% on top of the difficulty's, one opening of his tail takes "
+                           "at most {} of it ({} players, counted as {})",
+                     row.life_pct, row.late_pct, row.open_life, ganon_players, raid);
         }
         // A Like Like's hold: longer only while two players who can act are near it (the catch and a friend).
         std::optional<std::vector<std::pair<u8, std::array<float, 3>>>> fit;  // (asked for only with one here)
@@ -11154,6 +11207,7 @@ private:
     }
     void PiecesRestore(Core::System& system) {
         CoopBossPieces::TheGanonDamage().store(100);
+        CoopGanonRaid::ThePlayers().store(0);
         if (CoopBossPieces::TheFastGanons().Any()) {
             CoopBossPieces::TheFastGanons().Set({});
             LOG_INFO(Core, "coop: ganon: attacks at the game's own speed again (no session or scene)");
@@ -11362,8 +11416,10 @@ private:
             w.life = 0;
             w.hurt = life[a];
             w.through = true;
+            w.direct = brood_.ToldAgain(a);  // (the hit was not taken: its life goes through its own Life step)
             hands_go_.push_back(std::move(w));
-            LOG_INFO(Core, "coop: gohma: extra {} {:#x} goes (she is dead)", NameOf(a), a);
+            LOG_INFO(Core, "coop: gohma: extra {} {:#x} goes (she is dead{})", NameOf(a), a,
+                     brood_.ToldAgain(a) ? "; its life taken off" : "");
         }
         const CoopEnhance::Key fight{CoopEnhance::Kind::boss_room, B::kRoom};
         B::Rules rules;
@@ -11424,9 +11480,12 @@ private:
                               brood_params_.Scale(their_rest, B::kRestFields.data(), B::kRestFields.size(),
                                                   rules.rest_pct, read, write);
             if (speed || rest) {
-                LOG_INFO(Core, "coop: gohma: larvae: speed {}% ({}), rest {}% ({})", rules.speed_pct,
-                         speed ? "set" : "as it was", rules.rest_pct,
-                         rest ? "set" : their_rest != 0 && their_rest == her_rest ? "left: it is hers too" : "as it was");
+                const auto walk = brood_params_.Changed(B::MovementOf(s.address, main_, read)).value_or(std::pair{0.f, 0.f});
+                const auto wait = brood_params_.Changed(their_rest).value_or(std::pair{0.f, 0.f});
+                LOG_INFO(Core, "coop: gohma: larvae: speed {}% ({}, walk {:.2f} -> {:.2f}), rest {}% ({}, {:.2f} -> {:.2f})",
+                         rules.speed_pct, speed ? "set" : "as it was", walk.first, walk.second, rules.rest_pct,
+                         rest ? "set" : their_rest != 0 && their_rest == her_rest ? "left: it is hers too" : "as it was",
+                         wait.first, wait.second);
             }
         }
     }
@@ -11484,8 +11543,10 @@ private:
             w.life = 0;
             w.hurt = life[a];
             w.through = true;
+            w.direct = hands_.ToldAgain(a);  // (the hit was not taken: its life goes through its own Life step)
             hands_go_.push_back(std::move(w));
-            LOG_INFO(Core, "coop: bongo: small hand {:#x} goes ({})", a, hands_over_ ? "he is gone" : "held too long");
+            LOG_INFO(Core, "coop: bongo: small hand {:#x} goes ({}{})", a, hands_over_ ? "he is gone" : "held too long",
+                     hands_.ToldAgain(a) ? "; its life taken off" : "");
         }
         if (bongo == nullptr) {
             return;
@@ -11535,7 +11596,7 @@ private:
     static bool GanonTailOpen(bool down) { return down || CoopBossTail::TailNow() == CoopBossTail::State::open; }
     // Ganon's helpers in a multiplayer fight (coop_ganon_helpers.h): the game that runs him makes them; every game keeps
     // the clock, and takes away those it runs that reach nobody, and all it runs once the fight is over.
-    void PlanGanonHelpers(const std::string& scene, std::uint8_t self, u64 server_now_us, const std::vector<Seen>& seen,
+    void PlanGanonHelpers(Reader& r, const std::string& scene, std::uint8_t self, u64 server_now_us, const std::vector<Seen>& seen,
                           std::vector<CoopSpawn::Copy>& enemies) {
         namespace G = CoopGanonHelpers;
         if (scene != G::kScene) {
@@ -11548,6 +11609,7 @@ private:
                 ganon_there_.clear();
                 ganon_said_ = {};
                 ganon_idle_ = {};
+                EndGanonFight(r);
             }
             return;
         }
@@ -11573,6 +11635,11 @@ private:
                 look.ours = sync_.OwnerOf(s.address) == self;
                 look.closed = !down && !GanonTailOpen(down);
                 look.body = s.address;
+                look.stage = s.name == G::kGanon ? G::Stage::tail
+                             : CoopBrainState::TheTable().OwnValue(s.address, "CurrentSequenceType").value_or(0) >=
+                                     CoopGanonParts::kEyeSequence
+                                 ? G::Stage::eye
+                                 : G::Stage::arms;
                 look.fresh = s.name == G::kGanon && s.life && s.life->life >= s.life->max;
                 look.at = at;
                 first = look.ours && s.name == G::kGanon ? &s : nullptr;
@@ -11602,15 +11669,10 @@ private:
             LOG_INFO(Core, "coop: ganon: a Keese's dive waits, another one dives at the same player");
         }
         std::vector<std::pair<std::uint8_t, G::Point>> places;  // (0: our own Link, as the helpers' share counts)
-        const auto add = [&look, &places](std::uint8_t number, const G::Point& at, CoopDbno::State state) {
+        std::vector<G::Player> players;
+        const auto add = [&players, &places](std::uint8_t number, const G::Point& at, CoopDbno::State state) {
             places.push_back({number, at});
-            look.all.push_back(at);
-            if (state != CoopDbno::State::out) {
-                ++look.players;
-            }
-            if (state == CoopDbno::State::up) {
-                look.up.push_back(at);
-            }
+            players.push_back({at, state == CoopDbno::State::up, state == CoopDbno::State::out});
         };
         if (player_) {
             add(0, {(*player_)[0], (*player_)[1], (*player_)[2]}, CoopDbno::OurState());
@@ -11618,14 +11680,23 @@ private:
         for (const auto& [number, p] : sync_.OtherPlacesHere(server_now_us)) {
             add(number, {p[0], p[1], p[2]}, CoopDbno::StateOfPlayer(number));
         }
+        const unsigned walk_pct = G::CountPlayers(look, players);
+        ScaleGanonSpeeds(r, walk_pct, G::AttackPct(look.here && look.on, look.players), self, seen);
         CoopBossAim::HeldPlayers().store(G::Held(grabbing, places), std::memory_order_relaxed);
         for (const auto& p : CoopBossRings::Here()) {
             look.rings.push_back({p[0], p[1], p[2]});
         }
-        const G::Amounts amounts = G::For(look.here && look.on, look.players);
+        look.event = TheLocalEvent().load();
+        const G::Amounts amounts = G::For(look.here && look.on, look.players, look.stage);
+        HoldGanonDown(r, look.here && look.on && look.players >= 2 && look.stage == G::Stage::tail ? look.body : 0);
+        // (one that is told to go and does not must not keep him from the light arrows)
+        const auto alive = std::count_if(helpers.begin(), helpers.end(),
+                                         [this](const auto& h) { return !h.dead && !ganon_helpers_.Told(h.address); });
+        StepGanonArrows(look, static_cast<unsigned>(alive));
+        look.rush = StepGanonSword(r, look, static_cast<unsigned>(alive));
         if (look.here && amounts != ganon_said_) {
-            LOG_INFO(Core, "coop: ganon: helpers {}: {} players: at most {} Stalfos, {} ReDeads, {} Fire Keese",
-                     amounts == G::Amounts{} ? "off" : "on", look.players, amounts.stalfos, amounts.redead, amounts.keese);
+            LOG_INFO(Core, "coop: ganon: helpers {}: stage {}, {} players: at most {} Stalfos, {} ReDeads, {} Fire Keese",
+                     amounts == G::Amounts{} ? "off" : "on", static_cast<int>(look.stage), look.players, amounts.stalfos, amounts.redead, amounts.keese);
             ganon_said_ = amounts;
         }
         // fix-ganon-tail-arm-phase-0153 (log only): "in the tail phase he just stood there and never attacked".
@@ -11644,7 +11715,7 @@ private:
         const auto did = ganon_helpers_.Walk(look, helpers, server_now_us, SteadyNowMs());
         if (did.wave != 0) {
             LOG_INFO(Core, "coop: ganon: {} {} to come ({} helpers there)", did.wave,
-                     did.keese ? "Fire Keese" : "Stalfos and ReDeads", helpers.size());
+                     did.what, helpers.size());
         }
         if (did.dropped) {
             LOG_INFO(Core, "coop: ganon: no free place for the rest of this wave");
@@ -11661,8 +11732,12 @@ private:
             w.life = 0;
             w.hurt = life[a];
             w.through = true;
+            // A hit may not be taken (a ReDead that sits: n485b, 149 times): then its life goes through the game's own
+            // Life step, as its life when it comes does.
+            w.direct = ganon_helpers_.ToldAgain(a);
             hands_go_.push_back(std::move(w));
-            LOG_INFO(Core, "coop: ganon: helper {} {:#x} goes ({})", NameOf(a), a, did.why);
+            LOG_INFO(Core, "coop: ganon: helper {} {:#x} goes ({}{})", NameOf(a), a, did.why,
+                     ganon_helpers_.ToldAgain(a) ? "; its life taken off" : "");
         }
         for (const auto& m : ganon_helpers_.All()) {
             // Few hits beat it: down to its life here through the game's own Life step, once, by the game that made it.
@@ -11700,6 +11775,8 @@ private:
         ganon_lowered_.clear();
         ganon_said_ = {};
         Reader r(system.ApplicationMemory());
+        memory_ = &system.ApplicationMemory();
+        EndGanonFight(r);
         std::size_t gone = 0;
         for (const auto& [address, life] : there) {
             if (life <= 0) {
@@ -11716,6 +11793,225 @@ private:
         if (gone != 0) {
             LOG_INFO(Core, "coop: ganon: the session ended: his {} helpers here go", gone);
         }
+    }
+    // His helpers walk faster (A584), his Stalfos and Keese attack faster and wait less (A602). The object is the kind's own and shared: only this arena has them. Every game in
+    // the fight does it, so one that takes a helper over keeps the pace, and a copy goes by its owner's place.
+    void ScaleGanonSpeeds(Reader& r, unsigned pct, unsigned attack_pct, std::uint8_t self, const std::vector<Seen>& seen) {
+        namespace B = CoopGohmaBrood;
+        namespace G = CoopGanonHelpers;
+        if (pct == 100 && attack_pct == 100) {
+            RestoreHelperSpeeds(r);  // (only these: the fight itself may go on, with its sword moment and his time down)
+            return;
+        }
+        if (memory_ == nullptr) {
+            return;
+        }
+        const B::Read read = [&r](u64 at, void* out, std::size_t n) { return ReaderGuest(r).Read(at, out, n); };
+        // A wait another enemy here shares with them stays (Ganon's own, a ReDead's): it is not for this to change.
+        std::set<u64> others;
+        for (const Seen& s : seen) {
+            const auto kind = G::KindOf(s.name);
+            if (G::IsGanon(s.name) || (kind && !G::AttacksFaster(*kind))) {
+                others.insert(B::IntervalOf(s.address, main_, read));
+            }
+        }
+        std::map<u64, u16> fast;  // those this game runs: a copy plays at its owner's rate
+        for (const Seen& s : seen) {
+            const auto kind = G::KindOf(s.name);
+            if (!kind || (s.life && s.life->life <= 0) ||
+                r.Get<u32>(s.address + kActorState).value_or(0) != kStateAlive) {
+                continue;
+            }
+            const u64 object = B::MovementOf(s.address, main_, read);
+            const bool set = ganon_speed_.Scale(object, B::kSpeedFields.data(), G::kWalkFields, pct, read, BroodWrite());
+            // (once a kind, and again when its parameters are loaded anew)
+            if (ganon_speed_said_.insert(*kind).second || set) {
+                const auto walk = ganon_speed_.Changed(object).value_or(std::pair{0.f, 0.f});
+                LOG_INFO(Core, "coop: ganon: helpers walk at {}%: {} {}", pct, G::NameOf(*kind),
+                         set           ? fmt::format("set (walk {:.2f} -> {:.2f})", walk.first, walk.second)
+                         : object == 0 ? std::string("has no MovementParam here, left as it is")
+                                       : std::string("left as it is (set by a kind before, or no speed of its own)"));
+            }
+            if (!G::AttacksFaster(*kind)) {
+                continue;
+            }
+            if (fast.size() < G::FastHelpers::kMost && sync_.OwnerOf(s.address).value_or(0) == self) {
+                fast[s.address] = static_cast<u16>(attack_pct);
+            }
+            const u64 wait = B::IntervalOf(s.address, main_, read);
+            const unsigned wait_pct = G::WaitPct(attack_pct);
+            const bool shared = wait != 0 && others.contains(wait);
+            const bool shorter = !shared && ganon_wait_.Scale(wait, B::kRestFields.data(), B::kRestFields.size(), wait_pct,
+                                                              read, BroodWrite());
+            if (ganon_wait_said_.insert(*kind).second || shorter) {
+                const auto was = ganon_wait_.Changed(wait).value_or(std::pair{0.f, 0.f});
+                LOG_INFO(Core, "coop: ganon: helpers attack at {}%, wait {}%: {} {}", attack_pct, wait_pct, G::NameOf(*kind),
+                         shorter     ? fmt::format("wait set ({:.2f} -> {:.2f})", was.first, was.second)
+                         : wait == 0 ? std::string("has no AttackInterval now, its waits are left as they are")
+                         : shared    ? std::string("shares its wait with another enemy here, left as it is")
+                                     : std::string("wait left as it is (set by a kind before, or none of its own)"));
+            }
+        }
+        G::TheFastHelpers().Set(fast);
+    }
+    // Raid: after a light arrow he lies as long as his tail is open (coop_ganon_down_time.h). In every game of the fight:
+    // a copy's own action copies the same times. `body` 0: the game's own again.
+    void HoldGanonDown(Reader& r, u64 body) {
+        if (memory_ == nullptr || (body == 0 && !ganon_down_time_.Any())) {
+            return;
+        }
+        namespace D = CoopGanonDownTime;
+        const D::Read read = [&r](u64 at, void* out, std::size_t n) { return ReaderGuest(r).Read(at, out, n); };
+        if (body == 0) {
+            const bool put = ganon_down_time_.Restore(read, BroodWrite());
+            LOG_INFO(Core, "coop: ganon: his own time down after a light arrow again ({})", put ? "put back" : "already gone");
+            return;
+        }
+        switch (ganon_down_time_.Set(body, main_, read, BroodWrite())) {
+        case D::Keeper::Did::set:
+            LOG_INFO(Core, "coop: ganon: a light arrow lays him down for {} s (the game: {:.1f} s without a hit, {:.1f} s after one)",
+                     CoopGanonRaid::kOpenMs / 1000, ganon_down_time_.Was().before / 30.0f, ganon_down_time_.Was().after / 30.0f);
+            break;
+        case D::Keeper::Did::not_found:
+            LOG_WARNING(Core, "coop: ganon: his time down was not found, it stays the game's own");
+            break;
+        default:
+            break;
+        }
+    }
+    // Raid: our own Link's light arrow hit his first body (our own him, or our copy: there its owner counts it, by the
+    // stun said to it, and we only tell our player why nothing happens).
+    void NoteOwnGanonArrow() {
+        namespace A = CoopGanonArrows;
+        const std::uint64_t now = SteadyNowMs();
+        const std::uint8_t self = CoopBossAim::TheBoard().Self();
+        auto& fight = A::TheFight();
+        std::lock_guard lock(fight.mutex);
+        A::Arrows& arrows = fight.arrows;
+        if (!arrows.Held()) {
+            return;
+        }
+        if (arrows.Ours()) {
+            const auto answer = arrows.Hit(self, now);
+            LOG_INFO(Core, "coop: ganon: our light arrow: {} ({} of {})", A::NameOf(answer), arrows.Hits(), arrows.Needed());
+            if (answer == A::Arrows::Answer::refused) arrows.Refused(now);
+            if (answer == A::Arrows::Answer::again) arrows.Again(now);
+        } else if (arrows.Protected(now)) {
+            arrows.Refused(now);
+        } else if (arrows.In(self)) {
+            arrows.Again(now);
+        }
+    }
+    // Raid (coop_ganon_arrows.h): the light shock is switched off on his first body, by the bit his own AI has for it
+    // (CoopStatus::kSwitchedOff), until enough players have hit him; then his owner's game starts it. Every game holds its
+    // own body of him, so an arrow does nothing in any of them before. Alone or with the option off: never written.
+    void StepGanonArrows(const CoopGanonHelpers::Look& look, unsigned helpers) {
+        namespace A = CoopGanonArrows;
+        const std::uint64_t now = SteadyNowMs();
+        A::Look l;
+        l.on = look.here && look.on && look.stage == CoopGanonHelpers::Stage::tail && look.body != 0;
+        l.ours = look.ours;
+        l.down = !look.closed;
+        l.body = look.body;
+        l.up = static_cast<unsigned>(look.up.size());
+        l.helpers = helpers;
+        l.theirs = l.on ? CoopBrainState::TheTable().CameValue(look.body, CoopBrainState::kArrowsKey) : std::nullopt;
+        bool held = false, go = false;
+        {
+            auto& fight = A::TheFight();
+            std::lock_guard lock(fight.mutex);
+            fight.arrows.Walk(l, now);
+            held = fight.arrows.Held();
+            go = fight.arrows.TakeGo();
+            if (go) {
+                LOG_INFO(Core, "coop: ganon: {} light arrows of {} needed: he goes down", fight.arrows.Hits(), fight.arrows.Needed());
+            }
+        }
+        CoopGanonArrows::TheShock().Want(held ? look.body : 0);
+        if (go) {
+            CoopStunStart::TheStarts().Ask(look.body, CoopStunStart::kLightShock, "the group's light arrows",
+                                           CoopDifficulty::SteadyMs());
+        }
+    }
+    // Raid (coop_ganon_sword.h): the sword moment, in every game of the fight. Answers whether it is on.
+    bool StepGanonSword(Reader& r, const CoopGanonHelpers::Look& look, unsigned helpers) {
+        namespace S = CoopGanonSword;
+        const std::uint64_t now = SteadyNowMs();
+        auto& table = CoopBrainState::TheTable();
+        S::Moment::Look l;
+        if (look.here && look.stage != CoopGanonHelpers::Stage::tail) {
+            l.actor = look.body;
+            l.sequence = table.OwnValue(look.body, "CurrentSequenceType");
+            l.on = look.on && look.players >= 2;
+            l.helpers = helpers;
+        }
+        S::Said said{};
+        bool on = false, hold = false, stuck = false;
+        {
+            auto& shared = S::TheMoment();
+            std::lock_guard lock(shared.mutex);
+            said = shared.moment.See(l, now);
+            on = shared.moment.On(now);
+            hold = shared.moment.Hold();
+            stuck = look.ours && shared.moment.Stuck(now);
+        }
+        const CoopBossPieces::Read read = [&r](u64 at, void* out, std::size_t size) {
+            return ReaderGuest(r).Read(at, out, size);
+        };
+        if (hold) {
+            using Did = CoopGanonEndure::Keeper::Did;
+            const Did did = ganon_endure_.Set(l.actor, main_, S::kHeld, now, read, PiecesWrite());
+            if (did == Did::set) {
+                LOG_INFO(Core, "coop: ganon: sword: how long he endures is ours until the moment is over (the game: {:.0f} "
+                               "frames, his brain reads {:.0f} now)", ganon_endure_.Was(), ganon_endure_.Now());
+            } else if (did == Did::not_found) {
+                LOG_WARNING(Core, "coop: ganon: sword: how long he endures stays the game's own: {} ({})",
+                            ganon_endure_.Why(), CoopPivot::GraphFiles(CoopPivot::AiGraphsOf(read, l.actor)));
+            }
+        } else if (ganon_endure_.Any()) {
+            const float was = ganon_endure_.Was();
+            const bool put = ganon_endure_.Restore(read, PiecesWrite());
+            LOG_INFO(Core, "coop: ganon: sword: how long he endures is the game's own again ({:.0f} frames, {})", was,
+                     put ? "put back" : "already gone");
+        }
+        if (said != S::Said::nothing) {
+            LOG_INFO(Core, "coop: ganon: sword: {} ({} helpers) [{}]",
+                     said == S::Said::began    ? "both arms broken: the Master Swords are knocked away"
+                     : said == S::Said::beaten ? "his wave is beaten: the swords come back"
+                     : said == S::Said::late   ? "its time is over: the swords come back"
+                                               : "the moment ended: the swords come back",
+                     helpers, look.ours ? "ours" : "a copy");
+        }
+        if (stuck && table.EndureOver(l.actor)) {
+            LOG_WARNING(Core, "coop: ganon: sword: he still endured {} s after it: put on to his next phase",
+                        S::kStuckMs / 1000);
+        }
+        return on;
+    }
+    // The fight is over here (another scene, the session's end): all that was changed for it is the game's own again.
+    void EndGanonFight(Reader& r) {
+        HoldGanonDown(r, 0);
+        (void)StepGanonSword(r, {}, 0);
+        CoopGanonArrows::TheShock().Want(0);
+        {
+            auto& fight = CoopGanonArrows::TheFight();
+            std::lock_guard lock(fight.mutex);
+            fight.arrows.Walk({}, SteadyNowMs());
+        }
+        RestoreHelperSpeeds(r);
+    }
+    void RestoreHelperSpeeds(Reader& r) {
+        ganon_speed_said_.clear();
+        ganon_wait_said_.clear();
+        CoopGanonHelpers::TheFastHelpers().Set({});
+        if ((!ganon_speed_.Any() && !ganon_wait_.Any()) || memory_ == nullptr) {
+            return;
+        }
+        const CoopGohmaBrood::Read read = [&r](u64 at, void* out, std::size_t n) { return ReaderGuest(r).Read(at, out, n); };
+        const std::size_t n = ganon_speed_.Restore(read, BroodWrite());
+        const std::size_t waits = ganon_wait_.Restore(read, BroodWrite());
+        LOG_INFO(Core, "coop: ganon: the helpers' kinds walk and attack at their own speeds again ({} speeds, {} waits put back)",
+                 n, waits);
     }
     void BroodRestore(Core::System& system) {
         if (!brood_params_.Any()) {
@@ -15063,8 +15359,14 @@ private:
     bool hands_fight_ = false;              // the fight has them
     bool hands_over_ = false;               // he is dead or gone: those left go, while we are in his scene
     std::string hands_scene_;
+    CoopGohmaBrood::Scaler ganon_speed_;    // how fast Ganon's helpers walk, put back after
+    std::set<CoopGanonHelpers::Kind> ganon_speed_said_;
+    CoopGanonDownTime::Keeper ganon_down_time_;
+    CoopGohmaBrood::Scaler ganon_wait_;     // his Stalfos' and Keese's waits between attacks, put back after
+    std::set<CoopGanonHelpers::Kind> ganon_wait_said_;
     CoopGohmaBrood::Scaler brood_params_;   // her larvae's speeds and rests, put back after the fight
     CoopBossPieces::OpenFights ganon_fights_;
+    CoopGanonEndure::Keeper ganon_endure_;  // how long Ganon endures with both arms broken (coop_ganon_sword.h)
     CoopBossPieces::Tuner like_hold_;       // how long a Like Like keeps its catch, while a friend is near
     CoopDifficulty::Horde horde_;    // difficulty: the night horde we made beside our own rolls
     // Trial of Courage P0 (coop_rogue_spawn.h): only with LICHII_COOP_ROGUE_DEV=1; off, none of these is touched.
@@ -16199,11 +16501,74 @@ std::string g_boss_scene;  // the scene g_boss_lives is of
 std::uint64_t g_bosses_at = 0;
 constexpr std::uint64_t kBossesFreshUs = 1'500'000;
 
+// Raid: Ganon's last stage, each walk (coop_ganon_final.h).
+void NoteGanonFinal(u64 actor, const CoopBossDown::Budget::Look& look, bool fight, std::uint64_t now_ms) {
+    namespace F = CoopGanonFinal;
+    auto& table = CoopBrainState::TheTable();
+    F::Look f;
+    f.actor = actor;
+    f.life = look.life;
+    f.eye_stage = table.OwnValue(actor, "CurrentSequenceType").value_or(0) >= CoopGanonParts::kEyeSequence;
+    f.eye_broken = table.OwnValue(actor, "DungeonBossGanon_IsBrokenThirdEyeWeakPoint").value_or(0) != 0;
+    f.down = look.down;
+    f.reaction = look.reaction;
+    f.ours = look.ours;
+    f.fight = fight;
+    f.on = look.others;
+    const F::Said said = F::TheDowns().See(f, now_ms);
+    if (said != F::Said::nothing && fight) {
+        LOG_INFO(Core, "coop: ganon: last stage: {} (down {} of {}, life {}) [{}]",
+                 said == F::Said::down ? "he is down" : said == F::Said::up ? "he is up again"
+                                                      : "he stays down: this down may take all of it",
+                 F::TheDowns().Count(), CoopGanonRaid::kLateDowns, look.life, look.ours ? "ours" : "a copy");
+    }
+    if (F::TheDowns().WholeDue(now_ms)) {
+        (void)table.Heal(actor, CoopGanonParts::kThirdEye, 100);
+    }
+}
+
+// Raid: both arms of his second half together, each walk (coop_ganon_arms.h).
+void NoteGanonArms(u64 actor, const CoopBossDown::Budget::Look& look, bool fight, std::uint64_t now_ms) {
+    namespace A = CoopGanonArms;
+    auto& table = CoopBrainState::TheTable();
+    const auto sequence = table.OwnValue(actor, "CurrentSequenceType");
+    const auto left = table.OwnValue(actor, "DungeonBossGanon_LeftHandWeakPointLife");
+    const auto right = table.OwnValue(actor, "DungeonBossGanon_RightHandWeakPointLife");
+    if (!sequence) {
+        return;  // (not read: nothing is known of his arms)
+    }
+    const bool on = fight && look.others;
+    const bool arms = *sequence == CoopGanonParts::kArmSequence && left && right;
+    if (look.ours && on && arms) {
+        (void)table.RaiseArms(actor, CoopGanonRaid::ArmPct(CoopGanonRaid::ThePlayers().load()));
+    }
+    std::uint32_t due = 0;
+    A::Pair::Said said{};
+    std::uint32_t first = 0;
+    {
+        auto& shared = A::TheArms();
+        std::lock_guard lock(shared.mutex);
+        first = shared.pair.First();
+        said = shared.pair.See({actor, arms, left.value_or(0), right.value_or(0), on}, now_ms);
+        if (said == A::Pair::Said::broke) first = shared.pair.First();
+        due = look.ours && on && arms ? shared.pair.Due(now_ms) : 0;
+    }
+    if (said != A::Pair::Said::nothing) {
+        LOG_INFO(Core, "coop: ganon: arms: his {} {} (left {}, right {}) [{}]", CoopGanonParts::NameOf(first),
+                 said == A::Pair::Said::broke    ? "broke first: the other one within 20 s"
+                 : said == A::Pair::Said::healed ? "healed"
+                                                 : "and the other one are both broken",
+                 left.value_or(0), right.value_or(0), look.ours ? "ours" : "a copy");
+    }
+    if (due != 0) {
+        (void)table.Heal(actor, due, A::kHealPct);
+    }
+}
+
 } // namespace
 
 void NoteBosses(const std::vector<Seen>& seen, const std::vector<std::pair<u64, std::string>>& owned,
-                const std::string& scene, const std::optional<coop::protocol::Vec3>& link,
-                const std::map<std::uint8_t, coop::protocol::Vec3>& others) {
+                const std::string& scene, const std::optional<coop::protocol::Vec3>& link) {
     std::vector<Seen> bosses;
     std::vector<std::uint64_t> ours;
     for (const Seen& s : seen) {
@@ -16248,11 +16613,9 @@ void NoteBosses(const std::vector<Seen>& seen, const std::vector<std::pair<u64, 
             look.down = s.animation && IsStunFor(s.name, s.animation->name);  // (Twinrova's own 'Fall' is no opening)
             look.ours = std::find(g_bosses_ours.begin(), g_bosses_ours.end(), s.address) != g_bosses_ours.end();
             look.reaction = s.animation && CoopBossDown::IsHitReaction(s.animation->name);
-            bool another_up = CoopBossDown::AnotherUpNear(s.position);
+            const bool another_up = CoopBossDown::AnotherUpNear(s.position);
             if (s.name == CoopBossGroup::kTwinrova) {  // (not steered: Steer says nothing of who is up near her)
-                const std::uint16_t up = CoopBossDown::PlayersUpNear(s.position, link, &others);
-                CoopBossGroup::TheCounter().Fit(s.name, up, now_ms);
-                another_up = another_up || CoopBossDown::PlayersUpNear(s.position, std::nullopt, &others) != 0;
+                CoopBossGroup::TheCounter().Fit(s.name, CoopBossDown::PlayersUpNear(s.position, link), now_ms);
             }
             look.too_few = !CoopBossGroup::TheCounter().Enough(s.name, now_ms);
             look.others = changes && another_up;
@@ -16262,6 +16625,11 @@ void NoteBosses(const std::vector<Seen>& seen, const std::vector<std::pair<u64, 
                 {look.actor, look.life, look.max, look.down, look.reaction, CoopBossDown::FinalAt(s.name, look.life),
                  look.ours, changes},
                 now_ms);
+            if (s.name == CoopGanonHelpers::kGanonSecond) {  // raid: his last stage in three downs
+                NoteGanonFinal(s.address, look, changes, now_ms);
+                NoteGanonArms(s.address, look, changes, now_ms);
+                look.lifted = CoopGanonFinal::TheDowns().Lifted();
+            }
             CoopBossDown::TheBudget().See(s.name, look, now_ms);
             if (s.name == CoopBossTail::kBoss) {  // ganon-tail: open or closed, the same rule in every game
                 const std::string playing = s.animation ? s.animation->name : std::string();
@@ -16277,6 +16645,7 @@ void NoteBosses(const std::vector<Seen>& seen, const std::vector<std::pair<u64, 
                 tail.attacking = !chance && playing.find("Attack") != std::string::npos;
                 tail.ours = look.ours;
                 tail.on = look.others;
+                tail.open_life = CoopGanonRaid::For(CoopGanonRaid::ThePlayers().load()).open_life;
                 if (const std::string line = CoopBossTail::TheTail().See(tail, now_ms); !line.empty()) {
                     LOG_INFO(Core, "coop: boss tail: Ganon's tail: {} [{}, {}]", line, look.ours ? "ours" : "a copy",
                              playing);

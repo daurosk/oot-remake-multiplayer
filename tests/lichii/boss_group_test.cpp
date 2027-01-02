@@ -237,7 +237,7 @@ TEST_CASE("boss group: Ganon's last opening is all in the same down, one miss an
     Fight f;
     f.boss = "Enemy_DungeonBoss_Ganon_SecondHalfBattle";
     f.up = 0x0007;
-    f.life = 14;
+    f.life = 6;
     f.max = 18;
     f.Down();
     f.Hit(1, 30);

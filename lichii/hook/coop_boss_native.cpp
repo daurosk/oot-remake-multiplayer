@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "coop_boss_native.h"
+#include "coop_boss_tail.h"
 #include "coop/protocol/animation_words.hpp"
 #include "coop_brain_state.h"
 #include "coop_enemy_base.h"
@@ -1783,6 +1784,15 @@ bool Table::OnActionVerb(std::uint64_t bsa, const Request& request, bool changed
         NoteLodAsk(*e);
         NoteGameAsk(*e, request);
         return false;
+    }
+    if (!own && Get<std::int32_t>(request, addr::kReqVerb) == addr::kInterruptGuard && e->name == CoopBossTail::kBoss &&
+        CoopBossTail::TailNow() == CoopBossTail::State::closed) {
+        // ganon-stands-still-580: the bounce word on him (coop_boss_tail.h TailWord) makes his Life step ask this move
+        // every time, and it cut his attacks. Left out before the game's request: his running move is not ended.
+        if (!std::exchange(e->guard_left_out, true)) {
+            Note(e->name + ": tail closed: his guard move (verb 142) is left out");
+        }
+        return true;
     }
     if (own && pending_bsa_ == bsa && (pending_ == Pending::brain || pending_ == Pending::rechoose ||
                                         pending_ == Pending::given)) {

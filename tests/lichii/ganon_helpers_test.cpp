@@ -2,12 +2,16 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <map>
+#include <utility>
 #include <vector>
 
 #include "coop_ganon_helpers.h"
+#include "coop_gohma_brood.h"
 #include "coop/protocol/spawn_guard.hpp"
 
 using namespace CoopGanonHelpers;
@@ -79,14 +83,20 @@ struct Fight {
         for (std::uint64_t t = 0; t < ms; t += 100) Step();
     }
     // The players walk about, then his first down comes and goes.
-    void Begin() {
+    // The ground is known, the fight not open yet.
+    void WalkAbout() {
         const auto up = look.up;
+        const bool event = std::exchange(look.event, true);
         for (const Point& p : ground) {
             look.up = {p};
             Step(10);
         }
         look.up = up;
+        look.event = event;
         CHECK(came.empty());
+    }
+    void Begin() {
+        WalkAbout();
         look.closed = false;
         Run(5'000);
         CHECK(came.empty());
@@ -96,45 +106,59 @@ struct Fight {
 }  // namespace
 
 TEST_CASE("ganon helpers: how many by the players, and none for one player or with the option off") {
-    CHECK(For(true, 1) == Amounts{});
-    CHECK(For(false, 4) == Amounts{});
-    CHECK(For(true, 2) == Amounts{1, 1, 3});
-    CHECK(For(true, 4) == Amounts{2, 2, 5});
-    CHECK(For(true, 16) == Amounts{12, 4, 10});
-    CHECK(For(true, 40) == Amounts{12, 4, 10});
-    for (unsigned p = 2; p <= 16; ++p) {
-        const Amounts a = For(true, p);
-        CHECK(a.stalfos + a.redead + a.keese <= kMostAlive);
+    for (const Stage s : {Stage::tail, Stage::arms, Stage::eye}) {
+        CHECK(For(true, 1, s) == Amounts{});
+        CHECK(For(false, 4, s) == Amounts{});
+        CHECK(For(true, 40, s) == For(true, 16, s));
+        for (unsigned p = 2; p <= 16; ++p) {
+            const Amounts a = For(true, p, s), less = For(true, p - 1, s);
+            CHECK(a.stalfos + a.redead + a.keese <= kMostAlive);
+            CHECK(a.stalfos >= less.stalfos);
+            CHECK(a.redead >= less.redead);
+            CHECK(a.keese >= less.keese);
+        }
     }
+    CHECK(For(true, 2, Stage::tail) == Amounts{0, 0, 6});
+    CHECK(For(true, 4, Stage::tail) == Amounts{0, 0, 9});
+    CHECK(For(true, 8, Stage::tail) == Amounts{0, 0, 14});
+    CHECK(For(true, 16, Stage::tail) == Amounts{0, 0, 22});
+    CHECK(For(true, 2, Stage::arms) == Amounts{3, 0, 0});
+    CHECK(For(true, 4, Stage::arms) == Amounts{4, 0, 0});
+    CHECK(For(true, 8, Stage::arms) == Amounts{8, 0, 0});
+    CHECK(For(true, 16, Stage::arms) == Amounts{14, 0, 0});
+    CHECK(For(true, 2, Stage::eye) == Amounts{2, 1, 4});
+    CHECK(For(true, 4, Stage::eye) == Amounts{3, 2, 6});
+    CHECK(For(true, 8, Stage::eye) == Amounts{6, 3, 10});
+    CHECK(For(true, 16, Stage::eye) == Amounts{12, 4, 10});
     // The server lets one game have that many alive outside a Trial.
     CHECK(coop::protocol::spawn_guard::LimitsFor(coop::protocol::spawn_guard::Kind::enemy, false).live > kMostAlive);
 }
 
-TEST_CASE("ganon helpers: the first wave after his first down, Keese later, missing ones filled up, one drop a wave") {
-    Fight f(4);
-    f.Begin();
-    f.Run(1'500);
-    CHECK(f.came.empty());  // (he is only just up)
-    f.Run(10'000);
-    CHECK(f.Count(Kind::stalfos) == 2);
-    CHECK(f.Count(Kind::redead) == 2);
-    CHECK(f.Count(Kind::keese) == 0);
-    CHECK(f.drops == 1);
-    REQUIRE(f.came.size() == 4);
-    for (std::size_t i = 1; i < 4; ++i) CHECK(f.came[i].first - f.came[i - 1].first >= kNumbers.step_ms);
-    const auto first = f.came[0].first;
-    f.Run(35'000);
-    CHECK(f.Count(Kind::keese) == 5);
-    CHECK(f.came[4].first - first >= kNumbers.keese_first_ms - 200);
-    CHECK(f.drops == 2);
-    // One Stalfos is beaten: the next wave brings one, and never more than the table has.
-    const auto dead = std::find_if(f.seen.begin(), f.seen.end(), [](const auto& s) { return s.kind == Kind::stalfos; });
-    f.seen.erase(dead);
-    f.came.clear();
-    f.Run(200'000);
-    CHECK(f.Count(Kind::stalfos) == 2);
-    CHECK(f.Count(Kind::redead) == 2);
-    CHECK(std::count_if(f.came.begin(), f.came.end(), [](const auto& c) { return c.second != Kind::keese; }) == 1);
+TEST_CASE("ganon helpers: tail stage: Keese after his first down, the next wave 15 s after the last of one is gone") {
+    for (const unsigned players : {2u, 4u, 16u}) {
+        CAPTURE(players);
+        const unsigned all = For(true, players, Stage::tail).keese;
+        Fight f(players);
+        f.Begin();
+        f.Run(1'500);
+        CHECK(f.came.empty());  // (he is only just up)
+        f.Run(25'000);
+        CHECK(f.Count(Kind::keese) == all);
+        CHECK(f.seen.size() == all);
+        CHECK(f.drops == 1);
+        // Not filled up while one of them is there.
+        f.seen.resize(1);
+        f.came.clear();
+        f.Run(60'000);
+        CHECK(f.came.empty());
+        // The last one is gone: 15 s for the light arrows, then all of them.
+        f.seen.clear();
+        f.Run(kNumbers.keese_gap_ms - 200);
+        CHECK(f.came.empty());
+        f.Run(25'000);
+        CHECK(f.Count(Kind::keese) == all);
+        CHECK(f.drops == 2);
+    }
 }
 
 TEST_CASE("ganon helpers: a wave due while he is down comes once he is up") {
@@ -147,28 +171,95 @@ TEST_CASE("ganon helpers: a wave due while he is down comes once he is up") {
     f.Run(100'000);
     CHECK(f.came.empty());
     f.look.closed = true;
-    f.Run(8'000);
-    CHECK(f.Count(Kind::stalfos) == 1);
-    CHECK(f.Count(Kind::redead) == 1);
+    f.Run(1'500);
+    CHECK(f.came.empty());
+    f.Run(12'000);
+    CHECK(f.Count(Kind::keese) == 6);
 }
 
-TEST_CASE("ganon helpers: Keese and the others never come together") {
-    Fight f(3);
+TEST_CASE("ganon helpers: arms stage: Stalfos only, filled up every 70 s, the Keese go and leave nothing") {
+    Fight f(4);
     f.Begin();
-    std::uint64_t mob = 0, keese = 0;
-    for (int i = 0; i < 6'000; ++i) {
-        const std::size_t before = f.came.size();
+    f.Run(20'000);
+    CHECK(f.Count(Kind::keese) == 9);
+    f.came.clear();
+    f.obey = false;
+    f.look.body = 79;
+    f.look.fresh = false;
+    f.look.stage = Stage::arms;
+    f.Step();
+    for (const auto& s : f.seen) CHECK(f.h.Told(s.address));
+    f.obey = true;
+    f.Run(kNumbers.second_half_ms - 500);
+    CHECK(f.seen.empty());
+    CHECK(f.came.empty());
+    f.Run(8'000);
+    CHECK(f.Count(Kind::stalfos) == 4);
+    CHECK(f.seen.size() == 4);
+    f.seen.resize(2);
+    f.came.clear();
+    f.Run(40'000);
+    CHECK(f.came.empty());
+    f.Run(40'000);
+    CHECK(f.Count(Kind::stalfos) == 4);
+    CHECK(f.seen.size() == 4);
+}
+
+TEST_CASE("ganon helpers: his sword moment brings the Stalfos at once") {
+    Fight f(2);
+    f.Begin();
+    f.Run(20'000);
+    f.look.fresh = false;
+    f.look.stage = Stage::arms;
+    f.Run(30'000);
+    f.seen.clear();
+    f.came.clear();
+    f.Run(5'000);
+    CHECK(f.came.empty());  // (the next ones are due 70 s after the last)
+    f.look.rush = true;
+    f.Run(5'000);
+    CHECK(f.Count(Kind::stalfos) == For(true, 2, Stage::arms).stalfos);
+}
+
+TEST_CASE("ganon helpers: eye stage: all three as it begins, a fresh wave after each down, what is missing every 35 s") {
+    Fight f(4);
+    f.Begin();
+    f.seen.clear();
+    f.look.body = 79;
+    f.look.fresh = false;
+    f.look.stage = Stage::arms;
+    f.Run(20'000);
+    CHECK(f.Count(Kind::stalfos) == 4);
+    f.look.stage = Stage::eye;
+    f.Run(25'000);
+    CHECK(f.Count(Kind::stalfos) == 4);  // (one more than this stage brings: it stays)
+    CHECK(f.Count(Kind::redead) == 2);
+    CHECK(f.Count(Kind::keese) == 6);
+    for (int down = 0; down < 2; ++down) {
+        f.look.stage = Stage::arms;  // (his phase not read for a moment: no new stage)
         f.Step();
-        for (std::size_t c = before; c < f.came.size(); ++c) {
-            const bool k = f.came[c].second == Kind::keese;
-            if (k && mob != 0) CHECK(f.now - mob >= kNumbers.apart_after_ms - 200);
-            if (!k && keese != 0) CHECK(f.now - keese >= 1'000);
-            (k ? keese : mob) = f.now;
-        }
-        if (i % 50 == 0) f.seen.clear();  // all beaten soon
+        f.look.stage = Stage::eye;
+        f.seen.clear();
+        f.came.clear();
+        f.Run(36'000);
+        CHECK_FALSE(f.came.empty());
+        f.Run(20'000);
+        CHECK(f.Count(Kind::stalfos) == 3);
+        CHECK(f.Count(Kind::redead) == 2);
+        CHECK(f.Count(Kind::keese) == 6);
+        f.came.clear();
+        f.Run(100'000);
+        CHECK(f.came.empty());  // (none is missing)
+        f.seen.clear();
+        f.look.closed = false;
+        f.Run(7'000);
+        CHECK(f.came.empty());
+        f.look.closed = true;
+        f.Run(25'000);
+        CHECK(f.Count(Kind::stalfos) == 3);
+        CHECK(f.Count(Kind::redead) == 2);
+        CHECK(f.Count(Kind::keese) == 6);
     }
-    CHECK(mob != 0);
-    CHECK(keese != 0);
 }
 
 TEST_CASE("ganon helpers: all go when he dies, when the option goes off and when one player is left") {
@@ -177,7 +268,7 @@ TEST_CASE("ganon helpers: all go when he dies, when the option goes off and when
         Fight f(2);
         f.Begin();
         f.Run(50'000);
-        CHECK(f.seen.size() == 5);
+        CHECK(f.seen.size() == 6);
         if (why == 0) {
             f.look.here = false;
             f.look.dead = true;
@@ -199,38 +290,91 @@ TEST_CASE("ganon helpers: a new try starts the clock again, his second half does
     Fight f(2);
     f.Begin();
     f.Run(20'000);
-    CHECK(f.seen.size() == 2);
+    CHECK(f.seen.size() == 6);
     f.seen.clear();
     f.came.clear();
-    f.look.body = 78;  // a new try: none before his first down
-    f.Run(150'000);
+    f.look.body = 78;  // a new try: none before the fight is open a while
+    f.Run(kNumbers.first_ms - 200);
     CHECK(f.came.empty());
     f.Begin();
     f.Run(20'000);
     f.seen.clear();
     f.look.body = 79;
     f.look.fresh = false;
+    f.look.stage = Stage::arms;
     f.came.clear();
-    f.Run(150'000);
-    CHECK(f.came.size() >= 5);
+    f.Run(30'000);
+    CHECK(f.came.size() == 3);
+    // And the next try has its Keese again, not at once.
+    f.seen.clear();
+    f.look.body = 80;
+    f.look.fresh = true;
+    f.look.stage = Stage::tail;
+    f.came.clear();
+    f.Run(kNumbers.first_ms - 200);
+    CHECK(f.came.empty());
+    f.Run(20'000);
+    CHECK(f.Count(Kind::keese) == 6);
+}
+
+TEST_CASE("ganon helpers: the first Keese come 10 s after the fight is open, without any down") {
+    Fight f(2);
+    f.look.closed = true;
+    f.WalkAbout();
+    f.look.event = true;  // his intro
+    f.Run(60'000);
+    CHECK(f.came.empty());
+    f.look.event = false;
+    f.Run(kNumbers.first_ms - 200);
+    CHECK(f.came.empty());
+    f.Run(20'000);
+    CHECK(f.Count(Kind::keese) == 6);
+    // One player alone in between: the time starts again with the second one.
+    Fight g(2);
+    g.look.closed = true;
+    g.WalkAbout();
+    g.Players(1);
+    g.Run(60'000);
+    g.Players(2);
+    g.Run(kNumbers.first_ms - 200);
+    CHECK(g.came.empty());
+    g.Run(20'000);
+    CHECK(g.Count(Kind::keese) == 6);
+}
+
+TEST_CASE("ganon helpers: a game that first sees his second half, with no opening, has its waves") {
+    for (const Stage stage : {Stage::arms, Stage::eye}) {
+        CAPTURE(static_cast<int>(stage));
+        Fight f(2);
+        f.look.closed = true;
+        f.look.fresh = false;
+        f.WalkAbout();
+        f.look.stage = stage;
+        f.Run(30'000);
+        CHECK(f.Count(Kind::stalfos) == For(true, 2, stage).stalfos);
+    }
 }
 
 TEST_CASE("ganon helpers: a new try with him at the same address starts the clock again") {
     Fight f(2);
     f.Begin();
     f.Run(20'000);
-    CHECK(f.seen.size() == 2);
+    CHECK(f.seen.size() == 6);
     f.look.here = false;
     f.seen.clear();
     f.Run(3'000);
     f.look.here = true;
     f.came.clear();
-    f.Run(150'000);
-    CHECK(f.came.empty());  // none before his first down
+    f.Run(kNumbers.first_ms - 200);
+    CHECK(f.came.empty());  // (the clock started again)
+    f.Run(20'000);
+    CHECK_FALSE(f.came.empty());
+    f.seen.clear();
+    f.came.clear();
     f.look.closed = false;
     f.Run(5'000);
     f.look.closed = true;
-    f.Run(10'000);
+    f.Run(12'000);  // (15 s after the last Keese)
     CHECK_FALSE(f.came.empty());
 }
 
@@ -246,7 +390,7 @@ TEST_CASE("ganon helpers: another game's helpers keep our clock, so a new owner 
         for (auto& s : b.seen) s.ours = false;
         b.Step();
     }
-    CHECK(a.seen.size() == 2);
+    CHECK(a.seen.size() == 6);
     CHECK(b.h.All().empty());
     // The owner is gone: ours now.
     b.look.ours = true;
@@ -254,51 +398,54 @@ TEST_CASE("ganon helpers: another game's helpers keep our clock, so a new owner 
     b.came.clear();
     b.Run(3'000);
     CHECK(b.came.empty());
-    b.Run(10'000);
-    CHECK(b.Count(Kind::keese) == 3);
+    b.Run(60'000);
+    CHECK(b.came.empty());
     b.seen.clear();
-    b.Run(40'000);
-    CHECK(b.Count(Kind::stalfos) == 1);
+    b.Run(14'000);
+    CHECK(b.came.empty());
+    b.Run(12'000);
+    CHECK(b.Count(Kind::keese) == 6);
 }
 
 TEST_CASE("ganon helpers: a Keese that reaches nobody is given another player, then it goes") {
     Fight f(2);
     f.Begin();
     f.Run(50'000);
-    REQUIRE(f.Count(Kind::keese) == 3);
-    std::erase_if(f.seen, [](const auto& s) { return s.kind != Kind::keese; });
+    REQUIRE(f.Count(Kind::keese) == 6);
     f.follow = false;
     for (auto& s : f.seen) s.at = {40.0f, 2.0f, 40.0f};
     f.goes = f.anew = 0;
     f.Run(8'500);
-    CHECK(f.anew == 3);
+    CHECK(f.anew == 6);
     CHECK(f.goes == 0);
     f.Run(10'500);
-    CHECK(f.goes >= 3);
+    CHECK(f.goes >= 6);
 }
 
 TEST_CASE("ganon helpers: one told to go that stays is told again, and leaves nothing") {
     Fight f(2);
     f.Begin();
     f.Run(20'000);
-    REQUIRE(f.seen.size() == 2);
+    REQUIRE(f.seen.size() == 6);
     f.obey = false;
     f.goes = 0;
     f.look.on = false;
     f.Step();
-    CHECK(f.goes == 2);
+    CHECK(f.goes == 6);
     CHECK(f.h.Told(f.seen[0].address));
+    CHECK_FALSE(f.h.ToldAgain(f.seen[0].address));
     f.Run(1'000);
-    CHECK(f.goes == 2);
+    CHECK(f.goes == 6);
     f.Run(1'500);
-    CHECK(f.goes == 4);
+    CHECK(f.goes == 12);
+    CHECK(f.h.ToldAgain(f.seen[0].address));  // (its life is taken off now, not by a hit)
 }
 
 TEST_CASE("ganon helpers: at most three Keese for each player who is up, none with nobody up") {
     Fight f(4);
     f.Begin();
     f.Run(50'000);
-    CHECK(f.Count(Kind::keese) == 5);
+    CHECK(f.Count(Kind::keese) == 9);
     f.look.up.resize(1);
     f.Run(1'000);
     CHECK(f.Count(Kind::keese) == 3);
@@ -332,6 +479,9 @@ TEST_CASE("ganon helpers: no known ground, no helper, and none in a ring") {
 TEST_CASE("ganon helpers: sixteen players get the whole table") {
     Fight f(16);
     f.Begin();
+    f.seen.clear();
+    f.look.fresh = false;
+    f.look.stage = Stage::eye;
     f.Run(60'000);
     CHECK(f.Count(Kind::stalfos) == 12);
     CHECK(f.Count(Kind::redead) == 4);
@@ -397,9 +547,8 @@ TEST_CASE("ganon helpers: one another game takes off for its leash leaves nothin
     a.Begin();
     Other o(a);
     a.Run(50'000);
-    REQUIRE(a.Count(Kind::keese) == 3);
+    REQUIRE(a.Count(Kind::keese) == 6);
     a.follow = o.b.follow = false;
-    std::erase_if(a.seen, [](const auto& s) { return s.kind != Kind::keese; });
     a.look.closed = o.b.look.closed = false;  // (no wave comes in the middle)
     for (auto& s : a.seen) s.at = a.look.up.front();
     const std::uint64_t near = a.seen[0].address, far = a.seen[1].address;
@@ -431,7 +580,7 @@ TEST_CASE("ganon helpers: at the end of the fight another game's leave nothing h
         a.Begin();
         Other o(a);
         a.Run(20'000);
-        REQUIRE(a.seen.size() == 2);
+        REQUIRE(a.seen.size() == 6);
         o.Copy(a);
         o.b.Step();
         CHECK_FALSE(o.b.h.Told(a.seen[0].address));
@@ -450,7 +599,7 @@ TEST_CASE("ganon helpers: a Keese too many after a player went down leaves nothi
     a.Begin();
     Other o(a);
     a.Run(50'000);
-    REQUIRE(a.Count(Kind::keese) == 5);
+    REQUIRE(a.Count(Kind::keese) == 9);
     o.Copy(a);
     o.b.Step();
     std::vector<std::uint64_t> keese;
@@ -459,13 +608,14 @@ TEST_CASE("ganon helpers: a Keese too many after a player went down leaves nothi
     }
     for (const auto k : keese) CHECK_FALSE(o.b.h.Told(k));
     o.b.look.up.resize(1);
-    for (auto& s : o.b.seen) s.dead = s.address == keese[0] || s.address == keese[1];  // (both words in one walk)
+    const auto few = [&](std::uint64_t a) { return std::find(keese.begin(), keese.begin() + 6, a) != keese.begin() + 6; };
+    for (auto& s : o.b.seen) s.dead = few(s.address);  // (both words in one walk)
     o.b.Step();
     CHECK(o.b.h.Told(keese[0]));
     CHECK(o.b.h.Told(keese[1]));
     o.b.Step();
     CHECK(o.b.h.Told(keese[0]));        // (they still lie there)
-    CHECK_FALSE(o.b.h.Told(keese[2]));  // three are left: these stay, and may be beaten
+    CHECK_FALSE(o.b.h.Told(keese[6]));  // three are left: these stay, and may be beaten
 }
 
 TEST_CASE("ganon helpers: who a ReDead holds is the player at its attack") {
@@ -481,7 +631,7 @@ TEST_CASE("ganon helpers: a game that never met him ends nobody's, its own neith
     Fight a(2);
     a.Begin();
     a.Run(20'000);
-    REQUIRE(a.seen.size() == 2);
+    REQUIRE(a.seen.size() == 6);
     // The other game is in his intro: no Ganon on its walk. It sees the helpers, then is given them.
     Fight b(2);
     b.look.on = b.look.ours = b.look.here = b.look.fresh = false;
@@ -493,7 +643,7 @@ TEST_CASE("ganon helpers: a game that never met him ends nobody's, its own neith
     for (auto& s : b.seen) s.ours = true;
     b.Run(60'000);
     CHECK(b.goes == 0);
-    CHECK(b.seen.size() == 2);
+    CHECK(b.seen.size() == 6);
     // His fight begins here too, and he falls: now it ends them.
     b.look.on = b.look.here = true;
     b.Run(1'000);
@@ -501,7 +651,7 @@ TEST_CASE("ganon helpers: a game that never met him ends nobody's, its own neith
     b.look.here = false;
     b.look.dead = true;
     b.Run(1'000);
-    CHECK(b.goes == 2);
+    CHECK(b.goes == 6);
 }
 
 TEST_CASE("ganon helpers: a new try's intro does not end those of the others who are in it already") {
@@ -521,3 +671,85 @@ TEST_CASE("ganon helpers: a new try's intro does not end those of the others who
     b.Run(4'000);
     CHECK(b.goes == 1);
 }
+
+TEST_CASE("ganon helpers: they walk at 120% in a multiplayer fight only, dash and everything else as the game's own") {
+    CHECK(WalkPct(true, 2) == 120);
+    CHECK(WalkPct(true, 16) == 120);
+    CHECK(WalkPct(true, 1) == 100);
+    CHECK(WalkPct(false, 4) == 100);
+
+    namespace B = CoopGohmaBrood;
+    std::map<std::uint64_t, std::uint8_t> bytes;
+    const auto read = [&bytes](std::uint64_t at, void* out, std::size_t n) {
+        for (std::size_t i = 0; i < n; ++i) static_cast<std::uint8_t*>(out)[i] = bytes[at + i];
+        return true;
+    };
+    const auto put = [&bytes](std::uint64_t at, float v) {
+        const auto b = std::bit_cast<std::array<std::uint8_t, 4>>(v);
+        for (std::size_t i = 0; i < 4; ++i) bytes[at + i] = b[i];
+        return true;
+    };
+    const auto get = [&read](std::uint64_t at) {
+        float v = 0;
+        read(at, &v, sizeof v);
+        return v;
+    };
+    constexpr std::uint64_t object = 0x1000;
+    for (const B::Field& f : B::kSpeedFields) {
+        put(object + f.value, 5.0f);
+        bytes[object + f.set] = 1;
+    }
+    B::Scaler scaler;
+    CHECK(scaler.Scale(object, B::kSpeedFields.data(), kWalkFields, WalkPct(true, 2), read, put));
+    CHECK_FALSE(scaler.Scale(object, B::kSpeedFields.data(), kWalkFields, 120, read, put));  // (not twice)
+    for (std::size_t i = 0; i < 3; ++i) CHECK(get(object + B::kSpeedFields[i].value) == doctest::Approx(6.0f));
+    CHECK(get(object + B::kSpeedFields[3].value) == 5.0f);  // DashSpeed
+    CHECK(scaler.Restore(read, put) == 1);
+    CHECK(get(object + B::kSpeedFields[0].value) == 5.0f);
+}
+
+TEST_CASE("ganon helpers: a Stalfos and a Keese attack at 120% in a multiplayer fight only, once") {
+    CHECK(AttackPct(true, 2) == 120);
+    CHECK(AttackPct(true, 16) == 120);
+    CHECK(AttackPct(true, 1) == 100);
+    CHECK(AttackPct(false, 4) == 100);
+    CHECK(WaitPct(120) == 83);
+    CHECK(WaitPct(100) == 100);
+    CHECK(AttacksFaster(Kind::stalfos));
+    CHECK(AttacksFaster(Kind::keese));
+    CHECK_FALSE(AttacksFaster(Kind::redead));
+    for (const char* attack : {"WeaponAttackChance", "WeaponTripleAttackChance", "JumpAttack", "Attack_Start", "Attack_Loop",
+                               "Attack_End"}) {
+        CHECK(HelperRate(attack, 1.0f, 120) == 1.2f);
+        CHECK_FALSE(HelperRate(attack, 1.2f, 120));  // the owner's rate on a copy: not raised again
+        CHECK_FALSE(HelperRate(attack, 1.0f, 100));
+    }
+    // the jump's flight (it could land short), the opening after an attack, walking, hurt
+    for (const char* other : {"JumpAttack_St", "JumpAttack_Lp", "Chance", "Walk", "Run", "Chase", "Damage", "Die", ""}) {
+        CHECK_FALSE(HelperRate(other, 1.0f, 120));
+    }
+    FastHelpers fast;
+    std::map<std::uint64_t, std::uint16_t> all;
+    for (std::uint64_t i = 1; i <= FastHelpers::kMost; ++i) all[i << 8] = 120;
+    CHECK(fast.Set(all));
+    for (const auto& [actor, pct] : all) CHECK(fast.Of(actor) == pct);
+    CHECK(fast.Set({}));
+    CHECK_FALSE(fast.Any());
+    CHECK(fast.Of(1 << 8) == 0);
+}
+
+TEST_CASE("ganon helpers: the walk percent is for the players of this walk") {
+    Look look;
+    look.here = look.on = true;
+    const std::vector<Player> two{{Point{1, 0, 0}, true, false}, {Point{2, 0, 0}, false, false}};
+    CHECK(CountPlayers(look, two) == WalkPct(true, 2));
+    CHECK(WalkPct(true, 2) == 120);
+    CHECK(look.players == 2);
+    CHECK(look.all.size() == 2);
+    CHECK(look.up.size() == 1);
+    Look alone;
+    alone.here = alone.on = true;
+    CHECK(CountPlayers(alone, {{Point{}, true, false}, {Point{}, false, true}}) == 100);  // the other one is out
+    CHECK(alone.players == 1);
+}
+

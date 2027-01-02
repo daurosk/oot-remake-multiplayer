@@ -3225,6 +3225,342 @@ TEST_CASE("fix-ganon-tail-arm-phase-0153 r2: a late joiner has the arm that is r
     CHECK(g.S32(kGanonBoard, 1) == 12);
 }
 
+TEST_CASE("ganon raid: a broken part made whole again is whole in every game, and can be broken again") {
+    namespace P = CoopGanonParts;
+    Table owner, copy;
+    FakeGuest g, h;
+    Ganon2(g, 4, 0, 0, 9, false);
+    Ganon2(h, 4, 0, 0, 9, false);
+    Publish(owner, Ours(kGanonBody, kGanon2));
+    Publish(copy, Theirs(kGanonBody, kGanon2));
+    const auto both = [&](int frames) {
+        for (int i = 0; i < frames; ++i) {
+            (void)Frame(owner, g);
+            if (const auto out = owner.OwnerBoard(kGanonBody)) copy.Receive(kGanonBody, FromKeyed(ToKeyed(*out)));
+            (void)Frame(copy, h);
+            CHECK(copy.Broken().empty());  // (its old 0 is no new break)
+        }
+    };
+    both(4);
+    CHECK_FALSE(owner.Heal(kGanonBody, P::kThirdEye, 100));  // (not broken)
+    for (int round = 0; round < 2; ++round) {
+        CAPTURE(round);
+        REQUIRE(owner.TakeBroken(kGanonBody, P::kThirdEye, 2));
+        both(2 * kCopyBackFrames);
+        CHECK(h.S32(kGanonBoard, 3) == 0);
+        CHECK(h.Bool(kGanonBoard, 0));
+        CHECK_FALSE(owner.Heal(kGanonBody, P::kLeftHand, 100));  // (not its phase)
+        CHECK_FALSE(copy.Heal(kGanonBody, P::kThirdEye, 100));   // (not ours)
+        REQUIRE(owner.Heal(kGanonBody, P::kThirdEye, 100));
+        both(2 * kCopyBackFrames);
+        CHECK(g.S32(kGanonBoard, 3) == 9);
+        CHECK_FALSE(g.Bool(kGanonBoard, 0));
+        CHECK(h.S32(kGanonBoard, 3) == 9);
+        CHECK_FALSE(h.Bool(kGanonBoard, 0));
+    }
+    // The copy breaks it now: said, as the first time.
+    h.SetS32(kGanonBoard, 3, 0);
+    h.SetBool(kGanonBoard, 0, true);
+    (void)Frame(copy, h);
+    const std::vector<std::pair<std::uint64_t, std::uint32_t>> want{{kGanonBody, P::kThirdEye}};
+    CHECK(copy.Broken() == want);
+}
+
+// Raid: an owner and two copies, each with its own player's hits taken off by its own game.
+namespace {
+struct Arms3 {
+    Table t[3];
+    FakeGuest g[3];
+    int games = 3;  // (1: the two copies are not there yet)
+    explicit Arms3(bool late = false) : games(late ? 1 : 3) {
+        for (int i = 0; i < 3; ++i) {
+            const std::int32_t life = late && i > 0 ? 0 : 12;
+            Ganon2(g[i], 0, life, life, 4, false);
+            Publish(t[i], i == 0 ? Ours(kGanonBody, kGanon2) : Theirs(kGanonBody, kGanon2));
+        }
+    }
+    int broke = 0;
+    void Run(int frames) {
+        for (int f = 0; f < frames; ++f) {
+            (void)Frame(t[0], g[0]);
+            const auto out = t[0].OwnerBoard(kGanonBody);
+            for (int i = 1; i < games; ++i) {
+                if (out) t[i].Receive(kGanonBody, FromKeyed(ToKeyed(*out)));
+                (void)Frame(t[i], g[i]);
+                for (const auto& c : t[i].TakeArmCuts()) {
+                    broke += t[0].TakeCut(c.actor, c.cut, static_cast<std::uint8_t>(i + 1)) == Table::CutTaken::broke;
+                }
+            }
+        }
+    }
+    void Hit(int game, std::uint64_t slot, std::int32_t life) {  // (the game stops at 0)
+        g[game].SetS32(kGanonBoard, slot, std::max(g[game].S32(kGanonBoard, slot) - life, 0));
+    }
+    void All(std::uint64_t slot, std::int32_t want) {
+        for (auto& one : g) CHECK(one.S32(kGanonBoard, slot) == want);
+    }
+};
+constexpr int kSettle = 2 * static_cast<int>(kCopyBackFrames) + 4;
+}  // namespace
+
+TEST_CASE("ganon raid: everybody's hits on an arm count together, and the arms have more life in a group") {
+    namespace P = CoopGanonParts;
+    Arms3 a;
+    a.Run(3);
+    CHECK_FALSE(a.t[1].RaiseArms(kGanonBody, 200));  // (not ours)
+    CHECK_FALSE(a.t[0].RaiseArms(kGanonBody, 100));  // (alone: the game's own)
+    REQUIRE(a.t[0].RaiseArms(kGanonBody, 200));
+    a.Run(kSettle);
+    CHECK_FALSE(a.t[0].RaiseArms(kGanonBody, 200));  // (once)
+    a.All(1, 24);
+    a.All(2, 24);
+    for (const Table& t : a.t) {  // (the notices and the last stage's downs read it in every game)
+        CHECK(t.OwnValue(kGanonBody, "DungeonBossGanon_LeftHandWeakPointLife") == 24);
+    }
+    // All three in the same frame on his right arm, then the two copies again before the first came back.
+    a.Hit(0, 1, 2);
+    a.Hit(1, 1, 3);
+    a.Hit(2, 1, 4);
+    a.Run(1);
+    a.Hit(1, 1, 3);
+    a.Hit(2, 1, 4);
+    a.Run(kSettle + static_cast<int>(kArmFollowFrames));
+    a.All(1, 24 - 2 - 3 - 4 - 3 - 4);
+    a.All(2, 24);
+    CHECK(a.broke == 0);
+    a.Hit(1, 1, 8);
+    a.Run(kSettle);
+    a.All(1, 0);
+    a.All(2, 24);
+    CHECK(a.broke == 1);
+}
+
+// NEXT2-483: raised while his intro still ran; as it ended the arm phase's Enter wrote 12 into both arms in every game.
+// The copies sent that as 12 damage for each arm, and both arms broke with nobody near him.
+TEST_CASE("ganon raid: the arm phase's own fill after the raise is no hit, and the arms keep their life") {
+    Arms3 a;
+    a.Run(3);
+    REQUIRE(a.t[0].RaiseArms(kGanonBody, 200));
+    a.Run(kSettle);
+    const auto enter = [&a](int game) {
+        a.g[game].SetS32(kGanonBoard, 1, 12);
+        a.g[game].SetS32(kGanonBoard, 2, 12);
+    };
+    SUBCASE("in every game in one frame") {
+        for (int i = 0; i < 3; ++i) enter(i);
+    }
+    SUBCASE("his owner's first") {
+        enter(0);
+        a.Run(20);
+        enter(1);
+        enter(2);
+    }
+    SUBCASE("the copies' first") {
+        enter(1);
+        enter(2);
+        a.Run(20);
+        enter(0);
+    }
+    a.Run(kSettle + static_cast<int>(kArmFollowFrames));
+    a.All(1, 24);
+    a.All(2, 24);
+    CHECK(a.broke == 0);
+    // Hits count from there, also one that takes both arms to just the game's own life.
+    a.Hit(1, 1, 4);
+    a.Hit(0, 2, 2);
+    a.Run(kSettle + static_cast<int>(kArmFollowFrames));
+    a.All(1, 20);
+    a.All(2, 22);
+    a.Hit(1, 1, 8);
+    a.Hit(1, 2, 10);
+    a.Run(kSettle + static_cast<int>(kArmFollowFrames));
+    a.All(1, 12);
+    a.All(2, 12);
+    a.Hit(2, 1, 12);
+    a.Run(kSettle);
+    a.All(1, 0);
+    a.All(2, 12);
+    CHECK(a.broke == 1);
+}
+
+TEST_CASE("ganon raid: a hit on one arm is a hit, also before the arm phase's own fill was seen") {
+    Arms3 a;
+    a.Run(3);
+    REQUIRE(a.t[0].RaiseArms(kGanonBody, 200));
+    a.Run(kSettle);
+    a.Hit(1, 2, 12);
+    a.Run(kSettle + static_cast<int>(kArmFollowFrames));
+    a.All(1, 24);
+    a.All(2, 12);
+}
+
+TEST_CASE("ganon raid: the arm phase's own fill in the game just made his owner takes nothing from the hits before") {
+    Arms3 a;
+    a.Run(3);
+    REQUIRE(a.t[0].RaiseArms(kGanonBody, 200));
+    a.Run(kSettle);
+    a.Hit(0, 1, 6);
+    a.Hit(0, 2, 16);
+    a.Run(kSettle + static_cast<int>(kArmFollowFrames));
+    a.All(1, 18);
+    a.All(2, 8);
+    Publish(a.t[1], Ours(kGanonBody, kGanon2));
+    for (int i = 0; i < 4; ++i) (void)Frame(a.t[1], a.g[1]);
+    a.g[1].SetS32(kGanonBoard, 1, 12);
+    a.g[1].SetS32(kGanonBoard, 2, 12);
+    for (int i = 0; i < kSettle; ++i) (void)Frame(a.t[1], a.g[1]);
+    CHECK(a.g[1].S32(kGanonBoard, 1) == 18);
+    CHECK(a.g[1].S32(kGanonBoard, 2) == 8);
+}
+
+// Late joiners: their bodies read 0 before the arm phase's own start, and the owner's arm may stand at just its 12.
+TEST_CASE("ganon raid: the arm phase's own fill in a game that came late is no hit, whatever the arms had") {
+    for (const std::int32_t left : {24, 12, 5}) {
+        for (const bool made_owner : {false, true}) {
+            CAPTURE(left);
+            CAPTURE(made_owner);
+            Arms3 a(true);
+            a.Run(3);
+            REQUIRE(a.t[0].RaiseArms(kGanonBody, 200));
+            a.Run(kSettle);
+            if (left != 24) a.Hit(0, 2, 24 - left);
+            a.games = 3;
+            a.Run(kSettle + static_cast<int>(kArmFollowFrames));
+            a.All(1, 24);
+            a.All(2, left);
+            if (made_owner) {
+                Publish(a.t[1], Ours(kGanonBody, kGanon2));
+                for (int i = 0; i < 4; ++i) (void)Frame(a.t[1], a.g[1]);
+            }
+            for (int i = 1; i < 3; ++i) {
+                a.g[i].SetS32(kGanonBoard, 1, 12);
+                a.g[i].SetS32(kGanonBoard, 2, 12);
+            }
+            if (made_owner) {
+                for (int i = 0; i < kSettle; ++i) (void)Frame(a.t[1], a.g[1]);
+                CHECK(a.g[1].S32(kGanonBoard, 1) == 24);
+                CHECK(a.g[1].S32(kGanonBoard, 2) == left);
+                continue;
+            }
+            a.Run(kSettle + static_cast<int>(kArmFollowFrames));
+            a.All(1, 24);
+            a.All(2, left);
+            CHECK(a.broke == 0);
+            a.Hit(1, 1, 4);  // (a hit counts from there)
+            a.Run(kSettle + static_cast<int>(kArmFollowFrames));
+            a.All(1, 20);
+            a.All(2, left);
+        }
+    }
+}
+
+TEST_CASE("ganon raid: without more life the arm phase's own fill is the game's") {
+    Arms3 a;
+    a.Run(3);
+    a.Hit(0, 1, 3);
+    a.Hit(0, 2, 3);
+    (void)Frame(a.t[0], a.g[0]);
+    a.g[0].SetS32(kGanonBoard, 1, 12);
+    a.g[0].SetS32(kGanonBoard, 2, 12);
+    for (int i = 0; i < kSettle; ++i) (void)Frame(a.t[0], a.g[0]);
+    CHECK(a.g[0].S32(kGanonBoard, 1) == 12);
+    CHECK(a.g[0].S32(kGanonBoard, 2) == 12);
+}
+
+TEST_CASE("ganon raid: without more life the hits count together too") {
+    Arms3 a;
+    a.Run(3);
+    a.Hit(1, 2, 5);
+    a.Hit(2, 2, 5);
+    a.Run(kSettle);
+    CHECK(a.g[0].S32(kGanonBoard, 2) == 2);
+    a.Hit(0, 2, 2);
+    a.Run(kSettle);
+    a.All(2, 0);
+}
+
+TEST_CASE("ganon raid: Multiplayer fights off: a hit on an arm is its own game's, only the broken arm is everyone's") {
+    namespace P = CoopGanonParts;
+    Arms3 a;
+    for (auto& t : a.t) t.SetArmsTogether(false);
+    a.Run(3);
+    a.Hit(1, 2, 5);
+    a.Hit(0, 2, 2);
+    a.Run(kSettle + static_cast<int>(kArmFollowFrames));
+    CHECK(a.g[0].S32(kGanonBoard, 2) == 10);
+    CHECK(a.g[1].S32(kGanonBoard, 2) == 7);  // (not undone by his owner's 10)
+    CHECK(a.g[2].S32(kGanonBoard, 2) == 10);  // (his owner's life falls everywhere, as before: Way::falls)
+    CHECK(a.broke == 0);
+    CHECK(a.t[0].TakeCut(kGanonBody, {P::kLeftHand, 5, 0}, 2) == Table::CutTaken::no);
+    a.Hit(1, 2, 7);
+    (void)Frame(a.t[1], a.g[1]);
+    const auto broken = a.t[1].Broken();
+    REQUIRE(broken.size() == 1);
+    CHECK((broken[0].second & P::kLeftHand) != 0);
+}
+
+TEST_CASE("ganon raid: a broken arm heals partway in every game, and a game made his owner goes on from it") {
+    namespace P = CoopGanonParts;
+    Arms3 a;
+    a.Run(3);
+    REQUIRE(a.t[0].RaiseArms(kGanonBody, 200));
+    a.Run(kSettle);
+    for (int round = 0; round < 2; ++round) {
+        CAPTURE(round);
+        a.Hit(1, 2, 24);
+        a.Run(kSettle);
+        a.All(2, 0);
+        REQUIRE(a.t[0].Heal(kGanonBody, P::kLeftHand, 50));
+        a.Run(kSettle);
+        a.All(2, 12);
+        a.All(1, 24);
+    }
+    // A hit from before a healing takes nothing.
+    CHECK(a.t[0].TakeCut(kGanonBody, {P::kLeftHand, 5, 1}, 2) == Table::CutTaken::no);
+    // Broken again, then another game becomes his owner: its healing reaches the others too.
+    a.Hit(2, 2, 12);
+    a.Run(kSettle);
+    a.All(2, 0);
+    Publish(a.t[1], Ours(kGanonBody, kGanon2));
+    for (int i = 0; i < 4; ++i) (void)Frame(a.t[1], a.g[1]);
+    CHECK_FALSE(a.t[1].RaiseArms(kGanonBody, 200));  // (the old owner did)
+    REQUIRE(a.t[1].Heal(kGanonBody, P::kLeftHand, 50));
+    for (int i = 0; i < kSettle; ++i) {
+        (void)Frame(a.t[1], a.g[1]);
+        if (const auto out = a.t[1].OwnerBoard(kGanonBody)) a.t[2].Receive(kGanonBody, FromKeyed(ToKeyed(*out)));
+        (void)Frame(a.t[2], a.g[2]);
+    }
+    CHECK(a.g[1].S32(kGanonBoard, 2) == 12);
+    CHECK(a.g[2].S32(kGanonBoard, 2) == 12);
+}
+
+TEST_CASE("ganon raid: the second arm broken just as the first one heals: both are broken") {
+    namespace P = CoopGanonParts;
+    Arms3 a;
+    a.Run(3);
+    REQUIRE(a.t[0].RaiseArms(kGanonBody, 200));
+    a.Run(kSettle);
+    a.Hit(0, 2, 24);
+    a.Run(kSettle);
+    SUBCASE("in his owner's game, before the life is in") {
+        REQUIRE(a.t[0].Heal(kGanonBody, P::kLeftHand, 50));
+        a.Hit(0, 1, 24);
+    }
+    SUBCASE("in another player's game, which had not seen it heal") {
+        REQUIRE(a.t[0].Heal(kGanonBody, P::kLeftHand, 50));
+        (void)Frame(a.t[0], a.g[0]);
+        (void)Frame(a.t[0], a.g[0]);
+        CHECK(a.g[0].S32(kGanonBoard, 2) == 12);
+        a.Hit(2, 1, 24);
+    }
+    a.Run(kSettle);
+    CHECK(a.g[0].S32(kGanonBoard, 1) == 0);
+    CHECK(a.g[0].S32(kGanonBoard, 2) == 0);
+    a.Run(kSettle + static_cast<int>(kArmFollowFrames));
+    a.All(1, 0);
+    a.All(2, 0);
+}
+
 TEST_CASE("fix-ganon-tail-arm-phase-0153 r2: a retry starts with whole arms in every game") {
     // A copy left in the last fight's eye phase while its owner's body is a new one.
     Table t;

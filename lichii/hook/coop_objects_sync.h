@@ -52,6 +52,7 @@
 #include "coop_npc_anim.h"
 #include "coop_arm_cut.h"
 #include "coop_obstacle_end.h"
+#include "coop_ganon_parts.h"
 #include "coop_guard.h"
 #include "coop_rogue_prop.h"
 #include "coop_copy_delay.h"
@@ -2012,7 +2013,10 @@ public:
         std::uint64_t address = 0;
         std::uint32_t part = 0;
         std::uint8_t player = 0;
+        CoopGanonParts::Cut cut{};  // raid: no break, a hit on that arm (loss > 0)
     };
+    // Raid: what our own player's hits took off an arm of our copy, said to his owner at the next walk.
+    void AddArmCut(std::uint64_t address, const CoopGanonParts::Cut& cut);
     std::vector<PartIn> TakePartsIn() { return std::exchange(parts_in_, {}); }
     void ReplayPart(const PartIn& in, std::uint64_t now_us);
     static constexpr std::uint64_t kPartAgainUs = 1'000'000;
@@ -2937,6 +2941,7 @@ private:
         std::uint64_t stun_started_at = 0;
         // fix-ganon-tail-arm-phase-0153: SetBrokenParts of this walk, and when each part was last said to the owner.
         std::uint32_t broken_parts = 0;
+        std::vector<CoopGanonParts::Cut> arm_cuts{};  // AddArmCut
         std::map<std::uint32_t, std::uint64_t> part_said_at{};
         std::uint64_t asked_at = 0;
         // fix-boss-stun-0152 (3.7, 3.8): the cause-guess lines (StunGuessNotes). Owner side: a stun replayed here,

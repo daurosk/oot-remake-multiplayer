@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <doctest/doctest.h>
 
+#include <array>
 #include <cstring>
 #include <map>
 #include <string>
 #include <vector>
 
 #include "coop_boss_pieces.h"
+#include "coop_difficulty.h"
+#include "coop_ganon_endure.h"
+#include "coop_ganon_raid.h"
+#include "coop_ganon_sword.h"
 #include "coop_enhance.h"
 
 using namespace CoopBossPieces;
@@ -201,12 +206,21 @@ TEST_CASE("boss pieces: Ganon's attack speed goes by the players in his fight, a
     for (const GanonStep& step : kGanonSteps) CHECK(step.speed_pct <= kGanonMostSpeed);
 }
 
+TEST_CASE("boss pieces: in his last stage Ganon's attacks play 10 points faster, at most 140, alone never") {
+    CHECK(GanonSpeedPct(1, true) == 100);
+    CHECK(GanonSpeedPct(2, false) == 120);
+    CHECK(GanonSpeedPct(2, true) == 130);
+    CHECK(GanonSpeedPct(3, true) == 135);
+    CHECK(GanonSpeedPct(4, true) == 140);
+    CHECK(GanonSpeedPct(16, true) == 140);
+}
+
 TEST_CASE("boss pieces: only Ganon's attacks play faster, once") {
     for (const char* attack : {"RightHandWeaponAttack", "LeftAreaAttack", "RushAttack", "JumpAttack_End",
                                "DoubleChargeWeaponAttack_St_afterDemo"}) {
         CHECK(GanonRate(attack, 1.0f, 120) == 1.2f);
     }
-    CHECK(GanonRate("RushAttack", 1.0f, 200) == 1.3f);  // the cap holds here too
+    CHECK(GanonRate("RushAttack", 1.0f, 200) == 1.4f);  // the cap holds here too
     CHECK_FALSE(GanonRate("RushAttack", 1.2f, 120));    // the owner's rate on a copy: not raised again
     CHECK_FALSE(GanonRate("RushAttack", 1.0f, 100));
     // stuns, falls, downs, walking, the middle scene, and the jump's flight (it would land short)
@@ -249,4 +263,135 @@ TEST_CASE("boss pieces: Ganon's damage goes by the players in his fight, and by 
     CHECK_FALSE(IsGanonShot("Ganondorf_Bullet_LightBall"));
     CHECK_FALSE(IsGanonShot("CoopFx_FireRing"));  // the boss rings: their own quarters
     CHECK_FALSE(IsGanonShot("Enemy_DungeonBoss_Ganon"));
+}
+
+TEST_CASE("ganon pieces: his life counts for more hits with every player up to 16, alone as the game") {
+    namespace R = CoopGanonRaid;
+    CHECK(R::For(0).life_pct == 100);
+    CHECK(R::For(1).life_pct == 100);
+    CHECK(R::For(R::Counted(1, false)).life_pct == 100);
+    CHECK(R::For(R::Counted(16, false)).life_pct == 166);
+    CHECK(R::ThePlayers().load() == 0);
+    constexpr std::array<std::uint16_t, 15> extra{166, 164, 158, 161, 163, 165, 166, 170,
+                                                  173, 175, 178, 179, 181, 187, 200};
+    constexpr std::array<std::uint16_t, 15> in_all{265, 360, 426,  515,  603,  693,  780, 884,
+                                                   986, 1085, 1192, 1288, 1393, 1496, 1600};  // Normal
+    // His last stage: the numbers agreed for 2, 3, 4, 8 and 16 players, the others between them; three downs of 6.
+    for (const auto& [players, late] : {std::pair{2u, 400}, std::pair{3u, 540}, std::pair{4u, 640}, std::pair{8u, 1040},
+                                        std::pair{16u, 1600}}) {
+        CAPTURE(players);
+        const auto v = coop::protocol::difficulty_in_force(coop::protocol::DifficultyChoice{}, players);
+        CoopDifficulty::Kinds kinds;
+        REQUIRE(kinds.Mark(0x1000, CoopDifficulty::Kind::boss_life, 0, R::LifePct(players, true)));
+        CHECK(std::abs(static_cast<int>(kinds.PctFor(0x1000, v)) - late) <= 2);
+        CHECK(R::LifePct(players, false) == R::For(players).life_pct);
+    }
+    CHECK(R::LifePct(1, true) == 100);
+    CHECK(R::kLateDowns * R::kLateShare == 18);
+    for (unsigned players = 2; players <= 16; ++players) {
+        CAPTURE(players);
+        const std::uint16_t pct = R::For(R::Counted(players, true)).life_pct;
+        CHECK(pct == extra[players - 2]);
+        // His 36 life in full shares: 4 downs, then 5, then 6.
+        const int share = R::For(players).open_life;
+        CHECK((36 + share - 1) / share == (players < 5 ? 4 : players < 9 ? 5 : 6));
+        const auto v = coop::protocol::difficulty_in_force(coop::protocol::DifficultyChoice{}, players);
+        CoopDifficulty::Kinds kinds;
+        REQUIRE(kinds.Mark(0x1000, CoopDifficulty::Kind::boss_life, 0, pct));
+        REQUIRE(kinds.Mark(0x2000, CoopDifficulty::Kind::boss_life));
+        CHECK(kinds.PctFor(0x1000, v) == in_all[players - 2]);
+        CHECK(kinds.PctFor(0x2000, v) == v.boss_hp_pct);  // the other bosses as before
+        // No hit is lost: hits of 1 to 8 add up to his life times the percent, however small each one's share is.
+        for (const int hit : {1, 2, 4, 8}) {
+            CAPTURE(hit);
+            REQUIRE(kinds.Mark(0x3000, CoopDifficulty::Kind::boss_life, 0, pct));
+            int n = 0, life = 36;
+            for (; life > 0 && n < 100'000; ++n) {
+                life -= kinds.Step(0x3000, hit, v, static_cast<std::uint64_t>(n + 1), [] { return std::uint64_t{0}; });
+            }
+            const double want = 36.0 * in_all[players - 2] / 100.0 / hit;
+            CHECK(n >= want - 1.0);
+            CHECK(n <= want + 1.0);
+            kinds.Forget(0x3000);
+        }
+    }
+    CHECK(CoopDifficulty::WithLifeExtra(coop::protocol::kMaxBossHpPct, 400) == CoopDifficulty::kMostBossLifePct);
+    CHECK(CoopDifficulty::WithLifeExtra(65535, 400) == CoopDifficulty::kMostBossLifePct);
+}
+
+namespace {
+// Ganon's brain: the time he endures is bound to a number in his parameters, and the board's own (0) is not read.
+struct Endure : Game {
+    static constexpr std::uint64_t kMain = 0x80000000, kParam = 0x20000;
+    static constexpr std::uint64_t kTime = kParam + CoopGanonEndure::kParamTime;
+    Endure() : Game({{"ChargeAttackForbidFrame", 90.0f}, {std::string(CoopGanonSword::kCounter), 0.0f}}) {
+        for (int i = 0; i < 2; ++i) {
+            Zero(kBinds + 16 * i, 16);
+            Put<std::int8_t>(kBinds + 16 * i, -1);
+            Put<std::int16_t>(kBinds + 16 * i + 2, -1);
+        }
+        Put<std::uint64_t>(kBinds + 16 + kBindPointer, kTime);
+        Put<std::uint32_t>(kBoard + board::kBindCount, 2);
+        Put<std::uint64_t>(kBoard + board::kBinds, kBinds);
+        Put<std::uint64_t>(kParam, kMain + CoopGanonEndure::kParamVtable);
+        Put<float>(kTime, 300.0f);
+    }
+    CoopGanonEndure::Keeper keeper;
+    CoopGanonEndure::Keeper::Did Hold(std::uint64_t now) {
+        return keeper.Set(kActor, kMain, CoopGanonSword::kHeld, now, read, write);
+    }
+};
+using Did = CoopGanonEndure::Keeper::Did;
+}  // namespace
+
+TEST_CASE("ganon endure: a number his brain reads through a pointer is written where it is kept") {
+    Endure g;
+    CHECK(FindFloat(g.read, Game::kBoard, CoopGanonSword::kCounter).where == FloatPlace::Where::outside);
+    CHECK_FALSE(FloatAt(g.read, Game::kBoard, CoopGanonSword::kCounter));  // (the board's own is not what the game reads)
+    REQUIRE(g.Hold(1'000) == Did::set);
+    CHECK(g.F(Endure::kTime) == CoopGanonSword::kHeld);
+    CHECK(g.F(Game::kValues + 4) == 0.0f);
+    CHECK(g.keeper.Was() == 300.0f);
+    CHECK(g.keeper.Now() == CoopGanonSword::kHeld);
+    CHECK(g.Hold(1'100) == Did::nothing);
+    CHECK(g.keeper.Restore(g.read, g.write));
+    CHECK(g.F(Endure::kTime) == 300.0f);
+    CHECK_FALSE(g.keeper.Any());
+    CHECK_FALSE(g.keeper.Restore(g.read, g.write));
+}
+
+TEST_CASE("ganon endure: his body gone (Try Again), the game's own number is put back all the same") {
+    Endure g;
+    REQUIRE(g.Hold(1'000) == Did::set);
+    g.Zero(Game::kActor, 0x7000);
+    g.Zero(Game::kBoard, 0x200);
+    CHECK(g.keeper.Restore(g.read, g.write));
+    CHECK(g.F(Endure::kTime) == 300.0f);
+}
+
+TEST_CASE("ganon endure: another body of his with the same parameters keeps what the game had") {
+    Endure g;
+    REQUIRE(g.Hold(1'000) == Did::set);
+    g.Put<std::uint64_t>(Endure::kParam, 0);  // not readable as his for a walk
+    CHECK(g.Hold(2'000) == Did::nothing);
+    g.Put<std::uint64_t>(Endure::kParam, Endure::kMain + CoopGanonEndure::kParamVtable);
+    CHECK(g.Hold(3'000) == Did::nothing);
+    CHECK(g.keeper.Restore(g.read, g.write));
+    CHECK(g.F(Endure::kTime) == 300.0f);
+}
+
+TEST_CASE("ganon endure: an object of another kind, or parameters made anew, are left alone") {
+    Endure g;
+    g.Put<std::uint64_t>(Endure::kParam, Endure::kMain + 0x1000);
+    CHECK(g.Hold(1'000) == Did::nothing);
+    CHECK(g.Hold(1'000 + CoopGanonEndure::Keeper::kSayMs) == Did::not_found);  // said once
+    CHECK(g.keeper.Why() == "it is kept in an object of another kind");
+    CHECK(g.Hold(20'000) == Did::nothing);
+    CHECK(g.F(Endure::kTime) == 300.0f);
+
+    Endure h;
+    REQUIRE(h.Hold(1'000) == Did::set);
+    h.Put<float>(Endure::kTime, 300.0f);  // loaded again
+    CHECK_FALSE(h.keeper.Restore(h.read, h.write));
+    CHECK(h.F(Endure::kTime) == 300.0f);
 }

@@ -62,7 +62,7 @@ TEST_CASE("ganon tail: a share of his life closes it before its time") {
     f.See();
     f.look.down = true;
     f.See();
-    f.look.life -= kNumbers.open_life - 1;
+    f.look.life -= f.look.open_life - 1;
     f.See();
     CHECK(f.Is() == State::open);
     f.look.life -= 1;
@@ -126,7 +126,14 @@ TEST_CASE("ganon tail: the owner asks an attack after an opening, when he is up"
     f.look.down = true;
     f.For(kNumbers.open_ms + 200);
     CHECK(f.Is() == State::closed);
-    CHECK_FALSE(f.tail.AttackDue(f.now));  // (still down)
+    // Still down: the same attack gets him up, a few asks of its own.
+    for (int i = 0; i < kNumbers.up_asks; ++i) {
+        CHECK(f.tail.AttackDue(f.now));
+        f.tail.AttackAsked(f.now);
+        CHECK_FALSE(f.tail.AttackDue(f.now));
+        f.For(kNumbers.attack_again_ms + 200);
+    }
+    CHECK_FALSE(f.tail.AttackDue(f.now));
     f.look.down = false;
     f.look.hurt = true;
     f.See();
@@ -174,7 +181,7 @@ TEST_CASE("ganon tail: a copy whose clock is another than its owner's opens with
     f.look.life -= 2;
     CHECK(f.See().starts_with("open: he loses life"));
     CHECK(f.Is() == State::open);
-    f.look.life -= kNumbers.open_life - 2;  // (that first hit is part of this opening's share)
+    f.look.life -= f.look.open_life - 2;  // (that first hit is part of this opening's share)
     f.See();
     CHECK(f.Is() == State::closed);
     f.look.life -= 2;  // the last hits of the same opening, told late
@@ -199,4 +206,79 @@ TEST_CASE("ganon tail: the owner leaves in the middle, and it still opens by its
     CHECK(f.Is() == State::closed);
     f.See();
     CHECK(f.Is() == State::open);
+}
+
+TEST_CASE("ganon tail: an opening takes less of his life with more players") {
+    for (const std::int32_t most : {6, 8, 9}) {
+        CAPTURE(most);
+        Tail tail;
+        Tail::Look look;
+        look.actor = 0x1000;
+        look.life = 36;
+        look.on = look.ours = true;
+        look.open_life = most;
+        std::uint64_t now = 1000;
+        const auto see = [&] { return tail.See(look, now += 100); };
+        for (int i = 0; i < 20; ++i) see();
+        look.down = true;
+        see();
+        REQUIRE(tail.Now(now) == State::open);
+        look.life -= most - 1;
+        see();
+        CHECK(tail.Now(now) == State::open);
+        look.life -= 1;
+        see();
+        CHECK(tail.Now(now) == State::closed);
+    }
+}
+
+TEST_CASE("ganon tail: every opening lasts 7 s, the one by itself after 60 s too") {
+    for (const bool down : {true, false}) {
+        CAPTURE(down);
+        Tail tail;
+        Tail::Look look;
+        look.actor = 0x1000;
+        look.life = 36;
+        look.on = look.ours = true;
+        std::uint64_t now = 1000;
+        const auto see = [&] { tail.See(look, now += 100); };
+        for (int i = 0; i < 20; ++i) see();
+        REQUIRE(tail.Now(now) == State::closed);
+        look.down = down;
+        for (int i = 0; i < 700 && tail.Now(now) != State::open; ++i) see();
+        REQUIRE(tail.Now(now) == State::open);
+        const std::uint64_t from = now;
+        for (int i = 0; i < 200 && tail.Now(now) == State::open; ++i) see();
+        CHECK(now - from >= 7'000);
+        CHECK(now - from <= 7'200);
+    }
+}
+
+// ganon-stands-still-580, the order in the game: in a Life step the blade reads the other's guard word BEFORE our hook
+// (main+0x49d9a0, our hook main+0x49dcb0). So the word must already be on Ganon when our Link's step begins: written in
+// his step's hook and left there.
+TEST_CASE("ganon tail: the bounce word is on him at every blade's read while closed") {
+    using CoopPvpNative::GuardWord;
+    using CoopPvpNative::HeldWord;
+    constexpr std::uint64_t kLife = 0x1000;
+    HeldWord held;
+    GuardWord word{CoopPvpNative::kGuardTypeNotSet, 0x01};  // the game's own, as the Life has it
+    const auto his_step = [&](State state) {
+        if (const auto w = TailWord(held, kLife, state, word)) word = *w;
+    };
+    his_step(State::closed);
+    for (int frame = 0; frame < 3; ++frame) {
+        // Our Link's step: the blade's read comes first.
+        CHECK(word.type == CoopPvpNative::kGuardSuccessRepelAttacker);
+        CHECK((word.flags & CoopPvpNative::kDefenderWordBit) != 0);
+        his_step(State::closed);
+    }
+    his_step(State::open);
+    CHECK(word.type == CoopPvpNative::kGuardTypeNotSet);
+    CHECK(word.flags == 0x01);
+    // A word the game wrote itself stays.
+    his_step(State::closed);
+    word = GuardWord{CoopPvpNative::kGuardSuccess, 0x01};
+    his_step(State::game);
+    CHECK(word.type == CoopPvpNative::kGuardSuccess);
 }

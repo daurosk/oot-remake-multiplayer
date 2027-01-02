@@ -2066,7 +2066,13 @@ std::optional<CoopPuppet::Call> Steer(CoopPuppet::Guest& guest, std::uint64_t ma
         }
         if (CoopBossAim::TheBoard().MoodOf(r.key, now_us).stunned) CoopBossRally::TheRally().Down(r.actor);
         const auto rally = CoopBossRally::TheRally().See(r.actor, now_ms);
-        CoopBossRally::TheRally().Fit(r.actor, up_and_here());
+        if (CoopBossRally::HasRally(r.actor)) {
+            // (the final volley waits for a player no ball can go at just now too: close beside our own Link)
+            const auto fit = up_and_here();
+            const std::uint16_t up = CoopBossDown::PlayersUpNear(*boss_at, PlaceOf(guest, link));
+            CoopBossRally::TheRally().Fit(r.actor, fit,
+                                          CoopBossRally::WaitedFor(fit, up, CoopBossAim::TheBoard().Self()));
+        }
         if (CoopBossGroup::RuleOf(r.actor) != nullptr) {  // boss-group-hits: who is waited for
             const std::uint16_t players = CoopBossDown::PlayersUpNear(*boss_at, PlaceOf(guest, link));
             CoopBossGroup::TheCounter().Fit(r.actor, players, now_ms);

@@ -162,7 +162,9 @@ TEST_CASE("Gohma's brood: at her death the extra ones go one at a time, hers sta
     CHECK(b.LetGo(seen, true, 1100 + 2 * Brood::kGoGapMs) == List{4});
     CHECK(b.LetGo(seen, true, 1100 + 3 * Brood::kGoGapMs).empty());
     seen[2].dead = true;
+    CHECK_FALSE(b.ToldAgain(4));
     CHECK(b.LetGo(seen, true, 1600 + Brood::kAgainMs) == List{4});   // told, still there: again
+    CHECK(b.ToldAgain(4));  // (its life is taken off now, not by a hit)
     seen[3].dead = true;
     seen[4].ours = true;   // its game left: this one runs it now
     CHECK(b.LetGo(seen, true, 6000) == List{5});
@@ -214,4 +216,25 @@ TEST_CASE("Gohma's brood: the larva's parameters are found, scaled from their va
     m.Put(0x7000 + kSpeedFields[0].value, 3.0f);
     CHECK(s.Restore(m.read, m.write) == 0);
     CHECK(m.F(0x7000 + kSpeedFields[0].value) == 3.0f);
+}
+
+TEST_CASE("Gohma's brood: the parameter classes are the ones a running game showed") {
+    CHECK(addr::kMovementVtable == 0x4b38100);
+    CHECK(addr::kIntervalVtable == 0x4b72f18);
+}
+
+TEST_CASE("Gohma's brood: a value no speed or wait can have is not written") {
+    Memory m;
+    m.Put<std::uint64_t>(0x7000, 0x1234);
+    for (const Field& f : kSpeedFields) {
+        m.Put(0x7000 + f.value, 4.0f);
+        m.Put<std::uint8_t>(0x7000 + f.set, 1);
+    }
+    m.Put(0x7000 + kSpeedFields[0].value, 2.0e9f);
+    Scaler s;
+    CHECK(s.Scale(0x7000, kSpeedFields.data(), 4, 125, m.read, m.write));
+    CHECK(m.F(0x7000 + kSpeedFields[0].value) == 2.0e9f);
+    REQUIRE(s.Changed(0x7000));
+    CHECK(s.Changed(0x7000)->first == 4.0f);
+    CHECK(s.Changed(0x7000)->second == 5.0f);
 }

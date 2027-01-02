@@ -20934,6 +20934,36 @@ TEST_CASE("objects: Ganon's arm broken on a copy is said to his owner, again eac
     CHECK(All<proto::Damage>(Tick(copy, 4000 * kMs, {c})).empty());
 }
 
+TEST_CASE("objects: our player's hits on Ganon's arm are said to his owner once, with what they took") {
+    namespace P = CoopGanonParts;
+    Sync copy, owner;
+    const Seen c = Enemy(0x200, 0x11, 2, 0.0f, std::string(P::kBody));
+    const Seen e = Enemy(0x100, 0x11, 2, 0.0f, std::string(P::kBody));
+    Tick(copy, 0, {c}, 1);
+    Tick(owner, 0, {e}, 1);
+    const proto::ObjectId id = *copy.IdOf(0x200);
+    Own(copy, id, 2, 4);
+    Own(owner, id, 1, 4);
+    Tick(copy, 50 * kMs, {c}, 1);
+    Tick(owner, 50 * kMs, {e});
+    copy.AddArmCut(0x200, {P::kLeftHand, 5, 2});
+    auto said = All<proto::Damage>(Tick(copy, 100 * kMs, {c}));
+    REQUIRE(said.size() == 1);
+    CHECK(said[0].amount == 0);
+    CHECK(All<proto::Damage>(Tick(copy, 150 * kMs, {c})).empty());
+    said[0].player_number = 2;
+    owner.Receive(said[0]);
+    Tick(owner, 150 * kMs, {e});
+    const auto in = owner.TakePartsIn();
+    REQUIRE(in.size() == 1);
+    CHECK(in[0].address == 0x100);
+    CHECK(in[0].player == 2);
+    CHECK(in[0].cut.part == P::kLeftHand);
+    CHECK(in[0].cut.loss == 5);
+    CHECK(in[0].cut.heals == 2);
+    CHECK(owner.TakePartsIn().empty());
+}
+
 TEST_CASE("objects: another player's broken arm on our Ganon is handed over once, and its hit played once") {
     namespace P = CoopGanonParts;
     Sync owner;

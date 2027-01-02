@@ -74,6 +74,8 @@ public:
                   const std::vector<Point>& players, const Point& drum, std::uint64_t now_ms);
     // The hands of ours that are to go now: all when he is dead or gone (`over`), else those holding too long.
     std::vector<std::uint64_t> LetGo(const std::vector<Seen>& seen, bool over, std::uint64_t now_ms);
+    // One LetGo answered had been told before and is still there: it did not take the hit it was told with.
+    bool ToldAgain(std::uint64_t address) const { return again_.contains(address); }
     // The director's actors, key to actor: answers those bound just now, to be shared.
     std::vector<std::uint64_t> Bind(const std::map<std::uint64_t, std::uint64_t>& live);
     void Keep(const std::vector<std::uint64_t>& actors);  // the whole walk: one of ours not in it is gone
@@ -86,6 +88,7 @@ private:
     std::set<std::uint64_t> known_;                // the living hands seen last walk
     std::map<std::uint64_t, std::uint64_t> held_;  // ours that take no hit: since when
     std::map<std::uint64_t, std::uint64_t> told_;  // told to go: when
+    std::set<std::uint64_t> again_;                // ... more than once
     bool started_ = false;
     std::uint64_t next_ms_ = 0;
     std::uint64_t calm_until_ms_ = 0;

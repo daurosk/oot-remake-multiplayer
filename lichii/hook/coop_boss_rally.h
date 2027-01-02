@@ -338,12 +338,15 @@ public:
     void Life(std::string_view boss, std::int32_t life, std::int32_t max);
     // Steer: `boss` is in its down state: the next volley counts anew.
     void Down(std::string_view boss);
-    // Steer, each frame: the fit players now. Who went down, left or is gone is not in it, so is not waited for.
-    void Fit(std::string_view boss, std::vector<std::uint8_t> fit);
+    // Steer, each frame: the fit players now (`fit`: a ball can go at them), and who is waited for in the final volley
+    // (`waited`, WaitedFor; none given: the fit ones). Who went down is in neither; who left is
+    // out of `waited` within 5 s (their last place is old then).
+    void Fit(std::string_view boss, std::vector<std::uint8_t> fit,
+             std::optional<std::vector<std::uint8_t>> waited = std::nullopt);
     // `player` (not 0) is fit now: up, in his area, their copy here (Fit).
     bool StillFit(std::string_view boss, std::uint8_t player) const;
-    // A return by `from` must not reach the boss (it is counted and its ball ended): the final volley, and another fit
-    // player has not returned one yet (waited for kWaitForOthersMs at most). `boss`: its name or a maker, as Returned. Ask
+    // A return by `from` must not reach the boss (it is counted and its ball ended): the final volley, and another player
+    // who is waited for has not returned one yet (for kWaitForOthersMs at most). `boss`: its name or a maker, as Returned. Ask
     // before Returned.
     bool Hold(std::string_view boss, std::uint8_t from, std::uint64_t now_ms) const;
     // Whom the next ball may go at. Final volley: the fit players who have not returned one since he was last down, our
@@ -374,6 +377,7 @@ private:
         std::uint64_t leg_ms = 0;
         bool final_volley = false;
         std::vector<std::uint8_t> fit;   // Steer's fit players, all of them
+        std::vector<std::uint8_t> waited;  // who the final volley waits for: they, and who no ball can go at just now
         std::vector<std::uint8_t> done;  // who returned a ball in the final volley, once for each ball
         std::uint64_t counted_ms = 0;    // when `done` last got a new player
     };
@@ -385,6 +389,11 @@ private:
 };
 
 Rally& TheRally();
+
+// Who the final volley waits for: the players a ball can go at (`fit`, 0: our own Link), and every player who is up in his
+// area by the place they send (`up`, CoopBossDown::PlayersUpNear: bit n - 1, player n; `self` is our number). A player
+// close beside our own Link has no body to aim at here, and plays all the same.
+std::vector<std::uint8_t> WaitedFor(std::span<const std::uint8_t> fit, std::uint16_t up, std::uint8_t self);
 
 // Steer, while a ball flies: slot 0 may be put back to the ball's player (the game took them out while their body let the
 // ball pass). Not while a body is held (`holds`: PassHolds), and only a player who still fits (`fit`: up, here, their copy

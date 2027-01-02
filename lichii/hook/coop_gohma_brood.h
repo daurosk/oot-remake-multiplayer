@@ -17,7 +17,9 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace CoopGohmaBrood {
@@ -78,6 +80,8 @@ public:
     bool Asked(const Seen& egg) const { return egg.egg && !Ours(egg.address) && Waiting(egg) != nullptr; }
     // `over`: she is dead. The extra eggs and larvae this game runs that are to go now, one at a time. Hers never.
     std::vector<std::uint64_t> LetGo(const std::vector<Seen>& seen, bool over, std::uint64_t now_ms);
+    // One LetGo answered had been told before and is still there: it did not take the hit it was told with.
+    bool ToldAgain(std::uint64_t address) const { return again_.contains(address); }
     void Keep(const std::vector<std::uint64_t>& actors);            // the whole walk: one of ours not in it is gone
     bool Ours(std::uint64_t address) const;
     const std::vector<Made>& All() const { return made_; }
@@ -94,12 +98,15 @@ private:
     std::size_t next_player_ = 0;
     std::uint64_t next_key_ = 1;
     std::map<std::uint64_t, std::uint64_t> told_;  // LetGo: told to go, when
+    std::set<std::uint64_t> again_;                // ... more than once
     std::uint64_t last_go_ms_ = 0;                 // LetGo: the last one told (0: none yet)
 };
 
 // The larva's parameters (main+ addresses). Each is a parameter object (first word: its vtable) whose fields are f32,
 // each with a "set" byte. Read from the game's own code: the move speeds as the MovementParam getter (main+0x2612d30)
-// finds them, the rest as the attack interval's roll (main+0xf2f4b0) does.
+// finds them, the rest as the attack interval's roll (main+0xf2f4b0) does. The two vtable values are the parameter
+// object's first word as read in a running game (a log build, a larva and a ReDead). The values first worked out from
+// the code were 0x10 higher, so neither lookup ever found anything.
 namespace addr {
 inline constexpr std::uint64_t kComponents = 0x270;           // actor
 inline constexpr std::uint64_t kParams = 0xa8;                // component table: the BSA parameters
@@ -109,9 +116,12 @@ inline constexpr std::uint64_t kIntervalTimer = 0x68;         // client
 inline constexpr std::uint64_t kIntervalNow = 0x48;           // timer: the interval in use, a pointer to its resource
 inline constexpr std::uint64_t kResourceParam = 0x150;        // a resource's parameter object
 inline constexpr std::uint32_t kMovementHash = 0x1159c320;    // game__bsa__MovementParam
-inline constexpr std::uint64_t kMovementVtable = 0x4b38110;   // main+, game__bsa__MovementParam
-inline constexpr std::uint64_t kIntervalVtable = 0x4b72f28;   // main+, game__gamebalance__AttackInterval
+inline constexpr std::uint64_t kMovementVtable = 0x4b38100;   // main+, game__bsa__MovementParam
+inline constexpr std::uint64_t kIntervalVtable = 0x4b72f18;   // main+, game__gamebalance__AttackInterval
 }  // namespace addr
+
+// No speed or wait of the game is near this: a value over it is not what we think it is, and is not written.
+inline constexpr float kMostPlausible = 10000.0f;
 
 struct Field {
     std::uint32_t value, set;
@@ -139,6 +149,12 @@ public:
     // All of them; how many objects were put back.
     std::size_t Restore(const Read& read, const Write& write);
     bool Any() const { return !objects_.empty(); }
+    // The first field written in this object: what it was and what it is now. For the log.
+    std::optional<std::pair<float, float>> Changed(std::uint64_t object) const {
+        const auto it = objects_.find(object);
+        if (it == objects_.end()) return std::nullopt;
+        return std::pair{it->second.fields.front().was, it->second.fields.front().wrote};
+    }
     void Forget() { objects_.clear(); }
 
 private:

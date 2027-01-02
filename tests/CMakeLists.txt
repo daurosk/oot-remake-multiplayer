@@ -280,7 +280,13 @@ add_executable(coop_tests
   lichii/enhance_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_enhance.cpp
   lichii/boss_rings_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_boss_rings.cpp
   lichii/gohma_brood_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_gohma_brood.cpp
+  lichii/ganon_final_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_ganon_final.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_ganon_down_time.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_ganon_endure.cpp
   lichii/ganon_helpers_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_ganon_helpers.cpp
+  lichii/ganon_arms_test.cpp
+  lichii/ganon_sword_test.cpp
+  lichii/ganon_arrows_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_ganon_arrows.cpp
   lichii/ganon_intro_test.cpp
   lichii/bongo_hands_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_bongo_hands.cpp
   lichii/boss_pieces_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_boss_pieces.cpp

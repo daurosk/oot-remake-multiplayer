@@ -11,10 +11,15 @@
 #ifndef COOP_BOSS_TAIL_H
 #define COOP_BOSS_TAIL_H
 
+#include "coop_pvp_native.h"
+
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
+
+#include "coop_ganon_raid.h"
 
 namespace CoopBossTail {
 
@@ -23,14 +28,14 @@ inline constexpr std::string_view kAttention = "Enemy_DungeonBoss_Ganon_Attentio
 
 // Every number of the rule.
 struct Numbers {
-    std::uint64_t open_ms = 6'000;       // an opening lasts this long
-    std::int32_t open_life = 10;         // or until it took this much life (of 36; a sword hit is 2)
+    std::uint64_t open_ms = CoopGanonRaid::kOpenMs;  // an opening lasts this long, for every group
     std::uint64_t unopened_ms = 60'000;  // closed this long: it opens by itself once (no arrows is no dead end)
     std::uint64_t late_ms = 3'000;       // closed this long: life he loses in a copy is a hit in an opening we do not know of
     std::uint64_t up_ms = 1'000;         // up this long before another down is a new one
     std::uint64_t attack_wait_ms = 10'000;  // his attack after an opening waits this long for him to be up
     std::uint64_t attack_again_ms = 500;    // asked but not seen: asked again after this
     int attack_asks = 3;                    // this many times
+    int up_asks = 3;                        // he still lies as it closes: the same attack gets him up, asked this often
 };
 inline constexpr Numbers kNumbers{};
 
@@ -61,6 +66,7 @@ public:
         bool attacking = false;  // he plays an attack
         bool ours = false;       // our game owns him
         bool on = false;         // Multiplayer fights, and another player is up near him
+        std::int32_t open_life = 10;  // an opening ends when it took this much life (of 36; coop_ganon_raid.h)
     };
     // The object walk, each time. The line to log when something changed, else empty.
     std::string See(const Look& look, std::uint64_t now_ms);
@@ -96,6 +102,7 @@ private:
     std::uint64_t attack_ms_ = 0;  // how long it has waited
     std::uint64_t asked_ms_ = 0;
     int asks_ = 0;
+    int up_asks_ = 0;              // asked while he still lay
 };
 
 Tail& TheTail();
@@ -106,6 +113,19 @@ State TailNow();
 // What a hit takes of `hurt`: nothing when the tail is closed and the hit struck it.
 constexpr std::int32_t Taken(State state, std::uint32_t parts, std::int32_t hurt) {
     return state == State::closed && hurt > 0 && (parts & kTailPart) != 0 ? 0 : hurt;
+}
+
+// The guard word on Ganon's Life, in his own Life step: what to write over `found`, or nothing. A blade reads it in our
+// Link's step BEFORE our hook there (main+0x49d9a0, the hook main+0x49dcb0), so it is held on him while closed. His own
+// guard move for it is left out by the action wrap (coop_boss_native.cpp).
+inline std::optional<CoopPvpNative::GuardWord> TailWord(CoopPvpNative::HeldWord& held, std::uint64_t his_life,
+                                                        State state, const CoopPvpNative::GuardWord& found) {
+    if (state == State::closed) return held.Hold(his_life, found, CoopPvpNative::kGuardSuccessRepelAttacker);
+    if (!held.Held() || held.Life() != his_life) return std::nullopt;
+    // Back to the game's own; a word the game wrote itself stays.
+    const bool ours = found.type == CoopPvpNative::kGuardSuccessRepelAttacker;
+    const auto saved = held.Release(found);
+    return ours ? saved : std::nullopt;
 }
 
 }  // namespace CoopBossTail

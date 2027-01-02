@@ -638,13 +638,15 @@ void GanonAttackSpeed(std::uint64_t request) {
     std::uint64_t text = 0;
     if (!CoopRuntime::Read(request, &actor, sizeof actor)) return;
     const std::uint16_t speed = CoopBossPieces::TheFastGanons().Of(actor);
+    const std::uint16_t helper = speed != 0 ? 0 : CoopGanonHelpers::TheFastHelpers().Of(actor);
     char name[48] = {};  // (his longest attack name has 36 letters)
     float rate = 0.0f;
-    if (speed == 0 || !CoopRuntime::Read(request + 8, &text, sizeof text) || text == 0 ||
+    if ((speed == 0 && helper == 0) || !CoopRuntime::Read(request + 8, &text, sizeof text) || text == 0 ||
         !CoopRuntime::Read(text, name, sizeof name - 1) || !CoopRuntime::Read(request + 0x14, &rate, sizeof rate)) {
         return;
     }
-    if (const auto faster = CoopBossPieces::GanonRate(name, rate, speed)) {
+    if (const auto faster = helper != 0 ? CoopGanonHelpers::HelperRate(name, rate, helper)
+                                        : CoopBossPieces::GanonRate(name, rate, speed)) {
         CoopRuntime::Write(request + 0x14, &*faster, sizeof *faster);
     }
 }
@@ -5367,8 +5369,7 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
                 tail_closed_ours = seen.ours;
                 if (CoopPvpNative::GuardWord found; read_guard_word(&found)) {
                     const bool first = tail_word.Life() != a;
-                    const CoopPvpNative::GuardWord ours =
-                        tail_word.Hold(a, found, CoopPvpNative::kGuardSuccessRepelAttacker);
+                    const CoopPvpNative::GuardWord ours = *CoopBossTail::TailWord(tail_word, a, state, found);
                     const bool wrote = found == ours || write_guard_word(ours);
                     static std::atomic<std::uint32_t> rewrites{0};
                     if (first || (found != ours && rewrites.fetch_add(1, std::memory_order_relaxed) < 4)) {
@@ -5380,9 +5381,8 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
                 }
             } else if (tail_word.Held() && tail_word.Life() == a) {
                 if (CoopPvpNative::GuardWord found; read_guard_word(&found)) {
-                    const bool still_ours = found.type == CoopPvpNative::kGuardSuccessRepelAttacker;
-                    const auto saved = tail_word.Release(found);
-                    if (saved && still_ours && write_guard_word(*saved)) {
+                    const auto saved = CoopBossTail::TailWord(tail_word, a, state, found);
+                    if (saved && write_guard_word(*saved)) {
                         LOG_INFO(Core, "coop: boss tail: guard type on Ganon {} -> {} (put back)", found.type,
                                  saved->type);
                     }
@@ -6960,7 +6960,8 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
         // (design-carry-free-actions P3: it plays the game's own Wait and items in the hands).
         // Ganon in a multiplayer fight: his attacks play faster (coop_boss_pieces.h GanonRate: only the request's rate,
         // +0x14, is changed, so his hits, steps and shots come with the animation). One load while he is not here.
-        if (CoopBossPieces::TheFastGanons().Any()) GanonAttackSpeed(x[0]);
+        // His Stalfos and Keese too (coop_ganon_helpers.h HelperRate).
+        if (CoopBossPieces::TheFastGanons().Any() || CoopGanonHelpers::TheFastHelpers().Any()) GanonAttackSpeed(x[0]);
         const std::uint64_t held = CoopDbno::Body::TheCrawl().HeldActor();
         const bool carriers = CoopCarriedPose::TheCarriers().Any();
         std::uint64_t actor = 0;
